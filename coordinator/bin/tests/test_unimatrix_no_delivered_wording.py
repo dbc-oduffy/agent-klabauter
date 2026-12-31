@@ -19,8 +19,10 @@ ALLOW = {
         "network/CLI reachability, not a delivery claim",
     ("unimatrix-inbound-gate.py", "reached at "):
         "network reachability of the gate peer",
-    ("unimatrix-peer-router.py", "transport capacity reached ("):
-        "listener capacity limit, not a delivery claim",
+    ("unimatrix-peer-router.py", "transport capacity reached: "):
+        "capacity limit, not a delivery claim",
+    ("unimatrix-peer-router.py", " reached ("):
+        "the cap that capacity refusal names, not a delivery claim",
     ("unimatrix-peer-router.py", "TRANSPORT-REPLY-ALREADY-DELIVERED"):
         "router log tag, never rendered to a sender",
     ("unimatrix-peer-router.py", "INJECTED"):
@@ -29,6 +31,8 @@ ALLOW = {
         "internal echo-state tag mapped to the observed words before any render",
     ("unimatrix-peer-codex.py", "not re-delivered"):
         "peer log kind for a receipt line, never a sender-facing state",
+    ("unimatrix-peer-codex.py", "delivered"):
+        "withdraw_native result value the router compares, never rendered",
     ("unimatrix-peer-router.py", "queued-late-after-timeout"):
         "router LATE_OUTCOME wire value in the outcomes map, matched by the sender by prefix",
     ("unimatrix-send.py", "session: a registered Claude session reached over its own socket"):
@@ -39,17 +43,49 @@ ALLOW = {
         "Muse wire value read from receipts older builds wrote",
     ("muse.py", "delivered"):
         "legacy custody directory name older builds wrote",
+    ("muse.py", ".delivered"):
+        "file suffix of a finished custody record, never rendered",
     ("message_status.py", "delivered"):
         "legacy custody name, tuple LEGACY_CUSTODY",
     ("message_status.py", "injected"):
         "Codex event wire name, mapped to queued",
+    ("unimatrix-codex-held-drain.py", "delivered-hook"):
+        "router outcome wire value written by the hook drain, read by prefix",
+    ("unimatrix-peer-router.py", "delivered-hook"):
+        "router outcome wire value for a hook-drain handoff",
+    ("unimatrix-peer-router.py", "delivered-after-timeout"):
+        "router DELIVERED_LATE_OUTCOME wire value",
+    ("unimatrix-peer-router.py", "could not be delivered; not sent"):
+        "refusal: states the reply was not sent, makes no delivery claim",
+    ("unimatrix-send.py", "delivered"):
+        "outcome-prefix wire constant matched against router outcomes",
+    ("unimatrix-send.py", "delivered-after-timeout"):
+        "router DELIVERED_LATE_OUTCOME wire value",
+    ("unimatrix-send.py", "INJECTED"):
+        "router log tag matched when reading evidence, never rendered",
+    ("unimatrix-send.py", "a late echo reads delivered"):
+        "help text naming the router echo wire word",
+    ("unimatrix-send.py", " is dormant, delivered at its next turn; hold expires "):
+        "held message: follows `not yet read` and says when it will be handed over",
+    ("unimatrix-send.py", "lost, not delivered; "):
+        "lost-outcome notice: negative claim",
+    ("unimatrix-send.py", "delivered late to "):
+        "late echo evidence rendered from a router echo row, not an inferred state",
+    ("message_status.py", "INJECTED"):
+        "router log event name, mapped to queued",
+    ("message_status.py", "never delivered"):
+        "lost-outcome description: negative claim",
+    ("message_status.py", "delivered to "):
+        "describe renders a delivery proved by router-log evidence",
 }
 
 
-EXACT = {("muse.py", "delivered-native"), ("muse.py", "delivered"), ("message_status.py", "delivered"),
+EXACT = {("muse.py", "delivered-native"), ("muse.py", "delivered"), ("muse.py", ".delivered"), ("message_status.py", "delivered"),
          ("unimatrix-peer-router.py", "queued-late-after-timeout"),
          ("unimatrix-peer-router.py", "injected"), ("unimatrix-peer-router.py", "INJECTED"),
-         ("message_status.py", "injected")}
+         ("message_status.py", "injected"), ("message_status.py", "INJECTED"),
+         ("unimatrix-send.py", "delivered"), ("unimatrix-send.py", "INJECTED"),
+         ("unimatrix-peer-codex.py", "delivered")}
 
 
 def _allowed(name, value):

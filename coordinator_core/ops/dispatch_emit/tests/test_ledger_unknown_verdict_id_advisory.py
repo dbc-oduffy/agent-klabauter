@@ -81,7 +81,7 @@ def test_the_default_land_path_commits_the_x1_shape_with_the_advisory(repo) -> N
 def test_the_default_land_path_still_refuses_an_unmet_row_beside_x1(repo) -> None:  # noqa: F811
     token = _stage(repo, CODE)
 
-    out = _land(repo, token, [{"id": "R1", "status": "not_met"}, X1])
+    out = _land(repo, token, [{"id": "R1", "status": "not_met", "remaining": ["wire it"]}, X1])
 
     assert out.get("committed") is False and out.get("refused") == "ledger-unmet", out
     assert "R1: not met" in out["error"] and "X1" not in out["error"]

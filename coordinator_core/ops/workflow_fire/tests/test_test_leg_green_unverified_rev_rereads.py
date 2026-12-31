@@ -4,11 +4,12 @@ import json
 import subprocess
 
 from coordinator_core.ops.workflow_fire import headless
+from coordinator_core.testing import git_setup
 
 
 def _git(root, *args):
-    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
+    return git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
 
 def _repo(tmp_path, *, product_same):

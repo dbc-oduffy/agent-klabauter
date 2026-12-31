@@ -151,6 +151,9 @@ def test_ensure_listener_does_not_spawn_for_tombstoned_root(ladder, monkeypatch:
 def test_server_and_supervisor_boot_refuse_for_tombstoned_root(ladder, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     root, _ = ladder
     idle.write_ladder_gone_tombstone(root)
+    # As root the boost would raise this test process and leave its base nice in the environment.
+    monkeypatch.setattr(server, "_raise_engine_priority", lambda: False)
+    monkeypatch.setattr(supervisor, "_raise_worker_priority", lambda *a: False)
     monkeypatch.setattr(server, "_engine_clone_root", lambda: root)
     monkeypatch.setattr(supervisor, "_default_engine_clone", lambda: root)
     monkeypatch.setattr(supervisor, "engine_root_divergence_message", lambda r: None)

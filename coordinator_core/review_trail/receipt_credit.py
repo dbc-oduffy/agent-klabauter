@@ -7,9 +7,8 @@ commit itself.
 Purpose: the reviewed-set store (`coordinator_core.review_trail.reviewed_set`)
 is fed exclusively by `state/review-trail/*.json` records folded in at write
 time. That corpus is frozen — `review_trail.write`'s in-process wiring was
-removed 2026-08-23 by PM ruling and stays removed (DR-372, DR-374;
-`coordinator_core/cartography/tests/test_op_edges.py` carries the removal
-note), and no production call site resolves the op today. Reviews now land on
+removed 2026-08-23 by PM ruling and stays removed (DR-372, DR-374),
+and no production call site resolves the op today. Reviews now land on
 the reviewer's own sidecar under `state/subagent-share/<session_id>/`, as the
 `review_receipt:` frontmatter block `subagent_sandbox.provision_report
 ._splice_review_receipt` stamps at dispatch.

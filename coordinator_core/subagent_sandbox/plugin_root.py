@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from coordinator_core._settings_home import claude_config_dir
+from coordinator_core.install.plugin_root_trust import RETIRED_PLUGIN_KEY
 
 __all__ = ["resolve_plugin_root"]
 
@@ -64,16 +65,16 @@ def resolve_plugin_root(
         if _has_content(candidate):
             return str(candidate)
 
-    plugin_base = config_dir() / "plugins" / "coordinator-claude"
+    plugin_base = config_dir() / "plugins" / "agent-coordinator"
     for candidate in (plugin_base / "coordinator", plugin_base):
         if _has_content(candidate):
             return str(candidate)
 
     # The harness's own install registry: a cloud or marketplace install records the plugin's
-    # real `installPath`, which need not sit under `plugins/coordinator-claude` at all.
+    # real `installPath`, which need not sit under `plugins/agent-coordinator` at all.
     entries = _installed_plugin_entries(config_dir() / "plugins" / "installed_plugins.json")
     for key, installs in entries.items():
-        if not key.startswith("coordinator@") or not isinstance(installs, list):
+        if not key.startswith("coordinator@") or key == RETIRED_PLUGIN_KEY or not isinstance(installs, list):
             continue
         for install in installs:
             install_path = install.get("installPath") if isinstance(install, dict) else None

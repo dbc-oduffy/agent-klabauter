@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
 
@@ -40,7 +41,7 @@ _GIT_ENV = {
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -66,9 +67,8 @@ def world(tmp_path: Path):
     (source / "coordinator" / "bin").mkdir(parents=True)
     (source / "coordinator" / "bin" / "publish.py").write_text(_STUB_DRIVER, encoding="utf-8")
     shutil.copy2(_WRAPPER, source / "coordinator" / "bin" / "coordinator-publish.py")
-    # The door publishes from a commit clone of HEAD: the driver and the clone machinery must be committed.
+    # The door publishes HEAD's bytes: the driver and the loader must be committed.
     (source / "coordinator" / "bin" / "lib").mkdir()
-    shutil.copy2(_WRAPPER.parent / "lib" / "commit_clone.py", source / "coordinator" / "bin" / "lib" / "commit_clone.py")
     # The wrapper resolves the engine root through cc_invoke and its sibling modules.
     for _seed in (_WRAPPER.parent / "lib").glob("*.py"):
         shutil.copy2(_seed, source / "coordinator" / "bin" / "lib" / _seed.name)
@@ -104,7 +104,7 @@ def _publish(world, *args: str):
         "COORDINATOR_ENGINE_ROOT": str(_REPO_ROOT),
         "MACHINE_LOCAL_REPOS_AGENT_KLABAUTER": str(world["mirror"]),
         "COORDINATOR_SETTINGS_HOME": str(world["settings"]),
-        # The commit-clone cache lives under TMP; keep it inside this test's tree.
+        # The pinned run's scratch lives under TMP; keep it inside this test's tree.
         "TMP": str(world["settings"]), "TEMP": str(world["settings"]), "TMPDIR": str(world["settings"]),
     }
     return subprocess.run(
@@ -161,6 +161,14 @@ def test_dry_run_and_other_targets_are_not_judged(world) -> None:
     _git(world["source"], "checkout", "-q", "sibling")
     assert _publish(world, "klabauter", "--dry-run").returncode == 0
     assert _publish(world, "agent-coordinator").returncode == 0
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_help_reaches_the_driver_instead_of_the_rollback_refusal(world, flag) -> None:
+    _git(world["source"], "checkout", "-q", "sibling")
+    done = _publish(world, flag)
+    assert done.returncode == 0 and "refused" not in done.stderr
+    assert f"DRIVER_RAN argv=['{flag}']" in done.stdout
 
 
 def test_mirror_without_a_trailer_leaves_the_guard_silent(world) -> None:

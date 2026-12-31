@@ -686,23 +686,32 @@ def test_fail_with_nonzero_failures_keeps_the_count_wording():
     assert findings[0].detail.startswith("2 tests fail, no baseline")
 
 
-def test_zero_fail_no_baseline_names_its_cause_not_targeted_tests_failed():
+def _red_leg(root, run_id="zf1"):
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    d = measured_rev_record_path(root, run_id).parent
+    d.mkdir(parents=True, exist_ok=True)
+    (d / li.TEST_LEG_RECORD).write_text(json.dumps({"status": "fail", "tests_run": 249}), encoding="utf-8")
+    return run_id
+
+
+def test_zero_fail_no_baseline_names_its_cause_not_targeted_tests_failed(tmp_path):
     verdict = {"status": "fail", "tests_failed": 0, "tests_run": 249, "baseline": None}
-    findings, check = li.landing_test_gate(Path("."), {"targeted_tests": verdict}, None)
+    findings, check = li.landing_test_gate(tmp_path, {"targeted_tests": verdict}, _red_leg(tmp_path))
     assert check == li.ZERO_FAIL_CHECK
     assert [f.reason for f in findings] == [li.ZERO_FAIL_UNATTRIBUTED]
     assert li.TARGETED_TESTS_FAILED not in {f.reason for f in findings}
 
 
-def test_zero_fail_with_status_before_fail_refuses_without_evidence():
+def test_zero_fail_with_status_before_fail_refuses_without_evidence(tmp_path):
     verdict = {"status": "fail", "tests_failed": 0, "tests_run": 249, "status_before": "fail"}
-    findings, check = li.landing_test_gate(Path("."), {"targeted_tests": verdict}, None)
+    findings, check = li.landing_test_gate(tmp_path, {"targeted_tests": verdict}, _red_leg(tmp_path))
     assert check == li.ZERO_FAIL_CHECK and findings[0].reason == li.ZERO_FAIL_UNATTRIBUTED
 
 
-def test_status_before_rides_the_inline_review_mapping_and_still_refuses():
+def test_status_before_rides_the_inline_review_mapping_and_still_refuses(tmp_path):
     params = {"inline_review": {"tests": {"status": "fail", "failed": 0, "run": 9, "status_before": "fail"}}}
-    assert li.landing_test_gate(Path("."), params, None)[1] == li.ZERO_FAIL_CHECK
+    assert li.landing_test_gate(tmp_path, params, _red_leg(tmp_path))[1] == li.ZERO_FAIL_CHECK
 
 
 def test_caused_ids_still_refuse_even_with_status_before_fail():

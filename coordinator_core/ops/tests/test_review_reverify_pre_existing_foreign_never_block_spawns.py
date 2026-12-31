@@ -9,6 +9,7 @@ git fixture repo, including ea06ca's shape (ids absent at the base commit, so th
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -22,6 +23,7 @@ from coordinator_core.ops.tests.test_review_reverify import (  # noqa: F401  (wo
     BASE, PREFIX, SESSION, world,
 )
 from coordinator_core.ops.tests.test_review_reverify_sibling_owned import SIBLING_FILE, _dirty_sibling
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -47,7 +49,7 @@ _CENSUS = "import pytest\n\n\n@pytest.mark.parametrize('i', [0, 1])\ndef test_di
 
 
 def _git(repo, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -91,9 +93,14 @@ def test_measure_on_a_real_git_fixture_feeds_review_reverify_pre_existing_and_fo
     root, _orig, _declared = world
     _dirty_sibling(root, monkeypatch, held=False)
     text = _measure_export(tmp_path, monkeypatch, ids_at_base=ids_at_base)
-    assert sorted(ln[len("FAILED "):].split(" - ")[0] for ln in text.splitlines() if ln.startswith("FAILED ")) == sorted(AT_BASE)
+    assert not [ln for ln in text.splitlines() if ln.startswith("FAILED ")]
     (root / EXPORT).parent.mkdir(parents=True, exist_ok=True)
     (root / EXPORT).write_text(text, encoding="utf-8")
+    refused = _revert(root, base_export_path=EXPORT, failing_output=_output())
+    assert refused["base_unmeasured"] is True and refused["pre_existing"] == []
+    measured = "".join(f"FAILED {n}\n" for n in AT_BASE)
+    tail = json.dumps({"baseline_export": {"export": "ok", "runner_exit": 1}})
+    (root / EXPORT).write_text(measured + tail + "\n", encoding="utf-8")
     out = _revert(root, base_export_path=EXPORT, failing_output=_output())
     assert out["error"] is None and out["base_unmeasured"] is False
     assert out["pre_existing"] == sorted(AT_BASE)

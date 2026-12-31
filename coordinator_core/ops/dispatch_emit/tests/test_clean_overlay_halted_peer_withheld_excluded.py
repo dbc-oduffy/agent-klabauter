@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep as rp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import reverify_scope
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
@@ -55,7 +56,7 @@ def _sha1(data: bytes) -> str:
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -123,9 +124,6 @@ def _head_args(*pairs, optional=False):
     return [f"{'?' if optional else ''}{rel}={_sha1(data)}" for rel, data in pairs]
 
 
-A_AT_HEAD = ((MOD_A, MOD_A_HEAD), (TEST_A, TEST_A_HEAD))
-
-
 def _export(root, *cmd):
     return cov.main(["--export-run", "--run-id", RUN_B, "--repo-root", str(root), "--", *cmd])
 
@@ -173,10 +171,10 @@ HYPOTHESES = [
 
 
 @pytest.mark.parametrize("arrange", HYPOTHESES)
-def test_a_halted_peers_withheld_test_and_module_stay_at_head_in_the_export_mirror(world, monkeypatch, arrange):
+def test_a_halted_peers_withheld_test_and_module_are_the_live_worktree_bytes_in_the_export(world, monkeypatch, arrange):
     arrange(world, monkeypatch)
 
-    code = _export(world, sys.executable, "-c", PROBE, *_head_args(*A_AT_HEAD, optional=True))
+    code = _export(world, sys.executable, "-c", PROBE, *_head_args((MOD_A, MOD_A_DIRTY), (TEST_A, TEST_A_DIRTY)))
 
     assert code == 0
 

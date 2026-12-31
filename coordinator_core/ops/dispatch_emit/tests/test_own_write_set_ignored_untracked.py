@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_write_set
 
 
@@ -15,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root,
         check=True,

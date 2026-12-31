@@ -752,8 +752,12 @@ def _write_ticket(qdir: Path, name: str, meta: dict, *, replace: bool) -> bool:
 
 
 def take_ticket(owner: str, *, adoptable: bool = False, pid: Optional[int] = None,
-                path: Optional[Path] = None, extra: Optional[dict] = None) -> Optional[str]:
+                path: Optional[Path] = None, extra: Optional[dict] = None,
+                place: Optional[str] = None) -> Optional[str]:
     """Take a place at the back of the queue; returns the ticket name, or None on failure.
+
+    ``place`` is the ticket this run already holds in another queue: the new one gets the same name, so two
+    runs stand in the same order in both queues, also when both arrived in one clock tick.
 
     ``extra`` is merged into the ticket metadata before the write (e.g.
     ``{"kind": "scoped"}``); it never overrides pid/owner/created/adoptable.
@@ -773,6 +777,9 @@ def take_ticket(owner: str, *, adoptable: bool = False, pid: Optional[int] = Non
     })
     try:
         qdir.mkdir(parents=True, exist_ok=True)
+        if place is not None:
+            # trap: the body must land with the name; a reader prunes an old name whose body it cannot read.
+            return place if _write_ticket(qdir, place, meta, replace=True) else None
         for _ in range(_TICKET_CREATE_ATTEMPTS):
             name = "%020d-%d" % (time.time_ns(), meta["pid"])
             try:

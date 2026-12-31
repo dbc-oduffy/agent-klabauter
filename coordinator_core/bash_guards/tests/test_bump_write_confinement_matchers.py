@@ -407,25 +407,19 @@ _DEST_SETUP_BY_LEG = {
     "bump-foreign-repo-write": lambda tmp_path: (tmp_path / "foreign").resolve(),
 }
 
-#: SPLIT (2026-08-26). This was one six-template corpus asserting every
-#: member "never denies". Three of the six DO deny on the foreign leg, and
-#: the deny is a TRUE POSITIVE: the tokenizer parses around the wrapper
-#: syntax, lifts a real literal `-FilePath` target, and that target is inside
-#: a foreign repo. Denying it is the guard doing its job. The corpus'''s own
-#: inline review note claimed all six "still land a real Out-File candidate"
-#: -- correct for these three, wrong for the other three, and it was the
-#: sentence holding the wrong half together.
-#:
-#: These three extract nothing: the head token is `$x` / `{` and no cmdlet is
-#: ever reached, so there is no candidate to judge and `None` is the only
-#: honest answer.
+# A here-string body is data. A command on the line after its closing
+# marker has its own head and can name a real write to another repository.
 _NO_CANDIDATE_TEMPLATES = [
-    pytest.param("$x = @'\nhello\n'@\nOut-File -FilePath {dest}", id="single-quote-here-string"),
-    pytest.param('$x = @"\nhello\n"@\nOut-File -FilePath {dest}', id="double-quote-here-string"),
-    pytest.param("& {{ Out-File -FilePath {dest} }}", id="ampersand-call-operator"),
+    pytest.param("$x = @'\nOut-File -FilePath {dest}\n'@", id="single-quote-here-string-data"),
+    pytest.param('$x = @"\nOut-File -FilePath {dest}\n"@', id="double-quote-here-string-data"),
+    pytest.param("$x = {{ Out-File -FilePath {dest} }}", id="stored-script-block"),
+    pytest.param("Write-Output {{ Out-File -FilePath {dest} }}", id="printed-script-block"),
 ]
 
 _EXTRACTS_LITERAL_TARGET_TEMPLATES = [
+    pytest.param("& {{ Out-File -FilePath {dest} }}", id="ampersand-call-operator"),
+    pytest.param("$x = @'\nhello\n'@\nOut-File -FilePath {dest}", id="single-quote-here-string"),
+    pytest.param('$x = @"\nhello\n"@\nOut-File -FilePath {dest}', id="double-quote-here-string"),
     pytest.param("Out-File -FilePath {dest} `n -Append", id="backtick-escape"),
     pytest.param("$env:X = 'y'; Out-File -FilePath {dest}", id="dollar-variable-assignment"),
     pytest.param("@(1,2,3) | Out-File -FilePath {dest}", id="at-array-literal"),
@@ -463,14 +457,7 @@ def test_ac11_unparseable_segment_never_denies(
         % (result, guard_leg_name, cmd)
     )
 
-    # finding) -- every template in `_UNPARSEABLE_SEGMENT_TEMPLATES` still
-    # lands a real `Out-File -FilePath` candidate alongside its "unparseable"
-    # wrapper syntax, so the tokenizer parses AROUND the awkward syntax
-    # rather than failing to extract anything. Make that explicit here
-    # rather than only inferring it from `result is None`: segmentation
-    # itself must SUCCEED for this corpus (contrast with
-    # `test_ac11_fully_unparseable_segment_yields_no_candidates_at_all`
-    # below, where segmentation itself fails).
+    # Prove the absence of a write candidate is independent of parse failure.
     segments = resolve_segments_for_dialect(cmd, Dialect.POWERSHELL, guard_name=guard_leg_name)
     assert segments is not None, (
         "this corpus's templates are expected to tokenize/segment "
@@ -518,9 +505,8 @@ def test_ac11_extracted_literal_target_does_bump(segment_template, tmp_path: Pat
 # ---------------------------------------------------------------------------
 # AC11 (extraction boundary) -- a template that defeats
 # `resolve_segments_for_dialect` OUTRIGHT (no candidates extracted at all),
-# distinct from `_UNPARSEABLE_SEGMENT_TEMPLATES` above, which all still
-# extract a real `Out-File` candidate and only exercise the tokenizer's
-# tolerance for syntax around it. `cmd &> out.txt` is one of the two
+# distinct from the templates above that parse successfully.
+# `cmd &> out.txt` is one of the two
 # grammar gaps `_dialect.py`'s own module docstring names as confirmed
 # still `has_error=True` (segmentation fails outright, `tokenize_command`
 # returns `None`) -- so this reaches the SILENT path at the extraction

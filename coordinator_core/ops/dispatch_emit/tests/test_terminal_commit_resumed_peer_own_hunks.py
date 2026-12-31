@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -27,6 +28,7 @@ from coordinator_core.ops.dispatch_emit.halted_run import STATUS_HALTED, STATUS_
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -42,7 +44,7 @@ OWN_MARK = f"x_{OWN_LINE} = 'OWN-EDIT'"
 
 
 def _git(args, cwd: Path, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, check=True, input=data,
         **no_console_creationflags(),
     ).stdout.decode("utf-8").strip()
@@ -107,11 +109,11 @@ def _build(tmp_path: Path, monkeypatch, *, status: str, closed: bool = False) ->
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     session_core.init(SELF, cwd=str(root))
     _peer_record(root, seed, wb.capture(root, [P]), status)
-    (root / P).write_text(_body(peer=True), encoding="utf-8")
+    journaled_write(root, RUN_PEER, P, _body(peer=True))
     baseline = wb.capture(root, [P])
     _declare(root, RUN_OWN, baseline)
     run_token.mint(root, RUN_OWN, "run.mjs", session_id=SELF)
-    (root / P).write_text(_body(peer=True, own=True), encoding="utf-8")
+    journaled_write(root, RUN_OWN, P, _body(peer=True, own=True))
     if closed:
         _git(
             ["commit", "-q", "--allow-empty", "-m", f"close peer checkpoint\n\nCheckpoint-Run-Closed: {seed}"],

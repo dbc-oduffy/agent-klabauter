@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_landing_integrity import C, _w
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -37,7 +38,7 @@ def test_recorded_base_branch_does_not_import_dispatch_emit_op(tmp_path):
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )
@@ -99,7 +100,7 @@ def test_closure_detector_exception_fails_closed(closure_repo, monkeypatch):
 
 def _git_repo(tmp_path):
     def git(*a):
-        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True,
+        return git_setup.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
     git("init", "-q")

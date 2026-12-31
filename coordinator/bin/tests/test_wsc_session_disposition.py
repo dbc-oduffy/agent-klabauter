@@ -8,6 +8,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -45,7 +46,7 @@ wsc._bootstrap_engine_imports()
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
     )
 

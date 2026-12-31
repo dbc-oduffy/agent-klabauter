@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -57,12 +58,12 @@ def _make_foreign_repo(tmp_path):
     repo.mkdir()
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c1@agent-klabauter.test"],
                  ["config", "user.name", "C1"], ["config", "commit.gpgsign", "false"]):
-        subprocess.run(["git", "-C", str(repo), *args], check=True,
+        git_setup.run(["git", "-C", str(repo), *args], check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (repo / "f.txt").write_bytes(b"x\n")
-    subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True,
+    git_setup.run(["git", "-C", str(repo), "add", "f.txt"], check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "i"], check=True,
+    git_setup.run(["git", "-C", str(repo), "commit", "-q", "-m", "i"], check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return repo, publish._git_rev_parse(repo, "HEAD")
 
@@ -80,16 +81,15 @@ def test_deadline_is_well_below_the_publish_leg_timeout():
     assert publish._GIT_ARCHIVE_DEADLINE_SECS <= leg / 10
 
 
-def test_archive_past_the_deadline_raises_typed_error_and_leaves_no_temps(tmp_path, monkeypatch, managed):
+def test_read_tree_past_the_deadline_raises_typed_error_and_leaves_no_temps(tmp_path, monkeypatch, managed):
     repo, sha = _make_foreign_repo(tmp_path)
     monkeypatch.setattr(publish, "_required_pathspec_for_toplevel", lambda *a, **k: ())
     real_run = subprocess.run
 
     def slow_run(cmd, **kwargs):
-        # Stand-in for a wedged `git archive`: partial bytes written, then the deadline kills it.
-        out = Path(cmd[cmd.index("-o") + 1])
-        out.write_bytes(b"x" * 123)
-        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        if "read-tree" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return real_run(cmd, **kwargs)
 
     monkeypatch.setattr(publish.subprocess, "run", slow_run)
     with pytest.raises(publish.GitArchiveDeadlineError) as info:
@@ -98,25 +98,29 @@ def test_archive_past_the_deadline_raises_typed_error_and_leaves_no_temps(tmp_pa
 
     message = str(info.value)
     assert str(repo) in message and sha in message
-    assert "123 bytes" in message
     assert re.search(r"after \d+(\.\d+)?s", message)
     assert isinstance(info.value, publish.GitMaterializeError)
     assert list(managed.iterdir()) == []
 
 
-def test_archive_passes_the_deadline_to_git(tmp_path, monkeypatch, managed):
+def test_materialization_passes_both_deadlines_to_git(tmp_path, monkeypatch, managed):
     repo, sha = _make_foreign_repo(tmp_path)
     monkeypatch.setattr(publish, "_required_pathspec_for_toplevel", lambda *a, **k: ())
     seen = {}
     real_run = subprocess.run
 
     def spy_run(cmd, **kwargs):
-        seen["timeout"] = kwargs.get("timeout")
+        for verb in ("read-tree", "checkout-index"):
+            if verb in cmd:
+                seen[verb] = kwargs.get("timeout")
         return real_run(cmd, **kwargs)
 
     monkeypatch.setattr(publish.subprocess, "run", spy_run)
     shadow = publish._extract_git_archive(repo, sha)
-    assert seen["timeout"] == publish._GIT_ARCHIVE_DEADLINE_SECS
+    assert seen == {
+        "read-tree": publish._GIT_ARCHIVE_DEADLINE_SECS,
+        "checkout-index": publish._GIT_EXTRACT_DEADLINE_SECS,
+    }
     assert (shadow / "f.txt").is_file()
     assert re.match(rf"agent-klabauter-publish-materialize-{os.getpid()}-", shadow.name)
 
@@ -195,32 +199,20 @@ def test_main_reaps_before_the_round_body(monkeypatch):
 def test_extraction_past_the_deadline_raises_typed_error_and_leaves_no_temps(tmp_path, monkeypatch, managed):
     repo, sha = _make_foreign_repo(tmp_path)
     monkeypatch.setattr(publish, "_required_pathspec_for_toplevel", lambda *a, **k: ())
-    monkeypatch.setattr(publish, "_GIT_EXTRACT_DEADLINE_SECS", -1.0)
+    real_run = subprocess.run
+
+    def slow_run(cmd, **kwargs):
+        if "checkout-index" in cmd:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(publish.subprocess, "run", slow_run)
     with pytest.raises(publish.GitArchiveDeadlineError) as info:
         publish._extract_git_archive(repo, sha)
+    monkeypatch.setattr(publish.subprocess, "run", real_run)
     assert "extracting" in str(info.value) and sha in str(info.value)
+    assert "0 of 1 files written" in str(info.value)
     assert list(managed.iterdir()) == []
-
-
-def test_extraction_deadline_names_members_and_bytes_done(tmp_path, monkeypatch):
-    import io
-    import tarfile
-
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as out:
-        for name in ("a", "b", "c"):
-            info = tarfile.TarInfo(name)
-            info.size = 5
-            out.addfile(info, io.BytesIO(b"12345"))
-    buf.seek(0)
-    clock = iter([0.0, 99.0])
-    monkeypatch.setattr(publish.time, "perf_counter", lambda: next(clock))
-    monkeypatch.setattr(publish, "_GIT_EXTRACT_DEADLINE_SECS", 50.0)
-    with tarfile.open(fileobj=buf) as archive:
-        gen = publish._members_within_deadline(archive, 0.0, tmp_path, "abc")
-        next(gen)
-        with pytest.raises(publish.GitArchiveDeadlineError, match=r"1 members / 5 bytes extracted"):
-            next(gen)
 
 
 def test_reap_logs_an_advisory_when_its_imports_fail(monkeypatch, capsys):

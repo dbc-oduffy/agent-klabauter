@@ -37,6 +37,7 @@ from unittest import mock
 import pytest
 
 from coordinator_core.ops.ceremony import detached_render_commit as drc
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -51,12 +52,12 @@ pytestmark = [
 
 
 def _init_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "--", "README.md"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "--", "README.md"], cwd=str(root), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-c", "commit.gpgsign=false", "commit", "-m", "seed"],
         cwd=str(root), check=True, **no_console_passthrough_kwargs(),
     )
@@ -112,8 +113,8 @@ def test_noop_when_clean(repo: Path) -> None:
     target = repo / "state" / "handoff-tracker.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# Handoff Tracker\n", encoding="utf-8")
-    subprocess.run(["git", "add", "--", "state/handoff-tracker.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "--", "state/handoff-tracker.md"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-c", "commit.gpgsign=false", "commit", "-m", "pre-existing"],
         cwd=str(repo), check=True, **no_console_passthrough_kwargs(),
     )

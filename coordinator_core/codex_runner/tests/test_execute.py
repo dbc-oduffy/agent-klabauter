@@ -1,4 +1,5 @@
 """Tests for codex_runner.execute against the fake codex (never the real CLI)."""
+import subprocess
 import json
 import os
 import sys
@@ -471,7 +472,7 @@ def test_headless_dispatch_receipt_copies_the_launch_projection(projecting, monk
 
     def spawn(argv, prompt, *, artifact_dir, **_kw):
         (artifact_dir / "last.txt").write_text("done", encoding="utf-8")
-        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -501,7 +502,7 @@ def _attempt_rig(projecting, monkeypatch, exit_codes):
                          b"before it completed.\n")
             stderr.flush()
         time.sleep(0.02)
-        child = subprocess.Popen([sys.executable, "-c", f"raise SystemExit({code})"])
+        child = subprocess.Popen([sys.executable, "-c", f"raise SystemExit({code})"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.birth_epoch = agents._child_birth(child.pid)
         child.wait()
         return child

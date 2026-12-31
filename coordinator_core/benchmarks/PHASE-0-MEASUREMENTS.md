@@ -100,18 +100,18 @@ The 5 `cartography.*` ops (strand-a plan) were run through the same harness prim
 (`budget.resolve_budget` + `gate.evaluate`, N=8, 2 warm-up) as a standalone gate check, not yet
 folded into `op_fixtures.COMPUTE_ONLY_FIXTURES`'s 20-op wave-1 set (cartography ops are `scope:
 "none"` with an explicit `target_root`/`files` param, not `--repo`-keyed). Measured against this
-repo (`agent-klabauter`, ~600+ tracked files for `tree`, a 40-file sample for `symbols`/`edges`):
+repo (`agent-klabauter`, ~600+ tracked files for `cartography.tree` (gravestoned 2026-12-22), a 40-file sample for `symbols` and `cartography.edges` (gravestoned 2026-12-22)):
 
 | op | min (ms) | verdict under 70ms default | action |
 |---|---|---|---|
-| `cartography.tree` | 105.25 | fail (band 84ms) | override → `target_ms = 105` |
+| `cartography.tree` (gravestoned 2026-12-22) | 105.25 | fail (band 84ms) | override → `target_ms = 105` |
 | `cartography.file_index` | 63.58 | pass | none (default) |
 | `cartography.churn` | 58.28 | pass | none (default) |
 | `cartography.symbols` | 77.50 | pass (band 84ms) | none (default; AST-heavy but under band) |
-| `cartography.edges` | 89.00 | fail (band 84ms) | override → `target_ms = 89` |
+| `cartography.edges` (gravestoned 2026-12-22) | 89.00 | fail (band 84ms) | override → `target_ms = 89` |
 
-`tree` walks + reads every git-tracked file in the repo for its `loc` count — genuinely heavier
-than the flat-read/small-fixture ops the 70ms default was calibrated against. `edges` is the
+`cartography.tree` (gravestoned 2026-12-22) walked + read every git-tracked file in the repo for its `loc` count — genuinely heavier
+than the flat-read/small-fixture ops the 70ms default was calibrated against. `cartography.edges` (gravestoned 2026-12-22) was the
 plan-anticipated AST-heavy member (per-file `ast.parse` import/call-graph extraction). Both
 overrides are set from measured `min`, per the same honest-budget convention as
 `ceremony.session_instructions`/`deliverable.rollup` above — not a silent breach.

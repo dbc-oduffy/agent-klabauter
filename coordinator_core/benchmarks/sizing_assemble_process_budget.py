@@ -10,7 +10,7 @@ not in them, only its spawn count. The engine-root resolver is pinned to this ch
 repo has no published engine to resolve.
 
 Run: `python -m coordinator_core.benchmarks.sizing_assemble_process_budget [--runs N] [--enforce-bar]`.
-Scratch lives in a managed temp dir this script removes.
+Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -143,9 +143,9 @@ def _reset(repo: Path) -> None:
 
 def measure(runs: int = DEFAULT_RUNS) -> dict:
     """Build the fixture, then a cold call and the median of `runs` warm calls; returns the report."""
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="sizing-assemble-bench-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="sizing-assemble-bench-")
     try:
         root = scratch / "repo"
         root.mkdir()

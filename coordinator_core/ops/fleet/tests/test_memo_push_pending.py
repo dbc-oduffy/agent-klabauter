@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet import _memo_push_pending as pp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet._outbox_enum import outbox_dir
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -144,7 +145,7 @@ _INBOX_PATH = "cross-repo/inbox/m.md"
 
 
 def _git(args: list[str], cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

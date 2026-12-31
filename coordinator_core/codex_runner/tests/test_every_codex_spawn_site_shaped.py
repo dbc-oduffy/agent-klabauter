@@ -30,6 +30,7 @@ SITES = (
 )
 
 EXEMPT = {
+    "ops/workflow_fire/fire.py": "spawns the claude driver; resolve_codex only appends codex's directory to that child's PATH",
     "agent_pipe/bridge.py": "spawns the agy adapter's resume_argv, not a sandboxed codex child",
     "ops/agent_pipe.py": "spawns the python agent_pipe worker (`-m coordinator_core.agent_pipe`), which shapes its own codex child; it only reads proxy_argv to record a binding",
     "codex_runner/sandbox_preflight.py": "is the preflight: its Popen probes `codex sandbox` and builds no child env",

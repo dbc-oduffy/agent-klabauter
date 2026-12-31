@@ -1,6 +1,6 @@
 """`block-em-post-fire-product-write`: once an EM session has fired a Workflow run, a Bash write to a
-path that live run owns records the advisory fire and is not denied; a subagent or inside-engine worker
-payload, an unowned path and an unfired session record nothing.
+path that live run owns is allowed with an advisory naming the engine route; a subagent or
+inside-engine worker payload, an unowned path and an unfired session never get it, and nothing is denied.
 Driven through `dispatch.evaluate_payload_json` (the production entry point) and `guard.check`."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from pathlib import Path
 pytestmark = pytest.mark.complete
 
 import coordinator_core.guard_advisory_counter as counter
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import guard_em_post_fire_shell_write as guard
 from coordinator_core.session_hub_path import hub_for_common
@@ -62,6 +63,11 @@ def _dispatch(root, cmd, **payload):
     return dispatch.evaluate_payload_json(raw)
 
 
+def _context(out):
+    h = (out or {}).get("hookSpecificOutput") or {}
+    return h.get("permissionDecisionReason") or h.get("additionalContext") or ""
+
+
 def _decision(out):
     return ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
 
@@ -72,8 +78,14 @@ def _check(repo, cmd):
 
 def _advised(repo, fires, cmd) -> bool:
     fires.clear()
-    assert _check(repo, cmd) is None
-    return fires == [GUARD]
+    record = _check(repo, cmd)
+    return (
+        record is not None
+        and record.verdict_kind == "advisory"
+        and record.guard_name == GUARD
+        and "workflow.revise" in record.em_text
+        and fires == [GUARD]
+    )
 
 
 LOGGED = (
@@ -125,26 +137,36 @@ def test_fired_session_read_only_scratch_and_commit_forms_are_not_recorded(repo,
 
 
 @pytest.mark.parametrize("cmd", LOGGED)
-def test_fired_session_product_write_is_recorded_and_never_denied(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
+def test_fired_session_product_write_is_allowed_with_the_engine_route(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
     _fire(monkeypatch, ["run-1"])
-    assert _decision(_dispatch(repo, cmd)) != "deny"
+    out = _dispatch(repo, cmd)
+    assert _decision(out) == "allow", out
+    assert "A live run owns this path" in _context(out) and "workflow.revise" in _context(out)
     assert GUARD in fires
 
 
 @pytest.mark.parametrize("extra", ({"agent_id": "a1"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "reviewer"}}))
-def test_worker_payloads_are_never_denied_through_dispatch(repo, monkeypatch: pytest.MonkeyPatch, fires, extra) -> None:
+def test_worker_payloads_never_get_the_post_fire_advisory_through_dispatch(repo, monkeypatch: pytest.MonkeyPatch, fires, extra) -> None:
     _fire(monkeypatch, ["run-1"])
-    assert _decision(_dispatch(repo, "echo x > a.py", **extra)) != "deny"
+    out = _dispatch(repo, "echo x > a.py", **extra)
+    assert _decision(out) != "deny"
+    assert "A live run owns this path" not in _context(out)
+    assert GUARD not in fires
 
 
-def test_recovery_authorized_session_is_not_denied(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+def test_recovery_authorized_session_is_not_advised(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
     monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: True)
     assert _check(repo, "echo x > a.py") is None
     assert fires == []
 
 
-def test_commit_mixed_with_a_write_is_still_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+def test_hit_returns_an_advisory_record(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+    _fire(monkeypatch, ["run-1"])
+    assert _advised(repo, fires, "echo x > a.py")
+
+
+def test_commit_mixed_with_a_write_is_still_advised(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
     assert _advised(repo, fires, "git add a.py && echo x > a.py")
 
@@ -299,7 +321,7 @@ def test_rm_of_empty_untracked_file_is_admitted_unrecorded(repo, monkeypatch: py
         ("untracked", "rm = | tee f.py"),
     ),
 )
-def test_rm_outside_the_empty_untracked_case_is_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires, setup, cmd) -> None:
+def test_rm_outside_the_empty_untracked_case_is_advised(repo, monkeypatch: pytest.MonkeyPatch, fires, setup, cmd) -> None:
     _fire(monkeypatch, ["run-1"])
     _write_index(repo, ["a.py", "="] if setup == "tracked" else ["a.py"])
     (repo / "=").write_bytes(b"x" if setup == "nonempty" else b"")
@@ -334,14 +356,14 @@ def test_pathspec_revert_of_own_written_paths_is_unrecorded(repo, monkeypatch: p
         "git checkout -- a.py && echo x > a.py",
     ),
 )
-def test_revert_outside_the_own_written_pathspec_case_is_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
+def test_revert_outside_the_own_written_pathspec_case_is_advised(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
     _fire(monkeypatch, ["run-1"])
     _record_touch(repo, "a.py")
     _record_touch(repo, "b.py")
     assert _advised(repo, fires, cmd)
 
 
-def test_pathspec_revert_without_a_touch_record_is_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+def test_pathspec_revert_without_a_touch_record_is_advised(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
     assert _advised(repo, fires, "git checkout -- a.py")
 
@@ -355,9 +377,11 @@ def test_pathspec_revert_with_a_backslash_path_is_admitted_only_for_own_writes(r
     assert _advised(repo, fires, "git restore pkg\\other.py")
 
 
-def test_envelope_is_advisory_and_records_the_fire(fires) -> None:
+def test_envelope_is_a_logged_allow_with_the_engine_route(fires) -> None:
     env = _em_post_fire.deny_envelope(SID, "/x")
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert "workflow.revise" in env["hookSpecificOutput"]["additionalContext"]
+    assert env["guardLevel"] == "log"
     assert fires == [GUARD]
 
 
@@ -434,7 +458,7 @@ def _seed_head(repo, rel, head_bytes, work_bytes) -> None:
     from coordinator_core.git import git_objects
 
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    run = lambda *a, **k: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env, **k)
+    run = lambda *a, **k: git_setup.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env, **k)
     run("init", "-q")
     run("config", "user.email", "t@t.example")
     run("config", "user.name", "t")
@@ -470,5 +494,5 @@ def test_a_path_in_a_landed_runs_own_delta_is_not_a_product_path(repo, monkeypat
     monkeypatch.setattr(_em_post_fire, "landed_run_paths", lambda sid, root: frozenset({"a.py"}))
     assert not _em_post_fire.is_product_path(target, str(repo), SID)
     assert _em_post_fire.is_product_path(str(repo / "c.py"), str(repo), SID)
-    assert not _advised(repo, fires, "echo x > a.py")
+    assert _check(repo, "echo x > a.py") is None
     assert _advised(repo, fires, "echo x > c.py")

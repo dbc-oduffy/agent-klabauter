@@ -70,7 +70,7 @@ def test_handler_pins_plugin_role_to_its_definition_and_reports_it(tmp_path: Pat
     _plugin(tmp_path, "opus")
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
     out = bwua._handler(_payload(SCRIPT))["hookSpecificOutput"]
-    assert '"game-dev:staff-game-dev": {"model": "opus", "tier": 3}' in out["updatedInput"]["script"]
+    assert '"game-dev:staff-game-dev":{"model":"opus","tier":3}' in out["updatedInput"]["script"]
     assert "game-dev:staff-game-dev: resolved" in out["additionalContext"]
     assert "version=1.2.0" in out["additionalContext"] and "(frontier)" in out["additionalContext"]
 
@@ -86,4 +86,4 @@ def test_coordinator_only_script_stays_silent_and_frontier_table_unchanged(tmp_p
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
     out = bwua._handler(_payload("agent('a', {agentType: 'coordinator:worker'})"))["hookSpecificOutput"]
     assert "additionalContext" not in out
-    assert '"coordinator:worker": {"model": "opus", "tier": 3}' in out["updatedInput"]["script"]
+    assert '"coordinator:worker":{"model":"opus","tier":3}' in out["updatedInput"]["script"]

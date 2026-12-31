@@ -687,3 +687,42 @@ def test_session_hub_is_never_a_candidate(tmp_path: Path) -> None:
     found = plan.purge_candidates(repo)
     assert str(old) in found
     assert not [p for p in found if "coordinator-sessions" in p]
+
+
+_KEPT_ID = "ask-20261101T000001-keptaa"
+_GONE_ID = "ask-20261101T000001-goneaa"
+
+
+def _run_list(root, monkeypatch, body=None) -> None:
+    home = root.parent / (root.name + "-home")
+    home.mkdir(exist_ok=True)
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    target = root / ".coordinator-local" / "kept-runs.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"runs": ["keptaa", "nomatch-zz"]}' if body is None else body, encoding="utf-8")
+
+
+def test_a_listed_run_keeps_every_byte_and_its_twin_goes(repo, monkeypatch):
+    (repo / "state" / "warp" / _KEPT_ID).mkdir(parents=True)
+    kept = repo / "scratch" / _KEPT_ID
+    gone = repo / "scratch" / _GONE_ID
+    for d in (kept, gone):
+        d.mkdir(parents=True)
+        (d / "f.txt").write_bytes(b"bytes")
+        _backdate(d)
+    _run_list(repo, monkeypatch)
+    out = _apply(repo)
+    assert (kept / "f.txt").read_bytes() == b"bytes" and not gone.exists()
+    assert "kept-by-run-list" in {r.get("reason") for r in out["records"]}
+    assert out["kept_runs_unmatched"] == ["nomatch-zz"]
+
+
+def test_a_malformed_run_list_keeps_everything(repo, monkeypatch):
+    gone = repo / "scratch" / _GONE_ID
+    gone.mkdir(parents=True)
+    (gone / "f.txt").write_bytes(b"bytes")
+    _backdate(gone)
+    _run_list(repo, monkeypatch, "{")
+    _apply(repo)
+    assert (gone / "f.txt").read_bytes() == b"bytes"

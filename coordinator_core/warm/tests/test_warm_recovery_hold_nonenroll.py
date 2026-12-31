@@ -67,7 +67,7 @@ def _stub_passes(monkeypatch, ctx, seen):
     catchup = importlib.import_module("coordinator_core.cartography.atlas_catchup")
 
     def record(label):
-        return lambda roots, *_: seen.update({label: list(roots)}) or False
+        return lambda roots, *_, **__: seen.update({label: list(roots)}) or False
 
     monkeypatch.setattr(server._push_cadence(), "registry_sweep_repos", list)
     monkeypatch.setattr(ctx._drain_trigger, "maintain_fire_owners", record("owners"))

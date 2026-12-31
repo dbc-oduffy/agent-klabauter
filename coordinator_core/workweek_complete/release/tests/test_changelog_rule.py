@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete.release import changelog_rule
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -23,7 +24,7 @@ def _git(root: Path, *args: str, when: str | None = None) -> str:
     if when:
         env["GIT_COMMITTER_DATE"] = when
         env["GIT_AUTHOR_DATE"] = when
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True, text=True, env=env, check=True,
         **no_console_creationflags(),
@@ -32,7 +33,7 @@ def _git(root: Path, *args: str, when: str | None = None) -> str:
 
 
 def _repo(tmp_path: Path, days: list[str], blocks: list[str]) -> Path:
-    _git_init = subprocess.run(["git", "init", "-q", str(tmp_path)], capture_output=True, **no_console_creationflags())
+    _git_init = git_setup.run(["git", "init", "-q", str(tmp_path)], capture_output=True, **no_console_creationflags())
     assert _git_init.returncode == 0
     wc = tmp_path / "state" / "week-changelog"
     wc.mkdir(parents=True)

@@ -12,6 +12,7 @@ from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import land_run, land_run_contract
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
@@ -60,7 +61,7 @@ def repo(tmp_path, monkeypatch):
 
 def _land(repo: Path) -> dict:
     base = _git(["rev-parse", "HEAD"], repo).strip()
-    _write(repo, OWN, "own\nedited\n")
+    journaled_write(repo, RUN, OWN, "own\nedited\n")
     session_scope.touch(SELF, OWN, cwd=str(repo))
     sink = touch_record.sink_path(session_dir_for(repo / ".git", SELF))
     touch_record.append_event(

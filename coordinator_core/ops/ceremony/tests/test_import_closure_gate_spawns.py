@@ -10,13 +10,14 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 
 import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd):
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

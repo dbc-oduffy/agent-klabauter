@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.bash_guards import bump_outside_repo_write as guard
 from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RISK
@@ -42,12 +43,12 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     anchor.mkdir(parents=True)
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"],
                  ["config", "user.name", "T"]):
-        subprocess.run(["git", *args], cwd=anchor, check=True, capture_output=True,
+        git_setup.run(["git", *args], cwd=anchor, check=True, capture_output=True,
                        **no_console_creationflags())
     (anchor / "README.md").write_text("x\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=anchor, check=True, capture_output=True,
+    git_setup.run(["git", "add", "README.md"], cwd=anchor, check=True, capture_output=True,
                    **no_console_creationflags())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=anchor, check=True,
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=anchor, check=True,
                    capture_output=True, **no_console_creationflags())
     home = root / "home"
     home.mkdir()

@@ -7,12 +7,13 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit import recorded_base, stage_dirt_snapshot as snap
+from coordinator_core.testing import git_setup
 
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, creationflags=_NOWIN,
     ).stdout.strip()

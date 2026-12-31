@@ -380,6 +380,27 @@ def check_python3(
     return CheckItem("python3", True, found)
 
 
+def check_native_engine(agent_klabauter_root: Path, settings_home_path: Path) -> CheckItem:
+    """A release that routes calls to its Rust program has that program in place here; without it Python answers
+    and nothing else says so."""
+    from coordinator_core.install import native_engine
+
+    name = "native-engine"
+    system = native_engine.target()
+    carried = agent_klabauter_root / "coordinator_core" / "native" / (system or "-")
+    if system is None or not (carried / "routes.txt").is_file():
+        return CheckItem(name, True, "this release has no Rust program for this system; Python answers")
+    try:
+        if native_engine.is_kept(agent_klabauter_root, settings_home_path):
+            off = native_engine.is_off(settings_home_path)
+            return CheckItem(name, True, "installed, switched off; Python answers" if off else "installed, on", warn=off)
+        why = "not installed"
+    except (native_engine.NativeEngineError, OSError) as exc:
+        why = str(exc)
+    return CheckItem(name, False, f"Rust program for {system}: {why}; Python answers -- re-run scripts/setup.py "
+                                  "(--native-programs DIR names a folder with the programs)")
+
+
 def run_checks(
     agent_klabauter_root: Path,
     settings_home_path: Path,
@@ -391,6 +412,7 @@ def run_checks(
     return [
         check_forwarders(settings_home_path, agent_klabauter_root),
         check_door(settings_home_path),
+        check_native_engine(agent_klabauter_root, settings_home_path),
         check_forwarder_launch(settings_home_path, probe=launch_probe),
         check_guards(agent_klabauter_root, claude_dir),
         *check_repo_pointers(required_repo_keys, registry_get),

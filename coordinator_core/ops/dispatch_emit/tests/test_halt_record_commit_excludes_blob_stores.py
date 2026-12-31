@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import abandoned_runs, halt_tree_check, halt_tree_evict, kept_work, run_token, run_write_prints
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_close_commit, land_run_halt, stage_dirt_snapshot, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -51,7 +53,7 @@ state/warp/*/*
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -191,6 +193,6 @@ def test_an_evicted_path_lands_without_its_blob_in_the_tree(repo, monkeypatch, p
         repo, repo, {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: {"halted": "ledger-check", "reason": "row R1 open"}}
     )
 
-    assert out["committed"] is True, out
+    records_only_halt(out, "mod.py")
     _landed(repo, base, record_file=f"{REC}/halted.json")
     assert (repo / REC / halt_tree_evict.BLOBS_DIR).is_dir()

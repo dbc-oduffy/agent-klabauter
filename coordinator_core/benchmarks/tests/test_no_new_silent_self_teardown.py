@@ -62,7 +62,36 @@ _KNOWN_SELF_TEARDOWN: frozenset[tuple[str, str]] = frozenset({
     ("coordinator_core/host_hooks/tests/test_shim_end_to_end.py", "world"),
     ("coordinator_core/benchmarks/tests/test_warm_door_process_time_gate.py", "_short_runtime_base"),
     ("coordinator_core/tests/_fixtures.py", "isolated_svc_root_impl"),
-    ("coordinator_core/warm/tests/test_door_read_deadline_posix.py", "runtime_base"),
+    # The removal runs while the function reports its own failure, which a second error would hide.
+    ("coordinator_core/codex_status/session_server.py", "start"),
+    ("coordinator_core/ops/percolate_identity_check.py", "_build_scan_view"),
+    # The next build of the same copy sweeps what a removal left.
+    ("coordinator_core/install/host_install_grok.py", "_build_managed"),
+    # A finished build is already published; one staging folder beside it does no harm to a reader.
+    ("coordinator_core/testing/git_template.py", "template_for"),
+    ("coordinator_core/warm/door/build_posix.py", "build"),
+    # Under the test session's own temp dir, whose end fails the session for any entry that is left.
+    ("coordinator_core/bash_guards/tests/test_destructive_rm_scratch_exempt.py", "test_os_temp_dir_descendant_is_exempt_in_both_dialects"),
+    ("coordinator_core/benchmarks/tests/test_atlas_recount_commit_v2_budget.py", "measured"),
+    ("coordinator_core/ops/tests/test_baton_bulk_set.py", "test_809_batons_stamp_in_one_commit_under_the_brightline_with_zero_spawns"),
+    # One fixture repo of a few files, driven by calls that have ended.
+    ("coordinator_core/git/tests/live_own_delta_fold_check.py", "main"),
+    ("coordinator_core/ops/dispatch_emit/tests/live_own_delta_recorded_base_check.py", "main"),
+    # A short folder for a socket under /tmp on POSIX, where an open file or a live process never blocks a removal.
+    ("coordinator_core/ops/tests/test_warm_request_status_resident.py", "resident_engine"),
+    ("coordinator_core/warm/door/tests/test_door_restart_marker_wait.py", "arranged"),
+    ("coordinator_core/warm/door/tests/test_native_guard_powershell_deny.py", "engineless"),
+    ("coordinator_core/warm/door/tests/test_native_guard_rows_parity.py", "engineless"),
+    ("coordinator_core/warm/tests/test_client_cold_direct_while_reborn_unhealthy.py", "_short_runtime_base"),
+    ("coordinator_core/warm/tests/test_client_machine_local_stall.py", "_short_runtime_base"),
+    ("coordinator_core/warm/tests/test_client_single_delay_no_fail_open_burst.py", "test_one_server_delay_on_a_real_pair_fails_open_only_its_own_call"),
+    ("coordinator_core/warm/tests/test_client_unanswering_restart.py", "_short_runtime_base"),
+    ("coordinator_core/warm/tests/test_cold_hook_crowd_starts_one_server.py", "crowd_world"),
+    ("coordinator_core/warm/tests/test_cold_hook_crowd_starts_one_server.py", "test_crowd_arriving_while_the_server_is_booting_launches_no_second_one"),
+    ("coordinator_core/warm/tests/test_door_read_deadline_posix.py", "runtime_base_scope"),
+    ("coordinator_core/warm/tests/test_forkserver_health.py", "fresh_forkserver"),
+    ("coordinator_core/warm/tests/test_forkserver_health.py", "test_probe_finds_the_pymp_dir_a_process_listens_in"),
+    ("coordinator_core/warm/tests/test_sweeps_keep_live_pymp_dir.py", "root"),
 })
 
 

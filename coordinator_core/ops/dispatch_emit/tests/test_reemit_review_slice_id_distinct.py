@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.emit import emit_script, landed_rows_from_text
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.review_mint.execute_review import GROUP_PREP_HALT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -60,7 +61,7 @@ _SLICE_PREFIX_RE = re.compile(r'slice_prefix\\*":\\*"([^"\\]+)')
 
 
 def _git(root, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.ceremony.commit_v2_phases import PhaseLedger
 from coordinator_core.win_portability import no_console_creationflags
@@ -28,6 +29,7 @@ KEPT_PHASES = {
     "claim_lookup",
     "pre_commit_gates",
     "eol_drift",
+    "governed_by_stamp",
     "apply_missing_trailers",
     "skill_weight_check",
     "publish_allowlist_drift",
@@ -42,7 +44,7 @@ KEPT_PHASES = {
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

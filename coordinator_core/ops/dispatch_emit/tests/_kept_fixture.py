@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import write_object
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, halted_withheld_index, kept_work
 
@@ -14,7 +15,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def git(root: Path, *args: str, stdin: bytes | None = None) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         cwd=str(root),
         input=stdin,

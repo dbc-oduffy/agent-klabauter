@@ -112,13 +112,9 @@ def _threshold_tokens(model_window: float, payload: dict, model: str | None = No
 
     window_setting = configured(_WINDOW_ENV)
     if window_setting is None:
-        per_model = _model_window_setting(settings, model)
-        if isinstance(per_model, str) and per_model.strip().lower() == "auto":
-            window_setting = model_window
-        else:
-            window_setting = _number(per_model)
-    if window_setting is None:
-        window_setting = _number(settings.get("autoCompactWindow"))
+        # A model's own entry wins over the general one also when it names no window ("auto", 0): then the model's window holds.
+        value = _model_window_setting(settings, model)
+        window_setting = _number(settings.get("autoCompactWindow") if value is None else value)
     window = min(window_setting or model_window, model_window)
     budget = window - _BUFFER_TOKENS
     pct = configured(_PCT_ENV)

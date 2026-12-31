@@ -50,15 +50,15 @@ def test_latch_assignment_appears_exactly_once() -> None:
 
 def test_plain_retry_in_cooldown_fails_fast_but_bypass_gets_fresh_wall(stall_env, tmp_path: Path) -> None:
     clock, walls, script = stall_env
-    script.append(True)
+    script.extend([True, True])  # one read opens two walls: the first attempt and its own retry
     with pytest.raises(go.PackReadDeadline):
         _read(tmp_path)
-    assert walls == [True]
+    assert walls == [True, True]
 
     clock.now += go.PACK_STALL_COOLDOWN_SECS - 1
     with pytest.raises(go.PackReadDeadline):
         _read(tmp_path)
-    assert walls == [True]  # failed fast: no wall was opened
+    assert walls == [True, True]  # failed fast: no wall was opened
 
     calls = []
 
@@ -69,4 +69,4 @@ def test_plain_retry_in_cooldown_fails_fast_but_bypass_gets_fresh_wall(stall_env
         return _read(tmp_path)
 
     assert go.retry_past_stall(tmp_path, fn) == "payload"
-    assert walls == [True, False]  # the bypassed retry opened a fresh wall
+    assert walls == [True, True, False]  # the bypassed retry opened a fresh wall

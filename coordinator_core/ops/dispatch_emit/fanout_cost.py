@@ -73,6 +73,8 @@ AGENT_CALL_RE = re.compile(r"(?<![\w.])agent\(")
 _META_START = re.compile(r"export\s+const\s+meta\s*=\s*\{")
 # Trap: also matches `fanout: {` inside a quoted meta value such as the description.
 _FANOUT_KEY = re.compile(r"\bfanout\s*:\s*(?=\{)")
+# The emitted script's shortener unquotes object keys; string values pass through whole.
+_STRING_OR_BARE_KEY = re.compile(r'("(?:[^"\\]|\\.)*")|(?<=[{,])(\s*)([A-Za-z_$][\w$]*)(?=\s*:)')
 # Shapes check_meta_pure_literal refuses: interpolation, backtick, spread, a call.
 _IMPURE = re.compile(r"\$\{|`|\.\.\.|[A-Za-z_$][\w$]*\s*\(")
 
@@ -216,7 +218,10 @@ def read_fanout(script: str) -> dict[str, Any] | None:
     if not m:
         return None
     try:
-        value, _ = json.JSONDecoder().raw_decode(script, m.end())
+        quoted = _STRING_OR_BARE_KEY.sub(
+            lambda k: k.group(1) or f'{k.group(2)}"{k.group(3)}"', script[m.end():span[1]]
+        )
+        value, _ = json.JSONDecoder().raw_decode(quoted)
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
@@ -227,9 +232,13 @@ function _memberResult(text, id) {
   const lines = String(text == null ? '' : text).split(/\\r?\\n/);
   const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
   const re = new RegExp('(?:^|[^\\\\w.\\\\-/])[*_`]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(DONE|PARTIAL|BLOCKED|CHECKPOINT)(?![\\\\w-])[*_`]*(.*)$', 'i');
+  // trap: only a line that names the member counts; a shared one would release the rows behind unfinished work.
+  const gate = new RegExp('^[\\\\s>*_`-]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(gate-blocker[*_`]*\\\\s*:.*)$', 'i');
+  const own = lines.map((l) => gate.exec(l)).find((m) => m);
+  const owed = own ? '\\n' + own[1].trim() : '';
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = re.exec(lines[i]);
-    if (m) return (m[1].toUpperCase() + ': ' + m[2].replace(/^[:\\s]+/, '').trim()).trim();
+    if (m) return (m[1].toUpperCase() + ': ' + m[2].replace(/^[:\\s]+/, '').trim()).trim() + (m[1].toUpperCase() === 'PARTIAL' ? owed : '');
   }
   const st = /^[\\s>*_`-]*(DONE|PARTIAL|BLOCKED|CHECKPOINT)(?:_WITH_CONCERNS)?[*_`]*\\s*:[*_`\\s]*(.*)$/i;
   const named = new RegExp('(?:^|[^\\\\w-])' + esc + '(?![\\\\w-])', 'i');
@@ -249,7 +258,8 @@ function _memberResult(text, id) {
 GROUP_HEADER_TAIL = (
     ". Do each one fully and separately, as if it were your only task. End your reply with exactly one "
     "line per assignment, in the form `<ID>: <STATUS> <one line>` (STATUS is DONE, PARTIAL or BLOCKED), "
-    "after all the work.\n\n"
+    "after all the work. Where a brief asks for a `gate-blocker:` line, give it once per assignment it holds for, "
+    "as a line of its own above those: `<ID>: gate-blocker: <kind>: <detail>`.\n\n"
 )
 
 

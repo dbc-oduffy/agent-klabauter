@@ -7,7 +7,9 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.ceremony import push as ceremony_push
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import push_cadence
+from coordinator_core.warm.tests._push_sweep_helpers import sweep_and_finish
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -15,7 +17,7 @@ BRANCH = "work/m/2026-11-22"
 
 
 def _git(cwd, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -78,7 +80,7 @@ def test_push_leg_declines_a_blocked_pushurl_without_a_push(clone, monkeypatch):
 def test_ordinary_pushurl_is_not_blocked(clone):
     root, bare = clone
     _git(root, "config", "remote.origin.pushurl", str(bare))
-    assert push_cadence._sweep_one(root) == "pushed"
+    assert sweep_and_finish(root) == "pushed"
     assert _git(bare, "rev-parse", BRANCH) == _git(root, "rev-parse", "HEAD")
 
 

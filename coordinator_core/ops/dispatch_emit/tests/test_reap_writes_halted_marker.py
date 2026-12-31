@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import abandoned_runs as ar
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run, run_token
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ PRIOR = {"status": "halted", "halted": "run_failed", "sizing_rel": None, "reason
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
+    return git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
                           **no_console_creationflags()).stdout
 
 
@@ -65,7 +66,7 @@ def _marker(root: Path, run_id: str) -> Path:
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_reaped_run_gains_an_abandoned_marker_that_the_commit_excludes(repo: Path) -> None:
+def test_reaped_run_gains_an_abandoned_marker_that_the_commit_carries(repo: Path) -> None:
     out = _reap(repo)
 
     assert STALE in out["reaped"]
@@ -74,7 +75,7 @@ def test_reaped_run_gains_an_abandoned_marker_that_the_commit_excludes(repo: Pat
     assert marker["sizing_rel"] == SIZING
     names = set(_git(["show", "--name-only", "--format=", "HEAD"], repo).split())
     assert f"state/run-evidence/2026-10/{STALE}/outcome.json" in names
-    assert not any(n.endswith("halted.json") for n in names)
+    assert f"state/warp/{STALE}/halted.json" in names
 
 
 @pytest.mark.spawns_process

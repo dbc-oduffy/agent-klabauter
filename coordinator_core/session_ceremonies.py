@@ -19,7 +19,10 @@ from coordinator_core.ops.invoke_from_argv import _run_entrypoint
 
 _retry_lock = threading.Lock()
 _pending_scan = None
+#: marker -> None (never attempted) or (failed attempts, next attempt not before, marker value) of a delivery still owed.
 _pending_active = {}
+_PENDING_RETRY_BASE_S = 60.0
+_PENDING_RETRY_MAX_S = 900.0
 
 
 def _write_json(path: Path, value: dict) -> None:
@@ -557,11 +560,27 @@ def _renote_scanned_markers() -> None:
 
 def retry_pending_notifications() -> bool:
     """Discover eight and rotate one active delivery per tick, retaining I/O failures. Run through the idle
-    watch: unchanged markers, results and recipient rows with nothing active skip the tick."""
+    watch: unchanged markers, results and recipient rows with nothing active, or every owed delivery waiting out its
+    backoff after a failed attempt, skip the tick."""
     from coordinator_core.ops.session_ceremonies import _runs
     from coordinator_core.warm import idle_watch
 
     return idle_watch.GATE.run(("ceremony-notices", str(_runs())), _retry_pending_notifications, time.time())
+
+
+def _note_backed_off_markers() -> None:
+    """Note what each owed delivery waiting out its backoff depends on: the marker, the run's result and the recipient's
+    rows, and the earliest moment a retry is due; a settled pass then reads nothing until one changes."""
+    from coordinator_core.warm import idle_watch
+
+    for marker, held in _pending_active.items():
+        idle_watch.note_path(marker)
+        if held is None:
+            idle_watch.note_unknown()
+            continue
+        idle_watch.note_due(held[1])
+        if held[2] is not None:
+            _note_ended_terminal_reads(held[2])
 
 
 def _retry_pending_notifications() -> bool:
@@ -601,15 +620,20 @@ def _retry_pending_notifications() -> bool:
                     pass
                 _pending_seen[marker] = (signature, ended_value)
                 _pending_active.setdefault(marker, None)
-        if _pending_scan is not None or _pending_active:
+        now = time.time()
+        if _pending_scan is not None:
             idle_watch.note_unknown()
         if _pending_active:
             idle_watch.note_busy()
-        marker = next(iter(_pending_active), None)
+        marker = next((m for m, held in _pending_active.items() if held is None or held[1] <= now), None)
         if marker is None:
-            return False
-        _pending_active.pop(marker, None)
+            _note_backed_off_markers()
+            return bool(_pending_active)
+        idle_watch.note_unknown()
+        previous = _pending_active.pop(marker, None)
+        attempts = previous[0] if previous else 0
         _pending_active[marker] = None
+        value = None
         try:
             idle_watch.note_path(marker)
             value = json.loads(marker.read_text(encoding="utf-8"))
@@ -626,6 +650,9 @@ def _retry_pending_notifications() -> bool:
             pass
         if not marker.exists():
             _pending_active.pop(marker, None)
+        elif marker in _pending_active:
+            delay = min(_PENDING_RETRY_MAX_S, _PENDING_RETRY_BASE_S * 2 ** min(attempts, 10))
+            _pending_active[marker] = (attempts + 1, time.time() + delay, value if isinstance(value, dict) else None)
         return bool(_pending_active)
     except OSError:
         return True

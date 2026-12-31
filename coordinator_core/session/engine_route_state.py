@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 from coordinator_core import request_cwd
 
+from coordinator_core.session_hub_path import hub_for_common
+
 PHASE_UNFIRED = "unfired"
 PHASE_IN_FLIGHT = "in_flight"
 PHASE_LANDED_GREEN = "landed_green"
@@ -39,8 +41,8 @@ def native_live_run_ids(repo_root, session_id: str, prior_run_id: Optional[str] 
     ``warp_live`` token names ``session_id``, else ``prior_run_id`` when the fire registry holds a
     record for it with ``execution_started`` true and a state other than ``exited`` after
     ``fire._refresh_record_state`` (a ``running`` record whose driver is gone reads ``exited``).
-    The registry is read only on that fallback (no token, a prior id given, no stage-indexed fire or
-    session run token for that run). Zero spawns; any
+    That fallback (no token, a prior id given, no stage-indexed fire or session run token for that run) reads only the
+    run's open fires. Zero spawns; any
     exception returns ``[]``."""
     try:
         from coordinator_core import warp_live
@@ -53,8 +55,8 @@ def native_live_run_ids(repo_root, session_id: str, prior_run_id: Optional[str] 
             return []
         from coordinator_core.ops.workflow_fire import fire
 
-        for record in fire._list_records(fire._registry_dir(str(root))):
-            if record.get("run_id") != prior_run_id or record.get("execution_started") is not True:
+        for record in fire.open_records_of_run(fire._registry_dir(str(root)), prior_run_id):
+            if record.get("execution_started") is not True:
                 continue
             if fire._refresh_record_state(record).get("state") != "exited":
                 return [prior_run_id]
@@ -526,7 +528,7 @@ def _prove_non_em_worker(payload) -> bool:
             hint = _json.loads(native.read_text(encoding="utf-8")).get("process_generation_hint", "")
             pid = int(str(hint).removeprefix("pid=")) if str(hint).startswith("pid=") else None
             if pid:
-                base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
+                base = hub_for_common(root / ".git") / "workflow-fires" / "headless"
                 if base.is_dir():
                     attempts_files = _worker_receipts(base, "pid", pid, "attempts.json")
                     for attempts_path in attempts_files:
@@ -548,7 +550,7 @@ def _prove_non_em_worker(payload) -> bool:
         try:
             import json as _json
 
-            base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
+            base = hub_for_common(root / ".git") / "workflow-fires" / "headless"
             if base.is_dir():
                 receipts = _worker_receipts(base, "session", session_id, "process.json")
                 for receipt_path in receipts:

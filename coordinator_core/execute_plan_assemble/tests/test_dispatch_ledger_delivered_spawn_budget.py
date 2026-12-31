@@ -6,13 +6,14 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.execute_plan_assemble.close_out_and_stamp as coas
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks import budget
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

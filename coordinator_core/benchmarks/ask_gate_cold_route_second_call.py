@@ -17,7 +17,7 @@ thread join), `op_body` (`_gate_body` minus those two), `reply` (dispatch minus 
 The child's spawns are counted at the subprocess seam; the tree's `procs` includes the root.
 
 Run: `python -m coordinator_core.benchmarks.ask_gate_cold_route_second_call [--dirs N] [--hold-secs S]
-[--enforce-bar]`. Scratch lives in a managed temp dir this script removes.
+[--enforce-bar]`. Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -240,11 +240,10 @@ def _call_under_peer_lock(root: Path, scratch: Path, label: str, sizing_rel: str
 def measure(dirs: int = DEFAULT_DIRS, hold_secs: float = DEFAULT_HOLD_SECS) -> dict:
     """Build the fixture, then bill the first (routing) call, the second call and the second call under a peer-held lock."""
     from coordinator_core.benchmarks import fixture_settings_home
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
     from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
-    from coordinator_core.temp_layout import make_managed_temp_dir
 
-    scratch = make_managed_temp_dir(prefix="ask-gate-cold-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="ask-gate-cold-")
     try:
         root = scratch / "repo"
         root.mkdir()

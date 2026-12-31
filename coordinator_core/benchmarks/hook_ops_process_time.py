@@ -289,6 +289,9 @@ def measure_concurrent(
     real_body, real_flush = server._pool_dispatch_worker_body, telemetry.flush_requests
     server._pool_dispatch_worker_body = body  # type: ignore[assignment]
     telemetry.flush_requests = lambda *_a, **_k: None  # type: ignore[assignment]
+    # trap: the temp engine_root below reads as a swapped engine tree, and the server then evicts instead of serving
+    real_moved = server._engine_landing.tree_moved_since_import
+    server._engine_landing.tree_moved_since_import = lambda _root: False  # type: ignore[assignment]
     telemetry._REQUESTS.clear()
     spawns = _SpawnCounter()
     try:
@@ -329,6 +332,8 @@ def measure_concurrent(
                 release.set()
                 for _ in range(gate_held):
                     ctx._guard_gate().release(True, False)
+                # trap: a request served after the stubs are restored reaches the real eviction and `os._exit`s the caller
+                _wait(lambda: ctx._busy_workers() == 0 and ctx.drain_outstanding() == 0, HOLD_SECS)
                 ctx._dispatch_pool.shutdown(wait=True, cancel_futures=True)
                 ctx._guard_pool.shutdown(wait=True, cancel_futures=True)
             rows = [r for r in telemetry.request_samples() if r.get("op") in HOOK_OPS]
@@ -336,6 +341,7 @@ def measure_concurrent(
     finally:
         server._pool_dispatch_worker_body = real_body  # type: ignore[assignment]
         telemetry.flush_requests = real_flush  # type: ignore[assignment]
+        server._engine_landing.tree_moved_since_import = real_moved  # type: ignore[assignment]
     stalled = len(hook_ios) - len(answered)
     per_call = round(cpu_ms / len(answered), 1) if answered else None
     return {

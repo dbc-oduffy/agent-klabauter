@@ -1,16 +1,16 @@
 """
 coordinator_core.ops.group_em_box_federation -- JSON-RPC "groupem.box_register", "groupem.box_place",
 "groupem.box_send", "groupem.box_roster", "groupem.suite_grant_receive", "groupem.box_key_pin",
-"groupem.suite_grant_revoke_receive", "groupem.box_key_pin_from_peer".
+"groupem.suite_grant_revoke_receive", "groupem.box_key_pin_from_peer", "groupem.box_retire".
 
 Purpose: the engine surface of multi-box group-em. Register a box (settings-home root + capability)
 in this box's registry, place a whole run on a registered box, append one line to a box's inbox, read
-the federated roster of remote boxes, accept a signed suite grant relayed from another box, and pin a
+the federated roster of remote boxes, retire a box's registry row, accept a signed suite grant relayed from another box, and pin a
 peer box's signing key.
 
 Registered in `coordinator_core/ops/__init__.py`'s registration list, `_registry_map.py`'s
-`OP_MODULE_MAP`, `op_scopes.py` (scope "none") and `authz/classification.py` (register, place and
-send MUTATING; roster COMPUTE_ONLY). Enrolled in `_BUDGETED_ENTRYPOINTS` of the spawn audit with an
+`OP_MODULE_MAP`, `op_scopes.py` (scope "none") and `authz/classification.py` (register, retire,
+place and send MUTATING; roster COMPUTE_ONLY). Enrolled in `_BUDGETED_ENTRYPOINTS` of the spawn audit with an
 empty reachable spawn set.
 
 Negative-spec:
@@ -291,6 +291,8 @@ def _groupem_box_roster(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Returns:
         {"boxes": [registered box ids], "rows": [{box_id, session_id, run, live, reachable}, ...]} or {"error": str}.
+        `reachable` and `live` are null, with `via_transport`, for a box reached only over ssh: its heartbeat is not
+        read here, which says nothing about the box. `groupem.fleet_capacity` asks it.
     """
     try:
         from coordinator_core.group_em import watch
@@ -298,4 +300,28 @@ def _groupem_box_roster(params: dict, repo_root: Optional[Path] = None) -> dict:
         rows = watch.remote_box_rows()
         return {"boxes": [b["box_id"] for b in box_registry.read_boxes()], "rows": rows}
     except Exception as exc:  # noqa: BLE001 -- degrade-never-raise
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+@register_op("groupem.box_retire")
+def _groupem_box_retire(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """JSON-RPC "groupem.box_retire" handler: move one box's registry row to the kept folder `retired-boxes/`.
+
+    Nothing is deleted: move the kept file back to `boxes/<box_id>.json` to undo it. Peer keys and the signed member
+    list stay as they are.
+
+    Params:
+        box_id (str) -- the id of the row to retire; never this box's own.
+        reason (str) -- why, kept in a note beside the row.
+
+    Returns:
+        {"retired": True, "box_id": str, "row": <kept path>, "note": <kept path>} or {"error": str}.
+    """
+    p = params if isinstance(params, dict) else {}
+    box_id, reason = _str(p, "box_id"), _str(p, "reason")
+    if box_id is None or reason is None:
+        return {"error": "box_id and reason (non-empty str) are required"}
+    try:
+        return {"retired": True, "box_id": box_id, **box_registry.retire(box_id, reason)}
+    except (OSError, ValueError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}

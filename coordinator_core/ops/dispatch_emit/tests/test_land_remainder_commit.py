@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_remainder as lane
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import own_edit_journal
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit import land_remainder_contract as contract
@@ -24,7 +25,7 @@ RUN = "warp-test-run"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout
 

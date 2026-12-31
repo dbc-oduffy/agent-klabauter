@@ -6,40 +6,50 @@ once, and replays every verdict whose inputs are unchanged. The validator
 run touches neither.
 
 Store invariants:
-  - An entry is reused only while its file stamp (size, mtime_ns), the
-    schema that judged it, and every dependency it recorded still match.
+  - An entry is reused only while its file stamp (size, mtime_ns) and every
+    dependency it recorded still match.
   - A handoff entry records the filesystem probes its ref checks made
     (existence, isdir, directory mtime), an id-index digest when the index
-    was consulted, and `h` when a ref rested on "never tracked in git
-    history"; only `h` entries revalidate when the ref tips move.
-  - A validator-module edit drops every entry; a schema edit drops only the
-    entries that schema judged, unless the routing tables changed, which
-    drops all.
-  - Output (JSON keys, human text, exit codes) equals the retired
+    was consulted, and in `h` the paths it found "never tracked in git
+    history"; moved ref tips revalidate it only when one of those paths gets
+    committed, or git cannot say. A lookup git cannot answer is never stored.
+  - A validator-module or schema edit marks the entries it could affect as
+    older (`o`): a clean one is still replayed (and counted on stderr), one
+    holding an error or ref finding is revalidated. A record no schema judged
+    holds no finding and is replayed the same way, except that a change of the
+    routing tables drops it. A change of the roadmap-override environment value
+    drops every entry.
+  - `--full` revalidates every record and every history answer.
+  - The `handoff_id` stored for an unchanged handoff survives a validator edit
+    and an environment-value change; `--full` re-reads it.
+  - Output (JSON keys, stdout text, exit codes) equals the retired
     `schema_validate._run_tree_walk`, including schema iteration order and
-    the first-claim rule for a file two globs match.
+    the first-claim rule for a file two globs match; a replayed older verdict
+    may differ from it until `--full`.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
+from operator import attrgetter
 from pathlib import Path
 
-from coordinator_core.git.git_dir import resolve_git_dir
+from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
 from coordinator_core.session.record_homes import home_dir
 
 _LIVE_HANDOFFS = Path(home_dir("", "handoffs")).as_posix()
 
 _STORE_NAME = 'agent-klabauter-lint-tree.json'
-_STORE_VERSION = 1
+_STORE_VERSION = 2
 _ROADMAP_ENV = 'COORDINATOR_OVERRIDE_ROADMAP_GRAPH_FIELDS'
 _CORE = Path(__file__).resolve().parent.parent
 _SCHEMAS_DIR = Path(__file__).resolve().parent / 'schemas'
 
-# Modules whose bytes decide a verdict; an edit to any of them drops every entry.
+# Modules whose bytes decide a verdict; an edit to any of them marks every entry older.
 _CODE_FILES = (
     'frontmatter/schema_validate.py',
     'frontmatter/lint_tree.py',
@@ -53,7 +63,8 @@ _CODE_FILES = (
     'dag.py',
 )
 
-_YAML_JSON_RE = re.compile(r'\.(ya?ml|json)$')
+# Never a record to the sweep: the walk drops these names and skips a glob that can match nothing else.
+_NON_RECORD_SUFFIXES = ('.yaml', '.yml', '.json')
 _MISSING = object()
 
 
@@ -116,13 +127,101 @@ def _schema_sha(schema) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Staleness
+# ---------------------------------------------------------------------------
+
+def _not_clean(ent: dict) -> bool:
+    # Spelled out, not `any(...)`: this runs once per record and a generator costs several times more.
+    return 'e' in ent or 'r' in ent or 'w' in ent
+
+
+def _mark_older(files: dict, schema_names: set | None, *, rerouted: bool = False) -> dict:
+    """Flag `o` on entries judged by `schema_names` (None: all, including those no schema judged).
+    `rerouted` drops the unjudged ones: new routing tables may bring them under a schema."""
+    out: dict = {}
+    for rel, ent in files.items():
+        if not isinstance(ent, dict):
+            continue
+        if 'n' not in ent:
+            if rerouted:
+                continue
+            if schema_names is None:
+                ent['o'] = 1
+        elif schema_names is None or ent['n'] in schema_names:
+            ent['o'] = 1
+        out[rel] = ent
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Git history, without a whole-history walk where the store allows
+# ---------------------------------------------------------------------------
+
+_SHA_RE = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+
+
+def _pathspec_of(path: str) -> str | None:
+    """`path` as git reports it; None when no tracked file can carry it (absolute or outside the repo)."""
+    norm = posixpath.normpath(path.replace('\\', '/'))
+    if os.path.isabs(path) or norm in ('.', '..') or norm.startswith(('../', '/')):
+        return None
+    return norm
+
+
+def _ref_tips(root: str, read: tuple | None = None) -> list[str]:
+    """Object ids of HEAD and every ref, from `read` (a `read_ref_tips` result) or else from disk."""
+    from coordinator_core.git.git_state import read_ref_tips
+    head, loose, packed = read or read_ref_tips(root)
+    values = [head, *loose.values(), *(sha for value in packed.values() for sha in value.split('^'))]
+    return sorted({v for v in values if v and _SHA_RE.fullmatch(v)})
+
+
+def _unborn(root: str) -> bool:
+    """A files-backend repo whose HEAD names a branch and which holds no ref at all: nothing was ever committed."""
+    try:
+        head = (resolve_git_dir(root) / 'HEAD').read_text(encoding='utf-8')
+    except OSError:
+        return False
+    return head.startswith('ref:') and not (resolve_git_common_dir(root) / 'reftable').exists() and not _ref_tips(root)
+
+
+def _added_since(root: str, old_tips: list[str], paths: list[str]) -> list[str] | None:
+    """The `paths` touched by a commit not reachable from `old_tips`; None when that is unknown."""
+    specs = {p: s for p in paths if (s := _pathspec_of(p)) is not None}
+    if not specs:
+        return []
+    if not old_tips:
+        return None
+    from coordinator_core.git import run as git_run
+    res = git_run.run_git(
+        ['--literal-pathspecs', '-c', 'core.quotepath=off', 'log', '--all', '--stdin', '--full-history', '-m',
+         '--name-only', '--no-renames', '--pretty=format:', '--', *sorted(set(specs.values()))],
+        cwd=root,
+        input=''.join(f'^{sha}\n' for sha in old_tips).encode('ascii'),
+    )
+    if res.timed_out or res.returncode != 0:
+        return None
+    names = {ln for ln in res.stdout.splitlines() if ln}
+    return [p for p, spec in specs.items() if any(n == spec or n.startswith(spec + '/') for n in names)]
+
+
+def _ever_tracked(root: str, path: str) -> bool | None:
+    """One-path history lookup; None when git fails or times out."""
+    from coordinator_core.git import run as git_run
+    res = git_run.run_git(['--literal-pathspecs', 'log', '--all', '--max-count=1', '--format=%H', '--', path], cwd=root)
+    if res.timed_out or res.returncode != 0:
+        return None
+    return bool(res.stdout.strip())
+
+
+# ---------------------------------------------------------------------------
 # Verdict store
 # ---------------------------------------------------------------------------
 
 def _fresh_data() -> dict:
     return {
         'v': _STORE_VERSION, 'env': '', 'code': {}, 'sfiles': {}, 'derived': None,
-        'files': {}, 'hids': {}, 'tips': None,
+        'files': {}, 'hids': {}, 'tips': None, 'refs': [], 'seen': {},
     }
 
 
@@ -149,7 +248,7 @@ class _Store:
             return
         if not isinstance(data, dict) or data.get('v') != _STORE_VERSION:
             return
-        shape = {'env': str, 'code': dict, 'sfiles': dict, 'files': dict, 'hids': dict}
+        shape = {'env': str, 'code': dict, 'sfiles': dict, 'files': dict, 'hids': dict, 'refs': list, 'seen': dict}
         if not all(isinstance(data.get(k), t) for k, t in shape.items()):
             return
         if not isinstance(data.get('derived'), (dict, type(None))) or not isinstance(data.get('tips'), (str, type(None))):
@@ -162,7 +261,8 @@ class _Store:
         tmp = f'{self.path}.{os.getpid()}.tmp'
         try:
             with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.data, f, separators=(',', ':'))
+                # `json.dumps` uses the C encoder; `json.dump` does not, and costs several times more here.
+                f.write(json.dumps(self.data, separators=(',', ':')))
             os.replace(tmp, self.path)
         except (OSError, TypeError, ValueError):
             try:
@@ -231,26 +331,27 @@ class _FsRecorder:
 
 
 class _History(set):
-    """Lazy git-history membership set; `negative` records that a lookup answered "never tracked"."""
+    """Git-history membership set handed to `dag`, answered per path by the sweep.
 
-    def __init__(self, repo_root: str) -> None:
+    `complete` is True after every lookup so `dag` never spawns its own; an
+    unanswerable lookup sets `unknown`, and `absent` collects "never tracked".
+    """
+
+    def __init__(self, sweep: '_Sweep') -> None:
         super().__init__()
-        self._root: str | None = repo_root
+        self._sweep = sweep
         self.complete = False
-        self.negative = False
+        self.unknown = False
+        self.absent: set[str] = set()
 
     def __contains__(self, item) -> bool:
-        if self._root is not None:
-            root, self._root = self._root, None
-            from coordinator_core.dag import build_persisted_git_history_cache
-            cache = build_persisted_git_history_cache(root)
-            if cache is not None:
-                self.update(cache)
-                self.complete = cache.complete
-        hit = super().__contains__(item)
-        if not hit:
-            self.negative = True
-        return hit
+        answer = self._sweep.tracked_answer(item)
+        self.complete = True
+        if answer is None:
+            self.unknown = True
+        elif not answer:
+            self.absent.add(item)
+        return bool(answer)
 
 
 class _IdIndex(dict):
@@ -274,9 +375,13 @@ class _IdIndex(dict):
 # ---------------------------------------------------------------------------
 
 class _Sweep:
-    def __init__(self, repo_root: str, strict_refs: bool) -> None:
+    def __init__(self, repo_root: str, strict_refs: bool, *, full: bool = False) -> None:
         self.root = repo_root
         self.strict = strict_refs
+        self.full = full
+        self.older = 0
+        self._history_fresh = False
+        self._cache = _MISSING
         self.store = _Store(repo_root)
         self.dirty = False
         self._sv = None
@@ -285,6 +390,7 @@ class _Sweep:
         self._probe_memo: dict[tuple[str, str], object] = {}
         self._digest: str | None = None
         self._tips = _MISSING
+        self._ref_read: tuple | None = None
         self._hids_fresh = False
         self._history: _History | None = None
         self._index: _IdIndex | None = None
@@ -337,32 +443,35 @@ class _Sweep:
             schema_paths = {}
         new_sfiles, schema_changed = _stamp_set(d['sfiles'], schema_paths)
         env = os.environ.get(_ROADMAP_ENV, '0')
-        code_changed = code_content_changed or env != d['env'] or d['derived'] is None
 
         if new_code != d['code'] or new_sfiles != d['sfiles'] or env != d['env']:
             self.dirty = True
+        drop_all = env != d['env'] or d['derived'] is None
         d['code'], d['sfiles'], d['env'] = new_code, new_sfiles, env
 
-        if code_changed:
-            d['files'], d['hids'], d['tips'] = {}, {}, None
-            d['derived'] = self._derive()
-            self.dirty = True
-        elif schema_changed:
+        if drop_all or code_content_changed or schema_changed:
             old = d['derived']
             new = self._derive()
             d['derived'] = new
             self.dirty = True
-            if new['routing'] != old['routing']:
+            if drop_all:
                 d['files'] = {}
+            elif code_content_changed or new['routing'] != old['routing']:
+                d['files'] = _mark_older(d['files'], None, rerouted=new['routing'] != old['routing'])
             else:
                 changed = {n for n, sha in old['shas'].items() if new['shas'].get(n) != sha}
                 changed |= set(new['shas']) - set(old['shas'])
-                d['files'] = {k: v for k, v in d['files'].items() if v.get('n') not in changed}
+                d['files'] = _mark_older(d['files'], changed)
+
+        if self.full:
+            d['files'], d['hids'], d['seen'], d['refs'], d['tips'] = {}, {}, {}, [], None
+            self.dirty = True
 
     # -- discovery -----------------------------------------------------------
 
     def scan(self, base: str, recursive: bool) -> list:
-        """Files under `base` as (repo_rel, name, size, mtime_ns), in sorted depth-first order."""
+        """Files under `base` as (repo_rel, name, DirEntry), in sorted depth-first order; nothing is stat'd.
+        Names ending in `_NON_RECORD_SUFFIXES` are left out."""
         key = (base, recursive)
         cached = self._scans.get(key)
         if cached is not None:
@@ -372,7 +481,7 @@ class _Sweep:
         def walk(abs_dir: str, rel_prefix: str) -> None:
             try:
                 with os.scandir(abs_dir) as it:
-                    entries = sorted(it, key=lambda e: e.name)
+                    entries = sorted(it, key=attrgetter('name'))
             except OSError:
                 return
             for entry in entries:
@@ -381,9 +490,8 @@ class _Sweep:
                     if entry.is_dir(follow_symlinks=False):
                         if recursive:
                             walk(entry.path, rel + '/')
-                    elif entry.is_file(follow_symlinks=False):
-                        st = entry.stat()
-                        out.append((rel, entry.name, st.st_size, st.st_mtime_ns))
+                    elif not entry.name.endswith(_NON_RECORD_SUFFIXES) and entry.is_file(follow_symlinks=False):
+                        out.append((rel, entry.name, entry))
                 except OSError:
                     continue
 
@@ -396,9 +504,17 @@ class _Sweep:
 
     def _shelf(self) -> list:
         """(repo_rel, is_archive, name, size, mtime_ns) in the order the id index claims them."""
-        live = [(r, False, n, s, m) for r, n, s, m in self.scan(_LIVE_HANDOFFS, False) if n.endswith('.md')]
-        arch = [(r, True, n, s, m) for r, n, s, m in self.scan('archive/handoffs', True) if n.endswith('.md')]
-        return live + arch
+        out: list = []
+        for base, recursive, is_arch in ((_LIVE_HANDOFFS, False, False), ('archive/handoffs', True, True)):
+            for rel, name, entry in self.scan(base, recursive):
+                if not name.endswith('.md'):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                out.append((rel, is_arch, name, st.st_size, st.st_mtime_ns))
+        return out
 
     def _handoff_id_of(self, content: str):
         parsed = self.sv.parse_frontmatter(content)
@@ -468,10 +584,11 @@ class _Sweep:
             self._probe_memo[k] = v
         return v
 
-    def _current_tips(self):
+    def _current_tips(self) -> str | None:
         if self._tips is _MISSING:
-            from coordinator_core.git.git_state import ref_tips_digest
-            self._tips = ref_tips_digest(self.root)
+            from coordinator_core.git import git_state
+            self._ref_read = git_state.read_ref_tips(self.root)
+            self._tips = git_state.digest_ref_tips(*self._ref_read)
         return self._tips
 
     def _entry_valid(self, ent: dict) -> bool:
@@ -481,17 +598,80 @@ class _Sweep:
         stored_digest = ent.get('i')
         if stored_digest is not None and self.id_digest() != stored_digest:
             return False
-        if ent.get('h'):
-            cur = self._current_tips()
-            if cur is None or cur != self.store.data['tips']:
-                return False
+        asked = ent.get('h')
+        if asked:
+            self.refresh_history()
+            seen = self.store.data['seen']
+            return all(seen.get(p) is False for p in asked)
         return True
+
+    # -- git history ----------------------------------------------------------
+    #
+    # `seen` maps a path to "was ever tracked". A stored False holds as of the
+    # ref tips in `refs`; only commits added since can overturn it. A stored True
+    # is not rechecked until `--full`, even after a history rewrite.
+
+    def refresh_history(self) -> None:
+        """Bring stored "never tracked" answers up to the current ref tips."""
+        if self._history_fresh:
+            return
+        self._history_fresh = True
+        d = self.store.data
+        cur = self._current_tips()
+        if cur is not None and cur == d['tips']:
+            return
+        old = d['refs']
+        # Same read as the digest, so `refs` and `tips` cannot disagree.
+        d['refs'] = _ref_tips(self.root, self._ref_read)
+        d['tips'] = cur
+        self.dirty = True
+        absent = [p for p, tracked in d['seen'].items() if not tracked]
+        if not absent:
+            return
+        added = _added_since(self.root, old, absent) if cur is not None else None
+        if added is None:
+            for p in absent:
+                del d['seen'][p]
+        else:
+            for p in added:
+                d['seen'][p] = True
+
+    def _persisted_cache(self) -> set | None:
+        if self._cache is _MISSING:
+            from coordinator_core.dag import build_persisted_git_history_cache
+            self._cache = build_persisted_git_history_cache(self.root)
+        return self._cache
+
+    def tracked_answer(self, path: str) -> bool | None:
+        """Whether `path` was ever tracked; None when git could not answer."""
+        self.refresh_history()
+        seen = self.store.data['seen']
+        if path in seen:
+            return seen[path]
+        if _pathspec_of(path) is None or (not self.store.data['refs'] and _unborn(self.root)):
+            answer = False
+        else:
+            cache = self._persisted_cache()
+            if cache is not None and path in cache:
+                answer = True
+            elif cache is not None and cache.complete:
+                answer = False
+            else:
+                answer = _ever_tracked(self.root, path)
+        if answer is not None:
+            seen[path] = answer
+            self.dirty = True
+        return answer
 
     # -- cold path: one file ----------------------------------------------------
 
-    def _check_file(self, rel: str, full_path: str, name: str, stamp: list, is_shelf: bool):
+    def _check_file(
+        self, rel: str, full_path: str, name: str, stamp: list, is_shelf: bool,
+    ) -> tuple[dict | None, dict | None]:
         """Validate one file the way the retired tree walk did. Returns (entry, read_error);
         `entry` is None only when the file could not be read."""
+        if self._history is not None:
+            self._history.unknown = False
         sv = self.sv
         schemas = self.schemas()
         try:
@@ -532,10 +712,10 @@ class _Sweep:
             ent['e'] = errors
         if eff_name == 'handoff':
             if self._history is None:
-                self._history = _History(self.root)
+                self._history = _History(self)
                 self._index = _IdIndex(self)
             history, index = self._history, self._index
-            history.negative = False
+            history.absent = set()
             index.used = False
             from coordinator_core import dag  # noqa: F401  -- imported before probing starts
             with _FsRecorder(self.root) as rec:
@@ -548,8 +728,8 @@ class _Sweep:
                 ent['d'] = [[k, p, v] for (k, p), v in rec.deps.items()]
             if index.used:
                 ent['i'] = self.id_digest()
-            if history.negative:
-                ent['h'] = True
+            if history.absent:
+                ent['h'] = sorted(history.absent)
         return ent, None
 
     # -- the walk -------------------------------------------------------------
@@ -558,12 +738,10 @@ class _Sweep:
         self.prepare()
         d = self.store.data
         derived = d['derived']
-        sidecar_re = re.compile(derived['sidecar'])
-        # Mirrors sv._lint_is_sidecar_file from cached data: the warm path never imports the validator.
+        # With `index_names`, mirrors sv._lint_is_sidecar_file from cached data: the warm path never
+        # imports the validator.
+        is_sidecar = re.compile(derived['sidecar']).search
         index_names = frozenset(derived.get('index_basenames', ()))
-
-        def is_sidecar(rel: str) -> bool:
-            return rel.rsplit('/', 1)[-1] in index_names or bool(sidecar_re.search(rel))
         old_files = d['files']
         new_files: dict[str, dict] = {}
         violations: list[dict] = []
@@ -572,28 +750,39 @@ class _Sweep:
         misses = 0
 
         for name, glob, pattern in derived['globs']:
+            if glob.endswith(_NON_RECORD_SUFFIXES):
+                continue
             base, recursive = _glob_base(glob)
             rx = re.compile(pattern)
             shelf_bases = ((_LIVE_HANDOFFS, False), ('archive/handoffs', True))
             is_shelf_scan = (base, recursive) in shelf_bases
-            for rel, fname, size, mtime in self.scan(base, recursive):
+            for rel, fname, entry in self.scan(base, recursive):
                 if rel in seen or not rx.match(rel):
                     continue
-                if is_sidecar(rel) or _YAML_JSON_RE.search(rel):
+                if fname in index_names or is_sidecar(rel):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
                     continue
                 seen.add(rel)
-                stamp = [size, mtime]
+                size, mtime = st.st_size, st.st_mtime_ns
 
                 ent = old_files.get(rel)
                 try:
                     hit = (
                         ent is not None and ent['s'][0] == size and ent['s'][1] == mtime
-                        and self._entry_valid(ent)
+                        and not ('o' in ent and _not_clean(ent))
+                        and (not ('d' in ent or 'i' in ent or 'h' in ent) or self._entry_valid(ent))
                     )
                 except (KeyError, TypeError, IndexError, ValueError):
                     hit = False
 
-                if not hit:
+                if hit:
+                    if 'o' in ent:
+                        self.older += 1
+                else:
+                    stamp = [size, mtime]
                     full_path = os.path.join(self.root, *rel.split('/'))
                     ent, read_error = self._check_file(
                         rel, full_path, name, stamp, is_shelf_scan and fname.endswith('.md'),
@@ -602,20 +791,22 @@ class _Sweep:
                         violations.append(read_error)
                         continue
                     misses += 1
-                    if not _roundtrips(ent):
+                    unanswered = self._history is not None and self._history.unknown
+                    if unanswered or not _roundtrips(ent):
                         self._emit(ent, rel, violations, ref_warnings)
                         continue
 
                 new_files[rel] = ent
-                self._emit(ent, rel, violations, ref_warnings)
+                if _not_clean(ent):
+                    self._emit(ent, rel, violations, ref_warnings)
 
         d['files'] = new_files
         if misses or new_files.keys() != old_files.keys():
             self.dirty = True
-        has_history_entries = any(e.get('h') for e in new_files.values())
-        tips = self._current_tips() if has_history_entries else None
-        if tips != d['tips']:
-            d['tips'] = tips
+        wanted = {p for e in new_files.values() for p in e.get('h', ())}
+        stale = [p for p, tracked in d['seen'].items() if not tracked and p not in wanted]
+        for p in stale:
+            del d['seen'][p]
             self.dirty = True
         if self.dirty:
             self.store.save()
@@ -636,9 +827,18 @@ class _Sweep:
             violations.append({'file': rel, 'schema': schema, 'errors': errors})
 
 
-def run(repo_root: str, *, as_json: bool, strict_refs: bool) -> int:
-    """Sweep every schema-governed record under `repo_root`; print the report; 1 when any violation, else 0."""
-    violations, ref_warnings = _Sweep(repo_root, strict_refs).run()
+def run(repo_root: str, *, as_json: bool, strict_refs: bool, full: bool = False) -> int:
+    """Sweep every schema-governed record under `repo_root`; print the report; 1 when any violation, else 0.
+
+    By default a record is re-validated when it or a recorded dependency changed,
+    or when it was not last found clean and the validator or its schema has
+    changed; `full` re-validates every one.
+    """
+    sweep = _Sweep(repo_root, strict_refs, full=full)
+    violations, ref_warnings = sweep.run()
+    if sweep.older:
+        print(f'lint-frontmatter: replayed {sweep.older} clean verdict(s) from an older validator; '
+              'run with --full to re-validate every record', file=sys.stderr)
 
     if as_json:
         print(json.dumps({'ok': len(violations) == 0, 'violations': violations, 'refWarnings': ref_warnings}, indent=2))
@@ -665,10 +865,10 @@ def run(repo_root: str, *, as_json: bool, strict_refs: bool) -> int:
     return 1 if violations else 0
 
 
-def _parse_tree_argv(argv: list[str]) -> tuple[str | None, bool, bool] | None:
-    """(root, as_json, strict_refs) for a whole-tree argv; None for any other shape."""
+def _parse_tree_argv(argv: list[str]) -> tuple[str | None, bool, bool, bool] | None:
+    """(root, as_json, strict_refs, full) for a whole-tree argv; None for any other shape."""
     root: str | None = None
-    as_json = strict = False
+    as_json = strict = full = False
     i = 0
     while i < len(argv):
         tok = argv[i]
@@ -681,9 +881,12 @@ def _parse_tree_argv(argv: list[str]) -> tuple[str | None, bool, bool] | None:
         elif tok == '--strict-refs':
             strict = True
             i += 1
+        elif tok == '--full':
+            full = True
+            i += 1
         else:
             return None
-    return root, as_json, strict
+    return root, as_json, strict, full
 
 
 def main(argv: list[str]) -> int:
@@ -692,7 +895,7 @@ def main(argv: list[str]) -> int:
     if parsed is None:
         from coordinator_core.frontmatter import schema_validate
         return schema_validate.main(argv)
-    hint, as_json, strict = parsed
+    hint, as_json, strict, full = parsed
     if hint:
         root = str(Path(hint).resolve())
         if not os.path.isdir(root):
@@ -702,7 +905,7 @@ def main(argv: list[str]) -> int:
         from coordinator_core.git import repo_root
         top = repo_root.show_toplevel()
         root = top.replace('\\', '/') if top else os.getcwd()
-    return run(root, as_json=as_json, strict_refs=strict)
+    return run(root, as_json=as_json, strict_refs=strict, full=full)
 
 
 if __name__ == '__main__':

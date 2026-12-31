@@ -181,7 +181,7 @@ _SCAN_ROOT = _REPO_ROOT / "coordinator_core"
 # set (DEC-4 names coordinator-content-repo and agent-klabauter; .claude is the third anchor
 # CLAUDE.md § Runtime conventions and trusted_root_guard.py both treat as a
 # trust/resolution boundary).
-_SIBLING_REPO_TOKENS = {"DoE-claude", "agent-klabauter", "project-rag", ".claude"}
+_SIBLING_REPO_TOKENS = {"coordinator-content-repo", "agent-klabauter", "project-rag", ".claude"}
 
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -247,6 +247,23 @@ _EXEMPT_SITES: set[str] = {
     # `/proc` inside the POSIX-only branch of the forwarder pid probe. Same
     # class as `lifecycle.py::global_sentinel_dir`. 2026-10-02.
     "coordinator_core/hooks/sessionstart_ensure_http_forwarder.py::_pid_is_a_forwarder_posix",
+    # Paths that the operating system or Claude Code sets, the same on every machine: no registry key could
+    # resolve them.
+    # OpenSSH's system-wide client config on POSIX.
+    "coordinator_core/group_em/member_box.py::_system_ssh_config",
+    # Claude Code's own folder for managed settings, one fixed path for each operating system.
+    "coordinator_core/hook_registrations.py::managed_settings_dir",
+    # POSIX's `/tmp` and `/var/tmp`, asked for because `tempfile` answers with the redirected folder.
+    "coordinator_core/temp_layout.py::_system_temp_dir",
+    # `/var/tmp`, the temp folder that Linux keeps on disk when `/tmp` is in memory.
+    "coordinator_core/temp_layout.py::_linux_disk_fallbacks",
+    # POSIX's `/tmp`, the short base that leaves room for a socket path; this file also loads where
+    # `temp_layout` is absent, and `tempfile` can answer with a long folder.
+    "coordinator_core/testing/fs_containment.py::_short_run_temp_base",
+    # Git's POSIX `/etc/gitconfig` system rung, for the git program and environment that the caller names.
+    "coordinator_core/testing/git_template.py::_config_files",
+    # The Linux kernel's list of online CPUs.
+    "coordinator_core/warm/hang_restart.py::_linux_service_cpus",
 }
 
 
@@ -755,7 +772,7 @@ def test_gate_detects_a_planted_parents_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_parents_sibling.py")
     assert lineno == 4
-    assert detail == "DoE-claude"
+    assert detail == "coordinator-content-repo"
 
 
 def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
@@ -779,7 +796,7 @@ def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_split_taint.py")
     assert lineno == 5
-    assert detail == "DoE-claude"
+    assert detail == "coordinator-content-repo"
 
 
 def test_gate_detects_a_planted_dirname_join_sibling_shellout(tmp_path):
@@ -803,7 +820,7 @@ def test_gate_detects_a_planted_dirname_join_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_dirname_join.py")
     assert lineno == 5
-    assert detail == "DoE-claude"
+    assert detail == "coordinator-content-repo"
 
 
 def test_gate_detects_a_planted_single_expression_dirname_join_str_segments(tmp_path):
@@ -833,7 +850,7 @@ def test_gate_detects_a_planted_single_expression_dirname_join_str_segments(tmp_
     assert len(matches) == 1
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_dirname_join_str_segments.py")
-    assert detail == "DoE-claude"
+    assert detail == "coordinator-content-repo"
 
 
 def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
@@ -863,7 +880,7 @@ def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_multi_hop_taint.py")
     assert lineno == 6
-    assert detail == "DoE-claude"
+    assert detail == "coordinator-content-repo"
 
 
 def test_gate_detects_a_planted_root_anchored_literal(tmp_path):

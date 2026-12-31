@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import checkpoint_stamp as cs
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -23,7 +24,7 @@ def _git(root: Path, *args: str, date: str | None = None) -> str:
     if date:
         env["GIT_COMMITTER_DATE"] = date
         env["GIT_AUTHOR_DATE"] = date
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

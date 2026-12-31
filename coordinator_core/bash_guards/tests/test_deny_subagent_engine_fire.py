@@ -186,3 +186,69 @@ def test_every_research_chain_leg_emit_passes_the_guard_from_an_unchained_run(tm
         assert literals, name
         for literal in literals:
             assert guard.check(_chain_payload(tmp_path, _params_of(literal))) is None, (name, literal)
+
+
+def _halted_child(tmp_path, name="warp-2026-12-15-child-20261215T140000-aaaaaa"):
+    d = _warp_run(tmp_path, name, {"chain_parent": _PARENT})
+    (d / "halted.json").write_text("{}", encoding="utf-8")
+    (d / "run-stage.json").write_text('{"stage": "sizing"}', encoding="utf-8")
+
+
+def test_a_chain_emit_whose_only_child_is_halted_passes_without_spawning(tmp_path, monkeypatch):
+    import subprocess
+
+    _warp_run(tmp_path, _PARENT)
+    _halted_child(tmp_path)
+
+    def _no_spawn(*a, **k):
+        raise AssertionError("the guard spawned a subprocess")
+
+    monkeypatch.setattr(subprocess, "Popen", _no_spawn)
+    monkeypatch.setattr(subprocess, "run", _no_spawn)
+    params = {"launcher_child": True, "chain_parent": _PARENT}
+    assert guard.check(_chain_payload(tmp_path, params)) is None
+
+
+def test_a_chain_emit_whose_child_is_minted_only_is_still_denied(tmp_path):
+    _warp_run(tmp_path, _PARENT)
+    _warp_run(tmp_path, "warp-2026-12-15-child-20261215T140000-bbbbbb", {"chain_parent": _PARENT})
+    params = {"launcher_child": True, "chain_parent": _PARENT}
+    assert _denies(guard.check(_chain_payload(tmp_path, params)))
+
+
+@pytest.mark.parametrize("params, needle", [
+    ({"chain_parent": _PARENT}, "launcher_child"),
+    ({"launcher_child": True}, "chain_parent"),
+    ({"launcher_child": True, "chain_parent": "ask-20990101T000000-nosuch"}, "no record dir"),
+])
+def test_the_deny_text_names_the_failed_exemption_condition(tmp_path, params, needle):
+    _warp_run(tmp_path, _PARENT)
+    record = guard.check(_chain_payload(tmp_path, params))
+    assert "Chain-emit exemption not met" in str(record) and needle in str(record)
+
+
+def test_the_deny_text_names_the_pending_child(tmp_path):
+    _warp_run(tmp_path, _PARENT)
+    _warp_run(tmp_path, "warp-2026-12-15-child-20261215T140000-bbbbbb", {"chain_parent": _PARENT})
+    record = guard.check(_chain_payload(tmp_path, {"launcher_child": True, "chain_parent": _PARENT}))
+    assert "pending chained child warp-2026-12-15-child-20261215T140000-bbbbbb" in str(record)
+
+
+_CHILD = "warp-2026-12-15-child-20261215T140000-cccccc"
+
+
+@pytest.mark.parametrize("key", ["reserved_run_id", "resume_run_id"])
+def test_a_launcher_child_emit_naming_its_existing_run_without_chain_parent_passes(tmp_path, key):
+    _warp_run(tmp_path, _CHILD)
+    assert guard.check(_chain_payload(tmp_path, {"launcher_child": True, key: _CHILD, "ask": True}, inline=True)) is None
+
+
+@pytest.mark.parametrize("params", [
+    {"launcher_child": True, "ask": True},
+    {"launcher_child": True, "reserved_run_id": "warp-2099-01-01-nosuch-20990101T000000-ffffff"},
+    {"launcher_child": True, "reserved_run_id": "../escape"},
+    {"reserved_run_id": _CHILD},
+])
+def test_a_launcher_child_emit_without_chain_parent_or_a_real_run_is_still_denied(tmp_path, params):
+    _warp_run(tmp_path, _CHILD)
+    assert _denies(guard.check(_chain_payload(tmp_path, params, inline=True)))

@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 
 from coordinator_core.ops.dispatch_emit import live_run_index
@@ -34,7 +35,7 @@ _BUDGET_S = 0.5
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     doc = {
         "schema": "sizing-object", "name": "plan-blitz halt", "intent": "refire after a plan-blitz halt",
         "estimate": {"tshirt": "S", "provisional": True}, "route": "spec-dispatch", "detents": [],

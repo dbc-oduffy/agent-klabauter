@@ -94,6 +94,7 @@ def _load_cache_host():
     """Instantiate the promoted Win32FileCacheHost; its sibling import needs lib on sys.path."""
     if str(_LIB) not in sys.path:
         sys.path.insert(0, str(_LIB))
+    _place_engine_on_path()
     import file_cache_win32
 
     return file_cache_win32.Win32FileCacheHost()

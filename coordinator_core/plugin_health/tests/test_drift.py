@@ -42,6 +42,7 @@ from coordinator_core.plugin_health.drift import (
     check_plugin,
     git_worktree_root_if_self,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
 pytestmark = [
@@ -58,10 +59,10 @@ def _mkrepo(path: Path) -> None:
         "GIT_COMMITTER_NAME": "test",
         "GIT_COMMITTER_EMAIL": "t@t",
     }
-    subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "init", "-q"], check=True, **no_console_passthrough_kwargs())
     (path / "seed.txt").write_text("seed\n")
-    subprocess.run(["git", "-C", str(path), "add", "seed.txt"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(path), "commit", "-qm", "seed"], check=True, env={**_env_base(), **env}, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "add", "seed.txt"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "commit", "-qm", "seed"], check=True, env={**_env_base(), **env}, **no_console_passthrough_kwargs())
 
 
 def _env_base():
@@ -287,8 +288,8 @@ def test_copy_install_content_equivalence_batches_multi_file_hash_object(tmp_pat
         "GIT_COMMITTER_NAME": "test",
         "GIT_COMMITTER_EMAIL": "t@t",
     }
-    subprocess.run(["git", "-C", str(source), "add", "-A"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(source), "add", "-A"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(source), "commit", "-qm", "add plugin files"],
         check=True,
         env={**_env_base(), **env},
@@ -328,18 +329,18 @@ def test_copy_install_hashes_live_under_the_source_repos_filter_not_claude_homes
     CRLF_PROBE = b'_VERSION = "v3.0.0"' + bytes([13, 10])
     claude_home = tmp_path / "home" / ".claude"
     claude_home.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(claude_home)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(claude_home)], check=True, **no_console_passthrough_kwargs())
     (claude_home / ".gitattributes").write_text("* text=auto\n")
     monkeypatch.chdir(claude_home)
 
     source = tmp_path / "source"
     _mkrepo(source)
-    subprocess.run(["git", "-C", str(source), "config", "core.autocrlf", "false"], check=True)
+    git_setup.run(["git", "-C", str(source), "config", "core.autocrlf", "false"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     plugin_dir = source / "plugin" / "demo"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "probe.py").write_bytes(CRLF_PROBE)
-    subprocess.run(["git", "-C", str(source), "add", "--", "plugin/demo/probe.py"], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(source), "add", "--", "plugin/demo/probe.py"], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(source), "commit", "-qm", "crlf"],
         check=True,
         env={**_env_base(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",

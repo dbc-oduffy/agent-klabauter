@@ -407,8 +407,14 @@ _RETIRED_HOOK_OPS = frozenset(
         "em_submit_injection",
         "guard_doctrine_surface_bash_write",
         "guard_em_prefire_survey",
+        "guard_host_subagent_bash_ban",
+        "guard_host_subagent_bash_spawn_shapes",
         "guard_kira_verdict_routed",
+        "guard_manufactured_blocker",
+        "guard_python_syntax_on_write",
+        "guard_repo_setup_claude_home_refusal",
         "guard_review_integrator_sidecar_intake",
+        "guard_terminal_review",
         "nudge_em_code_dispatch",
         "nudge_em_turn_budget",
         "nudge_harness_directive_dispatch",
@@ -445,8 +451,19 @@ def _run_when_applies_command(rest: "list[str]", legs: "list[str]") -> int:
     if not rest or rest[0] != "--" or len(rest) < 2:
         sys.stderr.write("hook-run: --when-applies needs `-- <command>` after it\n")
         return 1
+
+    def _descriptor_or_devnull(stream) -> int:
+        try:
+            return stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            return subprocess.DEVNULL
+
     # trap: with CREATE_NO_WINDOW and no explicit handles, a Windows child gets none of our streams.
-    streams: dict = {"stdin": 0, "stdout": 1, "stderr": 2}
+    streams: dict = {
+        "stdin": 0,
+        "stdout": _descriptor_or_devnull(sys.stdout),
+        "stderr": _descriptor_or_devnull(sys.stderr),
+    }
     if all(leg in _RETIRED_LEGS for leg in legs):
         raw = sys.stdin.buffer.read()
         if _is_submission(raw) is False:
@@ -576,7 +593,7 @@ def _which_on_path(name: str) -> "str | None":
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         for suffix in suffixes if folder else ():
             found = os.path.join(folder.strip('"'), name + suffix)
-            if os.path.isfile(found) and os.access(found, os.X_OK):
+            if os.path.isfile(found) and (os.name == "nt" or os.access(found, os.X_OK)):
                 return found
     return None
 
@@ -614,7 +631,8 @@ class _Raw(str):
 
 def _merge_object(out: bytes) -> "dict | None":
     try:
-        text = out.decode("utf-8")
+        # trap: a script on Windows writes in the box's code page; the host reads that as replaced, and refuses.
+        text = out.decode("utf-8", "replace")
         if text.startswith("\ufeff"):
             text = text[1:]
         answer = json.loads(text, parse_int=_Raw, parse_float=_Raw, parse_constant=_Raw)
@@ -805,8 +823,10 @@ def _refuses(part: "tuple[int, bytes, bytes]") -> bool:
 
 def _run_several(scripts: "list[str]") -> int:
     # invariant: a script that cannot be started makes the call exit 1 unless a sibling refuses, never 0.
+    import queue
     import subprocess
     import tempfile
+    import threading
     import time
 
     launched = time.monotonic()
@@ -814,10 +834,15 @@ def _run_several(scripts: "list[str]") -> int:
     interpreter = _default_interpreter()
     parts: "list" = [None] * len(scripts)
     running: dict = {}
+    ended: "queue.SimpleQueue[int]" = queue.SimpleQueue()
     failed = False
 
     def note(script: str, what: str) -> "tuple[int, bytes, bytes]":
         return 1, b"", ("hook-run: hook %s %s\n" % (script, what)).encode("utf-8", "replace")
+
+    def await_end(i: int, child: "subprocess.Popen[bytes]") -> None:
+        child.wait()
+        ended.put(i)
 
     for i, script in enumerate(scripts):
         try:
@@ -836,23 +861,24 @@ def _run_several(scripts: "list[str]") -> int:
         except OSError as exc:
             failed = True
             parts[i] = note(script, "could not be started: %s" % type(exc).__name__)
+            continue
+        try:
+            threading.Thread(target=await_end, args=(i, child), daemon=True).start()
+        except RuntimeError:  # the box is out of threads
+            await_end(i, child)
 
     deadline = None
     while running:
-        for i, (child, out, err) in list(running.items()):
-            code = child.poll()
-            if code is None:
-                continue
-            out.seek(0)
-            err.seek(0)
-            parts[i] = code, out.read(), err.read()
-            del running[i]
-        if deadline is None and any(part is not None and _refuses(part) for part in parts):
-            deadline = max(launched + _GUARD_ALL_SECS, time.monotonic() + _GUARD_LAST_SECS)
-        if deadline is not None and time.monotonic() >= deadline:
+        try:
+            i = ended.get(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
             break
-        if running:
-            time.sleep(0.01)
+        child, out, err = running.pop(i)
+        out.seek(0)
+        err.seek(0)
+        parts[i] = child.returncode, out.read(), err.read()
+        if deadline is None and _refuses(parts[i]):
+            deadline = max(launched + _GUARD_ALL_SECS, time.monotonic() + _GUARD_LAST_SECS)
     for i, (child, _, _) in running.items():
         child.kill()
         child.wait()

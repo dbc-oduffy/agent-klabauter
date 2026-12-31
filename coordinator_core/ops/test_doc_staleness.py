@@ -23,6 +23,7 @@ from coordinator_core.ops.doc_staleness import (
     build_doc_staleness_report_from_registry,
 )
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -39,7 +40,7 @@ def _git(repo: Path, *args: str, when: datetime | None = None) -> None:
         stamp = when.strftime("%Y-%m-%dT%H:%M:%S%z")
         env["GIT_AUTHOR_DATE"] = stamp
         env["GIT_COMMITTER_DATE"] = stamp
-    subprocess.run(
+    git_setup.run(
         [
             "git",
             "-C",

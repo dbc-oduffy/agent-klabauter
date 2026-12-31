@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.bash_guards import bump_outside_repo_write as guard
+from coordinator_core.ops import queue_append
 from coordinator_core.testing.home_sandbox import sandbox_home
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.guard_messages.testing import envelope_of
@@ -28,7 +30,7 @@ def _posix(p: Path) -> str:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture()
@@ -58,7 +60,11 @@ def env(tmp_path, monkeypatch):
     mem.mkdir(parents=True)
     sandbox_home(monkeypatch, home)
     session_start.write_session_start_record("sess-memcap", launch_cwd=str(anchor))
-    return {"anchor": anchor, "mem": mem}
+    queue_root = tmp_path / "queue-root"
+    queue_root.mkdir()
+    monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(queue_root))
+    monkeypatch.setattr(queue_append, "_lesson_temp_roots", lambda: [str(tmp_path)])
+    return {"anchor": anchor, "mem": mem, "lessons": queue_root / "state" / "lessons"}
 
 
 def _fill(mem: Path, count: int) -> None:
@@ -67,7 +73,7 @@ def _fill(mem: Path, count: int) -> None:
 
 
 def _check(env, cmd: str):
-    return _enveloped(guard.check_bump_outside_repo_write)(cmd, "sess-memcap", str(env["anchor"]), {})
+    return _enveloped(guard.check_memory_write)(cmd, "sess-memcap", str(env["anchor"]), {})
 
 
 def _reason(result) -> str:
@@ -93,6 +99,7 @@ def test_new_file_at_cap_allows_and_evicts_oldest(env, shape):
     assert (env["mem"] / "body-1.md").exists()
     log = env["mem"].parent / "memory-evictions.jsonl"
     assert '"name": "body-0.md"' in log.read_text(encoding="utf-8")
+    assert len(list(env["lessons"].glob("*-body-0-*.yaml"))) == 1
 
 
 @pytest.mark.parametrize("shape", ["heredoc", "cp", "redirect"])
@@ -127,3 +134,25 @@ def test_warn_level_does_not_deny(env, monkeypatch):
     result = _check(env, f"echo body > {_posix(env['mem'] / 'sixth.md')}")
 
     assert result is None or result["hookSpecificOutput"].get("permissionDecision") != "deny"
+
+
+def test_bash_reports_both_saves_at_the_cap(env, monkeypatch):
+    from coordinator_core.write_guards import guard_memory_store_cap as memory
+
+    _fill(env["mem"], 5)
+    original = env["mem"] / "body-0.md"
+    held = env["mem"] / ".evict-sample" / original.name
+    held.parent.mkdir()
+    held.write_text("second save", encoding="utf-8")
+
+    def collision(*args, **kwargs):
+        raise memory.TwoSavesPreserved(original, held)
+
+    monkeypatch.setattr(memory, "evict_oldest", collision)
+    result = _check(env, f"echo body > {_posix(env['mem'] / 'sixth.md')}")
+    advice = result["hookSpecificOutput"]
+    assert advice["permissionDecision"] == "allow"
+    assert original.name in advice["additionalContext"]
+    assert held.parent.name in advice["additionalContext"]
+    assert original.read_text(encoding="utf-8") == "kept"
+    assert held.read_text(encoding="utf-8") == "second save"

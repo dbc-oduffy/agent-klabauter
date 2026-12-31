@@ -1545,5 +1545,7 @@ def test_refused_after_close_listener_leaves_in_flight_at_zero(monkeypatch: pyte
     ctx, closed = _admitting_ctx(monkeypatch)
     ctx.close_listener()
     ctx._accept_and_replenish(1)
+    for worker in [t for t in threading.enumerate() if t.name == "warm-pipe-drain-refusal"]:
+        worker.join(10)
     assert ctx.in_flight() == 0
     assert closed == [1]

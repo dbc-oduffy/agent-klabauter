@@ -8,7 +8,7 @@ import re
 
 from coordinator_core.ops.dispatch_emit import ask_compose, launcher_staged_twin as twin, nested_run_contract as nrc
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, unshare_blitz_call
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import _BLITZ_FN, _SIZING
 from pathlib import Path
 import pytest
@@ -65,11 +65,11 @@ def test_restage_after_denial_without_a_sizing_plan_edge_seeds_no_plan_rather_th
 
 def _script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
-    return compose_ask_script(
+    return unshare_blitz_call(compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
         script_path="scratch/warp/x.mjs", in_run_commit=True, launcher_child=True, **REVIEW_KW,
-    )
+    ))
 
 
 def test_composed_script_runs_plan_blitz_only_when_no_resume_block(monkeypatch: pytest.MonkeyPatch) -> None:

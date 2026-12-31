@@ -1,12 +1,15 @@
 """Tests for the registered-band semantic-search builder and one-shot corrected retry."""
 from __future__ import annotations
 
+from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import semantic_search_prevet as sp
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 REG = ("code", "docs")
 
@@ -91,6 +94,6 @@ def test_uncorrectable_args_record_defect_without_retry():
 
 def test_self_check_entry_point():
     proc = subprocess.run([sys.executable, "-m", "coordinator_core.ops.dispatch_emit.semantic_search_prevet", "--self-check"],
-                          capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                          cwd=_REPO_ROOT, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr
     assert len(proc.stdout.strip().splitlines()) == len(sp.RECORDED_REFUSALS)

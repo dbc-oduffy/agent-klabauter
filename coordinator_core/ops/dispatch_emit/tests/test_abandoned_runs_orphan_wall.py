@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import ref_cas_retry
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import abandoned_runs as ar
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.warm import entry_seam, live_runs
@@ -31,7 +32,7 @@ LOST = "compare-and-swap failed -- refs/heads/main moved since abc was captured"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

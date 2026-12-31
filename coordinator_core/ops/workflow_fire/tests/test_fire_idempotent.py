@@ -100,12 +100,18 @@ def test_fast_terminal_child_keeps_digest_handle(target, monkeypatch: pytest.Mon
 def test_expired_reservation_reports_execution_ambiguity_without_respawn(target) -> None:
     script, digest, started = target
     path = fire._record_path(fire._registry_dir(), "lost-spawner")
+    parameters = fire._checked_args_path(path)
+    parameters.parent.mkdir(parents=True, exist_ok=True)
+    parameters.write_bytes(b"{}")
     fire._write_record(path, {"fire_id": "lost-spawner", "state": "pending", "reserved_at": 0,
                              "script_path": str(script), "sha256": digest})
     result = fire.fire_workflow(str(script), expected=digest)
     assert result["state"] == "exited" and result["execution_started"] is None
     assert "cannot be determined" in result["execution_note"]
     assert result["already_fired"] and not started
+    assert parameters.read_bytes() == b"{}"
+    fire._write_record(path, {**result, "execution_started": True})
+    assert not parameters.exists()
 
 
 def test_cap_lock_never_routes_completion_messages(target, monkeypatch: pytest.MonkeyPatch) -> None:

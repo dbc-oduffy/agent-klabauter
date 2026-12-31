@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered
     _write,
     repo,  # noqa: F401  (fixture)
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -55,8 +56,8 @@ def _test_count_advisories(out: dict) -> list:
 
 
 def test_an_uncited_test_count_lands_with_an_advisory(repo):  # noqa: F811
-    _write(repo, "a.py", "def a_tool():\n    return 1\n")
-    _write(repo, NOTE, "# Delivery\n\nValidation: 245 passed / 1 failed.\n")
+    journaled_write(repo, RUN, "a.py", "def a_tool():\n    return 1\n")
+    journaled_write(repo, RUN, NOTE, "# Delivery\n\nValidation: 245 passed / 1 failed.\n")
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=("a.py",)),), deliverable_id=DLV, plan_path=PLAN)
     _write(repo, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
     token = run_token.mint(repo, RUN, "run.mjs")
@@ -79,8 +80,8 @@ def test_the_registry_records_test_count_uncited_without_denying():
 
 def test_a_count_citing_its_verdict_file_lands(repo):  # noqa: F811
     digest = _verdict_file(repo)
-    _write(repo, "a.py", "def a_tool():\n    return 1\n")
-    _write(repo, NOTE, f"# Delivery\n\n12 passed, 0 failed [verdict: {VERDICT} sha256:{digest}]\n")
+    journaled_write(repo, RUN, "a.py", "def a_tool():\n    return 1\n")
+    journaled_write(repo, RUN, NOTE, f"# Delivery\n\n12 passed, 0 failed [verdict: {VERDICT} sha256:{digest}]\n")
 
     out = _call(repo)
 
@@ -90,8 +91,8 @@ def test_a_count_citing_its_verdict_file_lands(repo):  # noqa: F811
 
 def test_a_cited_count_the_verdict_does_not_carry_lands_with_an_advisory(repo):  # noqa: F811
     digest = _verdict_file(repo)
-    _write(repo, "a.py", "def a_tool():\n    return 1\n")
-    _write(repo, NOTE, f"# Delivery\n\n99 passed [verdict: {VERDICT} sha256:{digest}]\n")
+    journaled_write(repo, RUN, "a.py", "def a_tool():\n    return 1\n")
+    journaled_write(repo, RUN, NOTE, f"# Delivery\n\n99 passed [verdict: {VERDICT} sha256:{digest}]\n")
 
     out = _call(repo)
 
@@ -102,8 +103,8 @@ def test_a_cited_count_the_verdict_does_not_carry_lands_with_an_advisory(repo): 
 
 
 def test_a_note_stating_no_count_lands_unchanged(repo):  # noqa: F811
-    _write(repo, "a.py", "def a_tool():\n    return 1\n")
-    _write(repo, NOTE, "# Delivery\n\nAll tests green.\n")
+    journaled_write(repo, RUN, "a.py", "def a_tool():\n    return 1\n")
+    journaled_write(repo, RUN, NOTE, "# Delivery\n\nAll tests green.\n")
 
     out = _call(repo)
 

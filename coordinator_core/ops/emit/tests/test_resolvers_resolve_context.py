@@ -152,12 +152,12 @@ class TestRegistryCoordinatorRoot:
         ml = tmp_path / "settings-home" / "machine-local"
         ml.mkdir(parents=True)
         (ml / "registry.local.toml").write_text(
-            "[plugin.mirrors.coordinator-claude]\n"
+            "[plugin.mirrors.agent-coordinator]\n"
             f"live_path = '{local_root}'\n",
             encoding="utf-8",
         )
         (ml / "registry.toml").write_text(
-            "[plugin.mirrors.coordinator-claude]\n"
+            "[plugin.mirrors.agent-coordinator]\n"
             f"live_path = '{tracked_root}'\n",
             encoding="utf-8",
         )

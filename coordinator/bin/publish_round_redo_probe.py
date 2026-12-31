@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Read publish round logs and count work a round did twice.
 
 Run: python coordinator/bin/publish_round_redo_probe.py LOG [LOG ...]

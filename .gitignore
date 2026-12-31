@@ -8,6 +8,9 @@
 # that runs Python inside a fresh clone of the published repo (pytest, a stray `python -m`)
 # accumulates untracked bytecode-cache noise otherwise.
 
+# The builds this box runs from: `agent-klabauter install` puts them there.
+/live/
+
 # --- Python build artifacts ---
 __pycache__/
 *.pyc

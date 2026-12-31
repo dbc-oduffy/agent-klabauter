@@ -15,7 +15,10 @@ import uuid
 
 import pytest
 
+from coordinator_core.content_root import POINTER_NAME
+from coordinator_core.testing.content_root import content_root_and_present
 from coordinator_core.warm.tests.test_door_read_deadline_posix import runtime_base
+from coordinator_core.testing import git_setup
 
 
 def test_clock_is_same_boot_and_shared_across_processes():
@@ -28,6 +31,7 @@ def test_clock_is_same_boot_and_shared_across_processes():
         [sys.executable, "-c", "import json; from coordinator_core.ops.workflow_fire.issued_deadline "
          "import boot_clock; print(json.dumps(boot_clock()))"],
         cwd=Path(__file__).resolve().parents[4], capture_output=True, text=True, check=True, timeout=2,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     after = boot_clock()
     boot, tick = json.loads(result.stdout)
@@ -99,7 +103,7 @@ def test_approval_is_pinned_to_opened_private_member(tmp_path, monkeypatch):
 _NATIVE_CALLER = """
 import json, os, pathlib, socket, struct, subprocess, sys, time
 
-assert sys.argv[1] == "exec" and "--json" in sys.argv
+assert "exec" in sys.argv and "--json" in sys.argv
 workspace = sys.argv[sys.argv.index("-C") + 1]
 host, profile, thread = [os.environ[key] for key in ("FIXTURE_RUNTIME", "FIXTURE_SEATBELT", "FIXTURE_THREAD")]
 host = pathlib.Path(host)
@@ -155,7 +159,7 @@ for _ in range(2):
         with subprocess.Popen(command, cwd=workspace, env=env, stdout=subprocess.PIPE, text=True) as submit:
             notice.sendall(struct.pack("!I", submit.pid))
             assert notice.recv(1) == b"Y"
-            output, _ = submit.communicate(timeout=2)
+            output, _ = submit.communicate(timeout=60)
     print(json.dumps({"type": "fixture.submit", "returncode": submit.returncode,
                       "response": json.loads(output)}), flush=True)
 """
@@ -166,6 +170,9 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
     if sys.platform != "darwin":
         pytest.skip("Darwin issued allocation")
     root = Path(__file__).resolve().parents[4]
+    content_root, content_present = content_root_and_present()
+    if not content_present:
+        pytest.skip("no coordinator content root to supply the review roster")
     settings = tmp_path / "relocated-settings"
     package = settings / "native-host-submit-v1"
     generation = package / "build-fixture"
@@ -177,7 +184,8 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
     subprocess.run(
         ["cc", "-O2", "-std=c11", f'-DPYTHON_BIN="{sys.executable}"', "-o", str(generation / "coordinator-invoke"),
          str(door / "door_posix.c"), str(door / "door_core.c")],
-        check=True, capture_output=True, timeout=2,
+        check=True, capture_output=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     native = generation / "codex"
     native.write_text(f"#!{sys.executable}\n" + _NATIVE_CALLER)
@@ -185,7 +193,7 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
     workspace = tmp_path / "relocated-workspace"
     state = workspace / ".coordinator-local"
     state.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(workspace)], check=True, timeout=2)
+    git_setup.run(["git", "init", "-q", str(workspace)], check=True, timeout=2, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     allocation = tmp_path / "host-allocation"
     allocation.mkdir(mode=0o700)
     params = {"ask": "Check duplicate Elm records in the isolated fixture", "ask_source": "relayed"}
@@ -197,10 +205,12 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(root))
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(root))
     monkeypatch.syspath_prepend(str(root / "coordinator/bin"))
     from coordinator_core.bash_guards import _heavy_command_class
+    from coordinator_core.ops.workflow_fire import backend_preflight
     from coordinator_core.session import host_session_registry
     from coordinator_core.warm import engine_root
 
@@ -209,6 +219,10 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
     stamp.write_text("sha:fixture\n")
     monkeypatch.setenv("COORDINATOR_DOOR_ENGINE_ROOT", str(stamp.parents[1]))
     monkeypatch.setattr(engine_root, "current_engine_clone", lambda: stamp.parents[1])
+
+    pointer = settings / "machine-local" / POINTER_NAME
+    pointer.parent.mkdir()
+    pointer.write_text(content_root + "\n", encoding="utf-8")
 
     # Native registration events are synthetic. Both launcher and receiver still
     # verify their associated PID and birth against the running native fixture.
@@ -230,6 +244,7 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
 
     monkeypatch.setattr(host_session_registry, "lookup", lookup)
     monkeypatch.setattr(_heavy_command_class, "admit_before_spawn_in_process", refuse_worker)
+    monkeypatch.setattr(backend_preflight, "preflight", lambda backend: {"status": "ok"})
     launcher = runpy.run_path(str(root / "coordinator/bin/headless-em-launch.py"))["main"]
     runtime = runtime_base.resolve()
     (generation / "socket-directory").write_text(str(runtime))
@@ -366,6 +381,7 @@ with socket.socket(fileno=exit_fd) as exit_gate:
         unrelated = stack.enter_context(subprocess.Popen(
             [sys.executable, "-c", "import sys; print(sys.stdin.readline(), end='')"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ))
         record = tmp_path / "fire.json"
         argv = [sys.executable, "-c", driver, str(exit_read.fileno()), str(descendant_fd.fileno()),
@@ -404,7 +420,7 @@ def test_mint_boundary_post_mint_expiry_and_no_ordinary_downgrade(tmp_path, monk
     from coordinator_core.hooks import submit_engine_ask
     from coordinator_core.install.engine_root_for_install import InstallEngineRoot
     from coordinator_core.ops import engine_ask_submit
-    from coordinator_core.ops.dispatch_emit import pending_oracle, run_token
+    from coordinator_core.ops.dispatch_emit import pending_oracle, requirements_ledger, run_token
     from coordinator_core.ops.workflow_fire import authority, headless, issued_deadline as contract, op
     from coordinator_core.ops.workflow_fire.tests.test_headless_published_root import _isolate
 
@@ -451,6 +467,9 @@ def test_mint_boundary_post_mint_expiry_and_no_ordinary_downgrade(tmp_path, monk
     def fake_eval(payload):
         nonlocal now_ns
         tok = run_token.mint(repo, "ask-20261204T120001-cc22dd", script_rel, session_id="sess-1")
+        # The real emit binds the authenticated route to the run it mints.
+        requirements_ledger.bind_verified_route(
+            repo, "ask-20261204T120001-cc22dd", {"version": 1, "session_id": "sess-1", "provider": "codex"})
         now_ns = approval.expires_ns
         return {
             "hookSpecificOutput": {
@@ -462,6 +481,9 @@ def test_mint_boundary_post_mint_expiry_and_no_ordinary_downgrade(tmp_path, monk
         }
 
     monkeypatch.setattr(submit_engine_ask, "evaluate", fake_eval)
+    # Submit identity comes from the caller's environment, never from the claimed params.
+    monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "sess-1")
     with contract.bind_issued_deadline(approval):
         post_mint = engine_ask_submit._engine_ask_submit(dict(params), repo)
     assert post_mint["run_id"] == "ask-20261204T120001-cc22dd"
@@ -473,10 +495,11 @@ def test_mint_boundary_post_mint_expiry_and_no_ordinary_downgrade(tmp_path, monk
     for retry_kwargs in (
         {"script_path": str(script_file), "backend": "codex", "executor": "headless"},
         {"script_path": str(script_file), "backend": "codex", "executor": "headless", "refire": True},
-        {"script_path": str(script_file), "backend": "claude", "executor": "claude"},
     ):
         with pytest.raises(contract.DeadlineRefused):
             op._workflow_fire(retry_kwargs, repo)
+    with pytest.raises(contract.DeadlineRefused, match="invalid-fire-binding"):
+        op._workflow_fire({"script_path": str(script_file), "backend": "claude", "executor": "claude"}, repo)
 
     sizing = repo / "state/sizings/2026-12/s.yaml"
     sizing.parent.mkdir(parents=True, exist_ok=True)
@@ -490,25 +513,48 @@ def test_mint_boundary_post_mint_expiry_and_no_ordinary_downgrade(tmp_path, monk
                                        recovery_event=event) is False
 
 
+def test_preflight_refusal_with_notify_target_is_returned_not_raised(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire import authority, backend_preflight, headless, op
+
+    root = tmp_path.resolve()
+    (root / ".git").mkdir()
+    script = root / "plain.workflow.mjs"
+    script.write_text("export const meta={};\n", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(authority, "require_fire_authority",
+                        lambda *a, **k: authority.Principal("sess1", "em", {}))
+    monkeypatch.setattr(headless, "_worker_engine_root", lambda: root)
+    monkeypatch.setattr(backend_preflight, "preflight", lambda backend: {"refused": "backend-unavailable"})
+    params = {"script_path": str(script), "backend": "codex", "executor": "headless", "notify_to": "peer"}
+
+    assert op._workflow_fire(params, root) == {"refused": "backend-unavailable", "backend_family": "codex"}
+
+
 def test_queued_issued_submit_drains_with_exact_bound_or_withdraws_when_expired(tmp_path, monkeypatch):
     import asyncio
     from coordinator_core.ask_spool import drain, record
     from coordinator_core.ipc import dispatch_message
     from coordinator_core.ops.dispatch_emit import blocker_check, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-    from coordinator_core.ops.workflow_fire import authority, fire as fire_reg, headless, issued_deadline as contract
+    from coordinator_core.ops.workflow_fire import (
+        authority, backend_preflight, fire as fire_reg, headless, issued_deadline as contract,
+    )
     from coordinator_core.warm.server import _run_ask_spool_drain
 
     if sys.platform != "darwin":
         pytest.skip("Darwin issued allocation")
     root = tmp_path.resolve()
     (root / ".git").mkdir(exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")  # the drain parks a non-checkout
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setattr(drain, "_gem_session", lambda: None)
     monkeypatch.setattr(headless, "_worker_engine_root", lambda: root)
+    monkeypatch.setattr(backend_preflight, "preflight", lambda backend: {})  # no provider CLI is probed
     monkeypatch.setattr(fire_reg, "_LIVENESS_POLL_ATTEMPTS", 1)
     monkeypatch.setattr(authority, "caller_principal", lambda *args: authority.Principal("sess1", "em", {}))
+    monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "sess1")
 
     launches = []
 
@@ -582,9 +628,13 @@ def test_installed_door_custodian_reconciles_registration_gap_reparented_descend
                         lambda *a: SimpleNamespace(admitted=True))
     monkeypatch.setattr(headless, "_worker_engine_root", lambda: real_root)
 
+    # Cutoffs that setup work must beat; a loaded host needs seconds to reach each one.
+    cutoff_ns = 8_000_000_000
+    witness_grace_s = cutoff_ns / 1_000_000_000 + 10.0
+
     # 1. End-to-end installed issued door launch -> real custodian -> early caller exit -> cutoff witness + replay
     boot, now = contract.boot_clock()
-    approval = contract.IssuedDeadline("alloc-e2e-live", contract.request_digest(params), boot, now + 800_000_000)
+    approval = contract.IssuedDeadline("alloc-e2e-live", contract.request_digest(params), boot, now + cutoff_ns)
     _issued_member(allocation, approval)
     code, events, stderr = launch(approval)
     first, replay = [e for e in events if e["type"] == "fixture.submit"]
@@ -601,7 +651,7 @@ def test_installed_door_custodian_reconciles_registration_gap_reparented_descend
         "script_sha256": res["sha256"],
         "fire_id": res["fire_id"],
     }
-    wait_live = time.monotonic() + 2.5
+    wait_live = time.monotonic() + witness_grace_s
     live_witness = None
     while time.monotonic() < wait_live:
         live_witness = contract.read_terminal_witness(Path(saved_fire["artifact_dir"]))
@@ -624,10 +674,11 @@ def test_installed_door_custodian_reconciles_registration_gap_reparented_descend
         unrelated = stack.enter_context(subprocess.Popen(
             [sys.executable, "-c", "import sys; print(sys.stdin.readline(), end='', flush=True)"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ))
 
         boot, now = contract.boot_clock()
-        gap_bound = contract.IssuedDeadline("alloc-gap", "b" * 64, boot, now + 2_000_000_000)
+        gap_bound = contract.IssuedDeadline("alloc-gap", "b" * 64, boot, now + cutoff_ns)
         gap_script = source.parent / "scratch/warp/ask-20261204T120010-gap001.workflow.mjs"
         gap_script.parent.mkdir(parents=True, exist_ok=True)
         gap_effect = iso_dir / "gap-late-effect"
@@ -654,7 +705,7 @@ def test_installed_door_custodian_reconciles_registration_gap_reparented_descend
                 headless.start(str(gap_script), cwd=str(source.parent), run_id="ask-20261204T120010-gap001",
                                issued_deadline=gap_bound)
         gap_rec_path, gap_art = interrupted_artifacts[0]
-        deadline_wait = time.monotonic() + 1.5
+        deadline_wait = time.monotonic() + witness_grace_s
         witness = None
         while time.monotonic() < deadline_wait:
             witness = contract.read_terminal_witness(gap_art)
@@ -671,29 +722,29 @@ def test_installed_door_custodian_reconciles_registration_gap_reparented_descend
         py_code = (
             f"import os, pathlib, time; "
             f"pathlib.Path({json.dumps(str(desc_pid_file))}).write_text(str(os.getpid())); "
-            f"time.sleep(2.5); "
+            f"time.sleep(60); "
             f"pathlib.Path({json.dumps(str(desc_late_file))}).write_text('late')"
         )
         desc_script.write_text(
             "export const meta={};\n"
             "const { spawn } = await import('node:child_process');\n"
             f"const child = spawn({json.dumps(sys.executable)}, ['-c', {json.dumps(py_code)}], {{stdio: 'ignore'}});\n"
-            "await new Promise(r => setTimeout(r, 2500));\n"
+            "await new Promise(r => setTimeout(r, 60000));\n"
             "return {ok: true};\n",
             encoding="utf-8",
         )
         boot, now = contract.boot_clock()
-        desc_bound = contract.IssuedDeadline("alloc-desc", "c" * 64, boot, now + 1_000_000_000)
+        desc_bound = contract.IssuedDeadline("alloc-desc", "c" * 64, boot, now + cutoff_ns)
         desc_rec = headless.start(str(desc_script), cwd=str(source.parent), run_id="ask-20261204T120011-desc01",
                                   issued_deadline=desc_bound)
         desc_art = Path(desc_rec["artifact_dir"])
-        wait_pid = time.monotonic() + 1.5
+        wait_pid = time.monotonic() + witness_grace_s
         while not desc_pid_file.exists() and time.monotonic() < wait_pid:
             time.sleep(0.01)
         assert desc_pid_file.exists(), (desc_art / "runtime.stderr").read_text(errors="replace") if (desc_art / "runtime.stderr").exists() else ""
         spawned_desc_pid = int(desc_pid_file.read_text())
 
-        wait_witness = time.monotonic() + 3.0
+        wait_witness = time.monotonic() + witness_grace_s
         desc_witness = None
         while time.monotonic() < wait_witness:
             desc_witness = contract.read_terminal_witness(desc_art)
@@ -713,7 +764,7 @@ def test_installed_door_custodian_reconciles_registration_gap_reparented_descend
             encoding="utf-8",
         )
         boot, now = contract.boot_clock()
-        fin_bound = contract.IssuedDeadline("alloc-fin", "d" * 64, boot, now + 450_000_000)
+        fin_bound = contract.IssuedDeadline("alloc-fin", "d" * 64, boot, now + cutoff_ns)
         fin_art = registry / "headless" / "fin-trial"
         fin_art.mkdir(parents=True)
         (fin_art / "start").touch()

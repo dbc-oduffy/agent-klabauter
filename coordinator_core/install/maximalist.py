@@ -163,6 +163,7 @@ if not sys.path or sys.path[0] != _EXPECTED_REPO_ROOT:
         sys.path.remove(_EXPECTED_REPO_ROOT)
     sys.path.insert(0, _EXPECTED_REPO_ROOT)
 
+from coordinator_core import temp_layout
 from coordinator_core._settings_home import (
     LEGACY_SETTINGS_DIR_NAME,
     SETTINGS_DIR_NAME,
@@ -246,13 +247,12 @@ def _resolve_effective_claude_home(env: Dict[str, str]) -> Optional[str]:
     """Canonical `<home>/.claude` using `require_home()`'s OWN precedence
     (`CLAUDE_HOME` -> `HOME` -> `USERPROFILE`), or `None` if none resolves.
 
-    `guard_repo_setup_claude_home_refusal._resolve_claude_home` (below)
-    checks `CLAUDE_CONFIG_DIR` first and never consults `CLAUDE_HOME` at
-    all -- correct for its own Bash-guard callers, but a mismatch here:
+    `claude_home_target._resolve_claude_home` checks `CLAUDE_CONFIG_DIR`
+    first and never consults `CLAUDE_HOME`. This differs from Step 7.
     Step 7's `_scaffold_root` is built from `claude_home_dir`, itself
     `require_home()`'s return value. Whenever `CLAUDE_HOME` is set and
     differs from `HOME` (routine on a sandboxed/cloud box), the two
-    resolvers disagree and the guard-reused check below misses the exact
+    resolvers disagree and the repository check alone misses the exact
     target it exists to refuse (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-
     fixes-doe-thread.md chunk C2, item 27 -- this is the residual gap left
     after state/bug-backlog/2026-08-28-step-7-scaffolds-claude-home-
@@ -274,20 +274,13 @@ def _scaffold_root_is_claude_home(scaffold_root: str, env: Dict[str, str]) -> bo
     """True iff `scaffold_root` (Step 7's canonical-structure scaffold
     target) resolves to Claude Home.
 
-    `guard_repo_setup_claude_home_refusal` denies exactly this comparison
-    for a Bash-invoked scaffold -- but Step 7 calls
-    `scaffold_canonical_structure` natively, in-process, so that PreToolUse
-    guard never runs on this path (state/bug-backlog/2026-08-28-step-7-
-    scaffolds-claude-home-around-a-guard-that-would-refuse-it.yaml). This
-    reuses that guard's own primitives so both refusals stay one
-    definition rather than two that can drift -- and additionally checks
-    `_resolve_effective_claude_home` above, since the guard's own
-    resolver misses a `CLAUDE_HOME`-vs-`HOME` divergence the guard was
-    never exercised against (item 27's residual gap).
+    Step 7 calls `scaffold_canonical_structure` natively, in-process
+    (state/bug-backlog/2026-08-28-step-7-scaffolds-claude-home-around-a-
+    guard-that-would-refuse-it.yaml). Share the repository setup check
+    and additionally check `_resolve_effective_claude_home` above for
+    `CLAUDE_HOME` vs `HOME` divergence (item 27's residual gap).
     """
-    from coordinator_core.bash_guards.guard_repo_setup_claude_home_refusal import (
-        resolves_to_claude_home,
-    )
+    from coordinator_core.install.claude_home_target import resolves_to_claude_home
 
     if resolves_to_claude_home(scaffold_root, env):
         return True
@@ -1047,10 +1040,11 @@ def resolver_family_gap_cause(
 
 
 def _defender_offer(check_only: bool, non_interactive: bool, orch: _Orchestrator) -> None:
-    """Phase 3 Step 1c -- Windows Defender process-exclusion offer.
+    """Phase 3 Step 1c -- Windows Defender exclusion offers.
 
-    Windows-only, admin-gated, operator-consented, default-DECLINED. Faithful
-    port of the bash oracle's PowerShell-driven admin check + consent prompt.
+    Windows-only, admin-gated, operator-consented, default-DECLINED. Two separate
+    questions: toolchain processes, then the throwaway folder(s). Consent to one
+    is never consent to the other.
     """
     orch.phase_header("Windows Defender process-exclusion offer (Phase 3 Step 1c -- declinable)")
 
@@ -1092,6 +1086,12 @@ def _defender_offer(check_only: bool, non_interactive: bool, orch: _Orchestrator
         )
         return
 
+    _defender_process_offer(ps, check_only, non_interactive, orch)
+    _defender_folder_offer(ps, check_only, non_interactive, orch)
+
+
+def _defender_process_offer(ps: str, check_only: bool, non_interactive: bool, orch: _Orchestrator) -> None:
+    """The toolchain-binary process exclusions; the caller has passed the host and admin checks."""
     print("[setup] Defender real-time scanning re-scans every spawned coordinator")
     print("[setup]   interpreter process; excluding them cuts spawn latency (measured")
     print("[setup]   bash p90 285ms -> 19.5ms) but a COMPROMISED interpreter would then")
@@ -1172,6 +1172,78 @@ def _defender_offer(check_only: bool, non_interactive: bool, orch: _Orchestrator
     else:
         for t in targets:
             print(f"WARN: failed to add Defender exclusion for {t} (non-fatal)", file=sys.stderr)
+        orch.failed = True
+
+
+def _throwaway_exclusion_folders() -> List[str]:
+    """The ``throwaway.noindex`` folder(s) the engine root's throwaway trees can land in.
+
+    Empty when the engine root is unknown. Any path not named ``throwaway.noindex``
+    is dropped, so a repo, home, scratch root or drive root is never offered.
+    """
+    engine_root = _resolve_engine_root_or_none()
+    if engine_root is None:
+        return []
+    folders: List[str] = []
+    try:
+        for same_volume in (False, True):
+            shared = temp_layout.throwaway_dir(engine_root, same_volume=same_volume).parent
+            if shared.name == temp_layout.THROWAWAY_DIRNAME and str(shared) not in folders:
+                folders.append(str(shared))
+    except Exception as exc:  # noqa: BLE001 -- an unresolvable folder is never offered
+        print(f"[setup]   Throwaway folder not resolved ({exc}) -- no path exclusion offered.")
+        return []
+    return folders
+
+
+def _defender_folder_offer(ps: str, check_only: bool, non_interactive: bool, orch: _Orchestrator) -> None:
+    """The throwaway-folder path exclusion; the caller has passed the host and admin checks."""
+    folders = _throwaway_exclusion_folders()
+    if not folders:
+        return
+
+    print("[setup] Throwaway repo copies can also be excluded from Defender by folder.")
+    print("[setup]   Anything in these folders runs unscanned:")
+    for f in folders:
+        print(f"[setup]     - {f}")
+
+    if check_only:
+        orch.skip_note("Defender path exclusion apply", "check-only (would prompt for consent above)", mandatory=False)
+        return
+    if non_interactive or not sys.stdin.isatty():
+        print("[setup]   Non-interactive/unattended context -- default is DECLINED, no folder excluded.")
+        return
+
+    try:
+        consent = input("[setup] Add a Defender path exclusion for exactly the folder(s) above? [y/N] ")
+    except EOFError:
+        consent = ""
+    if not consent.strip().lower().startswith("y"):
+        print("[setup]   Declined -- no folder excluded.")
+        return
+
+    blocked = _substrate_plane_check_module._refuse_machine_mutation(
+        "Defender path exclusions", what="add Defender path exclusions", check_temp_path=False
+    )
+    if blocked:
+        print(f"[setup]   {blocked}")
+        return
+
+    rc = _run(
+        [
+            ps, "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+            "Add-MpPreference -ExclusionPath ($env:EXCL_PATHS -split \"`n\")",
+        ],
+        env={**os.environ, "EXCL_PATHS": "\n".join(folders)},
+    )
+    if rc == 0:
+        for f in folders:
+            print(f"[setup]   Excluded: {f}")
+        quoted = ",".join("'" + f.replace("'", "''") + "'" for f in folders)
+        print(f"[setup]   Undo (elevated PowerShell): Remove-MpPreference -ExclusionPath {quoted}")
+    else:
+        for f in folders:
+            print(f"WARN: failed to add Defender path exclusion for {f} (non-fatal)", file=sys.stderr)
         orch.failed = True
 
 
@@ -2524,9 +2596,10 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
             ),
         ),
         # Clause 2 — `_defender_offer` (Windows-only, admin-gated,
-        # operator-consented, default-DECLINED): adds process-exclusion
-        # entries to Windows Defender's real-time scanning config via
-        # `powershell.exe -Command Add-MpPreference -ExclusionProcess`.
+        # operator-consented, default-DECLINED): adds process exclusions
+        # (`Add-MpPreference -ExclusionProcess`) and, on a second consent, a
+        # path exclusion for the `throwaway.noindex` folder(s)
+        # (`-ExclusionPath`; undo with `Remove-MpPreference -ExclusionPath`).
         # No kind in the frozen eight-kind vocabulary honestly names a
         # third-party OS security-product preference write (Defender
         # persists this in an opaque, GUID-keyed registry hive this repo
@@ -2540,7 +2613,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 WriteSurfaceEntry(
                     kind="file-path",
                     reason=(
-                        "Windows Defender process-exclusion offer "
+                        "Windows Defender exclusion offers "
                         "(_defender_offer, Phase 3 Step 1c): consent-"
                         "gated, admin-elevation-gated, default-DECLINED "
                         "(no exclusion applied unless the operator "
@@ -2548,7 +2621,12 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                         "prompt). When accepted, runs "
                         "`Add-MpPreference -ExclusionProcess <path>` per "
                         "resolved toolchain binary (bash/git/sh) via "
-                        "powershell.exe; the resulting registry write "
+                        "powershell.exe. A second, separate consent runs "
+                        "`Add-MpPreference -ExclusionPath` for only the "
+                        "`throwaway.noindex` folder(s) of the engine root "
+                        "(under paths.scratch_root and/or <repo>/scratch); "
+                        "undo with `Remove-MpPreference -ExclusionPath "
+                        "<folder>`. The resulting registry write "
                         "location is Defender-internal and not enumerable "
                         "from this repo's own source."
                     ),

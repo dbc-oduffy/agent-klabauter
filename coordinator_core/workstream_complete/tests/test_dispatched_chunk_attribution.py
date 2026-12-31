@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.workstream_complete import review_scale_inputs, session_history
 
@@ -42,12 +43,12 @@ _OWN = "11111111-1111-4111-8111-111111111111"
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **_NO_WINDOW)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, **_NO_WINDOW)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **_NO_WINDOW)
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=root, check=True, **_NO_WINDOW)
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "add", "README.md"], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **_NO_WINDOW)
     claim = hub_for_common(root / ".git") / _OWN
     claim.mkdir(parents=True)
     (claim / "head_at_start").write_text(_head(root), encoding="utf-8")
@@ -73,15 +74,15 @@ def _head(root: Path) -> str:
 
 def _commit_without_trailer(root: Path, name: str) -> str:
     (root / name).write_text(f"{name}\n", encoding="utf-8")
-    subprocess.run(["git", "add", name], cwd=root, check=True, **_NO_WINDOW)
-    subprocess.run(["git", "commit", "-q", "-m", f"add {name}"], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "add", name], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "commit", "-q", "-m", f"add {name}"], cwd=root, check=True, **_NO_WINDOW)
     return _head(root)
 
 
 def _commit_with_foreign_trailer(root: Path, name: str, sid: str) -> str:
     (root / name).write_text(f"{name}\n", encoding="utf-8")
-    subprocess.run(["git", "add", name], cwd=root, check=True, **_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "add", name], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(
         ["git", "commit", "-q", "-m", f"add {name}", "--trailer", f"Session-Id: {sid}"],
         cwd=root,
         check=True,
@@ -190,11 +191,11 @@ def test_absent_governing_plan_is_not_an_error(tmp_path):
 
 def _commit_with_trailers(root: Path, name: str, *trailers: str) -> str:
     (root / name).write_text(f"{name}\n", encoding="utf-8")
-    subprocess.run(["git", "add", name], cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(["git", "add", name], cwd=root, check=True, **_NO_WINDOW)
     argv = ["git", "commit", "-q", "-m", f"add {name}"]
     for trailer in trailers:
         argv += ["--trailer", trailer]
-    subprocess.run(argv, cwd=root, check=True, **_NO_WINDOW)
+    git_setup.run(argv, cwd=root, check=True, **_NO_WINDOW)
     return _head(root)
 
 

@@ -32,9 +32,6 @@ drifts. It asserts only that no RENDERED guard message offers a retired shape.
 import pathlib
 import re
 
-from coordinator_core.write_guards import block_home_dir_memo_delivery as home_dir
-from coordinator_core.write_guards import block_oss_mirror_memo_delivery as oss_mirror
-from coordinator_core.write_guards import validate_frontmatter_schema_deny as deny
 
 #: `--topic` and `--body-file` are accepted by no verb -- `draft` takes TOPIC positionally.
 _DEAD_FLAGS = ("--topic", "--body-file")
@@ -60,57 +57,6 @@ def _retired_offers(message):
             if not has_verb and any(f in tail for f in _SEND_SHAPED):
                 out.append(("send-shaped flags, no verb", match.group(0).strip()))
     return out
-
-
-def _rendered_guard_messages():
-    """(label, text) for every operator-facing memo remediation this repo emits."""
-    yield "deny._memo_offer_message", deny._memo_offer_message()
-    yield (
-        "deny._own_inbox_deny_message",
-        deny._own_inbox_deny_message("agent-klabauter-em", "coordinator-content-repo-em"),
-    )
-    yield (
-        "deny._own_inbox_deny_message(no-to)",
-        deny._own_inbox_deny_message("agent-klabauter-em", None),
-    )
-    yield (
-        "deny._memo_routing_offer_message",
-        deny._memo_routing_offer_message("coordinator-content-repo-em"),
-    )
-    yield (
-        "deny._memo_routing_offer_message(unresolved)",
-        deny._memo_routing_offer_message(None),
-    )
-    yield "home_dir._deny_reason", home_dir._deny_reason("~/some-memo.md")
-    yield "oss_mirror._deny_reason", oss_mirror._deny_reason("<publish-mirror>")
-
-
-def test_no_guard_offers_a_retired_invocation():
-    offenders = []
-    for label, message in _rendered_guard_messages():
-        for reason, line in _retired_offers(message):
-            offenders.append("{}: {}{}      {}".format(label, reason, chr(10), line))
-
-    assert not offenders, (
-        "write-guard(s) hand the operator a cross-repo-memo invocation that argparse "
-        "rejects:" + chr(10) + "  " + (chr(10) + "  ").join(offenders) + chr(10) * 2
-        + "Use the lifecycle instead:" + chr(10)
-        + '  cross-repo-memo draft <slug> --to <receiver-em> --title "..."' + chr(10)
-        + "  cross-repo-memo send <slug>"
-    )
-
-
-def test_every_guard_message_actually_offers_the_live_lifecycle():
-    """The complement, and the reason the test above cannot pass vacuously.
-
-    Deleting a remediation entirely would satisfy `test_no_guard_offers_a_retired_invocation`
-    perfectly. A guard that names the anti-pattern and then offers nothing is a smaller
-    failure than one offering a dead command, but it is still a failure -- these fire at the
-    moment an operator needs the working command most.
-    """
-    for label, message in _rendered_guard_messages():
-        assert "cross-repo-memo draft" in message, label
-        assert "cross-repo-memo send" in message, label
 
 
 def test_the_detector_would_catch_the_shapes_it_is_named_for():

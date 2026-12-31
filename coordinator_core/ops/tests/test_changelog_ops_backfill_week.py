@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops import changelog_ops
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -20,7 +21,7 @@ def _git(repo, *args, stamp=None) -> None:
     env = dict(os.environ)
     if stamp:
         env.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True,
         capture_output=True,

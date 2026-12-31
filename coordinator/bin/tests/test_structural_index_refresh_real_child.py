@@ -126,6 +126,7 @@ class World:
             COORDINATOR_SETTINGS_HOME=str(self.home),
             COORDINATOR_ENGINE_ROOT=str(_REPO),
             MACHINE_LOCAL_REPOS_EXAMPLE_RETRIEVAL_REPO=str(self.rag),
+            MACHINE_LOCAL_EXAMPLE_RETRIEVAL_REPO_PYTHON=sys.executable,
             SI_ENGINE_ROOT=str(_REPO), SI_ENGINE_SITE=str(self.site), SI_PROJECT_PATH=str(self.proj),
             SI_OUT=str(self.out), SI_MODE=mode,
             SI_STARTED=str(self.started), SI_RELEASE=str(self.release),

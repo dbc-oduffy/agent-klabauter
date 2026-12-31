@@ -29,7 +29,7 @@ def test_the_ledger_legs_run_before_the_ledger_verdict_and_replan_precedes_the_m
     replan = script.index("label: 'ledger-replan'")
     memo = script.index(_MEMO_SET)
     remaining = script.index("label: 'ledger-remaining'")
-    verify = script.index("label: 'verify'")
+    verify = script.index("[_verify, _reviewReverify] = await Promise.all([!_halted ? _runVerify()")
     assert replan < memo < remaining < verify
 
 
@@ -48,7 +48,7 @@ def test_the_replan_leg_runs_for_an_owing_resume_whatever_the_manifest_holds(mon
 
 def test_the_last_wave_takes_no_checkpoint_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    assert "if (w !== _waves[_waves.length - 1]) await _commitWave(w, _waveIds);" in script
+    assert "if (_checkpointWaves && w !== _waves[_waves.length - 1]) await _commitWave(w, _waveIds);" in script
     assert script.count("await _commitWave(w, _waveIds)") == 1
 
 

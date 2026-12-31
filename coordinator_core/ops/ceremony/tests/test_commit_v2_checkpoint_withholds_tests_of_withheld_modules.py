@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
-from coordinator_core.ops.dispatch_emit import peer_hunk_gate, run_hunk_claims, run_write_prints
+from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, peer_hunk_gate, run_hunk_claims, run_write_prints
 from coordinator_core.ops.dispatch_emit.run_hunk_claims import HunkSplit
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -55,7 +56,7 @@ FILES = {
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -83,6 +84,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     session_core.init(SELF, cwd=str(root))
     monkeypatch.setattr(checkpoint_hunks, "checkpoint_run_id", lambda root, message, sid: "run1")
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
+    # A run with a manifest baseline: a printed path is judged by its hunks, not by plan-row adoption.
+    monkeypatch.setattr(halted_hunk_attribution, "_baseline", lambda root, run: {})
     run_write_prints.record(root, "run1", tuple(FILES))
     monkeypatch.setattr(
         run_hunk_claims, "own_hunks",

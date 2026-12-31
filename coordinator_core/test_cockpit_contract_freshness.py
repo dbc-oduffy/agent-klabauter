@@ -36,6 +36,7 @@ import coordinator_core.workday_complete.brief as workday_brief
 import coordinator_core.workday_complete.cockpit_contract_freshness as ccf
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Real-git spawn is load-bearing: only the NETWORK-facing seams (ls-remote et
 # al.) are monkeypatched per the module docstring above — the ancestry-walk
@@ -47,7 +48,7 @@ _FAKE_ROOT = Path("/fake/content-root")
 
 
 def _run_git(args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, **no_console_creationflags())
 
 
 def _git_head_sha(cwd):

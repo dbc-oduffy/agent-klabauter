@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -189,7 +190,7 @@ def _install_whole_process_denial(
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL, **no_console_creationflags(),
     )
@@ -297,13 +298,14 @@ def test_harness_refuses_each_class_it_inventories(repo, monkeypatch):
     are each refused and named."""
     inv = _install_whole_process_denial(monkeypatch, repo / ".git")
     with pytest.raises(PermissionError):
-        subprocess.run([sys.executable, "-c", "pass"])
+        subprocess.run([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     with pytest.raises(PermissionError):
-        subprocess.run(["git", "-C", str(repo), "status"], stdin=subprocess.DEVNULL)
-    subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], stdin=subprocess.DEVNULL, capture_output=True)
-    subprocess.run(
+        subprocess.run(["git", "-C", str(repo), "status"], stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], stdin=subprocess.DEVNULL, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(
         ["git", "-C", str(repo), "status"], stdin=subprocess.DEVNULL, capture_output=True,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     with pytest.raises(PermissionError):
         os.mkdir(repo / ".git" / "coordinator-sessions")

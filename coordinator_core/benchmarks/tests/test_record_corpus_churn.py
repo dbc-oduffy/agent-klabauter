@@ -127,16 +127,70 @@ def test_attach_refuses_an_existing_target_and_moves_nothing(tmp_path: Path) -> 
             corpus.attach(_case(tmp_path, "c3"))
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_source_removed_mid_copy_is_dropped_from_the_corpus(tmp_path: Path, monkeypatch, partial: bool) -> None:
+    src = _source(tmp_path, 2)
+    corpus = SharedCorpus(src, tmp_path / "work", (REL,))
+    record = src / REL / "run-0000" / "run.json"
+    real_copy = shutil.copy2
+
+    def vanish(source, target):
+        if Path(source) != record:
+            return real_copy(source, target)
+        if partial:
+            Path(target).write_text("half", encoding="utf-8")
+        record.unlink()
+        return real_copy(source, target)
+
+    with corpus.attached(_case(tmp_path, "c1")) as root:
+        (root / REL / "run-0000" / "run.json").write_text("edited", encoding="utf-8")
+        (root / REL / "run-0001" / "run.json").write_text("edited", encoding="utf-8")
+        monkeypatch.setattr(record_corpus.shutil, "copy2", vanish)
+    monkeypatch.undo()
+    assert not record.exists()
+
+    before = record_corpus.copy_count()
+    with corpus.attached(_case(tmp_path, "c2")) as root:
+        assert not (root / REL / "run-0000" / "run.json").exists()
+        assert (root / REL / "run-0001" / "run.json").read_text(encoding="utf-8") == "1"
+    assert record_corpus.copy_count() == before
+
+
+def test_a_copy_failure_other_than_a_removed_source_is_raised(tmp_path: Path, monkeypatch) -> None:
+    corpus = SharedCorpus(_source(tmp_path, 1), tmp_path / "work", (REL,))
+
+    def denied(source, target):
+        raise PermissionError(source)
+
+    with pytest.raises(PermissionError):
+        with corpus.attached(_case(tmp_path, "c1")) as root:
+            (root / REL / "run-0000" / "run.json").write_text("edited", encoding="utf-8")
+            monkeypatch.setattr(record_corpus.shutil, "copy2", denied)
+
+
 def test_folder_absent_from_the_source_is_not_attached(tmp_path: Path) -> None:
     corpus = SharedCorpus(_source(tmp_path, 1), tmp_path / "work", (REL, "nope"))
     with corpus.attached(_case(tmp_path, "c1")) as root:
         assert not (root / "nope").exists()
 
 
+def test_shared_corpus_shares_the_volume_of_a_fixture_case_root(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core import temp_layout
+    from coordinator_core.benchmarks import isolated_clone
+
+    monkeypatch.setenv("COORDINATOR_SCRATCH_ROOT_PIN", str(tmp_path / "box"))
+    monkeypatch.setattr(record_corpus, "_SHARED", {})
+    src = _source(tmp_path, 1)
+    corpus = shared_corpus(src, (INDEX,))
+    # The case root `record_fixture_repo` mints, without its git spawns.
+    case = isolated_clone._mint(src, "rfr-", same_volume=False)
+    assert case.parent == temp_layout.throwaway_dir(src)
+    with corpus.attached(case) as root:
+        assert (root / INDEX).exists()
+
+
 def test_shared_corpus_is_one_instance_per_source_and_rels(tmp_path: Path, monkeypatch) -> None:
-    # The managed dir lives until process exit, which the suite's leftover check counts as a leak.
-    dirs = iter((tmp_path / "held-1", tmp_path / "held-2"))
-    monkeypatch.setattr("coordinator_core.temp_layout.make_managed_temp_dir", lambda _label: next(dirs))
+    monkeypatch.setenv("COORDINATOR_SCRATCH_ROOT_PIN", str(tmp_path / "box"))
     monkeypatch.setattr(record_corpus, "_SHARED", {})
     src = _source(tmp_path, 1)
     first = shared_corpus(src, (INDEX,))

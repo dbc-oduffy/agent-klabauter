@@ -385,7 +385,7 @@
    "cpu_pct": 0.0
   },
   {
-   "kind": "python3.exe example_retrieval_repo_abort_banner.py",
+   "kind": "python3.exe project_rag_abort_banner.py",
    "count": 3,
    "cpu_pct": 0.0
   },
@@ -720,7 +720,7 @@
   "python3.exe example-retrieval-repo-nudge.py",
   "python3.exe example_retrieval_repo_call_log.py",
   "python3.exe ue_research_first_stop_guard.py",
-  "python3.exe example_retrieval_repo_abort_banner.py",
+  "python3.exe project_rag_abort_banner.py",
   "git.exe ls-remote",
   "sed.exe",
   "python.exe _machine_local.py",

@@ -231,6 +231,7 @@ def test_registry_failure_never_raises(env, monkeypatch):
     assert sbl.line_for_pid("codex", os.getpid()) == "codex · starting"
 
 
+@pytest.mark.deliberate_wall_clock(reason="the line is asked for at every repaint; a resolver that hangs must fail here")
 def test_real_registry_resolves_a_live_row_end_to_end(tmp_path, monkeypatch):
     """The production resolver, unfaked: an empty real registry gives the starting line without starting a process."""
     monkeypatch.setattr(sbl, "_lines", {})

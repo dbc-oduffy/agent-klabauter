@@ -29,7 +29,8 @@ def _fresh_gate(monkeypatch):
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "served"
-    path.mkdir()
+    (path / ".git").mkdir(parents=True)
+    (path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     return path
 
 
@@ -83,7 +84,9 @@ def test_a_due_retry_runs_on_the_tick_after_its_time(repo: Path) -> None:
     assert drain.held_tick([repo], kicked.append, now=900.0) is True and kicked == []
     assert drain.held_tick([repo], kicked.append, now=950.0) is True and kicked == []
     assert drain.held_tick([repo], kicked.append, now=1001.0) is True and kicked == [repo]
-    assert drain.held_tick([repo], kicked.append, now=1016.0) is True and kicked == [repo, repo]
+    assert drain.held_tick([repo], kicked.append, now=1016.0) is True and kicked == [repo]
+    assert drain.held_tick([repo], kicked.append, now=1001.0 + drain.HELD_REVALIDATE_S) is True
+    assert kicked == [repo, repo]
 
 
 def test_an_owed_fire_is_busy_until_due_then_kicks(repo: Path) -> None:
@@ -98,24 +101,26 @@ def test_an_owed_fire_is_busy_until_due_then_kicks(repo: Path) -> None:
     assert kicked == [repo]
 
 
-def test_a_kick_leaves_the_leg_to_run_again(repo: Path) -> None:
+def test_a_kick_the_drain_left_alone_runs_again_after_the_revalidate_bound(repo: Path) -> None:
     _hold(repo)
     (repo / "gate").mkdir()
     (repo / "gate" / "ready.txt").write_text("x")
     _age(repo)
     kicked: list = []
-    drain.held_tick([repo], kicked.append)
-    drain.held_tick([repo], kicked.append)
+    drain.held_tick([repo], kicked.append, now=1000.0)
+    drain.held_tick([repo], kicked.append, now=1015.0)
+    assert kicked == [repo]
+    drain.held_tick([repo], kicked.append, now=1000.0 + drain.HELD_REVALIDATE_S)
     assert kicked == [repo, repo]
 
 
-def test_commit_blocker_runs_every_tick_until_the_cache_is_judged_at_head(repo: Path, monkeypatch) -> None:
+def test_an_unjudged_commit_blocker_is_bounded_and_a_cache_write_or_a_commit_reruns_it(repo: Path, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit import stage_wait
 
     waits = repo / "waits"
     monkeypatch.setattr(stage_wait, "_wait_dir", lambda root: waits)
     git = repo / ".git"
-    git.mkdir()
+    git.mkdir(exist_ok=True)
     (git / "HEAD").write_text("ref: refs/heads/main\n")
     (git / "refs" / "heads").mkdir(parents=True)
     old = "a" * 40
@@ -130,7 +135,7 @@ def test_commit_blocker_runs_every_tick_until_the_cache_is_judged_at_head(repo: 
     monkeypatch.setattr(held, "watch_blockers", lambda *a: (calls.append(1), real(*a))[1])
     drain.held_tick([repo], lambda r: None, now=100.0)
     drain.held_tick([repo], lambda r: None, now=115.0)
-    assert len(calls) == 2  # no cache entry yet: judged-at-HEAD is not met, so no skip
+    assert len(calls) == 1  # unjudged, but no file changed: left until the revalidate bound
     cache = blocker_cache_path(repo)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({"sig": held.git_signature(repo), "checked_at": 1.0, "entries": {f"sha:{blocker['ref']}": {"state": "live", "at": 1.0}}}))
@@ -139,6 +144,7 @@ def test_commit_blocker_runs_every_tick_until_the_cache_is_judged_at_head(repo: 
         os.utime(path, (stamp, stamp))
     drain.held_tick([repo], lambda r: None, now=130.0)
     before = len(calls)
+    assert before == 2  # the cache write runs the leg
     drain.held_tick([repo], lambda r: None, now=145.0)
     assert len(calls) == before  # judged at the current HEAD: skipped
     (git / "refs" / "heads" / "main").write_text("c" * 40 + "\n")  # a commit lands 10 s after the refresh
@@ -199,7 +205,8 @@ def test_settled_tick_opens_and_lists_nothing_under_the_repo(repo: Path) -> None
     root = Path(__file__).resolve().parents[3]
     env = {**os.environ, "PYTHONPATH": str(root)}
     out = subprocess.run(
-        [sys.executable, "-c", CHILD, str(repo)], capture_output=True, text=True, env=env, cwd=str(root), timeout=120
+        [sys.executable, "-c", CHILD, str(repo)], capture_output=True, text=True, env=env, cwd=str(root), timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, out.stderr
     seen = json.loads(out.stdout.strip().splitlines()[-1])

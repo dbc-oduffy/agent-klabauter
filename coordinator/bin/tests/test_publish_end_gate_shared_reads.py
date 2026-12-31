@@ -16,6 +16,8 @@ import types
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 _NAME = "doe" + "-claude"
@@ -222,11 +224,9 @@ def test_a_full_scan_of_zero_files_fails_its_gate(tmp_path, monkeypatch, capsys,
 
 
 def test_a_warm_row_with_an_empty_changed_set_still_passes(tmp_path, monkeypatch):
-    import subprocess
-
     row = _Row(tmp_path, monkeypatch)
-    subprocess.run(["git", "init", "-q", str(row.src)], check=True)
-    subprocess.run(["git", "-C", str(row.src), "add", "-A"], check=True)
+    init_repo_from_template(row.src)
+    git_setup.run(["git", "-C", str(row.src), "add", "-A"], check=True)
     verdicts, _ = _round(row.rows(), tmp_path)
     assert verdicts == {g: True for g in _GATES}
     verdicts, stats = _round(row.rows(), tmp_path, scopes={"row": (set(), None)})

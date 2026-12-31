@@ -85,6 +85,23 @@ def minted_start_command(run_id: str) -> str:
     return f"coordinator-invoke dispatch.minted_run '{payload}'"
 
 
+def handoff_ready(root, run_id: str, script_path: str, args: Any, notify_to: str) -> bridge.Delivery:
+    """Start the recovery clock only after the recipient got a fresh ready notice."""
+    import time
+    from pathlib import Path
+
+    delivery = handoff_notice(run_id, script_path, args, notify_to)
+    if delivery.status in ("delivered", "handed-off", "queued"):
+        from coordinator_core.ask_spool import handoff_watch
+        from coordinator_core.ops.dispatch_emit import emit_failure
+
+        try:
+            handoff_watch.remember(Path(root), run_id, notify_to, time.time(), script_path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            emit_failure.log_housekeeping(Path(root), __file__, f"Cannot record handoff of {run_id}: {type(exc).__name__}")
+    return delivery
+
+
 def handoff_notice(run_id: str, script_path: str, args: Any, notify_to: str) -> bridge.Delivery:
     """Enqueue one mailbox message to `notify_to` carrying the native call; returns the Delivery.
 
@@ -94,4 +111,4 @@ def handoff_notice(run_id: str, script_path: str, args: Any, notify_to: str) -> 
     text = (f"workflow.fire handoff: run {run_id} is minted and waiting. Start it with: {minted_start_command(run_id)}")
     if os.path.basename(str(script_path).replace("\\", "/")) != f"{run_id}.workflow.mjs":
         text += f" . Run: {native_call(script_path, args, run_id)}"
-    return notice_ledger.deliver(run_id, FROM_IDENTITY, notify_to, text)
+    return notice_ledger.deliver_workflow(run_id, FROM_IDENTITY, notify_to, text)

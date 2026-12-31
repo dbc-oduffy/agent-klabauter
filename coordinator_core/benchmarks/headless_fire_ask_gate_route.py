@@ -107,11 +107,10 @@ def measure(timeout: float = DEFAULT_TIMEOUT_SECS) -> dict:
     """Build the ask_gate fixture, then bill one headless `_invoke_source('dispatch.ask_gate', ...)` call."""
     from coordinator_core.benchmarks import fixture_settings_home
     from coordinator_core.benchmarks.ask_gate_cold_route_second_call import RUN_ID, build_fixture
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
     from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
-    from coordinator_core.temp_layout import make_managed_temp_dir
 
-    scratch = make_managed_temp_dir(prefix="headless-ask-gate-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="headless-ask-gate-")
     try:
         root = scratch / "repo"
         root.mkdir()

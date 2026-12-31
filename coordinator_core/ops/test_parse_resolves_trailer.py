@@ -11,6 +11,7 @@ from coordinator_core.win_portability import (
     no_console_passthrough_kwargs,
 )
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: this file spawns real git because the property under test
 # is `Resolves:` trailer parsing off REAL commit metadata (`git log`/`git show`
@@ -27,16 +28,16 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=repo,
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"],
         cwd=repo,
         check=True,
@@ -48,10 +49,10 @@ def git_repo(tmp_path: Path) -> Path:
 def _commit(repo, message: str) -> str:
     f = repo / "f.txt"
     f.write_text(message)
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "f.txt"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=repo,
         check=True,

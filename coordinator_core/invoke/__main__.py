@@ -417,13 +417,18 @@ _HELP_EPILOG = """\
 Sending a mid-run revision to a warp run:
   coordinator-invoke workflow.revise '{"run_id": "<run id>", "verbatim": "<requirement>"}'
   params: run_id (required); verbatim (a requirement, adds a row); note (free text, no row);
+  revision_kind ("question"|"note"|"constraint"|"direction": research pipeline runs, with one note or verbatim);
   from (sending peer session); all_of_pm_ask (bool); out_of_scope (row ids, needs verbatim);
+  requirement (a peer or EM requirement, not the PM's words; needs from);
+  release_withhold ([{path, reason}]: lifts a withheld path); reopen (str reason: reopens a cancelled run);
+  test_targets ([repo-relative test path]: added to the run's scoped tests);
   withhold_paths ([{path, reason}]); add_paths ([repo-relative path]: write paths the run was not sized
   for; any outside its write set refuses); owned_red ([{nodeid, owner_run_id, reason?}]: failing tests another
   run owns); credit_chunks ([{chunk, evidence}]); build_only (bool);
   pre_existing ([{nodeid, reason}]: failing tests ruled red at base, not this run's);
   base_ref (git ref every premise check of the run's plan evaluates against);
   bind_plan (str: repo-relative path of an approved plan under docs/plans; takes only run_id and from);
+  post_landing ([row id]: rows only seen working after the landing; stay open until ledger.post_serve_verdict);
   stop_after ("plan": park the run after planning; refused on a staged or halted run recorded XS; engine_ask.submit stop_after "none" clears it on resume);
   exit_criterion (str: replaces the exit criterion of the run's bound sizing);
   protest_pm_verbatim ({row_id, reasons}: replies the pm_verbatim_protest halt, changes no row); retract_note ({note_id, reason});

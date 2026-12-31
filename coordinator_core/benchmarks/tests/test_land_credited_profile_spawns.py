@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import land_credited_profile as lcp
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -17,7 +18,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, creationflags=NO_WINDOW)
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, creationflags=NO_WINDOW)
 
 
 def _repo(tmp_path: Path) -> Path:

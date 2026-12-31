@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import dispatch
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -15,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def _init(path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(path), check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

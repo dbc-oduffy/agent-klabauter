@@ -4,14 +4,17 @@ bin/shell-init-guard.py — pure stdout emitter for the interactive-shell resour
 
 Purpose: Prints two POSIX-sh guard lines (`ulimit -S -f <blocks>` + a `command -v`-guarded
 `shopt -s failglob`) that the calling shell evaluates directly. SHELL-AGNOSTIC, not bash-only:
-the seam wires this eval into zsh rc files too, and `shopt` is a bash builtin — see
-`_FAILGLOB_LINE`. Invoked from the rc eval seam (DoE-owned):
+the lines land in zsh rc files too, and `shopt` is a bash builtin — see `_FAILGLOB_LINE`.
+
+Agent-klabauter owns both this emitter and the rc block (PM ruling 2026-09-30).
+`coordinator_core.ops.install_shell_init_guard_seam` loads this module at install time and
+bakes the lines into the block as literals, so a shell start does not run this script. Its
+import contract is `_resolve_ulimit_line` and `_FAILGLOB_LINE`: renaming either breaks the
+installer. Blocks written before the bake still run
 
     eval "$(python3 <path>/bin/shell-init-guard.py 2>/dev/null)"
 
-DR-047 cross-repo split: DoE owns the ~/.bashrc seam and the eval invocation; agent-klabauter owns
-this pure emitter engine. The two sides communicate only through stdout (bash to eval) and
-one env var, `COORDINATOR_OVERRIDE_FSIZE_CAP`, read by this script to size the cap.
+until the installer next runs, so the stdout form stays.
 
 Cap resolution (see docs/plans and cross-repo spec below for full contract):
   - unset / empty            -> default cap, 8 GiB (8388608 blocks)
@@ -19,14 +22,13 @@ Cap resolution (see docs/plans and cross-repo spec below for full contract):
   - positive integer N >= 1  -> N GiB, emit ulimit -S -f <N * 1048576>
   - anything else (invalid)  -> default cap on stdout + a `# coordinator: ignored
                                  invalid COORDINATOR_OVERRIDE_FSIZE_CAP=<value>` comment
-                                 on stderr (discarded by the seam's `2>/dev/null`)
+                                 on stderr (discarded by the eval's `2>/dev/null`)
 
 `ulimit -f`'s unit is 1024-byte (1 KiB) blocks on both Linux and macOS; 1 GiB = 1048576
 blocks.
 
 Negative-spec:
-  - stdlib-only. No third-party imports — the calling seam already requires bash>=4 +
-    BSD coreutils (DR-148); this script itself has no such dependency beyond python3.
+  - stdlib-only. No third-party imports, and no work at import time beyond definitions.
   - Pure emitter: no file writes, no other side effects. stdout is the only channel that
     matters to the caller.
   - Uses the SOFT limit only (`ulimit -S -f`), never the hard limit — a guardrail an
@@ -37,7 +39,7 @@ Negative-spec:
     on error". Any internal error still emits the safe default (8 GiB cap + failglob) to
     stdout and exits 0.
 
-Spec: cross-repo/inbox/2026-07-11-claude-central-em-shell-init-guard-emitter-script.md (DR-047 split)
+Spec: cross-repo/inbox/2026-07-11-claude-central-em-shell-init-guard-emitter-script.md
 """
 
 from __future__ import annotations
@@ -51,16 +53,16 @@ _DEFAULT_CAP_BLOCKS = _DEFAULT_CAP_GIB * _BLOCKS_PER_GIB
 _FAILGLOB_LINE = "if command -v shopt >/dev/null 2>&1; then shopt -s failglob; fi"
 """The failglob guard line, emitted for EVERY shell and therefore guarded.
 
-`shopt` is a bash builtin. This script's output is eval'd by whichever rc file
-the install seam wired it into, and on macOS that is `~/.zshrc` by default --
+`shopt` is a bash builtin. This line runs in whichever rc file the installer
+wrote it into, and on macOS that is `~/.zshrc` by default --
 where a bare `shopt -s failglob` printed `(eval):2: command not found: shopt`
 on every single new interactive shell (klabauter#1, reported from a clean
 macOS 15.5 install). Noise on every shell start, on the fleet's most common
 desktop platform.
 
 Guarded rather than shell-branched because this script does not know its
-target shell: `install-shell-init-guard-seam` wires the same `eval` into
-several rc files, so the emitter has no reliable signal to branch on and a
+target shell: `install-shell-init-guard-seam` writes the same line into bash
+and zsh rc files, so the emitter has no reliable signal to branch on and a
 guess would be wrong for whichever file it guessed against. `command -v` is
 POSIX and works in both shells.
 

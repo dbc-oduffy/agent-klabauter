@@ -75,6 +75,18 @@ from pathlib import Path
 _BIN_DIR = Path(__file__).resolve().parent
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _bootstrap_lib() -> None:
     if str(_BIN_DIR) not in sys.path:
         sys.path.insert(0, str(_BIN_DIR))
@@ -132,7 +144,7 @@ def _cmd_rag_freshness_gate(argv: list[str]) -> int:
         from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
         proc = subprocess.run(
-            [sys.executable, str(check_rag_state)],
+            [_python(), str(check_rag_state)],
             capture_output=True,
             text=True,
             check=False,
@@ -158,7 +170,7 @@ def _cmd_rag_freshness_gate(argv: list[str]) -> int:
         )
         return 0
 
-    cmd = [sys.executable, str(generate_repomap)]
+    cmd = [_python(), str(generate_repomap)]
     if "project-root" in opts:
         cmd += ["--project-root", opts["project-root"]]
     if "task" in opts:
@@ -196,7 +208,7 @@ def _cmd_rag_staleness_survey(argv: list[str]) -> int:
         from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
         proc = subprocess.run(
-            [sys.executable, cli, "staleness-survey", "--project-root", root, "--json"],
+            [_python(), cli, "staleness-survey", "--project-root", root, "--json"],
             capture_output=True,
             text=True,
             check=False,

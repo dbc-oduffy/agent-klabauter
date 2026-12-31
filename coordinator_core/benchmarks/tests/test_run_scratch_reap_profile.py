@@ -15,16 +15,16 @@ def test_base_removes_nothing_end_reaps_under_bar(tmp_path: Path) -> None:
     assert end.kept == prof.KEEPS_LIVE
     assert end.process_time_ms < prof.BAR_MS
     assert end.spawns == 0
-    assert end.listings == 0
+    assert end.listings == prof.ROOT_LISTINGS
     assert not prof.over_bar(list(rows.values()))
 
 
 def test_over_bar_flags_a_spawn_a_listing_and_a_slow_end_row() -> None:
-    ok = prof.ReapRow("end", 1, 0, 1.0, 0, 0)
+    ok = prof.ReapRow("end", 1, 0, 1.0, 0, 3)
     assert not prof.over_bar([ok])
-    assert prof.over_bar([prof.ReapRow("end", 1, 0, 1.0, 1, 0)])
-    assert prof.over_bar([prof.ReapRow("end", 1, 0, 1.0, 0, 1)])
-    assert prof.over_bar([prof.ReapRow("end", 1, 0, prof.BAR_MS, 0, 0)])
+    assert prof.over_bar([prof.ReapRow("end", 1, 0, 1.0, 1, 3)])
+    assert prof.over_bar([prof.ReapRow("end", 1, 0, 1.0, 0, 4)])
+    assert prof.over_bar([prof.ReapRow("end", 1, 0, prof.BAR_MS, 0, 3)])
     assert not prof.over_bar([prof.ReapRow("base", 0, 0, 900.0, 3, 3)])
 
 

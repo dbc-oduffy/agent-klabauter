@@ -6,6 +6,7 @@ import json
 import pytest
 
 from coordinator_core.bash_guards import block_push_pr_non_owned_remote as push_guard
+from coordinator_core.testing import git_setup
 from coordinator_core.host_hooks import shim
 from coordinator_core.warm import telemetry
 from pathlib import Path
@@ -52,7 +53,7 @@ def _repo_dirs(tmp_path: Path) -> str:
     root = tmp_path / "repo"
     (root / "work").mkdir(parents=True)
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     (root / "work" / "a.py").write_text("# uncommitted\n", encoding="utf-8")
     return str(root)
 

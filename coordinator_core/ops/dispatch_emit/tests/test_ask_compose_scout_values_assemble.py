@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     SCOUT_DID_NOT_ASSEMBLE_RETRY,
     compose_ask_script,
 )
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, needed_decls
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_engine_assemble import _prelude
 from pathlib import Path
 
@@ -57,18 +57,24 @@ def _span(script: str) -> str:
 def _drive(first: dict, replies: list[dict], tmp_path) -> dict:
     if not shutil.which("node"):
         pytest.skip("node not installed")
-    prog = (
+    script = _compose()
+    head = (
         "let _halted = null, _writes = [], _gated = [], _sizingRel = null;\n"
         "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
         "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; const _briefPrecedenceTail = '';\n"
         "const phase = () => {};\n"
-        + _prelude(_compose())
+        + _prelude(script)
         + "\nlet _ragBlock = '';\n"
         f"const _replies = {json.dumps([first, *replies])};\n"
         "const _calls = [];\n"
         "const agent = async (p, o) => { _calls.push({ prompt: String(p), label: o.label }); return _replies.shift(); };\n"
+    )
+    span = _span(script)
+    prog = (
+        head
+        + needed_decls(script, span, head) + "\n"
         "(async () => {\n"
-        + _span(_compose())
+        + span
         + "\nconsole.log(JSON.stringify({ halted: _halted, gate: _gate, calls: _calls, "
         "sizingPath: _sizingPath }));\n"
         "})().catch((e) => { console.log(JSON.stringify({ error: String(e && e.stack) })); });\n"
@@ -133,10 +139,16 @@ def test_a_non_zero_exit_with_values_fires_no_retry(tmp_path: Path) -> None:
 def test_staged_scout_body_moves_to_the_sink_and_the_retry_keeps_its_dynamic_command() -> None:
     sink: dict[str, str] = {}
     staged = _compose(staged_out=sink)
-    assert staged.count("run-1/prompts/scout.md in full") == 2  # the size leg and the size-retry leg
-    assert "sizing-assemble" in sink["scout"]
+    inline = _compose()
+    body = "a question answered, a survey, a comparison"
+    assert body in inline and body not in staged
+    assert any(body in text for text in sink.values())
+    for label in ("size", "size-retry"):
+        end = staged.index(f"label: '{label}'")
+        call = staged[staged.rindex("await ", 0, end) : end]
+        assert "_readStagedPrompt('p-" in call, label
+    assert any("sizing-assemble" in text for text in sink.values())
     assert "--tshirt " in staged and "_scoutHasValues(_scoutedFirst)" in staged
-    assert "sizing-assemble" in _compose()
 
 
 def test_the_size_retry_call_site_stays_single() -> None:

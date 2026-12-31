@@ -130,11 +130,20 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("ask", "size-reword", "rewords a refused exit criterion; absorbed the gate op and sizing-assemble that ran after it"),
     _earns("ask", "accept", "the APM rules on the exit criterion", _TIER_CONTESTED_RULING),
     _earns("ask", "xl-exit", "the APM picks the XL exit; absorbed the split fanout op", _TIER_CONTESTED_RULING),
+    _earns(
+        "ask", "falsifier", "authors and records the baseline falsifier before any plan leg, blinded to the plan's ACs",
+        "authors the check the close is judged by, so it runs on the falsifier agent's own tier",
+    ),
     _earns("ask", "plan", "authors the plan", _TIER_AUTHORS_PLAN),
     _earns("ask", "plan-review", "reviews the plan", _TIER_CONTESTED_RULING),
     _earns(
         "ask", "plan-revise",
         "revises the plan against its review; spawned only when a pull's review found the plan unsaveable (PIVOT, ABORT, premise-failure REJECTED)",
+        _TIER_AUTHORS_PLAN,
+    ),
+    _earns(
+        "ask", "plan-apply-last-round",
+        "applies the last plan review round's findings in place once the size's round cap is spent, or on a refire that keeps its plan; no review",
         _TIER_AUTHORS_PLAN,
     ),
     _earns("ask", "plan-prep-repair", "edits the refused plan in place against the gate's findings", _TIER_AUTHORS_PLAN),

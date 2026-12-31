@@ -40,9 +40,11 @@ def registered_engine_root(home: Path) -> Optional[str]:
     """`repos.agent_klabauter` from the machine-local registry files, or None when unset."""
     import tomllib
 
+    from coordinator_core.shared_read import read_bytes_shared
+
     for name in _REGISTRY_FILES:
         try:
-            data = tomllib.loads((home / "machine-local" / name).read_text(encoding="utf-8"))
+            data = tomllib.loads(read_bytes_shared(home / "machine-local" / name).decode("utf-8"))
         except (OSError, ValueError):
             continue
         value = data.get("repos.agent_klabauter")

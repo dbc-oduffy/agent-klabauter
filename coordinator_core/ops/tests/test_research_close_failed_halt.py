@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, run_token
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import HALT_REMEDY
 from coordinator_core.ops.dispatch_emit.research_close_halt import HALT_RESEARCH_CLOSE_FAILED
 from coordinator_core.ops import research_close
@@ -25,7 +26,7 @@ _SECRET = "api_key = 'abcdefghijklmnopqrstuvwxyz0123456789'\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )

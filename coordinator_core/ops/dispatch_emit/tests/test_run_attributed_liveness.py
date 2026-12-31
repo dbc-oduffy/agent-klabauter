@@ -37,6 +37,9 @@ def _no_epochs(monkeypatch: pytest.MonkeyPatch) -> None:
     # the epoch gate would skip every run.
     monkeypatch.setattr(staged_stall, "checkout_epoch", lambda repo_root: None)
     monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
+    # trap: `NOW` from import time puts a record stamped later in a long test session inside the deadline.
+    monkeypatch.setitem(globals(), "NOW", time.time() + LATE)
+
 
 @pytest.fixture(autouse=True)
 def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

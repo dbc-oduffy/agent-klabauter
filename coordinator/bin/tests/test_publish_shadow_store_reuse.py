@@ -16,6 +16,7 @@ if _BIN_DIR not in sys.path:
     sys.path.insert(0, _BIN_DIR)
 
 import publish  # noqa: E402
+from coordinator_core.testing import git_setup
 
 # Spawns real git and child interpreters; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -40,7 +41,7 @@ _CHILD = textwrap.dedent(
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(cwd), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

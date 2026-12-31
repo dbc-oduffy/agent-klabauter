@@ -31,6 +31,7 @@ publish = _load_publish_module()
 publish._bootstrap_engine()
 
 from coordinator_core.git.git_state import format_publish_trailers, read_commit  # noqa: E402
+from coordinator_core.testing import git_setup
 from percolate import publish_delta  # noqa: E402
 from percolate.diff_commit import DestWrite, land_diff  # noqa: E402
 from percolate.publish_delta import ColdReason, PublishBase, find_publish_base  # noqa: E402
@@ -48,7 +49,7 @@ def _blob(data: bytes) -> str:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,

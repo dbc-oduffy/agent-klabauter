@@ -81,23 +81,29 @@ def test_uuid_targets_roster_on_letters_and_the_brief_binds_each_uuid(repo, caps
     _, script, _ = _emit(repo, capsys, *_UUIDS)
     brief = _brief_text(repo, script)
     assert "2 entries: `A`, `B`" in brief
-    assert f"- `A`: notebook `{_UUID_A}`" in brief and f"- `B`: notebook `{_UUID_B}`" in brief
+    assert f"- Notebook `A` -> existing notebook ID `{_UUID_A}`" in brief
+    assert f"- Notebook `B` -> existing notebook ID `{_UUID_B}`" in brief
     assert f"entries: `{_UUID_A}`" not in brief
 
 
-def test_notebook_keys_keep_letter_refs_and_give_uuids_the_free_letters() -> None:
+def test_notebook_slot_map_keeps_letter_refs_and_gives_uuids_the_free_letters() -> None:
     targets = [
         {"source": "notebooklm", "ref": _UUID_A}, {"source": "notebooklm", "ref": "A"}, {"source": "web", "ref": "x"},
     ]
-    assert re_.notebook_keys(targets) == {"B": _UUID_A, "A": "A"}
+    assert re_.notebook_slot_map(targets) == (("B", "A"), (("B", _UUID_A),))
     assert re_.notebooks_roster(targets, [], ["q"]) == ("B", "A")
 
 
-def test_notebook_keys_refuse_more_uuids_than_letters() -> None:
+def test_more_than_26_notebooks_are_refused_from_targets_and_from_the_given_list() -> None:
     twenty_seven = [{"source": "notebooklm", "ref": f"{i:08x}-0000-4000-8000-000000000000"} for i in range(27)]
-    assert len(re_.notebook_keys(twenty_seven[:26])) == 26
-    with pytest.raises(re_.PipelineEmitRefused):
-        re_.notebook_keys(twenty_seven)
+    letters, bindings = re_.notebook_slot_map(twenty_seven[:26])
+    assert letters == tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ") and len(bindings) == 26
+    given = [*letters, "A"]
+    assert re_.notebook_slot_map([], given[:26])[0] == letters
+    for args in ((twenty_seven,), ([], given)):
+        with pytest.raises(re_.PipelineEmitRefused) as exc:
+            re_.notebook_slot_map(*args)
+        assert "at most 26" in exc.value.reasons[0]
 
 
 def test_list_key_refusals_refuse_a_non_letter_notebooks_value_and_pass_letters() -> None:

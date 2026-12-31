@@ -202,14 +202,8 @@ def _scan(command: str, depth: int = 0) -> bool:
 def _deny_reason(command: str) -> str:
     snippet = " ".join(command.split())[:140]
     return (
-        f"[guard] {TRIPWIRE}: `codex exec` on Windows without the per-run unelevated sandbox override is "
-        "denied. With the box's codex config on an elevated Windows sandbox, every exec starts an "
-        "elevated `codex.exe sandbox` and raises a UAC prompt; a batch raises one per exec. "
-        f"Command: {snippet}\n"
-        "Use instead: add `-c windows.sandbox=\"unelevated\"` to the command, e.g. `codex exec -c "
-        "windows.sandbox=\"unelevated\" --json --sandbox read-only --ephemeral ...`. Never edit the box-wide "
-        "~/.codex/config.toml for it. See the tripwire-registry page "
-        f"codex-exec-on-windows-runs-unelevated-per-run. Tripwire: {TRIPWIRE}."
+        f"[guard] {TRIPWIRE}: `codex exec` on Windows raises UAC. Command: {snippet}\n"
+        "Use instead: `codex exec -c windows.sandbox=\"unelevated\"`."
     )
 
 

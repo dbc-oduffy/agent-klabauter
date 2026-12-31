@@ -132,7 +132,7 @@ def test_deferred_emit_of_a_raw_ask_returns_a_staged_script_under_the_cap(tmp_pa
     run_id = "ask-20261209T000000-abcdef"
     params = tmp_path / "params.json"
     params.write_text(json.dumps({"ask": "Fix: a short engine-ask.", "target_root": str(tmp_path)}), encoding="utf-8")
-    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     gone.wait()
     code = detached_emit.run(tmp_path, run_id, gone.pid, params, emit=_default_emit, wait_cap_s=2.0, poll_s=0.01)
     script = tmp_path / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}"
@@ -209,13 +209,28 @@ def test_refire_probe_reports_whether_the_delivered_script_starts(tmp_path, _pro
 
 
 def test_refire_probe_shows_the_other_body_lines_pool_is_composer_code_not_plan_inflation(tmp_path, _production_inputs):
-    """The sizing's pool matches a bare ask's pool within 2%, and `pool_top` lists pooled lines (each at most 4096 bytes) largest first."""
+    """Plan text does not move the sizing's pool by 2%, the pool is not over a bare ask's by 2%, and `pool_top` lists pooled lines (each at most 4096 bytes) largest first.
+
+    The bare bound is one-sided: a bare ask pools the sizing-scout intake lines a refire never composes, and wraps in one over-4KB block the planning lines a known arm pools."""
+    import yaml
+
     from coordinator_core.ops.dispatch_emit import compose_size
 
+    def measured():
+        got = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL)
+        return got, next(c["bytes"] for c in got["components"] if c["name"] == compose_size.POOL_NAME)
+
     _write_sizing(tmp_path)
-    out = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL)
-    pool = next(c["bytes"] for c in out["components"] if c["name"] == compose_size.POOL_NAME)
-    assert out["pool_bare_bytes"] and abs(pool - out["pool_bare_bytes"]) <= 0.02 * pool
+    out, pool = measured()
+    path = tmp_path / _SIZING_REL
+    sizing = yaml.safe_load(path.read_text(encoding="utf-8"))
+    text = "plan text " * 2000
+    sizing.update(intent=text, pm_verbatim=text, acceptance_criteria=[text], prime_exit_criterion={"statement": text, "derived_from": "x"})
+    path.write_text(yaml.safe_dump(sizing), encoding="utf-8")
+    inflated, inflated_pool = measured()
+    assert inflated["total_bytes"] > out["total_bytes"], "the inflated sizing reached no composed line, so this proves nothing"
+    assert abs(inflated_pool - pool) <= 0.02 * pool
+    assert out["pool_bare_bytes"] and pool - out["pool_bare_bytes"] <= 0.02 * pool
     sizes = [t["bytes"] for t in out["pool_top"]]
     assert sizes and sizes == sorted(sizes, reverse=True) and sizes[0] <= compose_size_probe._POOL_LINE_BYTE_CAP
     assert all(t["source"] and t["head"] for t in out["pool_top"])

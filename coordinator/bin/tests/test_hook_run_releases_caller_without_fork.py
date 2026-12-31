@@ -230,6 +230,7 @@ _LINGERING_CHILD = textwrap.dedent(
 )
 
 
+@pytest.mark.deliberate_wall_clock(reason="the child runs on; the caller must not wait for it")
 @pytest.mark.spawns_process
 def test_the_caller_sees_eof_while_the_detached_child_is_still_running(tmp_path):
     child = tmp_path / "lingering_child.py"

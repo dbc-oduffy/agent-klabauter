@@ -7,6 +7,8 @@ import json
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
+
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit import terminal_commit
@@ -20,6 +22,7 @@ from coordinator_core.ops.dispatch_emit.tests import test_terminal_commit_regist
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_register_ship_in_run import (  # noqa: F401
     _ARCHIVED_BATON, _BATON, _PLAN, _SID, _SIZING, _git, _row, _sizing_text, repo,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -28,6 +31,8 @@ RUN = "run1"
 _LIFECYCLE = {
     "id": "R1", "status": "post_commit", "wired": True,
     "post_commit_acts": ["baton_archive", "plan_implemented"],
+    # the ledger writes the register row: without a command that passes at land it stays partial
+    "command": "git cat-file -e HEAD:a.py", "observed": "a.py is at HEAD",
 }
 _XS_PLAN = base._PLAN_TEXT.replace("status: executing\n", "status: executing\nderived_from: sizing object\n")
 _EXTRA_ROW = (
@@ -49,7 +54,6 @@ def _fire(repo, ledger_verdict, *, flip_refused: bool = False, chunk_report: str
     (repo / _SIZING).write_text(_sizing_text([_row("R1")]), encoding="utf-8")
     _git(["add", "."], repo)
     _git(["commit", "-q", "-m", "xs shape"], repo)
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     request = CommitRequest(chunks=(ChunkCommit(id="C3", title="t3", paths=("a.py",)),), plan_path=_PLAN)
     run_dir = repo / RUN_DIR_ROOT / RUN
     run_dir.mkdir(parents=True)
@@ -59,6 +63,7 @@ def _fire(repo, ledger_verdict, *, flip_refused: bool = False, chunk_report: str
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    journaled_write(repo, RUN, "a.py", "a\n")
     (repo / "run.mjs").write_text(
         f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n", encoding="utf-8"
     )
@@ -70,8 +75,12 @@ def _fire(repo, ledger_verdict, *, flip_refused: bool = False, chunk_report: str
         "wave_reviews": reviewed()["wave_reviews"],
         "prep": {"run_base_sha": "a" * 40, "product_files": 1, "foreign_claims": [], "slice_files": ["a.py"]},
         "delivery": {"verdict": "PASS", "product_files": 1, "claims_unbacked": 0},
-        "tests": {"status": "not_run", "run": 0, "failed": 0, "sidecar": None},
-        "criterion": {"status": "indeterminate", "observation": "o", "sidecar": "j.md", "register_rows": []},
+        # the completion gate stamps only a judge-backed met criterion with a passing test run
+        "tests": {"status": "pass", "run": 1, "failed": 0, "sidecar": "t.md"},
+        "criterion": {
+            "status": "met", "observation": "o", "sidecar": "j.md", "authored_by": JUDGE_AGENT,
+            "falsifier": {"verdict": "pass", "output": "ls a.py"}, "register_rows": [],
+        },
     }
     return terminal_commit._handler(
         {"inline_review": review, "script_path": "run.mjs", "incomplete_chunks": [], "session_id": _SID,

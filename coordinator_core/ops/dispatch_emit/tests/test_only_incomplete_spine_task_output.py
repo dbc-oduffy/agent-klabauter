@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -33,7 +34,7 @@ def _plan() -> str:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def _emit(repo: Path, *extra: str) -> tuple:
 
 
 def _registered(script: str) -> set:
-    names = re.findall(r"_rows\['([\w-]+)'\] = _runRow\(", script)
+    names = re.findall(r"'work:([\w-]+)'", script)
     return {rid for name in names for rid in name.split("-")}
 
 

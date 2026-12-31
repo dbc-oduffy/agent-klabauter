@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet import _memo_push_pending
 from coordinator_core.ops.fleet._memo_anchor import anchor_names
 from coordinator_core.ops.fleet.memo_send import _memo_send
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, check=True, **no_console_creationflags()
     )
 

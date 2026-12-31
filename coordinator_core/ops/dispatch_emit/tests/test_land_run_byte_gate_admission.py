@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -55,7 +56,7 @@ def _landing(repo: str, locks: str, label: str, hold: float, budget: float, read
 def test_second_landing_is_admitted_after_the_first_and_its_clock_starts_at_admission(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, **no_console_creationflags())
     locks = tmp_path / "locks"
     ctx = multiprocessing.get_context("spawn")
     out = ctx.Queue()

@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Spawns real git subprocesses; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -46,7 +47,7 @@ publish = _load_publish_module()
 
 
 def _git(*args, cwd):
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True
     )
     return result.stdout.strip()

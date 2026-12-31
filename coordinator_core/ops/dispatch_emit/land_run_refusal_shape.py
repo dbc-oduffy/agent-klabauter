@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from coordinator_core.ops.refusal_brief import stated_next
+
 
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
@@ -12,19 +14,15 @@ def _halted_by(source: object) -> dict:
     return halted_by if isinstance(halted_by, dict) else {}
 
 
-def _next_text(action: object) -> str:
-    if isinstance(action, dict):
-        return _text(action.get("call"))
-    return _text(action)
-
-
 def ensure_fact_and_next(reply: dict, params: dict | None = None) -> dict:
-    """Return `reply` with a non-empty `fact` and a `next` (a string, or a typed ``{"none": why}``) when its
-    `refused` or `halted` is a non-empty string; any other reply is returned unchanged.
+    """Return `reply` with a non-empty `fact` and a `next` when its `refused` or `halted` is a non-empty
+    string; any other reply is returned unchanged.
 
     `fact` falls back through reply reason / detail / error, then `halted_by.reason` of the reply and of
-    `params` (the caller's halt record), then a typed no-cause text. `next` falls back to the `next_action`
-    of the reply or of `halted_by` (a dict action yields its `call` string; an empty `call` falls through to the typed none).
+    `params` (the caller's halt record), then a typed no-cause text. A reply's own `next` naming an action
+    (a string, or a dict with `call` or `fire`) is kept. Otherwise `next` becomes the first action text that
+    `stated_next` finds on the reply, its `halted_by`, then the caller's `halted_by`. With none anywhere the
+    reply's own non-empty `next` is kept, else `next` is a typed ``{"none": why}``.
     """
     if not isinstance(reply, dict):
         return reply
@@ -47,12 +45,13 @@ def ensure_fact_and_next(reply: dict, params: dict | None = None) -> dict:
                     break
         out["fact"] = fact or f"dispatch.land_run {kind_key}={kind} recorded no cause"
 
-    nxt = out.get("next")
-    if not ((isinstance(nxt, str) and nxt.strip()) or (isinstance(nxt, dict) and _text(nxt.get("none")))):
-        text = ""
-        for src in (reply, _halted_by(reply), _halted_by(params)):
-            text = _next_text(src.get("next_action"))
-            if text:
-                break
-        out["next"] = text or {"none": f"dispatch.land_run recorded no next action for {kind_key}={kind}"}
+    own = out.get("next")
+    if stated_next({"next": own}) is not None:
+        return out
+    for src in (reply, _halted_by(reply), _halted_by(params)):
+        if (found := stated_next(src)) is not None:
+            out["next"] = found[0]
+            return out
+    if not (_text(own) or (isinstance(own, dict) and own)):
+        out["next"] = {"none": f"dispatch.land_run recorded no next action for {kind_key}={kind}"}
     return out

@@ -769,54 +769,32 @@ def _block_has_native_call(block_tokens: List[str]) -> bool:
     return False
 
 
-def _detect_pipeline_foreach_object(
-    segments: List[Tuple[List[str], bool]]
-) -> Optional[ShapeMatch]:
-    """Match a `ForEach-Object`/`%`/`foreach` PIPELINE-STAGE segment (D2,
-    the new member) whose script block contains a native-executable call
-    (`_block_has_native_call`) -- the block-content check is what separates
-    a per-item spawn from an in-process pipeline stage (D3): a block doing
-    pure property access spawns nothing and must not match.
+def _detect_pipeline_foreach_object(tokens: List[str]) -> Optional[ShapeMatch]:
+    """Read the whole pipeline stage from the same tokens as the command guards.
 
-    Requires `pipe_before` (the segment was fed by a `|`) -- this is what
-    disambiguates the pipeline ALIAS spelling of bare `foreach`/`%` from the
-    statement-keyword spelling `_detect_for_loop_pwsh` owns: a pipeline
-    stage is never the command's first token and is always pipe-fed, while
-    the `foreach (...) {...}` statement is never pipe-fed. No parenthesis
-    inspection needed as a result.
-
-    Only the FIRST `{`/first `}` pair is taken as the block boundary
-    shell-doc-ok: the measured examples below are the PowerShell pipeline
-    stages this matcher fires on -- they are the specimens, not prose about
-    them.
-    (nested braces inside the block are an unmeasured case, not handled
-    here).
-
-    Measured (D5) against
-    ``Get-ChildItem *.py | ForEach-Object { python3 script.py $_.FullName }``
-    -> segment ``['ForEach-Object', '{', 'python3', 'script.py', '$_', '.',
-    'FullName', '}']``, `pipe_before=True` -> matches. Against
-    ``Get-ChildItem -Recurse | % { git log -1 $_ }`` -> segment ``['%', '{',
-    'git', 'log', '-', '1', '$_', '}']``, `pipe_before=True` -> matches.
+    The body now has its own command boundaries. Only a pipe-fed alias
+    starts a stage, and only calls inside its braces count towards it.
     """
-    for tokens, pipe_before in segments:
-        if not tokens or not pipe_before:
-            continue
-        head = tokens[0]
-        if not any(
-            token_matches_binary(head, alias)
-            for alias in _PWSH_FOREACH_OBJECT_ALIASES
-        ):
-            continue
-        if "{" not in tokens or "}" not in tokens:
-            continue
-        start = tokens.index("{") + 1
-        end = tokens.index("}")
-        if end <= start:
-            continue
-        block = tokens[start:end]
-        if _block_has_native_call(block):
-            return ShapeMatch(Shape.PIPELINE_FOREACH_OBJECT, evidence=" ".join(tokens))
+    stage = None
+    depth = 0
+    for i, token in enumerate(tokens):
+        if depth:
+            if token == "{":
+                depth += 1
+            elif token == "}":
+                depth -= 1
+                if not depth:
+                    if _block_has_native_call(tokens[body:i]):
+                        return ShapeMatch(Shape.PIPELINE_FOREACH_OBJECT, evidence=" ".join(tokens[stage:i+1]))
+                    stage = None
+        elif token in (";", "&", "&&", "||", "|"):
+            stage = None
+        elif i and tokens[i - 1] == "|":
+            if any(token_matches_binary(token, alias) for alias in _PWSH_FOREACH_OBJECT_ALIASES):
+                stage = i
+        elif stage is not None and token == "{":
+            body = i + 1
+            depth = 1
     return None
 
 
@@ -896,7 +874,7 @@ _DETECTOR_TABLE: Dict[Dialect, Tuple[Tuple[Shape, Detector], ...]] = {
         ),
         (
             Shape.PIPELINE_FOREACH_OBJECT,
-            lambda tokens, segments: _detect_pipeline_foreach_object(segments),
+            lambda tokens, segments: _detect_pipeline_foreach_object(tokens),
         ),
         # Shape.WHILE_READ_LOOP -- deliberately absent, see comment above.
         (

@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_peer_hunk_gate import (  # noqa: F401
     OWN, PATH, SELF, _declare, _record, repo,
 )
@@ -21,7 +22,7 @@ PEER_EDIT = OWN_EDIT.replace("line 18\n", "line 18 peer\n")
 
 
 def _git(repo, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

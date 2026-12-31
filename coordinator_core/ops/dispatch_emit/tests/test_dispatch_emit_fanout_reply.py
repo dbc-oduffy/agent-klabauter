@@ -6,6 +6,7 @@ meta, so these tests hold the op and CLI wiring only, not any composer's groupin
 
 from __future__ import annotations
 
+import re
 import sys
 import types
 
@@ -37,7 +38,9 @@ def composer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         sys.modules, f"{_PKG}.pipeline_manifest",
         types.SimpleNamespace(load_manifest=lambda root, name: manifest, validate=lambda m, i: Schedule({}, {})),
     )
-    monkeypatch.setitem(sys.modules, f"{_PKG}.pipeline_compose", types.SimpleNamespace(compose_pipeline_script=compose))
+    monkeypatch.setitem(sys.modules, f"{_PKG}.pipeline_compose", types.SimpleNamespace(
+        compose_pipeline_script=compose, resolve_research_belts=lambda *a, **k: None,
+    ))
     monkeypatch.setattr(op_module, "read_content_root", lambda: "doe")
     monkeypatch.setattr(op_module, "content_root_for", lambda _root: tmp_path / "doe-content")
     return seen
@@ -57,6 +60,16 @@ def test_reply_carries_the_scripts_fanout_with_groups(composer, tmp_path: Path) 
     assert reply["fanout"]["groups"] == [["a", "b"], ["c", "d"], ["e", "f"]]
 
 
+def test_fanout_reads_back_from_a_script_whose_keys_were_unquoted() -> None:
+    groups = (("a, b: c", 'd"{e: f'), ("g",))
+    script = with_fanout(_BARE, FanoutCost(units=3, agents=2, basis="exact", groups=groups))
+    shortened = re.sub(r'"([A-Za-z]+)": ', r"\1:", script)
+
+    assert "expectedAgents:2" in shortened
+    assert read_fanout(shortened) == read_fanout(script)
+    assert read_fanout(shortened)["groups"] == [list(g) for g in groups]
+
+
 def test_reply_fanout_is_none_when_the_script_carries_none(composer, tmp_path: Path) -> None:
     composer["script"] = _BARE
 
@@ -65,10 +78,10 @@ def test_reply_fanout_is_none_when_the_script_carries_none(composer, tmp_path: P
 
 def test_default_passes_no_fanout_group_and_split_passes_it(composer, tmp_path: Path) -> None:
     _dispatch_emit(_params(tmp_path))
-    assert composer["kwargs"] == {}
+    assert "fanout_group" not in composer["kwargs"]
 
     _dispatch_emit(_params(tmp_path, fanout_group="split"))
-    assert composer["kwargs"] == {"fanout_group": "split"}
+    assert composer["kwargs"]["fanout_group"] == "split"
 
 
 @pytest.mark.parametrize("bad", ["merge", "", "SPLIT", 3])
@@ -80,7 +93,7 @@ def test_a_value_outside_the_modes_is_refused_with_nothing_composed(composer, tm
     assert not any(p.suffix == ".mjs" for p in tmp_path.rglob("*"))
 
 
-@pytest.mark.parametrize("route", [{"plan_path": "p.md"}, {"queue": ["q"], "profile": "g"}, {"ask": "do x"}])
+@pytest.mark.parametrize("route", [{"queue": ["q"], "profile": "g"}, {"ask": "do x"}])
 def test_split_is_refused_on_routes_whose_composer_takes_no_override(route, tmp_path: Path) -> None:
     reply = _dispatch_emit({**route, "fanout_group": "split", "output_path": str(tmp_path / "o.mjs")})
 

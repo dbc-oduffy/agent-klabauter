@@ -32,7 +32,6 @@ import contextlib
 import hashlib
 import json
 import os
-import shutil
 import struct
 import sys
 import threading
@@ -575,11 +574,10 @@ def base_importer_search() -> Generator[None, None, None]:
 
 
 def run(args: argparse.Namespace) -> dict:
-    scratch = resolve_scratch_root()
-    from coordinator_core.temp_layout import mkdtemp_in
+    resolve_scratch_root()
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    scratch.mkdir(parents=True, exist_ok=True)
-    base = mkdtemp_in("commit-v2-dirty-tree-", scratch)
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="commit-v2-dirty-tree-")
     try:
         with fixture_settings_home(base), (base_importer_search() if args.base_importer else contextlib.nullcontext()):
             measure(base, "warmup", 5, 5, 0, args.v7_shape, False, tracked=5)
@@ -601,7 +599,7 @@ def run(args: argparse.Namespace) -> dict:
                     )
     finally:
         if not args.keep:
-            shutil.rmtree(base, ignore_errors=True)
+            rmtree_or_raise(base, label="commit-v2-dirty-tree")
     return {"control": control, "example-game-repo": big, "gates": big["gates"], "scaling": scaling(big, control),
             "comparisons": comparisons, "scratch": str(base) if args.keep else None}
 

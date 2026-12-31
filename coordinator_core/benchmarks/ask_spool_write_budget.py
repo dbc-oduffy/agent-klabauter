@@ -115,6 +115,9 @@ def _stub_engine_root(base: Path) -> Path:
     (root / "coordinator_core").mkdir(parents=True)
     (root / "coordinator_core" / "_engine_stamp").write_text(
         f"ask-spool-bench-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8")
+    (root / "coordinator_core" / "_engine_source_head").write_text(
+        f"ask-spool-bench-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
+    )
     (root / "coordinator" / "bin").mkdir(parents=True)
     (root / "coordinator" / "bin" / "coordinator-invoke.py").write_text(_SILENT_COLD, encoding="utf-8")
     return root.resolve()
@@ -193,10 +196,11 @@ def _hook_call(repo: Path, tool_use_id: str) -> tuple[float, str]:
     return (time.process_time() - t0) * 1000.0, json.dumps(out)
 
 
-def _stub_evaluate(minted: list) -> Callable[[dict], dict]:
+def _stub_evaluate(minted: list, run_dir: Path) -> Callable[[dict], dict]:
     """A healthy engine's submit hook: allow, naming one run; counts mints in `minted`."""
     def evaluate(_payload: dict) -> dict:
         minted.append(_STUB_RUN_ID)
+        run_dir.mkdir(parents=True, exist_ok=True)
         return {"hookSpecificOutput": {
             "permissionDecision": "allow", "updatedInput": {"scriptPath": "x"},
             "permissionDecisionReason": f"Minted {_STUB_RUN_ID}.",
@@ -206,10 +210,12 @@ def _stub_evaluate(minted: list) -> Callable[[dict], dict]:
 
 def _drain_twice(repo: Path) -> dict:
     from coordinator_core.ask_spool import drain
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     minted: list = []
-    first = drain.run(str(repo), evaluate=_stub_evaluate(minted))
-    second = drain.run(str(repo), evaluate=_stub_evaluate(minted))
+    run_dir = repo / RUN_DIR_ROOT / _STUB_RUN_ID
+    first = drain.run(str(repo), evaluate=_stub_evaluate(minted, run_dir))
+    second = drain.run(str(repo), evaluate=_stub_evaluate(minted, run_dir))
     notices = repo / ".coordinator-local" / "ask-spool" / drain.NOTICES_DIR / f"{_SESSION_ID}.jsonl"
     return {"first": first, "second": second, "stub_mints": len(minted), "notice_lines": (
         len(notices.read_text(encoding="utf-8").splitlines()) if notices.is_file() else 0)}
@@ -224,9 +230,9 @@ def _mode(path: Path) -> str | None:
 def _measure_case(name: str, call: Callable[[str], tuple[float, str]], repo: Path, runs: int) -> dict:
     """Median of `runs` calls, each on a cleared spool; the last call's spool is kept for the drain."""
     samples, text = [], ""
-    for i in range(runs):
+    for _ in range(runs):
         _clear_spool(repo)
-        ms, text = call(f"toolu_{name}_{i}")
+        ms, text = call(f"toolu_{name}_{len(samples)}")
         samples.append(ms)
     files = _entries(repo)
     return {
@@ -244,9 +250,9 @@ def measure(runs: int = DEFAULT_RUNS) -> dict:
     """Run every case and its two drains; `{case: report}` with a `drain` sub-report each."""
     if os.name == "nt":
         raise RuntimeError("ask_spool_write_budget drives the POSIX door; it does not run on Windows")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="ask-spool-bench-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="ask-spool-bench-")
     # The drains mint run tokens under the settings home; script mode has no pytest quarantine.
     home_scope = contextlib.ExitStack()
     home_scope.enter_context(fixture_settings_home(scratch))

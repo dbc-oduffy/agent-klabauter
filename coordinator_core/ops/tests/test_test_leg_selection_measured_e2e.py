@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ PASSING = "def test_ok():\n    assert True\n"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -100,7 +101,7 @@ def test_selection_reduced_to_nothing_is_indeterminate_never_pass(tmp_path: Path
 
 def test_measured_record_error_stamps_time_but_no_head(tmp_path: Path) -> None:
     _machine_a_repo(tmp_path, declared=[])
-    (tmp_path / "state" / "warp" / RUN / "measured-rev.json").unlink()
+    (tmp_path / "state" / "warp" / RUN / "measured-rev.json").write_text(json.dumps({"sha": "not-a-sha"}))
     out = tmp_path / "out" / "leg.json"
     code = test_leg_run.main(["--repo-root", str(tmp_path), "--measured", "--run-id", RUN, "--out", str(out),
                               "--", C])

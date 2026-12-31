@@ -14,7 +14,7 @@ names that segment's deliverable. `bind_seed_briefs` gives each other seeded pip
 
 Negative-spec: loads and validates no manifest (`gate_notebooklm` only rewrites one it is handed), composes no script, resolves no content root; stats a
 repo scout target and checks a local one against the probe allowlist, never running it; reads only the allowlist JSON
-beside a content root it is handed; the only writes are ask.md and brief.md under the caller's repo-relative scratch dir,
+beside a content root it is handed; the only writes are ask.md and brief.md under the caller's scratch dir,
 the per-segment `<key>/brief.md` and `repo-compare/brief.md` files `bind_repo_targets` writes there and the
 `seeds-<pipeline>/brief.md` files `bind_seed_briefs` writes; a repo seed is cloned by its segment's scope stage, never here.
 
@@ -88,6 +88,9 @@ CORPUS_DEFAULT_LISTS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+_NOTEBOOK_LETTER_RE = re.compile(r"^[A-Z]$")
+_MAX_NOTEBOOKS = 26
+
 #: The keys each corpus scope template can key on. A list value outside these fans a member
 #: out under a name the scope, mailboxes and rebuttals never use: its scout BLOCKs, or its
 #: specialist's mailbox is never read (every rebuttal comes back `challenged: []`).
@@ -97,6 +100,7 @@ LIST_KEY_SHAPES: dict[str, dict[str, tuple[re.Pattern, str]]] = {
         "haiku_scouts": (re.compile(r"^[12]$"), "the repo scope's Haiku scout keys 1 and 2"),
     },
     "web": {"topics": (re.compile(r"^[a-z]$"), "the web scope's lowercase topic letters a, b, c, ...")},
+    "notebooklm": {"notebooks": (_NOTEBOOK_LETTER_RE, "the notebooklm scope's uppercase notebook letters A-Z")},
 }
 
 
@@ -104,7 +108,7 @@ def list_key_refusals(pipeline: str, lists: Mapping[str, Sequence[str]]) -> list
     """One refusal per list value the pipeline's scope template cannot key on."""
     out: list[str] = []
     for name, (pattern, meaning) in LIST_KEY_SHAPES.get(pipeline, {}).items():
-        bad = [v for v in lists.get(name) or () if not pattern.match(str(v))]
+        bad = [v for v in lists.get(name) or () if not pattern.fullmatch(str(v))]
         if bad:
             out.append(f"--list {name}={','.join(map(str, bad))}: values must be {meaning}")
     return out
@@ -726,7 +730,7 @@ def write_ask(
     notes: Sequence[Mapping[str, str]] = (),
     no_ue: Collection[str] = (),
 ) -> str:
-    """Write `<root>/<scratch_rel>/ask.md` and return its repo-relative POSIX path.
+    """Write `<root>/<scratch_rel>/ask.md` and return `<scratch_rel>/ask.md` (POSIX).
 
     `notes` (non-question requirement rows) follow the questions as `notes_block`. A non-blank
     `coverage` (`research_requirement_map.coverage_block`) is appended after them, before
@@ -791,7 +795,8 @@ def bind_context(root: Path, scratch_rel: str, brief_rel: str, context: Sequence
 
     The ask file gains a `## Context files` section in place. Any other brief (a sizing) is never
     edited: `<scratch>/brief.md` points at it and carries the section, and that path is returned.
-    Paths under `root` are written repo-relative, others absolute. Refuses a file that is missing.
+    A file under the run's scratch dir or `<root>/scratch/` is written absolute, as is one outside
+    `root`; any other file under `root` is written repo-relative. Refuses a file that is missing.
     """
     if not context:
         return brief_rel
@@ -802,10 +807,14 @@ def bind_context(root: Path, scratch_rel: str, brief_rel: str, context: Sequence
             # Members read the path later, so a pipe or `<(...)` is gone by then.
             missing.append(f"context file {raw} does not exist; --context takes a saved file path, not a pipe")
             continue
+        resolved = path.resolve()
         try:
-            names.append(path.resolve().relative_to(root.resolve()).as_posix())
+            rel_name = resolved.relative_to(root.resolve())
         except ValueError:
-            names.append(path.resolve().as_posix())
+            names.append(resolved.as_posix())
+            continue
+        scratch = rel_name.parts[:1] == ("scratch",) or (root / scratch_rel).resolve() in resolved.parents
+        names.append((root.absolute() / rel_name if scratch else rel_name).as_posix())
     if missing:
         raise PipelineEmitRefused(missing)
     section = (
@@ -864,7 +873,11 @@ def bind_output_paths(
     """
     base = scratch_rel.rstrip("/")
     section = ""
-    if base.split("/")[:2] != ["docs", "research"]:
+    try:
+        repo_base = Path(base).relative_to(Path(root).absolute()).as_posix()
+    except ValueError:
+        repo_base = base
+    if repo_base.split("/")[:2] != ["docs", "research"]:
         section = (
             f"{_OUTPUT_PREFIX} Unless this request names another output path, the run writes its final "
             f"document to `{base}/synthesis.md` and its advisory to `{base}/outputs/advisory.md`.\n"
@@ -896,19 +909,9 @@ def bind_output_paths(
     return brief_rel if brief_rel in own else f"{base}/{BRIEF_FILE}"
 
 
-_NOTEBOOK_LETTER_RE = re.compile(r"^[A-Z]$")
-
-
 def _slot_letter(index: int) -> str:
-    """0 -> 'A', ..., 25 -> 'Z', 26 -> 'AA', ... for deterministic notebook section letters."""
-    chars: list[str] = []
-    n = index
-    while True:
-        chars.append(chr(ord("A") + (n % 26)))
-        n = n // 26 - 1
-        if n < 0:
-            break
-    return "".join(reversed(chars))
+    """0 -> 'A', ..., 25 -> 'Z', for deterministic notebook section letters."""
+    return chr(ord("A") + index)
 
 
 def notebook_slot_map(
@@ -925,8 +928,15 @@ def notebook_slot_map(
     read and query. Single-letter targets (`A`-`Z`) stay unmapped fresh-notebook slots.
     `given` (`--list notebooks=...`) wins as the roster, pairing 1:1 with non-letter targets when
     their counts match. With neither `given` nor targets, defaults to one letter per question or `('A',)`.
+    More than 26 notebooks, in `given` or in targets, raises `PipelineEmitRefused`. The shape of a
+    `given` value is not judged here; `list_key_refusals` does that.
     """
     nb_refs = [str(t["ref"]) for t in targets if t.get("source") == _NOTEBOOKLM_PIPELINE and t.get("ref")]
+    count = max(len(given), len(nb_refs))
+    if count > _MAX_NOTEBOOKS:
+        raise PipelineEmitRefused(
+            [f"{count} notebooks named; a notebooklm run takes at most {_MAX_NOTEBOOKS}, one per letter A-Z"]
+        )
     if given:
         roster = tuple(str(g) for g in given)
         non_letter = [r for r in nb_refs if not _NOTEBOOK_LETTER_RE.fullmatch(r)]

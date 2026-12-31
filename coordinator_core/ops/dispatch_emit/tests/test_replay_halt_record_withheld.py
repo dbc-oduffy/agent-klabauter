@@ -9,6 +9,7 @@ import time
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -28,7 +29,7 @@ def _hosts_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -86,8 +87,9 @@ def test_halt_record_does_not_commit_another_runs_withheld_untracked_file(tmp_pa
         repo_root=root / ".git",
     )
 
-    assert out.get("committed") is True, out
-    landed = _git(root, "show", "--name-only", "--format=", out["sha"]).splitlines()
+    # LIVE_CELL is declared here and left out, so the reply is the records-only "not landed" one.
+    assert out["committed"] is False and out["halt_commit"]["committed"] is True, out
+    landed = _git(root, "show", "--name-only", "--format=", out["halt_commit"]["sha"]).splitlines()
     assert LIVE_CELL not in landed, f"halt-record committed {LIVE_CELL} held by {HALTED_RUN}: {landed}"
 
 

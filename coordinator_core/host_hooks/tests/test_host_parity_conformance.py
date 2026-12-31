@@ -51,8 +51,8 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 REMINDER = "Engine-first reminder"
-DENY_TEXT = "consecutive code edits without an engine submission"
-STREAK = 1  # the world fixture pins CONSECUTIVE_LIMIT to 1, so one counted unsized edit by an EM is the gradient's deny
+THRESHOLD_TEXT = "code edits without an engine submission"
+STREAK = 1
 
 
 def _edits(tmp_path: Path, family: str, sid: str, *, worker: bool) -> list:
@@ -65,7 +65,7 @@ def _edits(tmp_path: Path, family: str, sid: str, *, worker: bool) -> list:
 
 def _assert_untouched(answers: list) -> None:
     for text in answers:
-        assert matrix.NUDGE not in text and REMINDER not in text and DENY_TEXT not in text and '"deny"' not in text, answers
+        assert matrix.NUDGE not in text and REMINDER not in text and THRESHOLD_TEXT not in text and '"deny"' not in text, answers
 
 
 @pytest.mark.parametrize("seam,family", _only("S1"))

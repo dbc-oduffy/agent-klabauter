@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_marker as marker
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_message as message
 from coordinator_core.bash_guards._message_size import MESSAGE_PROSE_CAP_BYTES, measure_envelope
 from coordinator_core.win_portability import no_console_creationflags
@@ -36,7 +37,7 @@ pytestmark = [
 def _git(root: str, *args: str) -> None:
     import subprocess
 
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path, name: str = "repo") -> Path:
@@ -51,7 +52,7 @@ def _init_repo(tmp_path: Path, name: str = "repo") -> Path:
     return root
 
 
-_TARGET_REPO = "DoE-claude"
+_TARGET_REPO = "coordinator-content-repo"
 _SESSION_REPO = "agent-klabauter"
 _SESSION_ID = "751ab9de-9319-4d63-b174-36145a4a3045"
 _SANDBOX_ROOT = "state/subagent-share/751ab9de-9319-4d63-b174-36145a4a3045"

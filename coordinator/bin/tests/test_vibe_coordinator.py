@@ -17,6 +17,12 @@ spec.loader.exec_module(vc)
 
 
 @pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(vc, "_handbrake_off", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def vibe_home(tmp_path, monkeypatch):
     home = tmp_path / "vibe-home"
     home.mkdir()
@@ -236,7 +242,23 @@ def test_windows_vibe_hands_only_redirected_streams_to_the_child(monkeypatch):
     monkeypatch.setattr(vc.subprocess, "run",
                         lambda argv, **kw: calls.append(kw) or type("R", (), {"returncode": 5})())
     assert vc.exec_vibe(["vibe"]) == 5
-    assert calls == [{"stdout": out}]
+    assert calls == [{"stdout": out, "creationflags": 0}]
+
+
+class _Replaced(Exception):
+    """What a faked `os.execvp` raises: the real one never returns on success."""
+
+
+def _fake_exec(monkeypatch) -> list:
+    execed = []
+
+    def execvp(_file, argv):
+        execed.append(argv)
+        raise _Replaced
+
+    monkeypatch.setattr(vc.os, "name", "posix")
+    monkeypatch.setattr(vc.os, "execvp", execvp)
+    return execed
 
 
 def test_the_thinking_level_is_exported_for_the_status_companion_and_absent_when_unset(monkeypatch):
@@ -244,20 +266,20 @@ def test_the_thinking_level_is_exported_for_the_status_companion_and_absent_when
     assert vc.thinking_level(["vibe", "--thinking=low", "--thinking", "max"]) == "max"
     assert vc.thinking_level(["vibe", "--thinking"]) is None and vc.thinking_level(["vibe"]) is None
     monkeypatch.delenv(vc.VIBE_EFFORT_ENV, raising=False)
-    monkeypatch.setattr(vc.os, "name", "posix")
-    monkeypatch.setattr(vc.os, "execvp", lambda f, argv: None)
-    vc.exec_vibe(["vibe"])
+    _fake_exec(monkeypatch)
+    with pytest.raises(_Replaced):
+        vc.exec_vibe(["vibe"])
     assert vc.VIBE_EFFORT_ENV not in os.environ
-    vc.exec_vibe(["vibe", "--thinking", "high"])
+    with pytest.raises(_Replaced):
+        vc.exec_vibe(["vibe", "--thinking", "high"])
     assert os.environ[vc.VIBE_EFFORT_ENV] == "high"
     os.environ.pop(vc.VIBE_EFFORT_ENV)
 
 
 def test_posix_vibe_execs_without_streams(monkeypatch):
-    execed = []
-    monkeypatch.setattr(vc.os, "name", "posix")
-    monkeypatch.setattr(vc.os, "execvp", lambda f, argv: execed.append(argv))
-    vc.exec_vibe(["vibe", "x"])
+    execed = _fake_exec(monkeypatch)
+    with pytest.raises(_Replaced):
+        vc.exec_vibe(["vibe", "x"])
     assert execed == [["vibe", "x"]]
 
 

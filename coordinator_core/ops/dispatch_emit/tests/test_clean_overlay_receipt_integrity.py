@@ -116,6 +116,7 @@ def test_a_green_over_no_seeds_keeps_its_empty_argv(tmp_path):
 def test_a_verify_that_launched_no_pytest_is_inconclusive_empty_argv(tmp_path, monkeypatch):
     root, head = _repo(tmp_path)
     monkeypatch.setattr(cov, "_pytest_argv", lambda *a, **k: [])
+    monkeypatch.setattr(cov, "_observe_launch", lambda *a, **k: None)
     monkeypatch.setattr(
         cov, "_run_pytest_retrying", lambda *a, **k: subprocess.CompletedProcess([], 0, "1 passed in 0.01s\n", ""),
     )
@@ -201,7 +202,7 @@ def test_a_new_untracked_test_known_only_to_the_own_edits_journal_is_overlaid_an
     out = cov.verify(root, N7_RUN, head, [N7_TEST], touched=[N7_TEST])
 
     assert out.verdict == "green", out
-    assert N7_TEST in out.detail and out.cause != tcc.CAUSE_OWN_DELTA_MISSING, out
+    assert N7_TEST in " ".join(out.argv) and out.cause != tcc.CAUSE_OWN_DELTA_MISSING, out
 
 
 @pytest.mark.spawns_process

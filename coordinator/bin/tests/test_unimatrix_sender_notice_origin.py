@@ -1,4 +1,4 @@
-"""A cross-box send's hand-off notice reaches the sending session after its one-shot transport face is released.
+"""A cross-box send's hand-off notice reaches the sending session after its transport face is released.
 
 Real local endpoints and the router control endpoint; only the bridge's ssh leg is replaced.
 """
@@ -69,7 +69,10 @@ class Rig:
         return [f["message"] for f in self.inbox if isinstance(f.get("message"), str)]
 
     async def face_gone(self, face):
-        await until(lambda: face not in self.r.transport_servers)
+        """Releases `face` as a full listener set does, once its send has ended."""
+        await until(lambda: not self.r.transport_sending.get(face))
+        self.r._release_listener_for_room(face)
+        assert face not in self.r.transport_servers
 
     def lost_lines(self):
         return [line for line in self.logged if "sender notice not handed off" in line]

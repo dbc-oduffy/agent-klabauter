@@ -121,6 +121,7 @@ def test_a_window_with_more_hung_than_held_records_still_restarts(tmp_path: Path
     assert exits == [PID]
 
 
+@pytest.mark.deliberate_wall_clock(reason="an import is blocked; the prewarm must not wait for it")
 def test_prewarm_noop_returns_while_the_op_module_import_is_still_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
     entered = threading.Event()

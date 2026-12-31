@@ -54,7 +54,7 @@ def _resolve_machine_local(claude_home: str) -> Optional[str]:
     if ml:
         return ml
     fallback = os.path.join(
-        claude_home, "plugins", "coordinator-claude", "coordinator", "bin", "machine-local"
+        claude_home, "plugins", "agent-coordinator", "coordinator", "bin", "machine-local"
     )
     if os.path.isfile(fallback) and is_executable(fallback):
         return fallback

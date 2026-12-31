@@ -35,6 +35,7 @@ SOURCE_FLOOR = "declared-floor"
 SOURCE_ENTRY = "work-entry"
 SOURCE_ADOPTED = "adopted"
 _BASELINE_EQUALS_HEAD = "the baseline equals HEAD"
+_NO_REPLAY = "the journaled edits do not replay onto HEAD"
 
 
 @dataclass(frozen=True)
@@ -251,15 +252,19 @@ def _journal_image(
     base in LF form), replayed onto that base and its delta rebased onto HEAD so stage-time foreign hunks stay out.
     A journal that does not replay on the base falls back to the HEAD replay; a delta that collides with HEAD
     since the base is ``(None, reason)``, never a HEAD replay."""
-    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, parted_inserts
 
+    if peer_spans is None:
+        parted = parted_inserts.image(head_raw, entries, worktree, base_raw)
+        if parted is not None:
+            return parted, ""
     if base_raw is not None:
         based = _journal_image_on_base(root, path, head_raw, entries, worktree, peer_spans, base_raw)
         if based is not None:
             return based
     image, used = _replay_standing(root, path, head_raw, entries, worktree, peer_spans is None, head_raw is not None)
     if image is None:
-        return None, "the journaled edits do not replay onto HEAD"
+        return None, _NO_REPLAY
     if used and used[0].get("kind") == own_edit_journal.KIND_WRITE:
         # invariant: a whole-file write makes every line one journaled block, so the worktree would win everywhere and
         # carry a peer's later hunks in the shared file; the replayed journal is the run's own image.
@@ -681,6 +686,16 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     head_raw = run.head.head_bytes(path) if in_head else None
     if in_head and head_raw is None:
         return OwnDelta(path, None, SOURCE_RECORDED, "HEAD's blob is unreadable")
+    from coordinator_core.contract.landing_render import GENERATED
+
+    if path in GENERATED:
+        from coordinator_core.contract import catalog_entry_split as ces
+
+        head_image = head_raw.replace(b"\r\n", b"\n") if head_raw is not None else None
+        try:
+            return OwnDelta(path, ces.own_image(run.root, run.run_id, path, {}, {})["bytes"], SOURCE_RECORDED)
+        except Exception as exc:  # noqa: BLE001 -- an uncuttable catalog settles to HEAD (DR-474)
+            return OwnDelta(path, head_image, SOURCE_RECORDED, f"catalog not split: {exc}")
     if run.rdir is not None:
         from coordinator_core.ops.dispatch_emit.source_only_contract import entry_and_post
 

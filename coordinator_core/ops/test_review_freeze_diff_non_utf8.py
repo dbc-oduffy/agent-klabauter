@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.review_freeze_diff as review_freeze_diff
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops.review_freeze_diff import FreezeGitError, freeze_diff, freeze_diffs_batch
 
@@ -18,7 +19,7 @@ _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

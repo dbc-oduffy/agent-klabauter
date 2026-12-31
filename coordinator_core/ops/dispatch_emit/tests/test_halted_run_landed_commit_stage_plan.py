@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit import run_close
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ PLAN = "docs/plans/2026-11/commit-stage.md"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -76,6 +77,8 @@ def _emitted_halt(stage_lines: str, *, plan_decl: str) -> dict:
     stubs = (
         "const agent = async () => ({ committed: false }); const phase = () => {}; "
         "const _haltOnUsageLimit = () => {}; const _commitLedgerDetail = () => ''; const _terminalCommitParamsLine = () => ''; "
+        "var _manifest = { rows: [] }, _testResult = null, _docs = null, _consumedReturns = {}, _ledger = null, "
+        "_reopenPass = null, _reopenVerify = null; const _agentHead = () => ''; const log = () => {}; "
     )
     program = (
         "(async () => {\n" + stubs + plan_decl + "\n"

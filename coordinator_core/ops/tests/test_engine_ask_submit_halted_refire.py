@@ -11,12 +11,13 @@ import pytest
 import yaml
 
 from coordinator_core import warp_live
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.ops import engine_ask_submit as op
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, halted_record_message
-from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
+from coordinator_core.ops.dispatch_emit.halted_run import SUPERSEDED_BY_REFIRE, SUPERSEDED_EVIDENCE_FIELD, write_halt_marker
 from coordinator_core.ops.workflow_fire import authority
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -34,7 +35,7 @@ _REGISTER = {
 
 
 def _git(repo: Path, *argv: str) -> None:
-    subprocess.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _halted_repo(root: Path) -> Path:
@@ -92,10 +93,15 @@ def _started_ask_root(repo: Path, continued: bool = True) -> None:
     (record / "run.json").write_text(json.dumps(named), encoding="utf-8")
 
 
+_EM = {"family": "codex"}  # the authenticated EM's provider
+
+
 @pytest.fixture
 def _caller(monkeypatch) -> None:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
+    monkeypatch.setattr(op, "_with_bound_identity", lambda params, root: {
+        **params, "session_id": SESSION, "caller": f"{_EM['family']}-em", "cwd": str(root)})
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: False)
     monkeypatch.setattr(warp_live, "MINTED_RUNNER_GRACE_SECONDS", -1)
@@ -109,6 +115,7 @@ def repo(tmp_path, _caller) -> Path:
 
 
 def _submit(repo: Path, caller: str = "codex-em") -> dict:
+    _EM["family"] = caller.removesuffix("-em")
     return op._engine_ask_submit(
         {"sizing": SIZING_REL, "session_id": SESSION, "caller": caller, "cwd": str(repo), "fire": False}, repo
     )
@@ -227,12 +234,15 @@ def _fresh_submit(repo: Path, **extra) -> dict:
     )
 
 
-def test_fresh_on_a_sizing_with_a_halted_run_mints_a_new_run_and_leaves_the_halt(repo) -> None:
+def test_fresh_on_a_sizing_with_a_halted_run_mints_a_new_run_and_supersedes_the_halt(repo) -> None:
     reply = _fresh_submit(repo, fresh=True)
     assert "refused" not in reply, reply
     assert reply["run_id"] != HALTED_RUN
     assert "resumed_from" not in reply and "stop_after" not in reply, reply
-    assert _marker_status(repo) == "halted"
+    assert _marker_status(repo) == "superseded"
+    marker = json.loads((repo / RECORD_DIR_ROOT / HALTED_RUN / "halted.json").read_text(encoding="utf-8"))
+    evidence = marker[SUPERSEDED_EVIDENCE_FIELD]
+    assert evidence["kind"] == SUPERSEDED_BY_REFIRE and evidence["kept_credit"] is False, evidence
 
 
 def test_without_fresh_the_same_submit_still_resumes_the_halted_run(repo) -> None:

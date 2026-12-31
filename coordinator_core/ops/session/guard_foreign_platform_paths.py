@@ -349,6 +349,10 @@ def _is_command_pointer(pointer: str) -> bool:
     return pointer.rsplit("/", 1)[-1] == "command"
 
 
+def _is_hook_command_pointer(pointer: str) -> bool:
+    return pointer.startswith("/hooks/") and _is_command_pointer(pointer)
+
+
 def _is_windows_env_var_shaped(value: str) -> bool:
     return bool(_ENV_VAR_WIN_RE.search(value))
 
@@ -483,7 +487,11 @@ _ENV_VAR_SHAPES = {
 
 
 def format_banner(findings: List[Finding], settings_path: str) -> str:
-    """Render a box-drawn, byte-loud banner naming every offending key.
+    """Render a box-drawn, byte-loud banner naming every offending hook command.
+
+    Only `hooks[*].command` findings print in full: they are the ones that
+    silently disable a guard. Every other finding is counted in one line naming
+    the top-level keys it sits under.
 
     The two finding families -- a foreign PATH literal, and a foreign
     ENV-VAR-REFERENCE SYNTAX -- are reported under distinct sub-headings
@@ -494,8 +502,10 @@ def format_banner(findings: List[Finding], settings_path: str) -> str:
     class, must not read as the same finding twice."""
     if not findings:
         return ""
-    path_findings = [f for f in findings if f.shape in _PATH_SHAPES]
-    env_findings = [f for f in findings if f.shape in _ENV_VAR_SHAPES]
+    hook_findings = [f for f in findings if _is_hook_command_pointer(f.pointer)]
+    other_findings = [f for f in findings if not _is_hook_command_pointer(f.pointer)]
+    path_findings = [f for f in hook_findings if f.shape in _PATH_SHAPES]
+    env_findings = [f for f in hook_findings if f.shape in _ENV_VAR_SHAPES]
     top = "\u2554" + ("\u2550" * 66) + "\u2557"
     bot = "\u255a" + ("\u2550" * 66) + "\u255d"
     lines = [
@@ -576,6 +586,12 @@ def format_banner(findings: List[Finding], settings_path: str) -> str:
             "\u2551  `$NAME`/`${NAME}` on POSIX) -- do not hand-edit the `$`-form in"
         )
         lines.append("\u2551  place, it will drift again on the next cross-machine sync.")
+        lines.append("\u2551")
+
+    if other_findings:
+        keys = ", ".join(sorted({f.pointer.split("/", 2)[1] for f in other_findings if "/" in f.pointer}))
+        where = f" (under: {keys})" if keys else ""
+        lines.append(f"\u2551  ALSO: {len(other_findings)} finding(s) outside hooks[*].command{where}")
         lines.append("\u2551")
 
     lines.append(

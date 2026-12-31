@@ -166,6 +166,66 @@ def test_verify_staged_follows_the_verify_leg_read_not_the_prompt_files(tmp_path
     assert rl.verify_staged(dir_) is True
 
 
+def _pm_revise(root, monkeypatch, text) -> None:
+    monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
+    rl.revise(root, RUN, verbatim=text, origin="pm", turn={"session": "s-1", "ts": "2026-10-15T10:00:00Z"})
+
+
+def _id_of(root, text) -> str:
+    return next(i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items if i.text == text)
+
+
+def test_the_first_verify_read_records_the_basis_and_a_second_keeps_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    dir_ = record_dir(root, RUN)
+    live = {i.id: rl._row_digest({rl.rr.ROW_TEXT: i.text}) for i in rl.read_ledger(root, dir_).items}
+    rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=root)
+    first = rl.verdict_basis_of(dir_)
+    assert first is not None and first[1] == live
+    _revise(root, monkeypatch, "a later ask")
+    monkeypatch.setattr(rl, "_now", lambda: "2099-01-01T00:00:00Z")
+    rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=root)
+    assert rl.verdict_basis_of(dir_) == first
+
+
+def test_an_old_marker_is_left_as_it_is_and_gives_no_basis(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    marker = record_dir(root, RUN) / rl.VERIFY_READ_MARKER
+    marker.write_bytes(b"1\n")
+    rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=root)
+    assert marker.read_bytes() == b"1\n"
+    assert rl.verdict_basis_of(record_dir(root, RUN)) is None
+
+
+def test_a_new_pm_row_records_its_arrival_and_a_reused_one_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    dir_ = record_dir(root, RUN)
+    _pm_revise(root, monkeypatch, "build the op")
+    assert rl.row_arrivals_of(dir_) == {}
+    _pm_revise(root, monkeypatch, "and test it")
+    assert list(rl.row_arrivals_of(dir_)) == [_id_of(root, "and test it")]
+
+
+def test_a_revision_row_turned_into_a_pm_row_keeps_its_first_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    dir_ = record_dir(root, RUN)
+    monkeypatch.setattr(rl, "_now", lambda: "2026-10-15T09:00:00Z")
+    _revise(root, monkeypatch, "also the docs")
+    rid = _id_of(root, "also the docs")
+    monkeypatch.setattr(rl, "_now", lambda: "2026-10-15T11:00:00Z")
+    _pm_revise(root, monkeypatch, "also the docs")
+    item = next(i for i in rl.read_ledger(root, dir_).items if i.id == rid)
+    assert item.origin == rl.ORIGIN_PM_VERBATIMS
+    assert rl.row_arrivals_of(dir_) == {rid: "2026-10-15T09:00:00Z"}
+    plan = f"---\nregister_claims:\n  sizing: {REL}\n  rows: [{rid}]\n---\n# p\n"
+    verdict = {"items": [{"id": "criterion", "status": "met"}]}
+    out = rl.judge(
+        rl.Ledger((item,), True), verdict, plan_text=plan, arrivals=rl.row_arrivals_of(dir_),
+    )
+    assert [f["id"] for f in out["failures"]] == [rid]
+
+
 def test_late_rows_op_is_classified_mutating() -> None:
     from coordinator_core.authz.classification import OpClass, OP_CLASSIFICATION
 
@@ -185,8 +245,8 @@ def _fold_run(monkeypatch, *, manifest, verify, replies=None):
     }
     monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *_a, **_k: composed_gate)
     out = _floor._resumed(
-        _floor._script(monkeypatch), prep_reply=_floor._prep(1), manifest=manifest, verify=verify,
-        resume_phases=resume_phases, replies_extra=replies,
+        _floor._script(monkeypatch, manifest=manifest, resume_phases=resume_phases), prep_reply=_floor._prep(1),
+        verify=verify, replies_extra={"gate": composed_gate, "gate-stage": composed_gate, **(replies or {})},
     )
     return out, [c["label"] for c in out["calls"]]
 

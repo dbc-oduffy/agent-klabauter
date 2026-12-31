@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 import threading
@@ -101,7 +102,7 @@ def test_busy_user_while_draft_dirty(tmp_path, op, args):
     assert sup.relay.writes == []
 
 
-@pytest.mark.parametrize("clear", [b"\r", b"\x1b", b"\x03", b"\x15"])
+@pytest.mark.parametrize("clear", [b"\r", b"\x03", b"\x15"])
 def test_draft_clears(tmp_path, clear):
     sup, _ = make(tmp_path)
     sup.on_input(b"abc")
@@ -109,9 +110,65 @@ def test_draft_clears(tmp_path, clear):
     assert not sup.draft_dirty
 
 
-def test_arrow_key_does_not_dirty_draft(tmp_path):
+@pytest.mark.parametrize("keys", [
+    [b"abc", b"\x1b"],                       # Esc stops a turn, the draft stays
+    [b"one", b"\n", b"two", b"\x15"],        # Ctrl-U clears one line of two
+    [b"one\\", b"\r", b"two", b"\x15"],
+    [b"one\\", b"\r"],                       # backslash-Enter adds a line
+    [P.PASTE_START + b"a\rb" + P.PASTE_END, b"\x15"],
+    [b"\x7f"],                              # editing text we did not see typed
+    [b"\x1b[3~"], [b"\x1b\x7f"], [b"\x1bd"], [b"\x1b[3;5~"],  # Delete, Alt+Backspace, Alt+D, Ctrl+Delete
+    [b"\x1b[Dx"], [b"\x1b[C\x1b[3~"],        # an edit read together with an arrow key
+    [b"\x1b[13;2u"], [b"\x1b[27;2;13~"], [b"\x1b[127u"],  # Shift+Enter twice, Backspace, spelled out
+    [b"\x1b[3", b"~"],                      # one key cut in two reads
+    [P.PASTE_START + b"a", b"b\rc", P.PASTE_END],
+])
+def test_draft_survives_keys_that_leave_text_in_the_box(tmp_path, keys):
+    sup, clock = make(tmp_path)
+    for k in keys:
+        sup.on_input(k)
+    clock.t += 60
+    (resp,) = call(sup, req("prompt", {"text": "x"}))
+    assert resp["error"]["code"] == "busy_user"
+    assert sup.relay.writes == []
+
+
+def test_ctrl_c_in_a_running_turn_leaves_the_draft(tmp_path):
     sup, _ = make(tmp_path)
-    sup.on_input(b"\x1b[A")
+    write_turn(tmp_path, True, 5.0)
+    sup.on_input(b"abc")
+    sup.on_input(b"\x03")
+    assert sup.draft_dirty
+    write_turn(tmp_path, False, 6.0)
+    sup.on_input(b"\x03")
+    assert not sup.draft_dirty
+
+
+def test_focus_report_leaves_ctrl_u_working(tmp_path):
+    sup, _ = make(tmp_path)
+    for k in (b"\x1b[I", b"abc", b"\x15"):
+        sup.on_input(k)
+    assert not sup.draft_dirty
+
+
+@pytest.mark.parametrize("keys", [
+    [b"\x1b[A"], [b"\x1bOC"], [b"\x1b[1;5D"], [b"\x1b[D\x1b[D"], [b"\x1b[H"], [b"\x1b[5~"], [b"\x1bb"],
+    [b"\x1b"], [b"\x1b[27u"], [b"\x1b[97;1:3u"], [b"\x1b[<0;10;5M"], [b"\x1b[M a\r"], [b"\x1b[Z"],
+    [b"\x1b[?62;4c"], [b"\x1b[?1u"], [b"\x1b[12;40R"], [b"\x1b]11;rgb:0/0/0\x07"], [b"\x1bP>|term 1\x1b\\"],
+    [b"\x1b]11;rgb:0", b"/0/0\x1b\\"], [b"\x1b[", b"A"],
+])
+def test_keys_and_reports_that_edit_nothing_do_not_dirty_the_draft(tmp_path, keys):
+    sup, _ = make(tmp_path)
+    for k in keys:
+        sup.on_input(k)
+    assert not sup.draft_dirty
+
+
+@pytest.mark.parametrize("clear", [b"\x1b[99;5u", b"\x1b[13u", b"\x1b[D\r"])
+def test_a_spelled_out_or_joined_key_clears_the_draft(tmp_path, clear):
+    sup, _ = make(tmp_path)
+    sup.on_input(b"abc")
+    sup.on_input(clear)
     assert not sup.draft_dirty
 
 
@@ -213,6 +270,138 @@ def test_keystroke_in_settle_aborts_with_busy_user(tmp_path):
     assert out[0]["error"]["code"] == "busy_user"
     assert "Esc already sent" in out[0]["error"]["msg"]
     assert sup.relay.writes == [P.ESC]
+
+
+# ------------------------------------------------------------ stopped prompt put back in the box
+
+class ClaudeBox(FakeRelay):
+    """The input box as documented: Esc in a turn puts the stopped prompt back, Ctrl-U deletes
+    to the line start and then the line break, Enter submits. A run of plain bytes is one key."""
+
+    def __init__(self):
+        super().__init__()
+        self.box = ""
+        self.submitted: list[str] = []
+        self.running = False
+
+    def write(self, data):
+        super().write(data)
+        if data == P.ESC:
+            if self.running:
+                self.box, self.running = self.submitted[-1], False
+            return
+        for paste, end, run in re.findall(
+                rb"\x1b\[200~(.*?)\x1b\[201~|(\x1b\[F)|([^\x1b]+)", data, re.S):
+            if end:
+                continue
+            if paste:
+                self.box += paste.decode()
+            elif run == b"\x15":
+                keep = self.box.rfind("\n") + 1
+                self.box = self.box[:-1] if self.box.endswith("\n") else self.box[:keep]
+            else:
+                self.box += run.decode().rstrip("\r")
+                if run.endswith(b"\r"):
+                    self.submitted.append(self.box)
+                    self.box, self.running = "", True
+
+
+def boxed(tmp_path):
+    sup, clock = make(tmp_path)
+    sup.relay = ClaudeBox()
+    sup.on_output(P.PASTE_MODE_ON)
+    return sup, clock
+
+
+STOPPED = ["count to 500", "one\n\ntwo\nthree", "\n".join(["line"] * 900), "word " * 4000]
+
+
+@pytest.mark.parametrize("stopped", STOPPED)
+@pytest.mark.parametrize("op,args,typed", [
+    ("prompt", {"text": "blue"}, "[relayed via control-socket] blue"),
+    ("compact", {}, "/compact"), ("model", {"name": "opus"}, "/model opus"),
+    ("effort", {"level": "high"}, "/effort high")])
+def test_op_after_interrupt_is_not_joined_to_the_stopped_prompt(tmp_path, stopped, op, args,
+                                                                typed):
+    sup, clock = boxed(tmp_path)
+    call(sup, req("prompt", {"text": stopped}))
+    call(sup, req("interrupt"))
+    assert sup.relay.box.endswith(stopped)
+    clock.t += 4
+    (resp,) = call(sup, req(op, args))
+    assert resp["state"] == "injected"
+    assert sup.relay.submitted[-1] == typed
+
+
+@pytest.mark.parametrize("stopped", STOPPED)
+def test_forced_prompt_is_not_joined_to_the_stopped_prompt(tmp_path, stopped):
+    sup, clock = boxed(tmp_path)
+    call(sup, req("prompt", {"text": stopped}))
+    out = call(sup, req("prompt", {"text": "blue", "force": True}))
+    clock.t += 0.3
+    sup.service()
+    assert out[0]["state"] == "injected"
+    assert sup.relay.submitted[-1] == "[relayed via control-socket] blue"
+
+
+def test_prompt_right_after_interrupt_waits_for_the_restored_text(tmp_path):
+    sup, clock = boxed(tmp_path)
+    call(sup, req("prompt", {"text": "old"}))
+    call(sup, req("interrupt"))
+    clock.t += 0.1
+    out = call(sup, req("prompt", {"text": "new"}))
+    assert out == [] and sup.relay.writes[-1] == P.ESC
+    clock.t += 0.2
+    sup.service()
+    assert out[0]["state"] == "injected"
+    assert sup.relay.submitted[-1] == "[relayed via control-socket] new"
+
+
+def test_a_second_interrupt_restarts_the_wait_of_a_deferred_prompt(tmp_path):
+    sup, clock = boxed(tmp_path)
+    call(sup, req("prompt", {"text": "old"}))
+    call(sup, req("interrupt"))
+    clock.t += 0.1
+    out = call(sup, req("prompt", {"text": "new"}))
+    clock.t += 0.19
+    call(sup, req("interrupt"))
+    clock.t += 0.02
+    sup.service()
+    assert out == [] and sup.relay.writes[-1] == P.ESC
+    clock.t += 0.3
+    sup.service()
+    assert out[0]["state"] == "injected"
+    assert sup.relay.submitted[-1] == "[relayed via control-socket] new"
+
+
+def test_clear_is_sent_once_and_only_after_our_own_esc(tmp_path):
+    sup, clock = make(tmp_path)
+    call(sup, req("model", {"name": "a"}))
+    call(sup, req("interrupt"))
+    clock.t += 1
+    call(sup, req("model", {"name": "b"}))
+    call(sup, req("model", {"name": "c"}))
+    assert [w.count(P.CTRL_U) > 0 for w in sup.relay.writes] == [False, False, True, False]
+
+
+@pytest.mark.parametrize("keys", [[b" more"], [b"\x7f"], [b" more", b"\x1b"], [b"\x1b[3~"], [b"\x1b\x7f"],
+                                  [b"\x1b[Dx"]])
+def test_restored_text_a_person_edited_is_never_cleared(tmp_path, keys):
+    sup, clock = boxed(tmp_path)
+    call(sup, req("prompt", {"text": "old"}))
+    call(sup, req("interrupt"))
+    for k in keys:
+        sup.on_input(k)
+    clock.t += 60
+    before = list(sup.relay.writes)
+    for args in ({"text": "x"}, {"text": "x", "force": True}):
+        (resp,) = call(sup, req("prompt", args))
+        assert resp["error"]["code"] == "busy_user"
+    assert sup.relay.writes == before
+    sup.on_input(b"\r")
+    clock.t += 60
+    call(sup, req("model", {"name": "a"}))
+    assert sup.relay.writes[-1] == b"/model a\r"
 
 
 def test_force_bad_args_sends_no_esc(tmp_path):

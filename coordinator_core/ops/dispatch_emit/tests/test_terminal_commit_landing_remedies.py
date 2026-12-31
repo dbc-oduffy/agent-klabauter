@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import (
     ChunkCommit,
@@ -33,7 +34,7 @@ _OP = "dispatch.terminal_commit"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -82,9 +83,12 @@ def _printed_params(error: str) -> dict:
 def test_the_overlap_refusal_prints_an_invoke_line_whose_json_lands(repo):
     (repo / "a.py").write_text("a\n", encoding="utf-8")
     (repo / "b.py").write_text("b\n", encoding="utf-8")
+    # a held chunk refuses a shared path only when it produced a result of its own
+    (repo / "reports").mkdir()
+    (repo / "reports" / "C2.md").write_text("DONE\n", encoding="utf-8")
     request = CommitRequest(chunks=(
         ChunkCommit(id="C1", title="t1", paths=("a.py",)),
-        ChunkCommit(id="C2", title="t2", paths=("b.py", "a.py")),
+        ChunkCommit(id="C2", title="t2", paths=("b.py", "a.py"), report="reports/C2.md"),
     ))
     held = [{"chunk": "C2", "reason": "halted"}]
     refused = _run(repo, request, held=held)

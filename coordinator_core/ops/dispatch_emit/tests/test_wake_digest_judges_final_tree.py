@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from coordinator_core.ipc import dispatch_message
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, review_conformance_op, reverify_delivery, wake_digest
 from coordinator_core.ops.dispatch_emit import verdict_supersession
 from coordinator_core.ops.dispatch_emit.verdict_supersession import RECORD_KIND, VERDICT_DIR
@@ -48,7 +49,7 @@ def _write_fm(path: Path, fm: dict, body: str = "\n") -> None:
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     share = root / ".coordinator-local" / "subagent-share" / SELF
 
     prep = share / f"{PREP_STEM}.review-prep.md"
@@ -296,7 +297,7 @@ def test_exact_lookup_does_not_enumerate_5000_unrelated_verdicts(repo, monkeypat
     _verdict(repo, **_REQUIREMENT_MET)
     archive = repo / VERDICT_DIR
     folder = archive / "2026-12"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     for i in range(5000):
         (folder / f"unrelated-{i}.fixture.md").write_text("---\nkind: delivery-verdict\n---\n")
     scan = Path.glob

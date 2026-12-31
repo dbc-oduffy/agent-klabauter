@@ -641,8 +641,8 @@ def test_main_fetch_runs_verdict_and_remedy_from_the_served_folder(tmp_path, mon
 @pytest.mark.parametrize(
     "program",
     [
-        ["/other/bin/example-retrieval-repo-cli"],
-        ["C:\\other\\Scripts\\example-retrieval-repo-cli.exe"],
+        ["/other/bin/project-rag-cli"],
+        ["C:\\other\\Scripts\\project-rag-cli.exe"],
         ["/other/pinned-rag"],
         ["project-rag-cli"],
         ["/other/python3", "/other/project_rag_cli.py"],
@@ -667,7 +667,7 @@ def test_every_program_form_is_replaced_by_the_served_script(tmp_path, monkeypat
         ["/other/python3", "/other/other_script.py", *_ARGS],
         ["/other/python3", "-m", "project_rag_cli", *_ARGS],
         ["python", "rag", *_ARGS],
-        ["/other/example-retrieval-repo-cli"],
+        ["/other/project-rag-cli"],
     ],
 )
 def test_unidentifiable_program_spawns_nothing_and_says_why(tmp_path, monkeypatch, capsys, argv):

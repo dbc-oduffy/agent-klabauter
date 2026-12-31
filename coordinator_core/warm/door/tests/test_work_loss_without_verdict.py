@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm.door.tests.test_cold_leg_kill_telemetry import _HANG, _Harness, door  # noqa: F401 -- fixture
+from coordinator_core.warm.door.tests.test_door_resolves_published_engine_pointer import _write_pointer
 from coordinator_core.warm.door.tests.test_protected_delete_native_verdict import (
     _EngineStub,
     _error,
@@ -54,11 +55,11 @@ _PASS = [
 
 class _Asked:
     def __init__(self, door, tmp_path, monkeypatch) -> None:
-        for name in ("COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT", "COORDINATOR_OVERRIDE_GIT_CLEAN"):
+        for name in ("COORDINATOR_ALLOW_UNJUDGED", "COORDINATOR_ALLOW_ORPHAN", "COORDINATOR_OVERRIDE_GIT_REVERT", "COORDINATOR_OVERRIDE_GIT_CLEAN"):
             monkeypatch.delenv(name, raising=False)
         self._door, self._tmp, self._patch, self._made = door, tmp_path, monkeypatch, []
 
-    def __call__(self, reply, cold: str, command: str, tool: str = "Bash", op: str = _OP, exe=None, args=(), **payload):
+    def __call__(self, reply, cold: str | None, command: str, tool: str = "Bash", op: str = _OP, exe=None, args=(), engine_ref=None, **payload):
         base = self._tmp / f"ask-{len(self._made)}"
         base.mkdir()
         harness = _Harness(self._door, base, cold, self._patch)
@@ -66,6 +67,23 @@ class _Asked:
         body = {"hook_event_name": "PreToolUse", "session_id": "work-loss", "tool_name": tool, "cwd": str(base),
                 "tool_input": {"command": command}, **payload}
         env = dict(os.environ, COORDINATOR_DOOR_ENGINE_ROOT=str(harness.root), COORDINATOR_DOOR_STDIN_MODE="hook")
+        if engine_ref:
+            harness._exe = base / harness._exe.name
+            shutil.copyfile(self._door, harness._exe)
+            harness._exe.chmod(0o700)
+            env.pop("COORDINATOR_DOOR_ENGINE_ROOT", None)
+            missing = str(base / "missing")
+            if engine_ref == "bad-python":
+                invalid = base / "invalid.exe"
+                invalid.touch()
+                (base / "door.python.txt").write_text(str(invalid), encoding="utf-8")
+                env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(harness.root)
+            elif engine_ref == "sidecar":
+                (base / "door.engine-root.txt").write_text(missing, encoding="utf-8")
+            elif engine_ref == "pointer":
+                _write_pointer(harness.home, missing)
+            elif engine_ref != "none":
+                env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(base) if engine_ref == "unstamped" else missing
         stub = None if reply == "absent" else _EngineStub(harness.root, harness._runtime, reply)
         if exe is not None:
             harness._exe = harness.root / "watched.exe" if os.name == "nt" else exe
@@ -77,6 +95,7 @@ class _Asked:
         finally:
             if stub:
                 stub.close()
+        self.stderr = proc.stderr.decode("utf-8", "replace")
         out = proc.stdout.decode("utf-8", "replace")
         assert proc.returncode == 0, (proc.returncode, out, proc.stderr)
         log = harness.home / "state" / "door-fail-open.log"
@@ -119,7 +138,66 @@ def test_a_broken_or_absent_engine_leaves_it_allowed_with_a_warning(ask, reply):
     for command in ("git reset --hard", "git clean -fd", "git checkout -f", "git checkout .", "git restore ."):
         out = ask(reply, _CRASH, command)
         assert _reason(out) is None and out.strip() not in ("", "{}"), out
-        assert "cause=work-loss" not in ask.log
+        assert ask.log.count("cause=work-loss allowed") == 1
+        assert _LOST_WARNING in json.loads(out)["systemMessage"]
+
+
+_LOST_WARNING = "Not checked: this can destroy uncommitted work, yours and that of other sessions in this folder."
+_WORK_LOSS = ["git reset --hard", "git clean -f", "git checkout -f", "git switch -f", "git checkout -- .", "git restore ."]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("form", _WORK_LOSS)
+def test_each_unchecked_form_has_one_warning_and_one_count(ask, tool, form):
+    command = form + ("d" if form == "git clean -f" else " main" if form.endswith("-f") else "")
+    for cold in (_CRASH, "", None, _RAN_OUT):
+        body = json.loads(ask("absent", cold, command, tool))
+        assert _LOST_WARNING in body["systemMessage"]
+        assert "permissionDecision" not in body["hookSpecificOutput"]
+        assert ask.log.count("cause=work-loss allowed") == 1
+        assert form in ask.log
+
+
+def test_an_unreached_engine_and_late_helper_only_warn(ask):
+    out = ask("absent", _HANG, "git reset --hard")
+    assert _reason(out) is None and _LOST_WARNING in json.loads(out)["systemMessage"]
+    assert ask.log.count("cause=work-loss allowed") == 1
+
+
+_MISSED = [
+    "coordinator: guard did not run -- the engine is down",
+    "coordinator: guard did not finish in time; allowed, not evaluated.",
+    "coordinator: the shell guards crashed; allowed, not evaluated.",
+]
+
+
+def _cold_answer(answer):
+    return f"print({json.dumps(answer)!r})\n"
+
+
+@pytest.mark.parametrize("notice", _MISSED)
+def test_an_explicit_cold_miss_still_separates_the_two_git_lists(ask, notice):
+    answer = {"systemMessage": notice}
+    cold = _cold_answer(answer)
+    assert _reason(ask("absent", cold, "git push --force origin main"))
+    warned = ask("absent", cold, "git reset --hard")
+    assert _reason(warned) is None and _LOST_WARNING in json.loads(warned)["systemMessage"]
+    assert json.loads(ask("absent", cold, "git status")) == answer
+
+
+@pytest.mark.parametrize("notice", _MISSED)
+def test_a_real_cold_answer_can_quote_a_miss_or_refuse_with_one(ask, notice):
+    for answer in [
+        {"systemMessage": f"Earlier message was {notice}"},
+        {"hookSpecificOutput": {"additionalContext": notice, "systemMessage": notice}},
+        {"systemMessage": notice, "hookSpecificOutput": {
+            "permissionDecision": "deny", "permissionDecisionReason": "original refusal",
+        }},
+        {"systemMessage": notice, "decision": "block", "reason": "original refusal"},
+    ]:
+        for cmd in ("git reset --hard", "git push --force origin main"):
+            out = ask("absent", _cold_answer(answer), cmd)
+            assert out.rstrip("\r\n") == json.dumps(answer)
 
 
 @pytest.mark.parametrize("tool, command", _PASS)
@@ -237,6 +315,7 @@ def test_both_doors_refuse_at_the_same_places(name):
     text = (_DOOR_DIR / name).read_text(encoding="utf-8")
     assert text.count("g_no_verdict = door_error_no_verdict(error_code, server_detail);") == 1
     assert text.count("if (emit_work_loss_refusal(&refused_rc))") == 2
+    assert text.count("emit_cold_guard_failure(\"the engine answered without a verdict\"") == 1
     assert text.count("work_loss_logged(NULL, 0);") == 1  # the whole-call deadline's refusal is counted too
     passed = text[text.index("static int emit_hook_pass_loudly("):]
     assert "work_loss" not in passed[: passed.index("\n}\n")]

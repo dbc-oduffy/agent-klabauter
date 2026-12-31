@@ -38,7 +38,7 @@ CLASS = "advisory-rewrite"
 MATCHERS = COMMAND_TOOL_NAMES
 LEG_ID = "rewrite-repo-root-search"
 
-ADVISORY = "use `git grep` (tracked files only) or the Grep tool; for content lookups use the project index (project_semantic_search)"
+ADVISORY = "use `git grep` (tracked files only) or the Grep tool; for content lookups search the project index"
 REWRITE_NOTE = "Repo-root search rewritten to `git grep` (tracked files only); for content lookups use the project index (project_semantic_search), for untracked paths the Grep tool."
 
 _PRE_FILTER_RE = re.compile(r"\b(?:find|rg|grep|egrep|fgrep)\b")
@@ -286,7 +286,7 @@ def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any
         return AlternativeRecord(
             verdict_kind="advisory",
             summary=text,
-            members=(AdaptableOffer(template="project-rag project_semantic_search ...", what_to_adapt="the query"),),
+            members=(AdaptableOffer(template="project-rag semantic search ...", what_to_adapt="the query"),),
             guard_name=LEG_ID,
             em_text=text,
         )
@@ -307,7 +307,7 @@ def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any
     return AlternativeRecord(
         verdict_kind="advisory",
         summary=text,
-        members=(AdaptableOffer(template="git grep -n <pattern> -- <subdir> (tracked files; no Grep tool needed), or project-rag project_semantic_search", what_to_adapt="the query"),),
+        members=(AdaptableOffer(template="git grep -n <pattern> -- <subdir> (tracked files; no Grep tool needed), or project-rag semantic search", what_to_adapt="the query"),),
         guard_name=LEG_ID,
         em_text=text,
     )

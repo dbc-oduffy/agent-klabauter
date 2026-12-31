@@ -31,6 +31,7 @@ from typing import Any, Dict, List
 import pytest
 
 from coordinator_core.housekeeping import cycle
+from coordinator_core.testing import git_setup
 from coordinator_core.housekeeping.gate_clear import CONFLICT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -38,7 +39,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,

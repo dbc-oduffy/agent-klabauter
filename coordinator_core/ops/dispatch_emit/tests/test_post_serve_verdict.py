@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core import engine_version
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.dispatch_emit import owed_leg_queue
 from coordinator_core.ops.dispatch_emit import post_serve_verdict as psv
@@ -25,7 +26,7 @@ _DOC = {
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, check=True, capture_output=True, text=True, creationflags=NO_WINDOW,
     ).stdout.strip()

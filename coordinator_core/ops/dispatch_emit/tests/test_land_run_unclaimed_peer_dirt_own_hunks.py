@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
@@ -38,7 +39,7 @@ VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "met_by": ["C3
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

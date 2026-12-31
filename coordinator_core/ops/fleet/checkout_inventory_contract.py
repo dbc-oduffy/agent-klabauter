@@ -13,14 +13,14 @@ KINDS = ("primary", "agent_worktree", "engine_snapshot", "em_duplicate")
 
 # Fallback reuse slot for the clean-clone proof. Deliberately NOT under isolated_clone._SCRATCH_RELPATH
 # ("scratch", "benchmark-clones"): that reaper sweeps stale clones there and would delete a live slot.
-REUSE_SLOT_RELPATH = ("scratch", "checkout-reuse")
+REUSE_SLOT_RELPATH = ("scratch", "checkout-reuse.noindex")
 
 # Caller of the persistent clean_overlay_verify mirror pool (a directory named by MIRROR_DIRNAME).
 MIRROR_CALLER = "clean_overlay_verify"
 
 # Engine clone directory prefix -> the engine module that mints it. Benchmark prefixes are the
-# `prefix=` arguments at isolated_clone.mkdtemp_for_clone / fresh_git_clone call sites;
-# fresh_git_clone shortens its prefix to six characters plus a dash, so those appear shortened.
+# `prefix=` arguments at isolated_clone.mkdtemp_for_clone / fresh_git_clone / record_fixture_repo
+# call sites; the last two clip their prefix to four characters plus a dash, so those appear clipped.
 CALLER_PREFIXES: dict[str, str] = {
     "ccp-": "clean_clone_proof",
     "bgcps-": "bash_guard_commit_path_spawns",
@@ -32,7 +32,10 @@ CALLER_PREFIXES: dict[str, str] = {
     "host-session-late-response-": "host_session_late_response_bench",
     "lgrp-": "land_gate_reach_profile",
     "lr-": "land_run_slow_disk_profile",
-    "measur-": "measure",
+    "meas-": "measure",
+    "lrhl-": "land_run_leg_budget_profile",
+    "rp-d-": "review_prep_dirty_worktree",
+    "rp-p-": "review_prep_peer_scale",
     "percolate-git-native-cost-": "percolate_publish_git_native_cost",
     "rea_write_bench_": "rea_ledger_write_bench",
     "spooldrain-": "spool_drain_readiness",

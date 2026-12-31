@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.completion_receipts import store
+from coordinator_core.testing import git_setup
 from coordinator_core.completion_receipts.model import (
     mint_receipt_id,
     receipt_rel_path,
@@ -142,7 +143,7 @@ def test_current_heads_two_link_chain() -> None:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.mark.spawns_process

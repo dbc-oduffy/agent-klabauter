@@ -1,13 +1,14 @@
 """EM flag queue writer: one JSON line per flag in `.coordinator-local/em-flags/<session_id>.jsonl`.
 
-Pure pathlib/os, no subprocess; a single O_APPEND write keeps concurrent appenders from interleaving.
+No subprocess; atomic_append.append_line keeps concurrent appenders from interleaving.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
+
+from coordinator_core.atomic_append import append_line
 
 FLAGS_DIR = Path(".coordinator-local") / "em-flags"
 UNATTRIBUTED = "_unattributed"
@@ -25,9 +26,5 @@ def append_flag(root: Path, session_id: str | None, record: dict) -> dict:
     path = queue_path(root, session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(record, ensure_ascii=False, default=str) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+    append_line(path, data, wait_secs=None)
     return {"path": str(path), "line": path.read_bytes().count(b"\n")}

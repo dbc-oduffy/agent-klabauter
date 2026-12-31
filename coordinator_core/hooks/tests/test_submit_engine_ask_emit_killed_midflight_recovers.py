@@ -27,9 +27,39 @@ def _reset_emit_kind():
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.wait()
     return proc.pid
+
+
+@pytest.fixture(autouse=True)
+def _emit_at_the_hand_off(monkeypatch):
+    """A sizing's emit leaves the hook; run it in place so there is a script for the kill to take."""
+
+    def emit(root, params, run_id):
+        _HANDED.append(run_id)
+        mod._default_emit({**params, "preminted_run_id": run_id}, root)
+        return True
+
+    _HANDED.clear()
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", emit)
+
+
+_HANDED: list = []
+
+
+def _assert_recovered(root: Path, env: dict, dead: str, *, same_id: bool = True) -> None:
+    """One more hand-off after the dead emit's; the reply names its run and the script is written.
+
+    The submitting session keeps the dead run's id (abandoned, then re-armed); another session mints."""
+    hso = env["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow", env
+    assert Path(hso["updatedInput"]["scriptPath"]).name.startswith("minted-notice-"), env
+    assert len(_HANDED) == 2 and _HANDED[0] == dead and (_HANDED[1] == dead) is same_id, _HANDED
+    assert {p.name for p in real._run_dirs(root)} == set(_HANDED)
+    assert not minted_run._emit_record_path(root, _HANDED[1]).exists()
+    assert f"as run {_HANDED[1]}." in hso["additionalContext"], env
+    assert (root / RUN_DIR_ROOT / f"{_HANDED[1]}.workflow.mjs").is_file()
 
 
 def _kill_emit_midflight(root: Path, monkeypatch) -> str:
@@ -57,15 +87,10 @@ def test_a_dead_emit_of_the_sizing_is_abandoned_and_re_emitted_in_the_next_submi
 
     env = mod.evaluate(real._payload(repo, {"sizing": REL}))
 
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert "Do not re-submit" not in json.dumps(env)
-    script = Path(hso["updatedInput"]["scriptPath"])
-    assert script.is_file()
+    _assert_recovered(repo, env, dead)
     marker = halted_run._read(record_dir(repo, dead)) or {}
     assert marker.get("halted") == "abandoned"
     assert not minted_run._emit_record_path(repo, dead).exists()
-    assert not script.name.startswith(dead)
 
 
 def test_a_chained_second_handoff_resubmit_from_another_session_recovers_the_dead_emit(repo, monkeypatch):
@@ -76,10 +101,7 @@ def test_a_chained_second_handoff_resubmit_from_another_session_recovers_the_dea
 
     env = mod.evaluate(chained)
 
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert "Do not re-submit" not in json.dumps(env)
-    assert Path(hso["updatedInput"]["scriptPath"]).is_file()
+    _assert_recovered(repo, env, dead, same_id=False)
     assert (halted_run._read(record_dir(repo, dead)) or {}).get("halted") == "abandoned"
 
 
@@ -109,10 +131,7 @@ def test_a_dead_emit_already_recorded_failed_recovers_in_the_next_submit(repo, m
 
     env = mod.evaluate(real._payload(repo, {"sizing": REL}))
 
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert "Do not re-submit" not in json.dumps(env)
-    assert Path(hso["updatedInput"]["scriptPath"]).is_file()
+    _assert_recovered(repo, env, dead)
 
 
 def _dead_record(root: Path, run_id: str, **extra) -> None:

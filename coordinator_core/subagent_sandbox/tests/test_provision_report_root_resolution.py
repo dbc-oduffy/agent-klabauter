@@ -37,6 +37,7 @@ import pytest
 import yaml
 
 from coordinator_core.subagent_sandbox import provision_report
+from coordinator_core.testing import git_setup
 from coordinator_core.subagent_sandbox.provision_report import _provision
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
@@ -82,7 +83,7 @@ def test_resolve_plugin_root_reads_installed_plugins_registry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cloud or marketplace install records its real `installPath` outside
-    `plugins/coordinator-claude`; the registry rung must find it."""
+    `plugins/agent-coordinator`; the registry rung must find it."""
     plugin_root = _make_fixture_plugin_root(tmp_path)
     config_dir = tmp_path / "claude-config"
     (config_dir / "plugins").mkdir(parents=True)
@@ -92,7 +93,7 @@ def test_resolve_plugin_root_reads_installed_plugins_registry(
                 "version": 2,
                 "plugins": {
                     "other@elsewhere": [{"installPath": str(tmp_path / "nope")}],
-                    "coordinator@coordinator-claude": [{"installPath": str(plugin_root)}],
+                    "coordinator@agent-coordinator": [{"installPath": str(plugin_root)}],
                 },
             }
         ),
@@ -136,7 +137,7 @@ def test_resolve_plugin_root_returns_none_on_full_miss(
 
 @pytest.mark.parametrize(
     "session_cwd_name",
-    ["DoE-claude", "some-unrelated-session-repo"],
+    ["coordinator-content-repo", "some-unrelated-session-repo"],
 )
 def test_assemble_contract_blocks_composes_regardless_of_session_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_cwd_name: str
@@ -167,12 +168,12 @@ _TARGET_REPORT_SIDECAR_TYPE = "coordinator:code-reviewer"
 
 def _init_git_repo(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=path, check=True, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=path, check=True, **no_console_passthrough_kwargs())
     return path
 
 

@@ -49,7 +49,8 @@ def test_the_wave_loop_routes_a_kept_row_through_run_row_to_a_thunk_with_no_agen
     thunk = loop[: loop.index("{ title: r.id")]
     assert "async () => r.kept_from ? _keptRun(r) :" in thunk
     kept = _function_body(script, "function _keptRun(r)")
-    assert "'Kept from ' + r.kept_from + ': ' + r.id" in kept
+    assert "r.kept_from ?? 'the review-only scope'" in kept
+    assert "'Kept from ' + _from + ': ' + r.id" in kept
     assert "'DONE: '" in kept
     assert "agent(" not in kept and "_groupRun" not in kept
 
@@ -80,10 +81,29 @@ def test_the_staged_manifest_of_a_resume_ready_gate_is_adopted(monkeypatch):
 
 
 def test_every_gate_key_list_naming_pending_rulings_names_resume_ready(monkeypatch):
-    script = _script(monkeypatch)
-    lists = [ln for ln in script.splitlines() if "pending_rulings" in ln and "spine_plan" in ln]
-    assert lists
-    assert all("resume_ready" in ln for ln in lists)
+    # Only a raw ask composes the gate legs, and only the undelivered text keeps each key list in one piece.
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: None)
+    for deliver in ("deliver_script", "_deliver_slotted"):
+        monkeypatch.setattr(ask_compose, deliver, lambda js: js, raising=False)
+    script = compose_ask_script(
+        repo_root="REPO",
+        prompt="do a thing",
+        sizing_rel=None,
+        run_id="run-1",
+        session_id=None,
+        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]),
+        plan_blitz_text="stub",
+        script_path="x.mjs",
+        in_run_commit=True,
+        **REVIEW_KW,
+    )
+    # A quoted "pending_rulings" is a schema or filter entry, not a list a gate reply is copied by.
+    named = re.finditer(r'(?<!")\bpending_rulings\b(?!")', script)
+    windows = [script[max(0, m.start() - 200) : m.end() + 200] for m in named]
+    lists = [w for w in windows if "spine_plan" in w]
+    assert any("resume_rows, resume_ledger, pending_rulings" in w for w in lists)
+    assert any(re.search(r"pending_rulings: ?_scouted\.pending_rulings", w) for w in lists)
+    assert all("resume_ready" in w for w in lists)
     assert _GATE_SCHEMA["properties"]["resume_ready"] == {"type": ["boolean", "null"]}
 
 

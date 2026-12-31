@@ -109,7 +109,7 @@ def test_a_started_read_is_a_plain_error_not_an_indeterminate(monkeypatch: pytes
 def test_the_started_split_is_the_engines_own_not_a_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
 
-    def _spy(method, op_timeout, id_):
+    def _spy(method, op_timeout, id_, *, dispatch_key=None):
         seen.update(method=method, op_timeout=op_timeout, id_=id_)
         return {"jsonrpc": "2.0", "id": id_, "error": {"code": -1, "message": "spy"}}
 

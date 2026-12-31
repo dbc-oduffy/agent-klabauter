@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.bug_blitz.contract import FailingTest, ParseResult, TargetSpec, blitz_revisions_rel
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_bug_blitz as mod
 from coordinator_core.ops.dispatch_emit import pipeline_run, requirements_ledger
 
@@ -31,7 +32,7 @@ _TESTS = (
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
@@ -56,6 +57,9 @@ def real_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     profiles.mkdir()
     (profiles / "bug.yaml").write_text(_FIXTURE_PROFILE.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(mod, "_profile_dir", lambda: str(profiles))
+    for test in _TESTS:
+        (root / test.file).parent.mkdir(exist_ok=True)
+        (root / test.file).write_text("# red\n", encoding="utf-8")
     return root
 
 

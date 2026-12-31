@@ -62,7 +62,7 @@ def test_installed_command_returns_receiver_exit(tmp_path, runtime_base, monkeyp
         listener.listen(1)
         listener.settimeout(3)
         with subprocess.Popen([door, "engine_ask.submit", "--params-file", ".coordinator-local/em-submit.json"],
-                              cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                              cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             with listener.accept()[0] as conn:
                 serve_submit_connection(conn, allocation=allocation, caller_env=caller,
                                         native_process=parent,
@@ -101,7 +101,7 @@ def test_selected_submit_socket_never_redrives_or_forwards_environment(tmp_path,
     source = Path(__file__).resolve().parents[3] / "warm" / "door"
     door = tmp_path / "coordinator-invoke"
     subprocess.run([compiler, "-O2", "-std=c11", f'-DPYTHON_BIN="{sys.executable}"', "-o", str(door), str(source / "door_posix.c"),
-                    str(source / "door_core.c")], check=True, capture_output=True)
+                    str(source / "door_core.c")], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     root = _make_stub_engine_root(tmp_path)
     address = runtime_base / "submit.sock"
     argv = [str(door), "engine_ask.submit", "--params-file", ".coordinator-local/em-submit.json"]
@@ -110,11 +110,11 @@ def test_selected_submit_socket_never_redrives_or_forwards_environment(tmp_path,
                COORDINATOR_ALLOW_HEADLESS_EM_TOKEN="fixture-private-value")
     cold_env = env.copy()
     del cold_env["COORDINATOR_HOST_SUBMIT_SOCKET"]
-    cold = subprocess.run(argv, env=cold_env, cwd=tmp_path, capture_output=True, timeout=3)
+    cold = subprocess.run(argv, env=cold_env, cwd=tmp_path, capture_output=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     from coordinator_core.warm.tests.test_door_read_deadline_posix import _FALLBACK_MARKER
     assert _FALLBACK_MARKER.encode() in cold.stdout
 
-    absent = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, timeout=3)
+    absent = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert absent.returncode == 1 and b"endpoint unavailable" in absent.stderr
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(address))
@@ -122,7 +122,7 @@ def test_selected_submit_socket_never_redrives_or_forwards_environment(tmp_path,
         listener.settimeout(3)
         for reply in (None, {"stdout": "accepted\n", "stderr": "", "exit_code": 0}):
             with subprocess.Popen(argv, cwd=tmp_path, env=env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
                 with listener.accept()[0] as conn:
                     conn.settimeout(3)
                     request = json.loads(conn.makefile("rb").readline())

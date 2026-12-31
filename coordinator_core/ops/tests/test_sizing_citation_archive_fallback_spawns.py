@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+import subprocess
 import pytest
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,5 +23,5 @@ def test_import_defers_archive_sizings_until_the_archive_probe() -> None:
         "assert m.resolve_sizing_citation(root, 'state/sizings/2026-08-01-x.yaml') is None\n"
         "assert 'coordinator_core.ops.fleet.archive_sizings' in sys.modules\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr

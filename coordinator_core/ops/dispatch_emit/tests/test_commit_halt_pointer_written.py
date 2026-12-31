@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALTED_RECORD_PARAM,
@@ -24,7 +25,7 @@ RUN = "ask-20261015T000000-aaaaaa"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -77,7 +78,7 @@ def _with_sizing(root):
     (root / PLAN).write_text("plan\n", encoding="utf-8")
 
 
-def test_commit_halt_with_outcome_writes_outcome_and_pointer_but_commits_only_cross_box_record(repo):
+def test_commit_halt_with_outcome_lands_outcome_and_pointer(repo):
     _with_sizing(repo)
 
     out = _call(repo, COMMIT_HALT, run_outcome=_outcome())
@@ -85,7 +86,7 @@ def test_commit_halt_with_outcome_writes_outcome_and_pointer_but_commits_only_cr
     assert out["committed"] is True, out
     rel = f"{RECORD_DIR_ROOT}/{RUN}/{RUN_OUTCOME_FILE}"
     committed = _git(["show", "--name-only", "--format=", "HEAD"], repo).split()
-    assert rel not in committed
+    assert rel in committed
     assert f"{RECORD_DIR_ROOT}/{RUN}/halted.json" in committed
     assert read_run_outcome(repo, RUN)["inline_review"] == REVIEW
     halt = read_ledger_halt(ledger_halt_path(repo, PLAN))

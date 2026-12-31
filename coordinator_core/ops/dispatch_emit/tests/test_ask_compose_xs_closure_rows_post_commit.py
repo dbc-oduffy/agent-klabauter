@@ -39,28 +39,34 @@ def _refire_gate() -> dict:
     }
 
 
+def _run_xs(monkeypatch, remaining: list[str]) -> dict:
+    """An XS run spawns no verify agent: the verdict comes back from the `dispatch.xs_verify_verdict` relay leg."""
+    reply = {"fast": True, "verify": {**_verdict(remaining), "late_rows": []}, "error": None}
+    return _run(_script(monkeypatch), gate=_refire_gate(), replies={"blitz-stage-read": reply})
+
+
+def _xs_relay_index(labels: list[str]) -> int:
+    assert "verify" not in labels, labels
+    return labels.index("blitz-stage-read")
+
+
 def test_only_lifecycle_legs_unmet_passes_the_ledger_check_and_commits(monkeypatch):
-    out = _run(
-        _script(monkeypatch), gate=_refire_gate(), verify=_verdict(["baton_archive", "plan_implemented"]),
-    )
+    out = _run_xs(monkeypatch, ["baton_archive", "plan_implemented"])
     labels = _labels(out)
     assert out["result"]["halted_by"] is None, out["result"]["halted_by"]
-    assert labels.index("verify") < labels.index("commit")
+    assert _xs_relay_index(labels) < labels.index("commit")
     assert "halt-commit" not in labels
 
 
 def test_a_plain_words_gap_beside_the_lifecycle_legs_still_halts_at_the_ledger_check(monkeypatch):
-    out = _run(
-        _script(monkeypatch), gate=_refire_gate(),
-        verify=_verdict(["plan_implemented", "typecheck not re-run"]),
-    )
+    out = _run_xs(monkeypatch, ["plan_implemented", "typecheck not re-run"])
     labels = _labels(out)
     assert out["result"]["halted_by"]["halted"] == "ledger-check"
     assert "commit" not in labels and "halt-commit" in labels
 
 
 def test_a_refire_after_a_note_revise_reaches_the_ledger_check_not_the_no_manifest_refusal(monkeypatch):
-    out = _run(_script(monkeypatch), gate=_refire_gate(), verify=_verdict(["baton_archive"]))
+    out = _run_xs(monkeypatch, ["baton_archive"])
     halted = out["result"]["halted_by"]
     assert halted is None or not str(halted.get("reason", "")).startswith("no folded stage manifest")
-    assert "verify" in _labels(out)
+    _xs_relay_index(_labels(out))

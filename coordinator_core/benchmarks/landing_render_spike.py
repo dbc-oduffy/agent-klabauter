@@ -21,7 +21,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -237,7 +236,18 @@ def main(argv: list) -> int:
             print("usage: landing_render_spike.py --arm base|hook <scratch dir>", file=sys.stderr)
             return 2
         return run_arm(arm, Path(rest[0]))
-    parent = Path(argv[0]) if argv else Path(tempfile.gettempdir()) / "landing-render-spike"
+    if argv:
+        return _run_arms(Path(argv[0]))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    parent = mkdtemp_for_clone(REPO_ROOT, prefix="landing-render-spike-")
+    try:
+        return _run_arms(parent)
+    finally:
+        rmtree_or_raise(parent, label="landing-render-spike")
+
+
+def _run_arms(parent: Path) -> int:
     results = {}
     for arm in ARMS:
         proc = subprocess.run(

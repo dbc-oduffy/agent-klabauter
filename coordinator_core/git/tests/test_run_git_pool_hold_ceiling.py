@@ -91,6 +91,7 @@ def test_worker_init_sets_ceiling_below_stall_dump(monkeypatch: pytest.MonkeyPat
     assert pool_hold.ceiling() < server.STALL_DUMP_SECS
 
 
+@pytest.mark.deliberate_wall_clock(reason="git sleeps; the ceiling must end it")
 def test_absent_wall_cap_is_bounded_by_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     stall = _shrunk(monkeypatch, 0.02)
     pool_hold.set_ceiling(stall * 0.75)
@@ -100,6 +101,7 @@ def test_absent_wall_cap_is_bounded_by_the_ceiling(monkeypatch: pytest.MonkeyPat
     assert time.monotonic() - t0 < stall
 
 
+@pytest.mark.deliberate_wall_clock(reason="git sleeps; the cap must end it")
 def test_explicit_wall_cap_narrows_below_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     stall = _shrunk(monkeypatch, 0.02)
     pool_hold.set_ceiling(stall * 0.75)
@@ -109,6 +111,7 @@ def test_explicit_wall_cap_narrows_below_the_ceiling(monkeypatch: pytest.MonkeyP
     assert time.monotonic() - t0 < stall * 0.5
 
 
+@pytest.mark.deliberate_wall_clock(reason="git sleeps; the ceiling must end it")
 def test_explicit_wall_cap_cannot_widen_past_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     stall = _shrunk(monkeypatch, 0.02)
     pool_hold.set_ceiling(stall * 0.75)

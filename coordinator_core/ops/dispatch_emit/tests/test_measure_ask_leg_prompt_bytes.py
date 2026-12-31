@@ -58,14 +58,25 @@ def test_named_legs_are_summed_by_label_prefix():
 def test_the_default_ask_reports_staged_files_and_more_than_the_literal_prefix(capsys, monkeypatch):
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
+    staged: dict[str, str] = {}
+    compose = probe.compose_default_ask
+
+    def recording(repo_root):
+        script, bodies = compose(repo_root)
+        staged.update(bodies)
+        return script, bodies
+
+    monkeypatch.setattr(probe, "compose_default_ask", recording)
     assert probe.main() == 0
     out = json.loads(capsys.readouterr().out)
     by_label = {r["label"]: r for r in out["legs"]}
     for key in ("label", "agent_type", "model", "effort", "prompt_bytes"):
         assert all(key in r for r in out["legs"])
-    assert by_label["late-rows-read"]["agent_type"] == "coordinator:op-relay"
-    assert by_label["late-rows-read"]["prompt_bytes"] > 1000
-    assert by_label["size"]["staged_bytes"] > 10000
+    assert by_label["blitz-stage-read"]["agent_type"] == "coordinator:op-relay"
+    assert by_label["blitz-stage-read"]["prompt_bytes"] > 1000
+    reviewer = by_label["review:coordinator:code-reviewer"]
+    assert reviewer["staged_bytes"] >= len(staged["review-wave"].encode("utf-8")) > 1000
+    assert reviewer["prompt_bytes"] > reviewer["staged_bytes"]
     assert out["named_legs"]["summed_prompt_bytes"] > 0
     assert out["total_prompt_bytes"] == sum(r["prompt_bytes"] for r in out["legs"])
 

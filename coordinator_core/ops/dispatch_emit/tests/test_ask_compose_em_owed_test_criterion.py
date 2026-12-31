@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import _TESTS_NOT_RUN_JS
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, StageManifest
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
@@ -88,6 +89,7 @@ def script() -> str:
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(prompt_fragments, "HOIST_ENABLED", False)
+        mp.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
         return _compose()
 
 

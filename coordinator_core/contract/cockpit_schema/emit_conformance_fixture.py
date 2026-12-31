@@ -257,7 +257,9 @@ def resolve_doe_clone(explicit: Optional[str] = None) -> Path:
     env = os.environ.get("REPO_CONTENT_ROOT")
     if env:
         return Path(env).resolve()
-    sibling = Path(__file__).resolve().parents[3].parent / "DoE-claude"
+    from coordinator_core._fleet_names import doctrine_repo_name
+
+    sibling = Path(__file__).resolve().parents[3].parent / (doctrine_repo_name() or "coordinator-content-repo")
     return sibling.resolve()
 
 

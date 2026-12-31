@@ -37,6 +37,7 @@ from unittest.mock import patch
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet._common import Move, archive_and_commit
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -48,7 +49,7 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     # real_git.py fixture's own unguarded pattern (see the sibling
     # test_archive_and_commit_batched_drift_and_restage.py, which this oracle's
     # fixtures are deliberately shaped to match).
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

@@ -1,4 +1,5 @@
-"""A ledger-check halt lands review-passed chunk product when the targeted tests pass, and only then."""
+"""A ledger-check halt clears review-passed chunk product through the test gate when the targeted tests pass, and only
+then; the halt commit itself still stages records only."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ import pytest
 from coordinator_core.ops.dispatch_emit import run_artifacts
 
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
+    _passed_gates,
+    _records_only,
     LEDGER,
     PASSING,
     RUN,
@@ -38,10 +41,10 @@ def test_ledger_check_halt_with_passing_tests_lands_product_and_test(repo):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    assert "src.py" not in out.get("withheld", {}) and "test_src.py" not in out.get("withheld", {})
+    _records_only(out, "src.py", "test_src.py")
+    _passed_gates(out, "src.py", "test_src.py")
     names = _landed(repo, out, "--name-only")
-    assert "src.py" in names and "test_src.py" in names
+    assert "src.py" not in names and "test_src.py" not in names
     assert run_artifacts.outcome_rel(RUN) in names
 
 
@@ -50,7 +53,7 @@ def test_ledger_check_halt_without_a_passing_verdict_withholds_product(repo):
 
     out = _call(repo, LEDGER)
 
-    assert out["committed"] is True, out
+    _records_only(out, "src.py", "test_src.py")
     assert out["withheld"]["src.py"] == "halt-record-only"
     assert out["withheld"]["test_src.py"] == "halt-record-only"
     names = _landed(repo, out, "--name-only")

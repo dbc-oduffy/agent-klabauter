@@ -85,12 +85,22 @@ def test_primary_failure_reaps_child_and_runs_all_cleanup(tmp_path: Path, monkey
             raise RuntimeError("primary")
         return original_post(phase, *a, **kw)
     monkeypatch.setattr(worker.admission_post, "post", post)
-    with pytest.raises((RuntimeError, ValueError)):
-        worker.supervise(tmp_path, "probe", ASSIGNMENT, ["unused"], provider="codex",
-                          mode="persona", popen=spawn, on_spawn=callback)
+    def run() -> int:
+        return worker.supervise(tmp_path, "probe", ASSIGNMENT, ["unused"], provider="codex",
+                                mode="persona", popen=spawn, on_spawn=callback)
+    if stage == "start-refused":
+        # An undelivered START is recorded and the run proceeds; only the kill is owed to a failure.
+        recorded = []
+        monkeypatch.setattr(worker.admission_post, "record_undelivered", lambda _dir, posted: recorded.append(posted))
+        assert run() == 0
+        assert [r["phase"] for r in recorded] == ["START"] and process.calls == 1
+        assert "kill" not in admitted
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            run()
     assert "release" in admitted
     if stage != "spawn":
-        assert "kill" in admitted and "remove" in admitted
+        assert ("kill" in admitted or stage == "start-refused") and "remove" in admitted
         assert any(isinstance(e, tuple) and e[0] == "END" for e in admitted)
 
 

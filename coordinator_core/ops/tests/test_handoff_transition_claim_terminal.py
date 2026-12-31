@@ -36,6 +36,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops.handoff_transition as ht
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
 from coordinator_core.lifecycle_constants import HANDOFF_TERMINAL_DEPLOYMENT
 from coordinator_core.win_portability import no_console_creationflags
@@ -64,7 +65,7 @@ _CLAIMANT_SID = "33333333-3333-3333-3333-333333333333"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

@@ -244,10 +244,11 @@ def measure_forced_slow(spec: Dict[str, Any], cwd: str) -> Dict[str, Any]:
 
 
 def run(n: int = 5) -> Dict[str, Any]:
-    from coordinator_core.temp_layout import managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    with managed_temp_dir(prefix="preuse-phase-cost-") as td:
-        root = Path(td).resolve() / "repo"
+    td = mkdtemp_for_clone(_REPO_ROOT, prefix="preuse-phase-cost-")
+    try:
+        root = td.resolve() / "repo"
         root.mkdir()
         fx = _build_fixture(root)
         specs = _shapes(fx)
@@ -257,6 +258,8 @@ def run(n: int = 5) -> Dict[str, Any]:
             measure_forced_slow(next(s for s in specs if s["op"] == _BASH), cwd),
             measure_forced_slow(next(s for s in specs if s["op"] == _WRITE), cwd),
         ]
+    finally:
+        rmtree_or_raise(td, label="preuse-phase-cost")
     return {"head": _head(), "n": n, "bar_ms": BAR_MS, "shapes": shapes, "forced_slow": forced}
 
 

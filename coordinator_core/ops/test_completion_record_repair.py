@@ -24,6 +24,7 @@ from coordinator_core.completion_record_integrity import (
     REASON_PLAN_NOT_LANDED,
     REASON_PLAN_UNRESOLVABLE,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.completion_record_repair import (
     LEGAL_STATUS_VALUES,
     MAX_COMMITS_PER_RECORD,
@@ -52,7 +53,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

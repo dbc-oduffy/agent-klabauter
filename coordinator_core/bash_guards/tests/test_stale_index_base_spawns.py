@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.bash_guards import dispatch
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards._dc_git_probe import _run_git
 from coordinator_core.bash_guards._stale_index_base import (
     _RECENT_COMMITS,
@@ -27,9 +28,10 @@ def _git(repo: Path, *args: str, index: Path | None = None) -> str:
     env = dict(os.environ, **_IDENT)
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "commit.gpgsign=false", *args],
         cwd=str(repo), env=env, capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return out.stdout.strip()
 

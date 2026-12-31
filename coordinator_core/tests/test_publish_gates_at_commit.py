@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import check_registry_codename_leak as leak
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -55,7 +56,7 @@ _FILENAME_BASELINE = frozenset(
 
 
 def _git_lines(*args: str) -> list[str]:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *args],
         cwd=_REPO_ROOT,
         capture_output=True,

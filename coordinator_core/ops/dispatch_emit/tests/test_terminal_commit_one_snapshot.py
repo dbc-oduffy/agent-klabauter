@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.tests import _legacy_terminal_commit_run as legacy
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git_out(repo, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

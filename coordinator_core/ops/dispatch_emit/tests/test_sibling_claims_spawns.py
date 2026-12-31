@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import sibling_claims
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_sibling_claims import OWN, SELF, _declare, _halt, _stamped
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ EXTRA2 = "src/extra2.py"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
 
 
 def _blob(text: str) -> str:

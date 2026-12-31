@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _HARNESS = r"""
@@ -133,7 +134,8 @@ def test_owed_test_scope_is_the_rows_own_declared_test_file():
 
 def test_row_runner_books_the_pytest_denial_through_the_owed_helper():
     helper = emit._run_row_helper_js()
-    assert "_gateOwedOrPytestOf(_text)" in helper
+    assert "const _hd = _headOf(_text);" in helper and "_gateOwedBookedOf(_hd, id)" in helper
+    assert "_laterOwned(_gateOwedOrPytestOf(t), selfId)" in helper
     assert "guard-denied: pytest owed to coordinator:test-runner" in helper
 
 
@@ -154,7 +156,7 @@ _REFIRE_ROWS = (
 def _halted_run_repo(tmp_path):
     root = tmp_path / "repo"
     (root / "docs" / "plans").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     (root / "docs" / "plans" / "p.md").write_text(
         f"---\ntitle: p\n---\n\n# p\n\n## Tasks\n\n```yaml plan-tasks\n{_REFIRE_ROWS}```\n",
         encoding="utf-8", newline="\n",

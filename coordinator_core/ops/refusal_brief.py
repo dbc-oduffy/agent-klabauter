@@ -92,25 +92,37 @@ def _fact(reply: dict) -> str:
     return f"halted {_refused(reply)}; the reply gave no reason" if _refused(reply) else ""
 
 
+def stated_next(source: dict) -> Optional[tuple[str, bool]]:
+    """`(text, is_call)` for the next action `source` names under `next`, else `next_action`, else None.
+
+    Either key holds text (`is_call` False) or a dict carrying `call` or `fire` (True). A typed ``{"none": why}``
+    names no action.
+    """
+    for key in ("next", "next_action"):
+        action = source.get(key)
+        if isinstance(action, dict):
+            if (call := _str(action.get("call")) or _str(action.get("fire"))) is not None:
+                return call, True
+        elif (text := _str(action)) is not None:
+            return text, False
+    return None
+
+
 def _next(reply: dict) -> Optional[str]:
     halted_by = reply.get("halted_by")
     for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
         split = source.get("split")
         if isinstance(split, dict) and (parent_id := _str(split.get("parent_id"))) is not None:
             return f"dispatch.fire_next_sibling {json.dumps({'parent_id': parent_id}, separators=(',', ':'))}"
-    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
+    sources = (reply, halted_by if isinstance(halted_by, dict) else {})
+    for source in sources:
+        if (found := stated_next(source)) is not None:
+            text, is_call = found
+            return _first_line(text) if is_call else _first_sentence(text)
+    for source in sources:
         stated = source.get("next")
-        if (text := _str(stated)) is not None:
-            return _first_sentence(text)
         if isinstance(stated, dict) and (why := _str(stated.get("none"))) is not None:
             return f"none: {_first_line(why)}"
-    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
-        action = source.get("next_action")
-        if isinstance(action, dict):
-            if (call := _str(action.get("call")) or _str(action.get("fire"))) is not None:
-                return _first_line(call)
-        elif (text := _str(action)) is not None:
-            return _first_sentence(text)
     return None
 
 

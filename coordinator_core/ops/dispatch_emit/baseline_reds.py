@@ -31,7 +31,8 @@ def _str_list(value: object) -> list[str]:
 
 
 def load_manifest(root: Path) -> dict:
-    """`{test_ids: [str], errors: [str]}` from `<root>/.baseline-reds.json`; empty on any fault."""
+    """`{test_ids: [str], errors: [str]}` from `<root>/.baseline-reds.json`, a vitest `file > title` id as `file::title`;
+    empty on any fault."""
     empty: dict = {"test_ids": [], "errors": []}
     try:
         data = json.loads((Path(root) / MANIFEST_NAME).read_text(encoding="utf-8"))
@@ -39,7 +40,12 @@ def load_manifest(root: Path) -> dict:
         return empty
     if not isinstance(data, dict):
         return empty
-    return {"test_ids": _str_list(data.get("test_ids")), "errors": _str_list(data.get("errors"))}
+    ids = _str_list(data.get("test_ids"))
+    if any(" > " in i for i in ids):
+        from coordinator_core.ops.js_test_runner import repo_node_id
+
+        ids = [repo_node_id(i) for i in ids]
+    return {"test_ids": ids, "errors": _str_list(data.get("errors"))}
 
 
 def manifest_js(root: Path) -> str:

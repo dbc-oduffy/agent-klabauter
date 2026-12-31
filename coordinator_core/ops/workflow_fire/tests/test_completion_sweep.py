@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from coordinator_core.agent_pipe import bridge
+from coordinator_core.agent_pipe import bridge, unreached
 from coordinator_core.ops import engine_ask_submit
 from coordinator_core.ops.workflow_fire import completion, fire, op
 from coordinator_core.ops.workflow_fire.tests.test_fire import repo  # noqa: F401
@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 @pytest.fixture(autouse=True)
 def fresh_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(completion, '_next_tick', 0.0)
+    monkeypatch.setattr(completion, '_tickets', None)
+    monkeypatch.setattr(completion, '_priority_turn', True)
     monkeypatch.setattr(completion, '_active', {})
     monkeypatch.setattr(completion, '_repo_cursor', 0)
     monkeypatch.setattr(completion, '_scans', {})
@@ -106,7 +108,12 @@ def test_watchdog_delivery_failure_retries_without_caller_status(tmp_path: Path,
     assert 'offline' in fire._read_record(path)['notify_error']
     monkeypatch.setattr(bridge, 'route', lambda msg: SimpleNamespace(status='queued'))
     completion._next_tick = 0.0
-    assert not completion.on_idle_tick([tmp_path])
+    assert completion.on_idle_tick([tmp_path])
+    assert 'notified_at' not in fire._read_record(path)  # the second try waits
+    later = time.monotonic() + unreached.PAUSES_S[0]
+    monkeypatch.setattr(unreached.time, 'monotonic', lambda: later)
+    completion._next_tick = 0.0
+    assert not completion.on_idle_tick([tmp_path], clock=lambda: later)
     assert fire._read_record(path)['notified_at']
 
 
@@ -622,3 +629,133 @@ def test_unreadable_override_is_unknown_not_terminal(monkeypatch: pytest.MonkeyP
         raise ValueError("corrupt roster")
     monkeypatch.setattr(roster, "resolve", unreadable)
     assert not completion.recipient_ended("known-uuid")
+
+
+@pytest.mark.parametrize('reason, tries', [('no binding', 1), ('codex queue: no upgrade reply', 4)])
+def test_an_old_notice_nothing_can_deliver_ends_and_a_fresh_one_waits(tmp_path, monkeypatch, reason, tries) -> None:
+    clock, asked = [1000.0], []
+    monkeypatch.setattr(unreached.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(completion, 'recipient_ended', lambda target: False)
+    monkeypatch.setattr(bridge, 'route', lambda msg: asked.append(msg) or SimpleNamespace(status='unroutable', reason=reason))
+    path = tmp_path / 'f.json'
+    path.write_text(json.dumps({'fire_id': 'f', 'state': 'exited', 'exit_code': 1, 'repo_root': str(tmp_path),
+                                'notify_to': 'lost', 'ended_at': time.time()}), encoding='utf-8')
+    for _ in range(6):
+        record = completion.refresh_and_notify(path)
+        clock[0] += 200
+    assert len(asked) == tries and completion._pending(record) and reason in record['notify_error']
+    fire._write_record(path, {**record, 'ended_at': time.time() - completion.GIVE_UP_AFTER_S - 1})
+    record = completion.refresh_and_notify(path)
+    assert len(asked) == tries and record['notify_given_up_at'] and not completion._pending(record)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("run_id", ["ask-20261225T075121-3c42ad", "warp-probe-20261225T075121-3c42ad"])
+@pytest.mark.parametrize("login", [True, False], ids=["login", "empty-log"])
+@pytest.mark.parametrize("wait", [True, False], ids=["already-exited", "late-exit"])
+def test_unregistered_dead_driver_reaches_owner_once(repo, monkeypatch, run_id, login, wait):
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate, failed_fire_halt, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.warm import live_runs
+
+    rd = record_dir(repo, run_id)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "minted", "session_id": "owner"}))
+    script = repo / f"{run_id}.workflow.mjs"
+    script.write_text("// synthetic workflow\n")
+    terminal = json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                           "result": "Not logged in · Please run /login"})
+    driver = repo / "driver.py"
+    driver.write_text((f"print({terminal!r})\n" if login else "") + "raise SystemExit(1)\n", encoding="utf-8")
+    monkeypatch.setattr(fire, "resolve_plugin_dir", lambda: str(repo))
+    monkeypatch.setattr(fire, "_publish_lag_message", lambda *_: None)
+    monkeypatch.setattr(fire, "build_fire_command", lambda *a, **kw: [sys.executable, str(driver)])
+    monkeypatch.setattr(fire, "_LIVENESS_POLL_ATTEMPTS", 0)
+    monkeypatch.setattr(live_runs, "run_stage_live", lambda *_: True)
+    monkeypatch.setattr(halted_run, "_schedule_resume_build", lambda *a, **kw: None)
+    monkeypatch.setattr(failed_fire_halt, "start_commit", lambda *a, **kw: None)
+    monkeypatch.setattr(auto_resume_gate, "too_old", lambda *a: False)
+    deliveries = []
+    monkeypatch.setattr(bridge, "route", lambda m: deliveries.append(m) or SimpleNamespace(status="queued"))
+
+    with pytest.warns(UserWarning, match="headless"):
+        row = fire.fire_workflow(str(script), cwd=str(repo), run_id=run_id, notify_to="owner", wait=wait)
+    assert row["state"] == ("exited" if wait else "running")
+    ticket = completion._watches() / row["fire_id"]
+    assert ticket.is_file() is (not wait)
+    path = fire._record_path(fire._registry_dir(str(repo)), row["fire_id"])
+    deadline = time.monotonic() + 3
+    while fire._pid_alive(row["pid"]) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not fire._pid_alive(row["pid"])
+    # The first observer is gone. The new one has no registered or served repositories.
+    completion._active.clear()
+    for moment in (100, 120, 140):
+        completion.on_idle_tick([], clock=lambda: moment)
+    ended = fire._read_record(path)
+    assert ended["state"] == "exited"
+    assert ended["outcome"] == "failed"
+    assert not ticket.exists()
+    assert ended["unlanded_halt"]["runs"] == [run_id]
+    marker = halted_run.read_strict(rd)
+    assert marker["status"] == "halted"
+    assert len(deliveries) == 1
+    assert deliveries[0].to_identity == "owner"
+    assert run_id in deliveries[0].content
+    if login:
+        assert "login" in marker["reason"].lower()
+        assert "login" in deliveries[0].content.lower()
+        assert auto_resume_gate.barred(repo, run_id) == "driver-login-required"
+    else:
+        assert "terminal" in marker["reason"]
+        assert auto_resume_gate.barred(repo, run_id) is None
+
+
+def test_restart_during_a_live_driver_and_a_missing_record_do_not_launch(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import HOLD_MARKER_PARTS
+
+    fid = "c" * 32
+    missing = "e" * 32
+    folder = fire._registry_dir(str(repo))
+    folder.mkdir(parents=True, exist_ok=True)
+    record = fire._record_path(folder, fid)
+    record.write_text(json.dumps({"state": "running", "pid": os.getpid(), "fire_id": fid,
+                                  "run_id": "ask-20261225T075121-3c42ad", "repo_root": str(repo), "notify_to": "owner"}))
+    seen = []
+    monkeypatch.setattr(completion, "refresh_and_notify", lambda p: seen.append(p) or fire._read_record(p))
+    completion.watch_driver(str(repo), fid)
+    completion.watch_driver(str(repo), missing)
+    folder = completion._watches()
+    hold = repo.joinpath(*HOLD_MARKER_PARTS)
+    hold.parent.mkdir(exist_ok=True, parents=True)
+    hold.touch()
+    completion.on_idle_tick([], clock=lambda: 100)
+    assert not seen and (folder / fid).is_file()
+    assert not (folder / missing).exists()
+    hold.unlink()
+    completion.on_idle_tick([], clock=lambda: 120)
+    assert seen == [record]
+    completion._active.clear()
+    completion._next_tick = 0
+    completion._active.update({repo / f"older-{i}.json": None for i in range(10)})
+    completion.on_idle_tick([], clock=lambda: 140)
+    assert seen == [record, record]
+    assert (folder / fid).is_file()
+
+
+def test_success_reporting_the_words_not_logged_in_is_not_a_login_error(repo):
+    from coordinator_core.ops.workflow_fire.tests.test_fire import _exited_record
+
+    log = json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": "Not logged in · Please run /login"})
+    record = _exited_record(repo, log_text=log)
+    assert fire._classify_outcome(record)[3] != "login_required"
+
+
+def test_login_failure_of_a_superseded_driver_does_not_suggest_a_restart():
+    from coordinator_core.ops.workflow_fire.notify import _text
+
+    message = _text({"fire_id": "first", "run_id": "running", "failure_subtype": "login_required",
+                     "unlanded_halt": {"runs": [], "skipped": "another driver of the run is live"}})
+    assert "login" in message and "first" in message
+    assert "resume" not in message

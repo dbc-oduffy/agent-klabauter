@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import pester_test_runner as ptr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import test_leg_run as tlr
 
 PASS = "PESTER_SUMMARY total=2 passed=2 failed=0\n"
@@ -128,8 +129,8 @@ def test_pester_and_python_halves_sum_and_both_must_pass(tmp_path, monkeypatch):
 
 def _git_repo(repo: Path) -> str:
     def git(*args: str) -> str:
-        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=repo,
-                              capture_output=True, text=True, check=True).stdout.strip()
+        return git_setup.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=repo,
+                              capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
     git("init", "-q")
     git("add", "--", "a", "b")

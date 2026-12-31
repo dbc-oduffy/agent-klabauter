@@ -103,16 +103,12 @@ def parse_mode(original_command):
 
 def resolve_repo_key(key) -> "str | None":
     """The directory the machine-local `repos.<key>` registry entry names, or None."""
-    reader = settings_home() / "bin" / "_machine_local.py"
-    if not reader.is_file():
-        return None
-    resolver = _load_sibling("lib/machine_local_impl_resolve.py", "unimatrix_control_ml_resolve")
     try:
-        rc, out, _ = resolver.read_registry_key(f"repos.{key}", reader, _console_python, 2.0, subprocess.run,
-                                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
+        helper = _load_sibling("lib/machine_local_impl_resolve.py", "unimatrix_control_machine_local")
+        rc, val, _ = helper.read_key(f"repos.{key}", home=settings_home())
+    except Exception:  # noqa: BLE001 -- an unusable helper or home resolves nothing
         return None
-    path = os.path.expanduser(out.strip()) if not rc else ""
+    path = os.path.expanduser(val) if not rc else ""
     return path if path and os.path.isdir(path) else None
 
 

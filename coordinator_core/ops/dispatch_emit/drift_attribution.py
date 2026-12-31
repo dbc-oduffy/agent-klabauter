@@ -98,13 +98,17 @@ def _ledger_hashes(
     return out
 
 
-def session_agent_ids(root: Path, session_id: Optional[str]) -> List[str]:
+def session_agent_ids(
+    root: Path, session_id: Optional[str], paths: Optional[Iterable[str]] = None
+) -> List[str]:
     """Every agent the session dispatched, whatever its subagent type, that the session owns (the
     run's reverify, verify and evidence legs write under executor and falsifier types the
-    review-writer denylist skips). Empty on an unreadable ledger; reads one file and each owner pointer."""
+    review-writer denylist skips). With `paths`, a complete claim index narrows this to the agents
+    whose sinks hold an event for one of them; without a usable index every agent is returned.
+    Empty on an unreadable ledger; reads one file and each candidate's owner pointer."""
     if not session_id:
         return []
-    from coordinator_core.session import core, touch_record
+    from coordinator_core.session import claim_index, core, touch_record
 
     hub = core.sessions_dir(str(root))
     if not hub:
@@ -113,10 +117,11 @@ def session_agent_ids(root: Path, session_id: Optional[str]) -> List[str]:
         text = (Path(hub) / session_id / "dispatched-agents.txt").read_text(encoding="utf-8")
     except OSError:
         return []
+    wrote = None if paths is None else claim_index.agent_sink_ids(hub, paths)
     out: List[str] = []
     for row in text.splitlines():
         agent_id = row.split("\t", 1)[0].strip()
-        if not agent_id or agent_id in out:
+        if not agent_id or agent_id in out or (wrote is not None and agent_id not in wrote):
             continue
         owner, conclusive = touch_record.agent_owner_sid(str(Path(hub) / ".agents" / agent_id))
         if conclusive and owner == session_id:

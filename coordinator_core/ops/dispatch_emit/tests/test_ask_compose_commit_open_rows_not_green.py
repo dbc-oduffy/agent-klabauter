@@ -24,7 +24,17 @@ from coordinator_core.ops.dispatch_emit.tests.test_reserved_refire_reads_halt_re
 )
 from pathlib import Path
 
+from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+
+@pytest.fixture(autouse=True)
+def _readable_ask_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
 
 _OPEN = "else if (_incompleteChunks.length > 0 || _blockedChunks.length > 0) {"
 

@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import LedgerHalt, ledger_halt_path, write_ledger_halt
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
 from coordinator_core.ops.dispatch_emit.sizing_fire import resumable_plan
@@ -22,7 +23,7 @@ RUN = "ask-run-1"
 
 
 def _git(repo, *a):
-    subprocess.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _halted_repo(repo, subject_run=RUN, trailer=True):

@@ -23,7 +23,6 @@ WIRED = {
     "guard-brief-prescribed-method": "PreToolUse",
     "guard-config-change-hookstack-selfdefence": "ConfigChange",
     "guard-editor-python-direct": "PreToolUse",
-    "guard-manufactured-blocker": "Stop",
     "guard-turn-intent": "Stop",
     "workflow-step-dispatch": "SubagentStart+SubagentStop",
     "nudge-autonomous-askuserquestion": "PreToolUse",
@@ -68,7 +67,13 @@ DENY_ONLY_CANDIDATES = (
 )
 
 _HELPERS = (
+    "guard-terminal-review",
     "bin-impl-drift",
+    "code-intel-push",
+    "drive-root-strays",
+    "friction-log",
+    "stop-park-checks",
+    "stop-producers",
     "cockpit-session",
     "commit-resolution",
     "foreground-dispatch-strip",
@@ -90,6 +95,7 @@ _HELPERS = (
     "touch-record",
     "turn-intent",
     "worktree-isolation-strip",
+    "narrow-agent-type",
 )
 
 _TEST_MODULES = (
@@ -115,6 +121,7 @@ _TEST_MODULES = (
     "test-suggest-sonnet-research",
     "test-ue-knowledge-distrust",
     "test-workflow-step-dispatch",
+    "test-event-dispatch",
 )
 
 _DISPATCHED = (
@@ -123,6 +130,7 @@ _DISPATCHED = (
     "agent-postuse-dispatch",
     "allow-emitted-workflow-fire",
     "auto-push",
+    "guard-engine-corpus-only",
     "block-dispatch-suite-invocation",
     "block-unenumerated-agent-type",
     "block-ungranted-opus-subagent",
@@ -154,14 +162,9 @@ _DISPATCHED = (
     "guard-grep-tool-scope",
     "guard-handoff-summary-cap-on-write",
     "guard-hook-generation-self-probe",
-    "guard-host-subagent-bash-ban",
-    "guard-host-subagent-bash-spawn-shapes",
     "guard-named-dispatch-tool-restriction",
     "guard-phantom-staged-deletion-precommit",
     "guard-posix-invocation-doctrine-write",
-    "guard-python-syntax-on-write",
-    "guard-repo-setup-claude-home-refusal",
-    "guard-terminal-review",
     "guard-test-tree-git-fixture-spawn",
     "guard-ue-specialist-advisory",
     "hand-dispatch-deny",
@@ -222,6 +225,32 @@ _DISPATCHED = (
     "sweep-boot",
     "track-touched-files",
     "ue-knowledge-distrust",
+    "claude-external-registry",
+    "claude-host-session-registry",
+    "event-dispatch",
+    "guard-family-stage-prompt-preamble",
+    "nudge-em-agent-dispatch",
+    "postuse-declaration-gate",
+    "postusefailure-path-fault-advisory",
+    "preuse-monitor-dispatch",
+    "preuse-workflow-dispatch",
+    "production-leg-ledger",
+    "session-start-group-em-autoenter",
+    "session-start-thread-caps",
+    "subagent-start-unreal-training-notice",
+    "ue-research-first",
+    "userpromptexpansion-dispatch",
+    "em-engine-nag",
+    "em-presubmit-advisory",
+    "foreign-hook",
+    "guard-corpus-first",
+    "guard-git-merge-dirty-tree",
+    "plugin-script-legs",
+    "postuse-rag-abort-banner",
+    "preuse-python-thread-caps",
+    "session-start-codex-windowsapps-heal",
+    "subagent-start-leg",
+    "branch-creation",
 )
 
 #: Deny-only bodies executed under DR-475 (commit 900eac166a): the dispatch gate refused recoverable work.
@@ -233,9 +262,11 @@ _DELETED = (
 _REDIRECT = {
     "block-worktree-tool": "disjoint file scope on the shared tree",
     "block-workflow-foreign-emission": "emit the script from this session, then fire it",
-    "guard-grep-tool-scope": "example-retrieval-repo for discovery, or a Grep path scoped to a file or subpath",
+    "guard-grep-tool-scope": "project-rag for discovery, or a Grep path scoped to a file or subpath",
     "block-dispatch-suite-invocation": "name the touched test files or node ids in the brief",
+    "branch-creation": "commit on the current day branch (`<owner>/<machine>/<date>`)",
     "submit-engine-ask": "report the submission to the EM; the main EM session fires engine runs itself",
+    "guard-engine-corpus-only": "git grep and git show at the pinned commit; project-rag only with an engine source",
 }
 
 

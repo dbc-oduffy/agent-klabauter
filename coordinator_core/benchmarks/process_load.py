@@ -1,7 +1,9 @@
 """Process-load meter: the box-wide storm reading, per-unit job-object counts, and the unit budget.
 
-Only unit process counts can turn red; box-wide figures are evidence. Exit codes: 0 green or reading
-taken, 1 red, 3 unmeasured.
+`short_lived_pct` is the CPU of the short-lived processes only, not the service work their starts
+cause. `services` shows that CPU, and `estimated_with_services_pct` adds a measured cost per start.
+Only unit process counts can turn red; box-wide figures, the estimate included, are evidence. Exit
+codes: 0 green or reading taken, 1 red, 3 unmeasured.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from coordinator_core.benchmarks import declare_benchmark_origin
 from coordinator_core.benchmarks import process_load_workload as workload
 from coordinator_core.benchmarks.process_time import batched_process_time_ms
 from coordinator_core.group_em import box_load, proc_storm
@@ -29,7 +32,10 @@ _EXIT = {"green": 0, "red": 1, "unmeasured": 3}
 _DELTA_KEYS = (
     "starts", "starts_per_s", "short_lived_starts", "short_lived_starts_per_s",
     "starts_per_s_per_session", "short_lived_pct", "short_lived_of_busy_pct", "unattributed_pct",
+    "estimated_with_services_pct",
 )
+_SERVICES = ("Defender", "InventorySvc", "WMI", "System", "csrss")
+_SAMPLER_CPU_S_PER_3S = 0.3
 # `subprocess.call` with no flags shares the parent's console, so this adds one process and no conhost.
 _WRAP = "import subprocess,sys;sys.exit(subprocess.call(sys.argv[1:]))"
 
@@ -220,11 +226,38 @@ def attributed_group(kind: str, register: Optional[dict]) -> Optional[str]:
     return None
 
 
-def reading(samples: list, sessions: int, register: Optional[dict]) -> dict:
+def _service_cores(samples: list, window: float) -> dict:
+    out = {}
+    for name in _SERVICES:
+        rows = [(s.get("services") or {}).get(name) or {"unmeasured": "the sample has no service reading"}
+                for s in samples]
+        reason = next((row["unmeasured"] for row in rows if "unmeasured" in row), None)
+        out[name] = (
+            {"cores": round(sum(float(row["cpu_s"]) for row in rows) / window, 3)} if reason is None
+            else {"unmeasured": reason})
+    return out
+
+
+def _valid_cost(cost: object) -> Optional[dict]:
+    if not isinstance(cost, dict):
+        return None
+    cpu_s, source = cost.get("cpu_s"), cost.get("source")
+    if isinstance(cpu_s, bool) or not isinstance(cpu_s, (int, float)) or not 0 < cpu_s < float("inf"):
+        return None
+    if not isinstance(source, str) or not source:
+        return None
+    return {"cpu_s": cpu_s, "source": source}
+
+
+def reading(samples: list, sessions: int, register: Optional[dict], cost: Optional[dict] = None) -> dict:
     """One publishable reading over `proc_storm.sample` results: kinds merged by name, no session or repo.
 
     `callers` is the samples' parent chains summed by group, kind and chain, largest first;
     `callers_total` is the chain-counted starts of every attributed group, 0 for one with none.
+
+    `services` is the CPU cores each service used. `cost` is the budget's `service_cost_per_start`
+    (`cpu_s`, `source`); without a valid one `estimated_with_services_pct` is None and
+    `estimate_unmeasured` says why.
     """
     window = sum(s["window_s"] for s in samples)
 
@@ -256,7 +289,16 @@ def reading(samples: list, sessions: int, register: Optional[dict]) -> dict:
     starts = sum(s["starts"] for s in samples)
     short_starts = sum(s["short_lived_starts"] for s in samples)
     short_pct, busy_pct = weighted("short_lived_pct"), weighted("busy_pct")
+    per_start = _valid_cost(cost)
+    estimate = None
+    if per_start is not None:
+        estimate = round(short_pct + 100.0 * short_starts * per_start["cpu_s"] / (box_load.core_count() * window), 1)
     return {
+        "services": _service_cores(samples, window),
+        "estimated_with_services_pct": estimate,
+        "service_cost_per_start": per_start,
+        **({} if per_start is not None else
+           {"estimate_unmeasured": "the budget has no valid windows.service_cost_per_start (cpu_s and source)"}),
         "window_s": round(window, 2),
         "starts": starts,
         "starts_per_s": round(starts / window, 1),
@@ -287,7 +329,8 @@ def _storm(window_s: float, register: Optional[dict]) -> dict:
 
     # The CPU budget scales with the window so polling does not stop early.
     out = proc_storm.sample(
-        window_s, cpu_budget_s=0.4 * max(window_s, 3.0) / 3.0, kinds_max=None, chains=attributed)
+        window_s, cpu_budget_s=_SAMPLER_CPU_S_PER_3S * max(window_s, 3.0) / 3.0, kinds_max=None,
+        chains=attributed, services=True)
     if out is None:
         raise RuntimeError("storm sampler returned no reading")
     return out
@@ -327,27 +370,41 @@ def _workload_arms(seconds: float, units: Sequence[workload.Unit], register: Opt
 
 
 def meter(seconds: float, *, with_workload: bool, with_units: bool, extra_child: Optional[str]) -> dict:
-    """The reading the CLI prints. Raises when the storm or the workload cannot be measured."""
+    """The reading the CLI prints. Raises when the storm or the workload cannot be measured.
+
+    `meter_cpu_s` is this process's whole CPU, imports included; `meter_cpu_s_per_min` is that over
+    the sampled time, both arms with `with_workload`.
+    """
     register = load_register()
+    budget = load_budget()
+    cost = ((budget or {}).get("windows") or {}).get("service_cost_per_start")
+
+    def with_own_cpu(out: dict) -> dict:
+        sampled = out["window_s"] + out.get("control", {}).get("window_s", 0.0)
+        cpu_s = time.process_time()
+        out["meter_cpu_s"] = round(cpu_s, 3)
+        out["meter_cpu_s_per_min"] = round(60.0 * cpu_s / sampled, 3)
+        return out
+
     if not (with_workload or with_units):
-        return reading([_storm(seconds, register)], live_sessions(), register)
+        return with_own_cpu(reading([_storm(seconds, register)], live_sessions(), register, cost))
     with workload.units() as units:
         if with_workload:
             runnable = units if workload.engine_is_warm() else [u for u in units if not u.needs_warm]
             control, loaded = _workload_arms(seconds, runnable, register)
             sessions = live_sessions()
-            out = reading(loaded, sessions, register)
-            out["control"] = reading(control, sessions, register)
+            out = reading(loaded, sessions, register, cost)
+            out["control"] = reading(control, sessions, register, cost)
             out["delta"] = {
                 key: None if out[key] is None or out["control"][key] is None
                 else round(out[key] - out["control"][key], 2)
                 for key in _DELTA_KEYS
             }
         else:
-            out = reading([_storm(seconds, register)], live_sessions(), register)
+            out = reading([_storm(seconds, register)], live_sessions(), register, cost)
         out["units"] = measure_units(units, extra_child=extra_child)
-    out.update(judge(out["units"], load_budget()))
-    return out
+    out.update(judge(out["units"], budget))
+    return with_own_cpu(out)
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -390,4 +447,5 @@ def main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    declare_benchmark_origin()
     sys.exit(main())

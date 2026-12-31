@@ -47,7 +47,7 @@ def _emit_capture(tmp_path: Path, seen: list[dict]):
 
 def test_family_is_an_accepted_arg_and_entry_key_before_writes():
     assert "family" in mod._ARGS_KEYS
-    assert "family" in ASKS_ITEM_KEYS and ASKS_ITEM_KEYS[-3:] == ("family", "writes", "stop_after")
+    assert "family" in ASKS_ITEM_KEYS and ASKS_ITEM_KEYS.index("family") < ASKS_ITEM_KEYS.index("writes") < ASKS_ITEM_KEYS.index("stop_after")
 
 
 @pytest.mark.parametrize("family", ["codex", "agy", "grok"])

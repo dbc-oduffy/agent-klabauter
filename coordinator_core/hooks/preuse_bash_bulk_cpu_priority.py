@@ -157,8 +157,8 @@ def rewrite(tool: object, command: object) -> str | None:
 @register_op("hooks.preuse_bash_bulk_cpu_priority")
 def _handler(params: dict, repo_root=None) -> dict:
     """updatedInput with the lowered-priority command for a bulk Bash/PowerShell call; empty for any other call."""
+    payload = payload_of(params)
     try:
-        payload = payload_of(params)
         tool_input = payload["tool_input"]
         new = rewrite(payload.get("tool_name"), tool_input.get("command"))
         if new is None:

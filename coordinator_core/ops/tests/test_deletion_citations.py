@@ -3,11 +3,12 @@ import subprocess
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import deletion_citations as mod
 
 
 def _git(repo, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

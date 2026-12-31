@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import weekly_picker
+from coordinator_core.testing import git_setup
 import pytest
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -15,9 +16,10 @@ MONDAY = datetime.date(2026, 11, 9)
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

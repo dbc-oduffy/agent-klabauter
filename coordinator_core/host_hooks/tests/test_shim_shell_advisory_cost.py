@@ -110,10 +110,12 @@ def test_one_backfill_scans_each_agent_dir_once_for_both_receipt_names(tmp_path,
     (agent / "attempts.json").write_text(json.dumps([{"pid": 4242}]), encoding="utf-8")
     scanned = []
     real = os.scandir
-    monkeypatch.setattr(ers.os, "scandir", lambda p: scanned.append(Path(p)) or real(p))
-    assert ers._worker_receipts(tmp_path, "session", "thread-1", "process.json")
-    assert scanned.count(agent) == 1
-    assert ers._worker_receipts(tmp_path, "pid", 4242, "attempts.json")
+    # trap: the folder clean-up after the test scans by descriptor, so the spy ends with the block.
+    with monkeypatch.context() as spied:
+        spied.setattr(ers.os, "scandir", lambda p: scanned.append(Path(p)) or real(p))
+        assert ers._worker_receipts(tmp_path, "session", "thread-1", "process.json")
+        assert scanned.count(agent) == 1
+        assert ers._worker_receipts(tmp_path, "pid", 4242, "attempts.json")
 
 
 def test_one_scope_proves_each_worker_identity_once(tmp_path, monkeypatch):

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.engine_root import ENGINE_CHECKOUT_ROOT
+from coordinator_core.git import repo_root
 
 WORK_ROOT = ENGINE_CHECKOUT_ROOT / "scratch" / "live-root-swap-spike"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -232,10 +233,8 @@ def _multi_swap_scenario(work: Path, child_py: Path) -> dict:
         for name in files:
             steps.append({"file": name, "replace": _timed(os.replace, staged / name, live / name)})
         total_ms = round((time.perf_counter() - t0) * 1000, 3)
-        git_alive = subprocess.run(
-            ["git", "-C", str(live), "rev-parse", "--git-dir"], capture_output=True, text=True,
-            creationflags=_NO_WINDOW,
-        ).stdout.strip()
+        repo_root.clear_memo()
+        git_alive = repo_root.git_dir(str(live)) or ""
         fresh = Child(child_py, "--root", str(live), "--cwd", str(live))
         fresh_ready = fresh.ready
         fresh.stop()
@@ -339,4 +338,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import push as push_mod
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

@@ -19,6 +19,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from coordinator_core.atomic_replace import atomic_write_bytes  # noqa: E402
+from coordinator_core.shared_read import read_bytes_shared  # noqa: E402
 
 ENGINE_KEY = "repos.agent_klabauter"
 CONTENT_KEY = "repos.content_root"
@@ -261,7 +262,7 @@ def _local_value(registry_dir, key: str) -> str:
     import tomllib
 
     try:
-        node = tomllib.loads(_registry_file(registry_dir).read_text(encoding="utf-8"))
+        node = tomllib.loads(read_bytes_shared(_registry_file(registry_dir)).decode("utf-8"))
     except (OSError, ValueError):
         return ""
     for part in key.split("."):
@@ -341,7 +342,7 @@ def apply_bind(plan: BindPlan, registry_dir) -> Path:
     target = _registry_file(registry_dir)
     existed = target.is_file()
     backup = _backup_path(registry_dir, existed)
-    atomic_write_bytes(backup, target.read_bytes() if existed else b"")
+    atomic_write_bytes(backup, read_bytes_shared(target) if existed else b"")
     for key, _old, new in plan.changes:
         ok, reason = ml_set_with_reason(key, new, plugin_root=_PLUGIN_ROOT, registry_dir=str(registry_dir))
         if not ok:

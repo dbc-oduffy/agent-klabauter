@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import chunk_commits as chunk_commits_op
+from coordinator_core.testing import git_setup
 
 
 # Declared, not excused: this file spawns real processes because the behaviour under
@@ -37,7 +38,7 @@ def _load_cli_module():
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
     )
     return result.stdout

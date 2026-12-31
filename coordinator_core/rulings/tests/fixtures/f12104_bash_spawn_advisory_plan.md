@@ -147,7 +147,7 @@ Spine width is 1: an S change to one mechanism whose source and tests are tightl
     Anchors: _platform_verdict.py:357 `"BASH-SPAWN ADVISORY (non-blocking): \`%s\` spawns a subprocess "`;
     guard_plumbing_and_loops.py:415 and :431 `"BASH-SPAWN ADVISORY (non-blocking): \`%s\`-shaped command %s.\n\n"`;
     guard_grep_via_bash.py:416 `summary="BASH-SPAWN ADVISORY: %s" % lede,`; dispatch.py:3718 `def main() -> int:`.
-    symbol_context_unavailable: example-retrieval-repo MCP failed to connect (CONNECT_TIMEOUT) this session.
+    symbol_context_unavailable: project-rag MCP failed to connect (CONNECT_TIMEOUT) this session.
     Evidence: coordinator-invoke plan.tasks.mutate '{"verb":"evidence-append","plan_path":"docs/plans/2026-12/2026-12-11-053a3e-1-bash-spawn-advisory.md","id":"C1","text":"<live-path run output>"}'
 ```
 

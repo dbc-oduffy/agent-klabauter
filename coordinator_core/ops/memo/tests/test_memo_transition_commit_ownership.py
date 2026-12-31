@@ -32,6 +32,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.memo_transition as _memo_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.memo_transition import _action, _claim, _release, _resolve
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -50,10 +51,12 @@ def _git_init(path: Path) -> None:
     """Initialise a bare-minimum git repo so git rev-parse --show-toplevel works,
     and every subsequent commit in the repo has a working identity."""
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", str(path)], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", str(path)], check=True, capture_output=True, **no_console_creationflags())
+    (path / ".git" / "info").mkdir(exist_ok=True)
+    (path / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     (path / ".gitkeep").touch()
-    subprocess.run(["git", "-C", str(path), "add", ".gitkeep"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(path), "add", ".gitkeep"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(path), "commit", "-m", "init", "--allow-empty-message"],
         check=True, capture_output=True,
         env={**__import__("os").environ, "GIT_AUTHOR_NAME": "test",
@@ -154,8 +157,8 @@ def _setup_memo(tmp_path: Path, content: str, *, name: str = "memo.md") -> tuple
     memo = inbox / name
     memo.write_text(content, encoding="utf-8")
     relpath = str(memo.relative_to(repo))
-    subprocess.run(["git", "-C", str(repo), "add", relpath], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(repo), "add", relpath], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(repo), "commit", "-m", f"seed {relpath}"],
         check=True, capture_output=True,
         env={**__import__("os").environ, "GIT_AUTHOR_NAME": "test",
@@ -289,12 +292,12 @@ class TestPeerDirtyFileNotSwept:
         # the peer concurrently -- must not be absorbed into this op's commit.
         peer_file = repo / "cross-repo" / "inbox" / "peer-tracked.md"
         peer_file.write_text("original\n", encoding="utf-8")
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), "add", "cross-repo/inbox/peer-tracked.md"],
             check=True, capture_output=True,
             **no_console_creationflags(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), "commit", "-m", "add peer file"],
             check=True, capture_output=True,
             env={**__import__("os").environ, "GIT_AUTHOR_NAME": "test",

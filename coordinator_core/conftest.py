@@ -39,6 +39,7 @@ fixture is the backstop for the ones nobody remembered to pair.
 
 from __future__ import annotations
 
+import importlib
 import os
 
 # Pytest runs in process. Tests that exercise a served route set it explicitly.
@@ -48,6 +49,7 @@ import re
 import shutil
 import site
 import tempfile
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -125,7 +127,8 @@ def _refuse_over_depth() -> None:
 _refuse_over_depth()
 
 # The node route sits outside the windowless wrap, and here so the checkout's own package is bound.
-from coordinator_core.testing import node_starts  # noqa: E402
+pytest.register_assert_rewrite("coordinator_core.testing.process_starts")
+from coordinator_core.testing import node_starts, process_starts  # noqa: E402
 
 node_starts.install()
 
@@ -168,6 +171,7 @@ from coordinator_core.benchmarks.isolated_clone import CloneTeardownLeak, rmtree
 # Marked before the import so the plugin registration in the repo-root conftest finds it already
 # loaded through the rewrite hook, not as an "already imported" PytestAssertRewriteWarning.
 pytest.register_assert_rewrite("coordinator_core.testing.fs_containment")
+from coordinator_core.testing import fs_containment
 from coordinator_core.testing.fs_containment import _install_counted_numbered_dir
 
 # Here as well as in the fs_containment plugin: under `coordinator_core/pytest.ini` the
@@ -180,6 +184,16 @@ _install_counted_numbered_dir()
 # `coordinator_core/pytest.ini`-rooted invocation (where the repo-root conftest never
 # loads) is covered too, and so a spawned subprocess inherits it.
 os.environ.setdefault("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
+
+
+def _drop_inherited_execution_route() -> None:
+    """A pytest process is never a warm server. A run spawned by one inherits
+    its route, under which `queue.append` ignores `QUEUE_APPEND_OUTPUT_ROOT`
+    and test writes land in the live `state/` queues."""
+    os.environ.pop("COORDINATOR_EXECUTION_ROUTE", None)
+
+
+_drop_inherited_execution_route()
 
 _REAL_UNLINK = os.unlink
 _REAL_RMDIR = os.rmdir
@@ -516,6 +530,49 @@ def _build_stub_content_root(base_dir: str) -> str:
 
 
 @pytest.fixture(autouse=True)
+def _low_disk_never_messages_real_sessions(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a low-disk box any idle tick or watch poll would alert every live session. The two
+    modules named here fake the send and the session registry themselves."""
+    if request.node.path.name in ("test_low_disk.py", "test_idle_tick_low_disk.py"):
+        return
+    from coordinator_core.group_em import low_disk
+
+    monkeypatch.setattr(low_disk, "fan_out", lambda alert, *, source, exclude=frozenset(): threading.Thread())
+
+
+@pytest.fixture(autouse=True)
+def _auto_resume_date_and_memory_off(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fixture runs carry old dates, and the box's free memory changes while a suite runs. Tests marked `auto_resume_live`
+    judge both for real; the holds are never stubbed."""
+    if request.node.get_closest_marker("auto_resume_live"):
+        yield
+        return
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    # trap: asking for `monkeypatch` here undoes a test's own patches (os.name) only after the registry check at teardown.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(auto_resume_gate, "too_old", lambda *_: False)
+        patch.setattr(auto_resume_gate, "list_due", lambda now: False)
+        patch.setattr(auto_resume_gate, "admit", lambda run_id: None)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _unreached_recipients_forgotten() -> Iterator[None]:
+    yield
+    if (unreached := sys.modules.get("coordinator_core.agent_pipe.unreached")) is not None:
+        unreached.reset()
+
+
+@pytest.fixture(autouse=True)
+def _latency_rows_written_at_once_again() -> Iterator[None]:
+    """A test that boots a server in this process hands its rows to a thread; the next test reads its rows at once."""
+    yield
+    if (op_latency := sys.modules.get("coordinator_core.telemetry.op_latency")) is not None:
+        op_latency._DEFERRED = None
+
+
+@pytest.fixture(autouse=True)
 def _forwarder_selfheal_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """`hooks.sweep_boot` self-heals `<settings-home>/bin` forwarders; a test that
     runs the handler must opt in (``monkeypatch.delenv``) rather than inherit a write."""
@@ -688,6 +745,16 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         "ANTIGRAVITY_APP_DATA_DIR", "AGY_BRAIN_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
+    # So is the box: a cloud session's marks change whose repository a request means, what a run may write and when a
+    # session compacts, and its injected git config reaches every git child. A test of the cloud sets them itself.
+    for name in (
+        "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_CONTAINER_ID", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("remote_"):
+        monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT")
+    for name in [k for k in os.environ if k == "GIT_CONFIG_COUNT" or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
+        monkeypatch.delenv(name)
 
     if _REAL_SETTINGS_HOME:
         from coordinator_core import _settings_home as _settings_home_mod
@@ -839,6 +906,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         request.addfinalizer(_drop_warm_base)
 
     monkeypatch.setenv(_warm_breadcrumb.RUNTIME_BASE_ENV, str(_warm_base))
+    # invariant: whatever warm process a test starts in this base ends with this pytest process, also when it is killed.
+    from coordinator_core.warm.starter_watch import starter_env as _starter_env
+
+    for _name, _value in _starter_env().items():
+        monkeypatch.setenv(_name, _value)
 
     # Make the throwaway home a FAITHFUL home rather than an empty one for the
     # one read the quarantine would otherwise break outright: the content-root
@@ -1032,9 +1104,9 @@ def _isolate_advisory_dedupe_gitdir(request: pytest.FixtureRequest, monkeypatch:
 
     # Patch only when a test already paid for the heavy `dispatch` import;
     # forcing it here would tax every suite that never touches guards.
-    dispatch = sys.modules.get("coordinator_core.bash_guards.dispatch")
-    if dispatch is None:
+    if "coordinator_core.bash_guards.dispatch" not in sys.modules:
         return
+    dispatch = importlib.import_module("coordinator_core.bash_guards.dispatch")
     store = _per_test_dir(request, tmp_path_factory, "advisory_dedupe_gitdir")
     monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: store)
 
@@ -1210,6 +1282,13 @@ def _checkout_head_fixture_knows_the_basetemp(tmp_path_factory: pytest.TempPathF
 def pytest_configure(config: pytest.Config) -> None:
     _refuse_over_depth()
     node_starts.register(config)
+    process_starts.register(config)
+    # The repo-root conftest installs this too, but a session rooted at coordinator_core/pytest.ini never loads it.
+    from coordinator_core.testing import early_exit_guard
+
+    if not hasattr(config, "workerinput") and not early_exit_guard.installed():
+        early_exit_guard.install(config)
+        config.add_cleanup(early_exit_guard.uninstall)
     from coordinator_core.ipc import PYTEST_UNSTAMPED_DISPATCH_ENV, allow_unstamped_dispatch
 
     allow_unstamped_dispatch()
@@ -1294,14 +1373,30 @@ def exercise_suspended_op(monkeypatch: pytest.MonkeyPatch) -> None:
 #     fixture-session`, and `c7-cold-fwd-probe` observed 2026-08-26 21:40:54Z
 #     mid-run and blamed on whichever test straddled it). The deferral said
 #     "rather than solved with an mtime/pid heuristic", and that still holds:
-#     what is read below is not a heuristic but the owning session's own
-#     `meta.json` stamp. See `_dir_is_ours`.
-#   - Still does NOT attribute a dir carrying NO `meta.json`. That is the
-#     fail-closed arm and it is the historically-correct one: all three
-#     original leaks (`sess-1`, `sess-abc`, `altlive-probe`) held a single log
-#     file and no `meta.json`, because a fixture leak is minted by a log-
-#     appending guard rather than by session init. No stamp means no owner
-#     means flag it.
+#     what is read below is a write journal and the owning session's
+#     `meta.json` stamp, neither a guess from timing. See `_dir_is_ours`.
+#   - A dir with no `meta.json` is judged by the write witness
+#     (`coordinator_core/testing/hub_witness.py`), not flagged for lacking a
+#     stamp. In order: named in this process's journal (ours: fail); a foreign
+#     `stable_pid` (peer: pass); the test started a child the witness cannot
+#     see (fail); otherwise a peer's (pass). A child is unseen when its env
+#     lacks the journal variable, its command line or cwd names the hub, its
+#     program is neither Python nor git, git starts it and it is not git (a hook
+#     or a `!` alias), or it is a Python child that never reported installing the
+#     witness.
+#   - Limits of the witness:
+#       * a stampless peer entry landing while a test has an unseen child still
+#         fails that test;
+#       * an unseen child that outlives its test and writes later is not caught;
+#       * a git hook or shell alias is an unseen child, as any shell is, even
+#         when it never touches the hub;
+#       * a git too old to write its trace2 events does not report the programs
+#         it starts, so they are not seen;
+#       * a write by an already-running warm server at a test's request counts
+#         as a peer's, even under a `stable_pid` equal to our `CLAUDE_PID`; a
+#         server the test starts is its child and is witnessed;
+#       * the run-level guard reads only journalled entries, so an unseen
+#         child's write outside every test's window is not caught.
 #   - Lives HERE rather than in the repo-root `conftest.py` because
 #     `coordinator_core/pytest.ini` wins as configfile for any invocation
 #     whose path argument sits under `coordinator_core/`, which makes that
@@ -1315,12 +1410,62 @@ import uuid as _uuid
 
 import pytest as _pytest
 
+from coordinator_core.testing import hub_witness as _hub_witness
+
+
+def _wire_hub_witness() -> str:
+    """Point this process and its children at one journal directory; return our journal file.
+
+    An inherited directory is kept: an xdist worker of the outer run takes the file
+    named for its id; any other process, including a run nested under a test, keeps
+    the inherited file. A new directory is removed by its creator, at interpreter exit.
+    """
+    inherited = os.environ.get(_hub_witness.FILE_ENV)
+    if inherited and os.path.isdir(os.path.dirname(inherited)):
+        # trap: report to the inherited file before renaming it, so the parent counts this child.
+        _hub_witness.install(report=True)
+        # trap: under a test, a nested run's worker id is not the outer run's.
+        worker = None if os.environ.get("PYTEST_CURRENT_TEST") else os.environ.get("PYTEST_XDIST_WORKER")
+        journal = os.path.join(os.path.dirname(inherited), worker) if worker else inherited
+        os.environ[_hub_witness.FILE_ENV] = journal
+        _hub_witness.install()
+        return journal
+    from coordinator_core import temp_layout
+    from coordinator_core.session_hub_path import hub_for_common
+
+    repo = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    directory = temp_layout.make_managed_temp_dir("hub-witness")
+    journal = os.path.join(str(directory), os.environ.get("PYTEST_XDIST_WORKER") or "main")
+    os.environ[_hub_witness.HUB_ENV] = str(hub_for_common(repo / ".git"))
+    os.environ[_hub_witness.FILE_ENV] = journal
+    _hub_witness.install(report=False)
+    return journal
+
+
+_WITNESS_FILE = _wire_hub_witness()
+_WITNESS_DIR = os.path.dirname(_WITNESS_FILE)
+
 from coordinator_core.session_hub_path import HUB_NAME as _HUB_NAME
 from coordinator_core.session_hub_path import hub_for_common as _hub_for_common
 
 _LIVE_HUB = str(
     _hub_for_common(Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / ".git")
 )
+
+
+def _witnessed_hub_entries(directory: "str | None" = None) -> "set[str]":
+    """Entry names any journal of this run names, passed through `os.path.normcase`."""
+    directory = directory or _WITNESS_DIR
+    try:
+        files = os.listdir(directory)
+    except OSError:
+        return set()
+    return {
+        os.path.normcase(record["entry"])
+        for name in files
+        for record in _hub_witness.read_journal(os.path.join(directory, name))
+        if "entry" in record
+    }
 
 
 def _looks_like_a_harness_session_id(name: str) -> bool:
@@ -1335,42 +1480,89 @@ def _live_hub_session_dirs(hub: "str | None" = None) -> set:
         return {e.name for e in entries if e.is_dir()}
 
 
-def _dir_is_ours(name: str, hub: "str | None" = None) -> bool:
-    """`True` when this process's own harness session minted `name`, `False`
-    when a DIFFERENT session did, and `True` (fail-closed — flag it) whenever
-    ownership cannot be established.
+def _named_by_a_foreign_live_process(name: str) -> bool:
+    """`True` when `name` is a guard's `<host>-<pid>` fallback id and that pid is alive
+    outside this test process and its children. A dead or own pid proves nothing."""
+    from coordinator_core import host_facts
 
-    The discriminator is `meta.json`'s `stable_pid`: `session/core.py` stamps it
-    with the owning `claude.exe` PID taken from `CLAUDE_PID`, which every child
-    this session spawns inherits. So a directory minted by a test in THIS
-    session — in-process, or by any CLI it shells out to — carries our
-    `CLAUDE_PID`, and one minted by a concurrent peer carries theirs. That is a
-    recorded ownership stamp, not the mtime/pid heuristic this guard's spec
-    declined; nothing here guesses from timing.
-
-    Every unprovable case returns `True` so the guard keeps its teeth: no
-    `meta.json` at all (the shape all three original leaks had), an unreadable
-    or stampless one, or a `CLAUDE_PID` absent from our own environment. The
-    exemption is narrow by construction — it fires only on a positive,
-    disagreeing stamp."""
-    ours = os.environ.get("CLAUDE_PID")
-    if not ours:
-        return True
-    meta = os.path.join(hub or _LIVE_HUB, name, "meta.json")
+    host, _, pid = name.rpartition("-")
+    if not pid.isdigit() or host.casefold() != host_facts.node().casefold():
+        return False
     try:
-        with open(meta, "r", encoding="utf-8") as fh:
-            stamped = json.load(fh).get("stable_pid")
-    except (OSError, ValueError, AttributeError):
-        return True
-    if not stamped:
-        return True
-    return str(stamped) == str(ours)
+        import psutil
 
+        creator = psutil.Process(int(pid))
+        return os.getpid() not in {creator.pid, *(p.pid for p in creator.parents())}
+    except Exception:
+        return False
+
+
+def _dir_is_ours(name: str, hub: str, journal: str, window_start: int) -> "str | None":
+    """Why the new hub entry `name` is this test's, or `None` when it is a peer's.
+
+    `journal` is this process's witness file and `window_start` its size when the
+    test began. A `meta.json` `stable_pid` differing from our `CLAUDE_PID` marks a
+    peer only when the journal does not name the entry; so does a `<host>-<pid>` name
+    whose live process is not ours. A verdict from an unseen
+    child is journalled, so the run-level guard agrees with it."""
+    folded = os.path.normcase(name)
+    for record in _hub_witness.read_journal(journal):
+        if os.path.normcase(record.get("entry", "")) == folded:
+            return f"written by {record.get('test') or 'this test process or a child of it'}"
+    if _named_by_a_foreign_live_process(name):
+        return None
+    ours = os.environ.get("CLAUDE_PID")
+    if ours:
+        try:
+            with open(os.path.join(hub, name, "meta.json"), "r", encoding="utf-8") as fh:
+                stamped = json.load(fh).get("stable_pid")
+        except (OSError, ValueError, AttributeError):
+            stamped = None
+        if stamped and str(stamped) != str(ours):
+            return None
+    command = _hub_witness.unseen_child(_hub_witness.read_journal(journal, window_start))
+    if command is None:
+        return None
+    _hub_witness.note_entry(journal, name, _hub_witness.current_test())
+    return f"cannot rule out the unwitnessed child: {command}"
+
+
+_LIVE_LESSONS_DIR = Path(__file__).resolve().parent.parent / "state" / "lessons"
 
 _OWN_LIVE_STATE_DIRS = (
     Path(__file__).resolve().parent.parent / "state" / "improvement-queue",
     Path(__file__).resolve().parent.parent / "state" / "lessons-outbox",
+    _LIVE_LESSONS_DIR,
 )
+
+# Read at import, before any test can re-point the session variables.
+_OWN_SESSION_IDS = frozenset(
+    value
+    for var in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
+    if (value := (os.environ.get(var) or "").strip())
+)
+
+
+def _lesson_is_a_peers(path: Path) -> bool:
+    """`True` only when the lesson's `system.created_by_session` is a harness
+    session id that differs from this process's own and has a directory in the
+    live session hub. Unreadable, stampless, an id no session minted, or an
+    unknown own session all return `False` (flag it)."""
+    if not _OWN_SESSION_IDS:
+        return False
+    try:
+        import yaml  # noqa: PLC0415
+
+        stamped = yaml.safe_load(path.read_text(encoding="utf-8"))["system"]["created_by_session"]
+    except Exception:
+        return False
+    return (
+        isinstance(stamped, str)
+        and _looks_like_a_harness_session_id(stamped)
+        and stamped not in _OWN_SESSION_IDS
+        and os.path.isdir(os.path.join(_LIVE_HUB, stamped))
+    )
+
 
 def _resolve_live_doe_lessons_outbox():
     root = (os.environ.get("REPO_CONTENT_ROOT") or "").strip()
@@ -1428,6 +1620,8 @@ def _no_live_state_corpus_writes(request: pytest.FixtureRequest):
         except OSError:
             continue
         gained = after - before[d]
+        if d == _LIVE_LESSONS_DIR:
+            gained = {name for name in gained if not _lesson_is_a_peers(d / name)}
         if gained:
             _pytest.fail(
                 f"_no_live_state_corpus_writes: {d} gained {sorted(gained)!r} during "
@@ -1654,6 +1848,8 @@ def _no_new_live_session_hub_entries():
     except OSError:
         yield
         return
+    journal = os.environ.get(_hub_witness.FILE_ENV) or _WITNESS_FILE
+    window_start = _hub_witness.journal_size(journal)
     yield
     try:
         after = _live_hub_session_dirs(hub)
@@ -1668,21 +1864,27 @@ def _no_new_live_session_hub_entries():
         live = set(harness_registry.snapshot())
     except Exception:
         live = set()
-    leaked = sorted(
-        name
-        for name in new_entries
-        if name not in live
-        and not _looks_like_a_harness_session_id(name)
-        and _dir_is_ours(name, hub)
-    )
+    leaked: "dict[str, str]" = {}
+    for name in sorted(new_entries):
+        if name in live or _looks_like_a_harness_session_id(name):
+            continue
+        why = _dir_is_ours(name, hub, journal, window_start)
+        if why:
+            leaked[name] = why
     assert not leaked, (
         "test created entries in the REAL repo's session hub "
-        f"{hub}: {leaked!r} — a guard or CLI under test resolved its "
+        f"{hub}: {list(leaked)!r} ({'; '.join(f'{n}: {w}' for n, w in leaked.items())}) "
+        "— a guard or CLI under test resolved its "
         "repo root from the process cwd (the live repo) while taking its "
         "session id from a fixture. Point the code under test at a tmp_path "
         "repo, or pass the root explicitly. See this file's Live session-hub "
         "litter guard note."
     )
+
+
+# Per-session records the live pre-tool hooks write for any Bash call, including this
+# run's own; a dir holding only these is a hook's session, never fixture litter.
+_HOOK_OWNED_HUB_FILES = frozenset({"xs-lane.json", "em-prefire.json", "em-turns.json"})
 
 
 def _preexisting_hub_litter_mtimes(hub: str) -> "dict[str, int]":
@@ -1722,8 +1924,11 @@ def _preexisting_hub_litter_mtimes(hub: str) -> "dict[str, int]":
         try:
             newest = os.stat(path).st_mtime_ns
             with os.scandir(path) as children:
-                for child in children:
-                    newest = max(newest, child.stat().st_mtime_ns)
+                kids = list(children)
+            if kids and all(c.name in _HOOK_OWNED_HUB_FILES for c in kids):
+                continue
+            for child in kids:
+                newest = max(newest, child.stat().st_mtime_ns)
         except OSError:
             continue
         result[name] = newest
@@ -1927,6 +2132,13 @@ def _no_live_inbox_writes_from_suite():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_time_machine_exclusion(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import temp_layout
+
+    monkeypatch.setattr(temp_layout, "_exclude_from_time_machine", lambda folder: None)
+
+
+@pytest.fixture(autouse=True)
 def _pin_guard_level_strict_suite_wide(monkeypatch: pytest.MonkeyPatch):
     from coordinator_core import machine_profile
 
@@ -2029,8 +2241,10 @@ class ForeignProcessKill(RuntimeError):
 
 
 def _is_own_process_tree(pid: int) -> bool:
+    from coordinator_core.testing import orphan_reaper
+
     me = os.getpid()
-    if pid == me:
+    if pid == me or pid in orphan_reaper.ending:
         return True
     try:
         import psutil
@@ -2123,6 +2337,7 @@ def _worker_home_plugin_root_unresolvable(request: pytest.FixtureRequest, monkey
 # An unhoisted, unstaged script is a shape production never emits; only these literal-text modules lift the
 # runner cap, never dispatch_emit-wide (emit.py and ask_roadmap.py share it, and cap tests expect the refusal).
 _LITERAL_TEXT_MODULES = frozenset({
+    "test_resume_script_without_token.py",
     "test_ask_compose.py", "test_ask_compose_end_to_end.py", "test_ask_compose_prompt_fragments.py", "test_ask_compose_anchor_premises.py",
     "test_ask_compose_bound_sizing_path.py", "test_ledger_clause_narrowing_keeps_tree.py",
     "test_ask_compose_empty_diff_incomplete_prep_closes_spawns.py", "test_ask_compose_already_at_head_no_sha_closes.py",
@@ -2161,6 +2376,68 @@ _LITERAL_TEXT_MODULES = frozenset({
     "test_row_verify_folds_into_terminal.py", "test_stage_hijack_tripwire_compose.py",
     "test_staged_resume_after_guard_denial.py", "test_structured_reply_parse_recovery.py",
     "test_ue_phase_dispatch_types.py", "test_xs_scout_values.py",
+    "test_refire_replans_unclaimed_rows_of_open_plan.py",
+    "test_refire_withheld_plus_unclaimed_replans_and_executes_spawns.py",
+    "test_refire_zero_dispatchable_already_landed_incident.py",
+    "test_stop_rule_halt_writes_halted_record.py",
+    "test_resume_cached_gate_legacy_stage_reply.py",
+    "test_reported_plan_path_is_located.py",
+    "test_resume_script_without_token.py",
+    "test_resume_script_names_no_unsupplied_export.py",
+    "test_skipped_commit_halt_writes_marker.py",
+    "test_size_then_plan_e2e.py",
+    "test_vitest_cap_and_row_local_block.py",
+    "test_ask_fold_reads_disk_manifest_e2e.py",
+    "test_ask_intake_sizing_submission.py",
+    "test_ask_research_classification.py",
+    "test_ask_scout_design_route.py",
+    "test_ask_sizing_refire_composes_no_size_stage.py",
+    "test_ask_test_legs_reuse_once_per_sha.py",
+    "test_launcher_child_chain_carries_path.py",
+    "test_launcher_child_m_plus_chains_incident.py",
+    "test_launcher_child_staged_twin_incident.py",
+    "test_xs_launcher_child_never_nests_incident.py", "test_xs_one_row_leg_budget.py",
+    "test_xs_review_waiver.py",
+    "test_ask_script_hoisted_bindings.py",
+    "test_ask_m_first_stage.py",
+    "test_belt_gate_native_in_process.py",
+    "test_bg_isolation_refusal_e2e.py",
+    "test_chain_hop_resize_never_hands_off_again.py",
+    "test_chain_stage_resume_twin_run_id.py",
+    "test_cli_ask_stop_after.py",
+    "test_engine_owned_rows_judged_at_engine_root.py",
+    "test_every_emitted_leg_names_its_sidecar.py",
+    "test_family_cli_failure_halt.py",
+    "test_fanout_exit_criterion.py",
+    "test_gate_leg_carries_bash.py",
+    "test_grok_402_ask_end_to_end.py",
+    "test_missing_leg_return_named.py",
+    "test_refire_after_ledger_halt_executes_unmet_rows_incident.py",
+    "test_refire_after_ledger_halt_resumes_incident.py",
+    "test_refire_already_staged_dispatches_executors_incident.py",
+    "test_refire_landed_met_ledger_closes_in_run.py",
+    "test_refire_ledger_halt_incident_falsifier.py",
+    "test_refire_ledger_halt_replays_20261022.py",
+    "test_refire_pivot_halt_replans_from_scratch.py",
+    "test_refire_owns_predecessor_withheld_hunks.py",
+    "test_halt_next_action_describe_contract.py", "test_chain_handoff_twin_run_id_round_trip.py", "test_ask_checkpoint_trailer_runtime.py",
+    "test_ask_intake_slice_context.py", "test_ask_phase_child_args_and_failure.py", "test_ask_prompts_name_sidecar_dir.py",
+    "test_brief_clauses_name_only_supplied_artifacts.py", "test_invoke_prompts_carry_reconcile_clause.py", "test_ue_rag_mandate_routes.py",
+    "test_research_close_params_grounding.py", "test_plan_path_single_date.py", "test_reconcile_never_flips_pm_verbatim.py",
+    "test_stop_rule_row_not_landed.py", "test_belt_gate_folded_into_engine_ops.py", "test_emit_research_belts.py",
+    "test_every_emit_route_composes_review.py", "test_op_em_size_threading.py", "test_op_research_per_group.py",
+    "test_research_stage_family_acceptance.py", "test_sizing_fire_routes.py", "test_stage_read_per_read_sidecar.py",
+    "test_stop_after_survives_chained_runs_e2e.py", "test_widen_updates_row_commit_scope.py", "test_row_prompt_economy.py",
+})
+
+
+# These read a delivered script by its source spelling; delivery renames and minifies it, pinned by
+# test_script_rename and test_script_minify.
+_SOURCE_SPELLING_MODULES = frozenset({
+    "test_resume_script_without_token.py",
+    "test_ask_m_first_stage.py", "test_every_emit_route_composes_review.py", "test_emit_research_belts.py",
+    "test_hold_rows.py", "test_ask_phase_child_args_and_failure.py", "test_small_ask_spend_cut.py",
+    "test_cli_ask_stop_after.py", "test_ask_baton_input_spawns.py",
 })
 
 
@@ -2202,6 +2479,25 @@ def _unhoisted_ask_scripts(request: pytest.FixtureRequest, monkeypatch: pytest.M
         from coordinator_core.ops.dispatch_emit import ask_compose
 
         monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+        # these modules pin the sharing passes, or assert on text only the shared shape carries
+        if request.node.path.name not in (
+            "test_ask_compose_shared_body_blocks.py", "test_ask_compose_refire_code_dedup.py",
+            "test_ask_compose_ue_engine_facts.py", "test_ask_compose_ledger_resume.py",
+        ):
+            for share in ("_share_body_blocks", "_share_arrow_clones"):
+                monkeypatch.setattr(ask_compose, share, lambda script: script)
+
+
+@pytest.fixture(autouse=True)
+def _source_spelled_scripts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the delivered script's identifiers and layout for the modules that read them."""
+    if not (_under_dispatch_emit_tests(request) and request.node.path.name in _SOURCE_SPELLING_MODULES):
+        return
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts, script_minify, script_rename
+
+    monkeypatch.setattr(ask_staged_prompts, "compact_delivered", lambda script: script)
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, *_a, **_k: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, *_a, **_k: script)
 
 
 @pytest.fixture(autouse=True)
@@ -2305,6 +2601,8 @@ def default_basetemp_to_temp_layout(config) -> None:
 
     root = temp_layout.pytest_basetemp_root(config.rootpath)
     root.mkdir(parents=True, exist_ok=True)
+    if not hasattr(config, "workerinput"):
+        fs_containment._sweep_dead_runs(root)
     chosen = str(root / ("%d-%s" % (os.getpid(), os.urandom(3).hex())))
     config.option.basetemp = chosen
     setattr(config, _CHOSEN_BASETEMP_ATTR, Path(chosen))
@@ -2413,14 +2711,7 @@ def _reap_default_basetemp(session: pytest.Session, exitstatus) -> None:
     chosen = getattr(session.config, "_agent_klabauter_default_basetemp", None)
     if not chosen or int(exitstatus) not in (0, 5):
         return
-    path = Path(chosen)
-    if not path.exists():
-        return
-    shutil.rmtree(path, ignore_errors=True)
-    if path.exists():
-        from coordinator_core.ops.fleet.pytest_basetemp_sweep import tombstone_one
-
-        tombstone_one(path)
+    fs_containment.remove_or_tombstone(Path(chosen))
 
 
 def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
@@ -2433,6 +2724,8 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     """
     node_starts.finish(session)  # the host ends before the session Temp is listed
     _reap_default_basetemp(session, exitstatus)
+    if not hasattr(session.config, "workerinput"):
+        fs_containment.empty_parked()
     state = getattr(session.config, _SESSION_TEMP_ATTR, None)
     if state is None:
         return
@@ -2471,11 +2764,6 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     shutil.rmtree(path, ignore_errors=True)
     chosen = getattr(session.config, _CHOSEN_BASETEMP_ATTR, None)
     setattr(session.config, _CHOSEN_BASETEMP_ATTR, None)
-    if chosen is not None and not hasattr(session.config, "workerinput"):
-        if int(getattr(session, "exitstatus", exitstatus)) in (0, 5) and chosen.exists():
-            from coordinator_core.testing.fs_containment import remove_or_tombstone
-
-            remove_or_tombstone(chosen)
     before = getattr(session.config, _ROOT_BEFORE_ATTR, None)
     setattr(session.config, _ROOT_BEFORE_ATTR, None)
     if before is None:

@@ -21,7 +21,7 @@ children), never wall clock:
 or a live row file is missing afterwards.
 
 Run: `python -m coordinator_core.benchmarks.peer_roster_registry_cost [--ended N] [--live N] [--siblings N]
-[--dead N] [--old-ended N] [--repeats N] [--enforce-bar]`. Scratch is a managed temp dir this script removes.
+[--dead N] [--old-ended N] [--repeats N] [--enforce-bar]`. Scratch is a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -355,9 +355,9 @@ def measure(
 
     if siblings > live or live < 2:
         raise ValueError("--siblings must not exceed --live, and --live must be at least 2")
-    import tempfile
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = Path(tempfile.mkdtemp(prefix="peer-roster-cost-")).resolve()
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="peer-roster-cost-").resolve()
     sleepers: list = []
     env = {
         "COORDINATOR_SETTINGS_HOME": str(scratch / "settings-home"),
@@ -373,7 +373,9 @@ def measure(
             ipc.allow_unstamped_dispatch()
             root = scratch / "repo"
             root.mkdir()
-            subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW)
+            subprocess.run(
+                ["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW, stdout=subprocess.DEVNULL
+            )
             sleepers = _spawn_sleepers(live)
             time.sleep(0.3)
             fx = build_fixture(

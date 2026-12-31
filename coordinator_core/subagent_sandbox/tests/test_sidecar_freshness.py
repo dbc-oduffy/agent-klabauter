@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.session import core as session_core
+from coordinator_core.testing import git_setup
 from coordinator_core.subagent_sandbox import sidecar_freshness as sf
 from coordinator_core.subagent_sandbox.provision_report import main as provision_main
 from coordinator_core.win_portability import no_console_passthrough_kwargs
@@ -21,9 +22,9 @@ REPORT_TYPE = "coordinator:code-reviewer"
 @pytest.fixture
 def git_repo(tmp_path: Path) -> Path:
     kw = no_console_passthrough_kwargs()
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **kw)
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **kw)
-    subprocess.run(["git", "config", "user.name", "T"], cwd=tmp_path, check=True, **kw)
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **kw)
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True, **kw)
+    git_setup.run(["git", "config", "user.name", "T"], cwd=tmp_path, check=True, **kw)
     return tmp_path
 
 

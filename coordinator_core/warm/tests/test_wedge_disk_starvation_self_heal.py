@@ -149,6 +149,7 @@ def test_cold_chain_is_resident_before_a_starved_backend_needs_it() -> None:
     assert forwarder._HEDGE_DEADLINE_SECS < forwarder._FORWARD_READ_TIMEOUT_SECS
 
 
+@pytest.mark.deliberate_wall_clock(reason="the backend gets no disk; the verdict must come before the read timeout")
 def test_a_guard_hook_gets_a_real_verdict_through_the_forwarder_while_the_backend_is_starved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

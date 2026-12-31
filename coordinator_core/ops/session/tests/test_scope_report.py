@@ -64,6 +64,7 @@ from coordinator_core.ops.session.scope_report import (
     assert_paths_in_session_scope,
 )
 from coordinator_core.session import claim_index, core, scope
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -87,26 +88,26 @@ assert _OP_NAME in _REGISTRY, (
 
 
 def _make_repo(tmp_path):
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"],
         cwd=tmp_path,
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "t"],
         cwd=tmp_path,
         check=True,
         **no_console_passthrough_kwargs(),
     )
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"],
         cwd=tmp_path,
         check=True,
@@ -116,7 +117,7 @@ def _make_repo(tmp_path):
 
 
 def _dirty_status(repo):
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "status", "--porcelain"],
         cwd=repo,
         capture_output=True,
@@ -409,13 +410,13 @@ class TestAssertPathsInSessionScopeAllowOrphans:
         repo = _make_repo(tmp_path)
         core.init("mine", cwd=str(repo))
         (repo / "clean.py").write_text("c")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "clean.py"],
             cwd=str(repo),
             check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add clean.py"],
             cwd=str(repo),
             check=True,
@@ -878,7 +879,7 @@ class TestPostCommitResidueReport:
         assert report["groups"][0]["paths"] == ["mine.py"]
         assert report["groups"][0]["committed"] is True
 
-        status_after = subprocess.run(
+        status_after = git_setup.run(
             ["git", "status", "--porcelain", "--untracked-files=all"],
             cwd=repo,
             capture_output=True,
@@ -1256,7 +1257,7 @@ def test_dirty_unclaimed_probe_treats_bracket_paths_literally(tmp_path):
     from coordinator_core.ops.session import scope_report
 
     rel = "src/app/(ddct)/ddct/e/[type]/[id]/page.tsx"
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     f = tmp_path / rel
     f.parent.mkdir(parents=True)
     f.write_text("x")

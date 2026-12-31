@@ -287,6 +287,7 @@ from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     batched_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -345,7 +346,7 @@ def _require_windows() -> None:
 
 
 def _git(repo, *args, check=True, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

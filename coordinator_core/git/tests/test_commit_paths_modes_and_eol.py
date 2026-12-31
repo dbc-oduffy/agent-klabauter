@@ -30,6 +30,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as gcommit
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -38,7 +39,7 @@ _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo, *args, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
     )
 
@@ -261,49 +262,26 @@ def test_unattributed_cr_content_autocrlf_true_matches_oracle(tmp_path: Path, na
     assert committed == expected
 
 
-@pytest.mark.parametrize("value", ["input", "false"])
-def test_unattributed_cr_content_autocrlf_non_true_refuses_without_fallback(tmp_path: Path, value) -> None:
+def test_unattributed_cr_content_autocrlf_input_refuses_without_fallback(tmp_path: Path) -> None:
+    repo = _autocrlf_repo(tmp_path, "input")
+    rel = "crlf.dat"
+    (repo / rel).write_bytes(b"line one\r\nline two\r\n")
+
+    with pytest.raises(gcommit.FilterUnsupported, match=rel):
+        gcommit.commit_paths(repo, [rel], "no fallback")
+
+
+@pytest.mark.parametrize("value", ["false", None])
+def test_unattributed_cr_content_autocrlf_off_commits_the_raw_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value) -> None:
+    """The system layer is switched off: Git for Windows sets `core.autocrlf=true` there, so "unset" would read as true."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     repo = _autocrlf_repo(tmp_path, value)
     rel = "crlf.dat"
     (repo / rel).write_bytes(b"line one\r\nline two\r\n")
 
-    with pytest.raises(gcommit.FilterUnsupported, match=rel):
-        gcommit.commit_paths(repo, [rel], "no fallback")
+    gcommit.commit_paths(repo, [rel], "raw bytes")
 
-
-def test_unattributed_cr_content_autocrlf_unset_refuses_without_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No `core.autocrlf` set at all -- `_repo_autocrlf_true` must answer
-    False, and the CR-bearing unattributed path refuses exactly as the
-    `false` case does.
-
-    `GIT_CONFIG_NOSYSTEM` is set for the duration of this test: this box's
-    own Git-for-Windows install carries `core.autocrlf=true` at the SYSTEM
-    layer (`_system_gitconfig_paths`'s own reason for existing), so a repo
-    with no local/global override would otherwise resolve `true` through
-    that layer -- exercising the `true` case again rather than the
-    genuinely-unset one this test targets. `_repo_autocrlf_true` documents
-    honouring this variable itself, so setting it is exercising the
-    function's own declared config surface, not bypassing it.
-    """
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo = _autocrlf_repo(tmp_path, None)
-    rel = "crlf.dat"
-    (repo / rel).write_bytes(b"line one\r\nline two\r\n")
-
-    with pytest.raises(gcommit.FilterUnsupported, match=rel):
-        gcommit.commit_paths(repo, [rel], "no fallback")
-
-
-# TODO (do not implement here): `core.autocrlf=input`'s CHECKIN conversion
-# is byte-identical to `true`'s -- the peer's corpus measured both producing
-# the same blob sha (`814f4a422927...`) over the same content set. The two
-# settings differ only on CHECKOUT (whether the working tree gets CRLF back),
-# which `_worktree_blob` never performs. That means the `input` refusal above
-# pays a `blob_fallback` spawn for a conversion this module could already
-# compute for free by routing `input` through the same
-# `_autocrlf_checkin_normalize` branch as `true`. Left unimplemented here:
-# this dispatch is scoped to test coverage only, and `commit.py` is
-# explicitly out of scope for this change.
+    assert _git(repo, "rev-parse", f"HEAD:{rel}").stdout.strip() == _oracle_blob(repo, rel)
 
 
 # ---------------------------------------------------------------------------

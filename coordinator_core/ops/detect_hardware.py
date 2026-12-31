@@ -29,8 +29,11 @@ Fail-loud policy: if a required probe (cores, RAM) cannot resolve a value, main(
 returns non-zero with a specific remediation message. Never writes a placeholder or a
 wrong number.
 
-Prerequisites: `machine-local` must be on PATH (installed by install-substrate.sh
-before this script is called), or resolvable at `~/.claude/bin/machine-local`.
+A failed `machine-local set` is also fatal: main() attempts every write, names each
+value not written, prints no completion line and returns non-zero.
+
+Prerequisites: `machine-local` must be in `<settings-home>/bin`, on PATH, or at
+`~/.claude/bin/machine-local`.
 MACHINE_LOCAL_REGISTRY_DIR may override the default registry location for testing
 (consumed by the `machine-local` CLI itself, not read directly here — mirrors the bash
 oracle, which never reads this var either).
@@ -47,9 +50,8 @@ Negative-spec:
     - Does NOT write to registry.local.toml — only shells out to the `--concern
       hardware` writer, exactly as the bash oracle did.
     - Does NOT reimplement the machine-local TOML writer — shells out to the
-      `machine-local` CLI (PATH-resolved, then `~/.claude/bin/machine-local`
-      fallback) exactly like the bash oracle, so the writer logic has exactly one
-      implementation.
+      `machine-local` CLI (see `_resolve_machine_local`), so the writer logic has
+      exactly one implementation.
     - Reproduces a pre-existing oracle quirk verbatim: on macOS, the GPU name is
       parsed from `system_profiler SPDisplaysDataType` via a "Chipset Model:" label
       match that captures the FULL value after the label (not just the last word) —
@@ -104,15 +106,18 @@ _ROUND_HALF_GB = 536870912  # _BYTES_PER_GB // 2, for round-to-nearest-GB
 
 
 def _resolve_machine_local() -> Optional[str]:
-    """Locate the `machine-local` CLI: PATH first, then settings-home, then
-    ~/.claude/bin fallback.
+    """Locate the `machine-local` CLI: the settings-home copy first, then the
+    shared `resolve_machine_local_cli` ladder.
 
-    Mirrors the bash oracle's three-tier resolution (PATH, $CLAUDE_HOME/.claude/bin,
-    $HOME/.claude/bin) collapsed to two Python-side checks since CLAUDE_HOME and HOME
-    resolve to the same fallback shape once CLAUDE_HOME is set. A settings-home rung
-    is checked ahead of the legacy ~/.claude/bin fallbacks, mirroring
-    coordinator_core.pyresolve._machine_local_impl's settings-home-first ordering.
+    The audit writes through the CLI the installer deposited, so an older copy
+    earlier on PATH must not win.
     """
+    names = ("machine-local.cmd", "machine-local.exe") if os.name == "nt" else ("machine-local",)
+    bin_dir = settings_home() / "bin"
+    for name in names:
+        candidate = bin_dir / name
+        if candidate.is_file() and is_executable(candidate):
+            return str(candidate)
     return resolve_machine_local_cli()
 
 
@@ -357,7 +362,7 @@ def _detect_gpu(platform: str) -> Tuple[Optional[str], Optional[int]]:
 def _ml_set(ml_bin: str, key: str, value: str) -> int:
     result = machine_local_spawn.run_bounded([ml_bin, "set", "--concern", "hardware", key, value])
     if result is None:
-        print(f"skip: _ml_set: machine-local set {key} failed to launch or outlived its ceiling", file=sys.stderr)
+        print(f"{_PROG}: machine-local set {key} failed to launch or outlived its ceiling", file=sys.stderr)
         return 1
     if result.returncode != 0:
         sys.stderr.write(result.stderr or "")
@@ -368,11 +373,11 @@ def main(argv: List[str]) -> int:
     ml_bin = _resolve_machine_local()
     if ml_bin is None:
         print(
-            f"{_PROG}: machine-local not found on PATH or at ~/.claude/bin/machine-local",
+            f"{_PROG}: machine-local not found in <settings-home>/bin, on PATH, or in ~/.claude/bin",
             file=sys.stderr,
         )
         print(
-            "  Remediation: run install-substrate.sh first, or ensure ~/.claude/bin is on PATH.",
+            "  Remediation: run install-substrate.sh first.",
             file=sys.stderr,
         )
         return 1
@@ -397,18 +402,29 @@ def main(argv: List[str]) -> int:
 
     print(f"[{_PROG}] cores={cores} ram_gb={ram_gb}")
     sys.stdout.flush()
-    _ml_set(ml_bin, "hardware.cores", str(cores))
-    _ml_set(ml_bin, "hardware.ram_gb", str(ram_gb))
+    failed: List[Tuple[str, str]] = []
+
+    def write(key: str, value: str) -> None:
+        if _ml_set(ml_bin, key, value) != 0:
+            failed.append((key, value))
+
+    write("hardware.cores", str(cores))
+    write("hardware.ram_gb", str(ram_gb))
 
     if gpu:
         print(f"[{_PROG}] gpu={gpu}")
         sys.stdout.flush()
-        _ml_set(ml_bin, "hardware.gpu", gpu)
+        write("hardware.gpu", gpu)
 
     if vram_gb is not None and vram_gb > 0:
         print(f"[{_PROG}] vram_gb={vram_gb}")
         sys.stdout.flush()
-        _ml_set(ml_bin, "hardware.vram_gb", str(vram_gb))
+        write("hardware.vram_gb", str(vram_gb))
+
+    if failed:
+        for key, value in failed:
+            print(f"{_PROG}: NOT written: {key}={value} (via {ml_bin})", file=sys.stderr)
+        return 1
 
     print(f"[{_PROG}] hardware audit complete — values in hardware.local.toml")
     return 0

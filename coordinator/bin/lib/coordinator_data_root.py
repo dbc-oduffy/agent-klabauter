@@ -30,12 +30,12 @@ Rung 1 first so the co-located case costs nothing and needs no registration.
 Rung 1.5 — codename-free ladder (added 2026-08-07, C2), ahead of the
 `content_root()` call: try, in order, the content-root pointer file (durable,
 then legacy), the real marketplace-cache install location, the flat
-`~/.claude/plugins/coordinator-claude` marketplace-clone layout, then
+`~/.claude/plugins/agent-coordinator` marketplace-clone layout, then
 `CLAUDE_PLUGIN_ROOT` (normalized via
 `_cdr_repo_root_from_plugin_root_candidate()`, C1E fix — the raw env value
 is a content root, one level below the repo root this ladder needs), then
 the registry's
-`plugin.mirrors.coordinator-claude.live_path` key — each candidate accepted
+`plugin.mirrors.agent-coordinator.live_path` key — each candidate accepted
 only once it is a directory AND contains one of the two published manifest
 layouts (OSS flat `schemas/...`, private `coordinator/schemas/...`). This rung
 is largely redundant with `content_root()`'s own codename-free rungs (harmless:
@@ -181,7 +181,7 @@ def _cdr_repo_root_from_plugin_root_candidate(candidate: str) -> str:
 
 
 def _cdr_flat_layout_probe_rung() -> str:
-    """Rung 1.5c: the flat `~/.claude/plugins/coordinator-claude`
+    """Rung 1.5c: the flat `~/.claude/plugins/agent-coordinator`
     marketplace-clone layout, gated on the `.claude-plugin/plugin.json`
     marker — same marker `resolve_coordinator_clone._resolve_source_mode`
     gates its OSS-install check on. Duplicated inline (matching C1/C1B's
@@ -203,7 +203,7 @@ def _cdr_flat_layout_probe_rung() -> str:
     home = _mlir_claude_home()
     if not home:
         return ""
-    candidate = os.path.join(home, "plugins", "coordinator-claude")
+    candidate = os.path.join(home, "plugins", "agent-coordinator")
     marker = os.path.join(candidate, ".claude-plugin", "plugin.json")
     return candidate if os.path.isfile(marker) else ""
 
@@ -242,7 +242,7 @@ def _cdr_codename_free_root() -> str:
     pointer file (durable, then legacy), the real marketplace-cache install
     location (Review: staff-eng
     BLOCKER-1), the flat marketplace-clone layout, `CLAUDE_PLUGIN_ROOT`,
-    then the `plugin.mirrors.coordinator-claude.live_path` registry key
+    then the `plugin.mirrors.agent-coordinator.live_path` registry key
     (Review: staff-eng MAJOR-3 — routed through the same
     CLAUDE_PLUGIN_ROOT-shaped normalizer, not trusted as a repo root
     unconverted; see that helper's docstring). Each candidate is accepted
@@ -267,7 +267,7 @@ def _cdr_codename_free_root() -> str:
 
     from coordinator_registry import _registry_machine_local_get
 
-    live_path = _registry_machine_local_get("plugin.mirrors.coordinator-claude.live_path") or ""
+    live_path = _registry_machine_local_get("plugin.mirrors.agent-coordinator.live_path") or ""
     if live_path:
         live_normalized = _cdr_repo_root_from_plugin_root_candidate(live_path)
         if live_normalized and os.path.isdir(live_normalized) and _cdr_manifest_present(live_normalized):

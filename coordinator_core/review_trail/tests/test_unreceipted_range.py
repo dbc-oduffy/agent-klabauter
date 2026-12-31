@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 import pytest
 
 from coordinator_core.review_trail import unreceipted_range
+from coordinator_core.testing import git_setup
 from coordinator_core.review_trail.unreceipted_range import unreceipted_ancestors
 from coordinator_core.session.machinery_paths import share_roots
 
@@ -26,7 +27,7 @@ _ENV_BASE = {
 
 
 def _git(repo: Path, *args: str, env: Optional[Dict[str, str]] = None) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

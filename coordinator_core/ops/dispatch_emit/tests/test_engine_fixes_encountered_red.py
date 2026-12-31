@@ -13,7 +13,7 @@ from .test_ask_compose import _compose
 from .test_ask_compose_foreign_red_fixed import _PEER, _PEER_FILE, _PEER_SRC, _drive, _foreign, _measured
 from .test_ask_compose_halt_self_correction import _OWN, _OWN_TEST, _done, _green, _labels
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _OWNER_ROUTE_WORDS = ("em-performed", "route to the owner", "route to owner", "owner-route")
 

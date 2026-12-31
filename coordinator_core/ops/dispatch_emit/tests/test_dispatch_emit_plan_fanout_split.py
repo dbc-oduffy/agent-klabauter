@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.ops import invoke_from_argv
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.ops.dispatch_emit import sibling_split
 from coordinator_core.ops.dispatch_emit.fanout_cost import read_fanout
 
 _ENTRYPOINT = "emit-dispatch-workflow"
@@ -35,6 +36,12 @@ def _repo_with_plan(tmp_path: Path) -> tuple[Path, Path]:
 
 def _run(repo: Path, plan: Path, *extra: str) -> dict:
     return invoke_from_argv._run_entrypoint(_ENTRYPOINT, ["--plan", str(plan), *extra], str(repo))
+
+
+@pytest.fixture(autouse=True)
+def _sixteen_wide_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four rows on a box whose `runtime_cap` is 2 are written as two sibling scripts, so the box is pinned."""
+    monkeypatch.setattr(sibling_split, "runtime_cap", lambda cpus=None: 16)
 
 
 @pytest.fixture(autouse=True)

@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import needed_path as np_
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -19,7 +20,7 @@ _CALLER_FROM = "from pkg.callee import anchor_verdicts\n\n\ndef go():\n    retur
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 

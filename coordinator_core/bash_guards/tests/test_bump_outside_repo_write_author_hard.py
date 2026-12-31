@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import machine_profile
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _out_of_repo_allowlist as allowlist
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
@@ -40,7 +41,7 @@ def _posix(p) -> str:
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _set_flag(monkeypatch, value: str) -> None:

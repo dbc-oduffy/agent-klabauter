@@ -193,10 +193,23 @@ VETOED_ENV_REASON = (
     "did not run. Two causes are indistinguishable from here: an httpHookAllowedEnvVars "
     "setting that names neither HOME nor USERPROFILE, or a Claude Code process started with "
     "both unset. "
-    'Instead: add HOME and USERPROFILE to that setting, or set "coordinator@coordinator-claude" '
+    'Instead: add HOME and USERPROFILE to that setting, or set "coordinator@<marketplace>" '
     'to false under "enabledPlugins" in ~/.claude/settings.json -- file tools suffice, and '
     "both take effect in the next session. The backend is not implicated"
 )
+
+
+def _vetoed_env_reason() -> str:
+    """`VETOED_ENV_REASON` with `<marketplace>` replaced by the registered coordinator marketplace's
+    name, unchanged when none resolves."""
+    try:
+        from coordinator_core._settings_home import claude_config_dir
+        from coordinator_core.install.hook_plane_verdict import registered_coordinator_marketplace
+
+        registered = registered_coordinator_marketplace(claude_config_dir())
+    except Exception:  # noqa: BLE001 -- invariant: this deny is answered whether or not the name resolves
+        return VETOED_ENV_REASON
+    return VETOED_ENV_REASON.replace("<marketplace>", registered[0]) if registered else VETOED_ENV_REASON
 
 #: Discovery resolved a backend and it could not be reached -- distinct from `DENY_REASON`'s
 #: "nothing resolved at all". A stale record pointing at a dead process denies exactly like an
@@ -1686,7 +1699,7 @@ class _ForwarderHandler(BaseHTTPRequestHandler):
             if env_disarm is not None:
                 # A DECLARED-BUT-VETOED CHANNEL IS AN UNRUN GUARD, NOT A CLEAN ONE -- the same
                 # STILL A DENY UNDER DR-402, AND DELIBERATELY OUTSIDE THE LADDER. That record
-                self._respond(200, _deny_body(hook_event_name, VETOED_ENV_REASON))
+                self._respond(200, _deny_body(hook_event_name, _vetoed_env_reason()))
                 return
             body_to_forward = _with_injected_plugin_root(body, clone_root_header)
             body_to_forward = _with_injected_env(body_to_forward, header_env)

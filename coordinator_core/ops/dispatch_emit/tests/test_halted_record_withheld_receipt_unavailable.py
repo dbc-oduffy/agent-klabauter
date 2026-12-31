@@ -9,6 +9,7 @@ import pytest
 from coordinator_core import atomic_replace
 from coordinator_core.ops.dispatch_emit import halt_refire, halted_record_commit, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
     RUN,
@@ -67,9 +68,9 @@ def test_a_written_and_committed_receipt_is_named_and_in_the_commit(repo, monkey
 
     out = _land(repo)
 
-    assert not out.get("error")
+    records_only_halt(out, SHARED)
     assert out.get("withheld_own_delta") == REL, out["run_artifacts"]
-    assert REL in out["paths"]
+    assert REL in out["halt_commit"]["paths"]
     assert "withheld_own_delta_receipt" not in out
     assert REL in _git(["show", "--name-only", "--format=", "HEAD"], repo).split()
 

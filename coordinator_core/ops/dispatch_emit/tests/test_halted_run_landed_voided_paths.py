@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run_landed as hrl
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -84,7 +85,7 @@ def _head_tree(tmp_path, files: dict):
     from coordinator_core.git.git_state import _parse_tree_entries
 
     def git(*a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
+        return git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
                               check=True, capture_output=True, text=True,
                               **no_console_creationflags()).stdout.strip()
 
@@ -168,7 +169,7 @@ def _landing_repo(tmp_path, monkeypatch):
     monkeypatch.setattr("coordinator_core.machine_resolver.registry_get", lambda key: None)
     _, _, base = _head_tree(tmp_path, {"wiki/clean.md": "a\n", "wiki/landed.md": "l\n"})
     (tmp_path / "wiki/landed.md").write_bytes(b"landed\n")
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "land"],
+    git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "land"],
                    cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(tmp_path), check=True, capture_output=True,
                          text=True, **no_console_creationflags()).stdout.strip()

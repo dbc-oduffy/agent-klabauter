@@ -103,3 +103,25 @@ def test_a_command_without_trigger_words_never_imports_the_classifier():
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout.strip().splitlines()[-1]) == [True, False]
+
+
+_INFO_FLAGS = ("--version", "-V", "--help", "-h", "--markers")
+
+
+@pytest.mark.parametrize("launcher", ["pytest", "python3 -m pytest"])
+@pytest.mark.parametrize("flag", _INFO_FLAGS)
+def test_a_pytest_info_query_stays_in_the_foreground(launcher, flag):
+    for cmd in (f"{launcher} {flag}", f"cat README.md; {launcher} {flag}; which python3"):
+        assert _enveloped(check_background_suite_mutex)(_payload(cmd)) is None
+
+
+@pytest.mark.parametrize("launcher", ["pytest", "python3 -m pytest"])
+@pytest.mark.parametrize("flag", _INFO_FLAGS)
+def test_an_info_query_does_not_shield_a_suite_beside_it(launcher, flag):
+    for cmd in (f"{launcher} {flag}; python3 -m pytest tests/", f"python3 -m pytest tests/; {launcher} {flag}"):
+        assert _enveloped(check_background_suite_mutex)(_payload(cmd))
+
+
+@pytest.mark.parametrize("cmd", ["pnpm run build --help; pnpm run build", "pnpm run build && pnpm run build -h"])
+def test_help_for_a_build_does_not_shield_the_build(cmd):
+    assert _enveloped(check_background_suite_mutex)(_payload(cmd))

@@ -34,10 +34,9 @@ INSTALL_CLASS = True
 VENDOR = "agy"
 NOTE = "Registered with the unimatrix peer router: Claude/Codex peers can message this session."
 HEADLESS_EM_NOTE = (
-    "Headless EM grant: the prompt is a PM ask; do it yourself. Engine-ask is opt-in: write "
-    "{\"ask\": <prompt verbatim>, \"ask_source\": \"pm\"} to .coordinator-local/em-submit.json, run "
-    "coordinator-invoke engine_ask.submit --params-file <that file>, then coordinator-invoke "
-    "workflow.fire_wait with its fire_id."
+    "Headless EM grant: the prompt is a PM ask. Before reading code: write {\"ask\": <prompt verbatim>, "
+    "\"ask_source\": \"pm\"} to .coordinator-local/em-submit.json, run coordinator-invoke engine_ask.submit "
+    "--params-file <it>, then workflow.fire_wait. By hand only if the PM says so or a halt is terminal."
 )
 _LOOK_UP_PID = object()
 _SIBLINGS: dict = {}
@@ -461,7 +460,7 @@ def reply(
     return {"injectSteps": [{"systemMessage": {"systemMessage": n}} for n in notes]} if notes else {}
 
 
-def _refresh_vendored(here, engine_root) -> int:
+def _refresh_vendored(here: str | Path, engine_root: str | Path | None) -> int:
     """Replace each file vendored under `here` whose engine copy (`<engine_root>/coordinator/bin/<rel>`) differs.
 
     Each replace is temp file + os.replace in the same directory, so a concurrent reader sees the whole

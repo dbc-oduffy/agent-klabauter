@@ -17,6 +17,7 @@ from coordinator_core.git import reconcile_manifest as rm
 from coordinator_core.ops import reconcile_merge_conclude as conclude
 from coordinator_core.ops import workday_start_step0_reconcile as step0
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -25,7 +26,7 @@ OWN_PROCESS_BAR_MS = 500.0
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=root,
         capture_output=True,
@@ -48,7 +49,7 @@ def _commit_all(root: Path, message: str) -> None:
 def _conflicted_clone(tmp_path: Path, files: tuple[str, ...]) -> tuple[Path, str]:
     origin = tmp_path / "origin.git"
     origin.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
         check=True,
         **no_console_passthrough_kwargs(),

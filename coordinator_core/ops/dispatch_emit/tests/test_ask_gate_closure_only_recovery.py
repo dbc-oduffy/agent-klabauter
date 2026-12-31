@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, halt_refire, sizing_fire
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, ResumePlan
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL, _plan
@@ -109,11 +111,11 @@ def _chain_repo(tmp_path, marker_sha):
     root = tmp_path / "chain"
     root.mkdir()
     for args in (["init", "-q"], ["config", "user.email", "t@t.example"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / "a.txt").write_text("a", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, capture_output=True)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+    git_setup.run(["git", "add", "."], cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     pred, succ = "ask-20261023T145034-5e68da", "ask-20261023T145034-3c1297"
     parent = {"schema": "ask-parent", "version": 1, "parent_id": "p", "confirm_split": False, "runs": [
         {"run_id": pred, "label": "first", "after": [], "slice_sizing": "state/sizings/a.yaml", "status": "ready"},
@@ -126,8 +128,8 @@ def _chain_repo(tmp_path, marker_sha):
         json.dumps({"status": "landed", "halted": "commit", "sizing_rel": "state/sizings/a.yaml",
                     "sha": head if marker_sha == "HEAD" else marker_sha}), encoding="utf-8",
     )
-    subprocess.run(["git", "add", RECORD_DIR_ROOT], cwd=root, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-q", "-m", "records"], cwd=root, check=True, capture_output=True)
+    git_setup.run(["git", "add", RECORD_DIR_ROOT], cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "commit", "-q", "-m", "records"], cwd=root, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return root, pred, succ, contract
 
 

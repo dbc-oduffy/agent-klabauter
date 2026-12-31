@@ -56,7 +56,6 @@ def test_step_zero_required_only_walks_no_filesystem(tmp_path, monkeypatch, caps
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.setenv("CLAUDE_HOME", str(settings_home))
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
-    monkeypatch.setenv("AGENT_KLABAUTER_ROOT", str(_REPO_ROOT))
     monkeypatch.chdir(tmp_path)
 
     probe = _load_probe_module()

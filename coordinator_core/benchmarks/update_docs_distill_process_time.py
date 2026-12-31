@@ -181,7 +181,7 @@ def estimate_before_tokens(update_docs_result: dict, distill_result: dict, repo:
 
     update-docs: the scan result read once (bytes/4), a lower bound since the update-docs agent
     fan-out is not recorded in-process. distill: `project_run_cost` over the Workflow input the
-    op wrote (load + scan input bytes /4) and its recorded dispatch count.
+    op wrote, in the launched inlined-args shape (scan input bytes /4) and its dispatch count.
     """
     est: dict[str, Any] = {
         "estimate": True,
@@ -194,10 +194,11 @@ def estimate_before_tokens(update_docs_result: dict, distill_result: dict, repo:
     }
     try:
         from coordinator_core.benchmarks.distill_run_cost import load_workflow_input
+        from coordinator_core.distill.launch_args import INLINED_KEY
         from coordinator_core.distill.run_cost import project_run_cost
 
         payload = load_workflow_input(repo, distill_result["workflow_input_path"])
-        cost = project_run_cost(payload, repo)
+        cost = project_run_cost({**payload, INLINED_KEY: True}, repo)
         total = sum(cost["input_bytes_by_phase"].values())
         est["distill"] = {
             "estimate": True,

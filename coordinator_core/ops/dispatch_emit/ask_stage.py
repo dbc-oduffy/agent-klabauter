@@ -295,6 +295,36 @@ def revisions_block(root: Path, run_id: str, ledger: Optional[requirements_ledge
     return "\n".join(lines) + "\n"
 
 
+XS_LEDGER_HEADING = "## Requirements and notes this run is also judged against"
+
+
+def xs_ledger_block(root: Path, run_id: str, ledger: Optional[requirements_ledger.Ledger], carried: str) -> str:
+    """The XS brief's remaining ledger rows and live revise notes, in arrival order: each one `carried`,
+    the brief text already composed, does not hold. An XS executor reads no ledger or notes file. Empty when none."""
+    seen = "\n".join(ln[2:] if ln.startswith("> ") else "" if ln == ">" else ln for ln in carried.splitlines())
+    withheld = {str(w.get("id")) for w in ledger.withheld} if ledger else set()
+    entries = [
+        (f"{item.id} ({item.origin}{f', from {item.sender}' if item.sender else ''})", item.text.strip())
+        for item in (ledger.items if ledger else ())
+        if item.id not in withheld and item.origin != requirements_ledger.ORIGIN_PLAN_ROW
+    ]
+    run_dir = requirements_ledger.run_dir(root, run_id)
+    entries += list(zip(
+        (f"{i} (revise note)" for i in requirements_ledger.note_ids(run_dir)),
+        (n.strip() for n in requirements_ledger.read_notes(run_dir)),
+    ))
+    lines: list[str] = []
+    for tag, text in entries:
+        if text and text not in seen:
+            lines += [f"{tag}:", *("> " + ln if ln else ">" for ln in text.splitlines()), ""]
+    if not lines:
+        return ""
+    return "\n".join([XS_LEDGER_HEADING, "", *lines]) + (
+        "PM words outrank this brief; a later revision governs over an earlier item it changes. "
+        "Deliver each one your row serves.\n"
+    )
+
+
 def em_brief_block(sizing: Optional[Mapping], root: Optional[Path] = None, base_ref: Optional[str] = None) -> str:
     """The brief's EM-diagnosis section (the sizing's `em_analysis.em_brief`), marked as not the
     PM's words and placed below the PM-intent and relayed-ask blocks. Empty when none is recorded.
@@ -920,12 +950,14 @@ def _kept_row_holds(
     snap: Optional[resume_snapshot.Snapshot],
     row_id: str,
     report_rel: str,
+    stranded_out: Optional[list] = None,
     run_id: str = "",
     found: Optional[dict] = None,
 ) -> bool:
     """True when the gate's snapshot names `row_id` kept, the kept run's `kept.json` fingerprints
     still match the tree, no live note names the row, and the row's report reads DONE. A report an
-    earlier stage set aside is restored first; a refused archive is noted in `found`.
+    earlier stage set aside is restored first; a refused archive is noted in `found`. `stranded_out`, when
+    given, is extended with the kept run's stranded siblings found after the restore.
     Never raises: any unreadable fact is False and the row stages as a fresh execute."""
     if snap is None or not snap.kept_run or row_id not in snap.kept:
         return False
@@ -935,6 +967,10 @@ def _kept_row_holds(
         restored = halt_tree_evict.restore_own_delta(root, run_dir, snap.kept_run)
         if any(item["status"] == "skipped" for item in restored.values()):
             return False  # a fenced path stays evicted: the row stages as a fresh execute
+        if stranded_out is not None:
+            from coordinator_core.ops.dispatch_emit.ask_stage_plan import stranded_after_restore
+
+            stranded_out.extend(stranded_after_restore(root, run_dir))
         entry = kept_work.read(run_dir)["chunks"].get(row_id)
         if not kept_work.still_kept(root, entry, requirements_ledger.read_notes(run_dir), row_id, record_dir=run_dir):
             return False
@@ -1959,6 +1995,24 @@ _MERGE_NEGATED = re.compile(
     r"\b(?:do not|don't|dont|never|must not)\s+(?:[\w\-]+\s+){0,2}?merg(?:e|es|ed|ing)\b|\bwithout\s+merging\b",
     re.IGNORECASE,
 )
+_CHANGE_VERB = re.compile(
+    r"\b(?:implement|refactor|port|bump|drop|adjust|adapt|extend|move|revert|resolve|clean|make|build|repair|correct"
+    r"|improve|convert|switch|then|also)\b",
+    re.IGNORECASE,
+)
+_FORBID = r"(?:do not|don't|dont|never|must not|without)\b"
+_PIECE_CUT = re.compile(rf"[,;:.!?\n]|\b(?:and|but|then|so)\b|(?=\b{_FORBID})", re.IGNORECASE)
+_FORBID_HEAD = re.compile(_FORBID, re.IGNORECASE)
+_INTO_TARGET = re.compile(
+    r"\b(?:into|onto)\s+(?:(?:the|our|my)\s+)?(?:(?:local|current)\s+)?`?[\w./\-]+`?(?:\s+branch\b)?", re.IGNORECASE
+)
+_PIECE_WORD = re.compile(r"[\w'/\-]+")
+_MERGE_WORDS = frozenset("please merge the our my local remote branch branches named called".split())
+_PUSH_WORDS = frozenset("push it the branch result to origin".split())
+_FORBID_WORDS = _PUSH_WORDS | frozenset(
+    "pushing publish publishing force squash squashing rebase rebasing conflict conflicts anything any other else"
+    " delete deleting change changes changing edit edits touch file files".split()
+)
 _BRANCH_WORD = re.compile(r"\bbranch(?:es)?\b", re.IGNORECASE)
 _BRANCH_REF = re.compile(r"`([\w][\w./@{}^~\-]*)`|\bbranch\s+['\"]?([\w][\w./\-]*)", re.IGNORECASE)
 _MERGE_TARGET = re.compile(r"\b(?:into|onto)\s+(?:(?:the|our|my)\s+)?(?:(?:local|current)\s+)?$", re.IGNORECASE)
@@ -1982,6 +2036,42 @@ def _local_merge_refs(sizing: Mapping) -> Optional[list[str]]:
             if ref and ref.lower() not in _NOT_A_REF and ref not in refs:
                 refs.append(ref)
     return refs if merge_ask else None
+
+
+def _only_merge_words(piece: str) -> bool:
+    forbid = _FORBID_HEAD.match(piece)
+    if forbid:
+        piece, known = piece[forbid.end():], _FORBID_WORDS
+    elif re.match(r"push\b", piece, re.IGNORECASE):
+        known = _PUSH_WORDS
+    else:
+        piece, known = _INTO_TARGET.sub(" ", piece), _MERGE_WORDS
+    return known.issuperset(_PIECE_WORD.findall(piece.lower()))
+
+
+def _pure_merge(root: Path, sizing: Mapping) -> bool:
+    """True when the ask is nothing but the merge of a branch with unmerged commits.
+
+    trap: lexical, so any word it does not know says False: a missed pure merge costs a needless test, a wrong
+    True loses a needed one. Read from the sizing and not from how `writes` was filled: a refire takes them
+    from the record."""
+    from coordinator_core.ops.dispatch_emit.sizing_xs_mint import _EDIT_VERB
+
+    refs = _local_merge_refs(sizing)
+    if not refs:
+        return False
+
+    def plain(text: str) -> str:
+        return _BRANCH_REF.sub(
+            lambda m: " branch " if (m.group(1) or m.group(2)).rstrip(".,;:)") in refs else m.group(0), text
+        )
+
+    criterion = sizing.get("exit_criterion")
+    statement = plain(str(criterion.get("statement") or "") if isinstance(criterion, Mapping) else "")
+    if _EDIT_VERB.search(statement) or _CHANGE_VERB.search(statement):
+        return False
+    pieces = _PIECE_CUT.split(plain(str(sizing.get("intent") or "")))
+    return all(_only_merge_words(p.strip()) for p in pieces) and bool(_merged_paths(root, refs))
 
 
 def _merged_paths(root: Path, refs: Sequence[str]) -> list[str]:
@@ -2115,6 +2205,7 @@ LIVE_RUN_WRITE_OVERLAP = "live-run-write-overlap"
 STAGE_RECEIPT_MISSING = "stage-receipt-missing"
 STAGE_CLAIM_STALLED = "stage-claim-stalled"
 LIVE_OVERLAP_DEADLINE_S = 0.5
+LIVE_OVERLAP_RETRY_DEADLINE_S = 1.0
 
 
 _STAMP_DATE_RE = re.compile(r"^(?P<head>.*-)\d{8}(?P<tail>T\d{6}-[0-9a-f]{6})$")
@@ -2418,7 +2509,6 @@ def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequ
     A read error keeps the hold (fail closed)."""
     from datetime import datetime, timezone
 
-    from coordinator_core.atomic_append import append_line
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token, stage_wait
     from coordinator_core.session.declared_writes import declare_write
 
@@ -2449,30 +2539,57 @@ def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequ
         del remaining[rid]
         if sink is not None:
             sink.append({"run_id": rid, "paths": paths, "last_activity": seen})
-        try:
-            notes.parent.mkdir(parents=True, exist_ok=True)
-            line = {"stage_reclaim": rid, "paths": paths, "last_activity": seen, "at": at, "run": run_id}
-            append_line(notes, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+        line = {"stage_reclaim": rid, "paths": paths, "last_activity": seen, "at": at, "run": run_id}
+        if _append_run_note(notes, line):
             wrote = True
-        except OSError:
+        else:
             logging.getLogger(__name__).warning("stage-reclaim note for %s not written", rid)
     if wrote:
         declare_write(notes)
     return remaining
 
 
+def _append_run_note(notes: Path, line: Mapping) -> bool:
+    """Append `line` as one JSON line to `notes`, creating its directory; False when the write fails."""
+    from coordinator_core.atomic_append import append_line
+
+    try:
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        append_line(notes, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+    except OSError:
+        return False
+    return True
+
+
+def _record_overlap_skip(root: Path, run_id: str) -> None:
+    """Append an `overlap_check_skipped` line to the run's `notes.jsonl`; a failed write is logged."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.session.declared_writes import declare_write
+
+    notes = record_dir(root, run_id) / NOTES_FILE
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not _append_run_note(notes, {"overlap_check_skipped": True, "at": at, "run": run_id}):
+        logging.getLogger(__name__).warning("overlap-skip note for %s not written", run_id)
+        return
+    declare_write(notes)
+
+
 def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -> Optional[dict]:
     """Return None when no other live run's staged footprint intersects `writes`. A run whose every
     producer is provably dead (`co_tenant_owner.producers_dead`) is reclaimed first (its token consumed,
     a `stage_reclaim` note and a `_RECLAIM_SINK` entry recorded) and no longer counts as a hit. When every
-    intersecting run is a live run of this engine (`run_token.is_live`), park instead: keep the token
+    intersecting run is a live run of this engine (`run_token.is_live`) or one still landing
+    (`run_token.landing_held`), park instead: keep the token
     and return the `stage_wait` record naming them, renewing a past-deadline wait. Otherwise raise
     AskStageError `live-run-write-overlap` naming each such run, and release this run's token so the
     refusal ends the run.
     The check and the footprint claim are one locked index mutation (`live_run_index.claim`), so two
     stages cannot both pass. When the claim cannot be made (no lock, stalled store, no common dir) or
-    outlives LIVE_OVERLAP_DEADLINE_S, it degrades to the read-only `live_footprints` check, and a read
-    outliving the deadline skips the check with a logged advisory: the pre-check never aborts a stage.
+    outlives LIVE_OVERLAP_DEADLINE_S, it degrades to the read-only `live_footprints` check. A read
+    outliving that deadline gets one further wait of LIVE_OVERLAP_RETRY_DEADLINE_S on the same thread,
+    then the check is skipped with a logged advisory and a `notes.jsonl` line: the pre-check never
+    aborts a stage.
     Trap: a claim that outlives the deadline keeps running on its daemon thread and may still write
     markers after this call returns or after `consume` released them; `over()` pruning reaps them."""
     import logging
@@ -2480,7 +2597,7 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
 
     from coordinator_core.ops.dispatch_emit import live_run_index, live_run_writes, run_token, stage_wait
 
-    def within_deadline(fn):
+    def within_deadline(fn) -> tuple[list, threading.Thread]:
         box: list = []
 
         def call() -> None:
@@ -2492,18 +2609,22 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
         worker.join(LIVE_OVERLAP_DEADLINE_S)
-        return box
+        return box, worker
 
-    claimed = within_deadline(lambda: live_run_index.claim(root, run_id, writes))
+    claimed, _ = within_deadline(lambda: live_run_index.claim(root, run_id, writes))
     if claimed and isinstance(claimed[0], BaseException):
         raise claimed[0]
     hits = claimed[0] if claimed else None
     if hits is None:
-        box = within_deadline(lambda: live_run_writes.live_footprints(root, exclude_run_id=run_id))
+        box, worker = within_deadline(lambda: live_run_writes.live_footprints(root, exclude_run_id=run_id))
+        if not box:
+            worker.join(LIVE_OVERLAP_RETRY_DEADLINE_S)
         if not box:
             logging.getLogger(__name__).warning(
-                "live-run-write-overlap check skipped: footprint read exceeded %ss", LIVE_OVERLAP_DEADLINE_S
+                "live-run-write-overlap check skipped: footprint read exceeded %ss",
+                LIVE_OVERLAP_DEADLINE_S + LIVE_OVERLAP_RETRY_DEADLINE_S,
             )
+            _record_overlap_skip(root, run_id)
             return None
         if isinstance(box[0], BaseException):
             raise box[0]
@@ -2538,7 +2659,7 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
         for rid, paths in sorted(hits.items())
     )
     release = release_remedy(list(hits))
-    if all(run_token.is_live(root, rid) for rid in hits):
+    if all(run_token.is_live(root, rid) or run_token.landing_held(root, rid) for rid in hits):
         prior = stage_wait.read(root, run_id)
         cycle_refusal = None
         blockers = sorted(hits)
@@ -3098,7 +3219,7 @@ def stage(
 
         spine_text, spine_path = mint_xs_spine(
             sizing, sizing_rel=sizing_rel, writes=writes, out_dir=record, gated=gated,
-            repo_root=root, conflicts=write_conflicts,
+            repo_root=root, conflicts=write_conflicts, pure_merge=_pure_merge(root, sizing),
         )
         _write(spine_path, spine_text)
         plan_path = spine_path
@@ -3346,6 +3467,10 @@ def stage(
         revisions = revisions_block(root, run_id, bound_ledger)
         if revisions:
             intent = intent + ("\n" if intent else "") + revisions
+        if sizing_rel:
+            ledger_rows = xs_ledger_block(root, run_id, bound_ledger, intent)
+            if ledger_rows:
+                intent = intent + ("\n" if intent else "") + ledger_rows
     elif (record / requirements_ledger.LEDGER_VIEW_FILE).is_file():
         # No bind re-renders it, so an existing view would stay sized without pm-intent.md.
         requirements_ledger._write_view(root, record, run_id)
@@ -3400,6 +3525,8 @@ def stage(
     review_only = _is_review_only(root, run_sizing_rel, review_only)
     launched_reports: list[tuple[str, str]] = []
     set_aside_found: dict = {}
+    stranded: list = []
+    stranded_read = False
     brief_sizes: dict[str, int] = {}
     row_families: dict[str, str] = {}
     kept_ids: set[str] = set()
@@ -3548,9 +3675,14 @@ def stage(
                 kept_from = (
                     resume_snap.kept_run
                     if agent_type != REVIEWER_AGENT_TYPE
-                    and _kept_row_holds(root, resume_snap, row.id, report_rel, run_id, set_aside_found)
+                    and _kept_row_holds(
+                        root, resume_snap, row.id, report_rel, None if stranded_read else stranded,
+                        run_id=run_id, found=set_aside_found,
+                    )
                     else ""
                 )
+                # One read of the kept run's record serves every row: it asks git for HEAD's blobs.
+                stranded_read = stranded_read or (resume_snap is not None and row.id in resume_snap.kept)
                 if kept_from and refire_notes and _note_names_row(refire_notes, row.id, row.writes):
                     kept_from = ""
                 if kept_from:
@@ -3949,6 +4081,15 @@ def stage(
         overrun = requirements_ledger.ask_load_overrun(root, run_id) if family_report is not None else None
         if overrun:
             family_report["warnings"] = [*family_report.get("warnings", ()), overrun]
+        if stranded and family_report is not None:
+            family_report["warnings"] = [
+                *family_report.get("warnings", ()),
+                *(
+                    f"{hit['path']}: run {hit['run']}'s version is not in HEAD, though files it changed together with it are; "
+                    + ("the working tree still holds it" if hit["reason"] == "unlanded" else "the working tree does not hold it either")
+                    for hit in stranded
+                ),
+            ]
         foreign_at_baseline = _stage_foreign_at_baseline(root, record, write_baseline)
         session_adopted: list[str] = []
         if session_id and foreign_at_baseline and not _stage_inherits_baseline(root, record):
@@ -5390,7 +5531,7 @@ def _end_refused_run(root: Path, run_id: str) -> None:
     from coordinator_core.ops.dispatch_emit import live_run_index, run_token
 
     try:
-        if run_token.escrowed(root, run_id) is None:
+        if run_token.escrowed(root, run_id) is None and not run_token.escrow_unknown(root, run_id):
             run_token.discard(root, run_id)
         live_run_index.remove(root, run_id)
     except Exception:  # noqa: BLE001 -- cleanup must not mask the refusal
@@ -5559,6 +5700,32 @@ def _publish_run_basis(run_dir: Path, root: Path, run_id: str) -> None:
         logging.getLogger(__name__).warning("ensure_run_basis failed for run %s", run_id, exc_info=True)
 
 
+#: The stage reply key carrying why an XS stage left the run's staged prompts as they were.
+PROMPTS_NARROW_SKIPPED_KEY = "prompts_narrow_skipped"
+
+
+def _narrow_xs_prompts(params: dict, root: Path, run_id: str) -> Optional[str]:
+    """On an XS-arm stage (a `sizing_path` of an XS sizing, no `plan_path`), drop the run's staged prompts its own
+    script cannot reach. Any other arm changes nothing. Returns why nothing could be judged, never refuses."""
+    sizing_rel = params.get("sizing_path")
+    if not sizing_rel or params.get("plan_path"):
+        return None
+    try:
+        if resolve_arm(load_sizing(root, sizing_rel)) != ARM_XS:
+            return None
+        prompts = record_dir(root, run_id) / "prompts"
+    except (SizingFireRefused, OSError, ValueError, KeyError):
+        return None  # the stage judges the sizing and the run id itself
+    from coordinator_core.ops.dispatch_emit import xs_prompt_scope
+
+    try:
+        script = (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").read_text(encoding="utf-8")
+        xs_prompt_scope.narrow_published(prompts, script)
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"run script unreadable: {type(exc).__name__}: {exc}"
+    return None
+
+
 @_in_sizing_memo
 def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     if repo_root is None:
@@ -5577,6 +5744,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         return {"error": str(exc)}
     except ValueError:
         pass  # a run id with no record dir stages nothing to verify; the stage refuses it below
+    narrow_skipped = _narrow_xs_prompts(params, root, run_id)
     if params.get("materialise_wave") is not None:
         try:
             return {"materialised": materialise_briefs(root, run_id, int(params["materialise_wave"]))}
@@ -5777,6 +5945,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     held_merge = _held_in({"dropped_writes": staged_manifest.dropped_writes})
     if held_merge:
         reply[MERGE_HELD_KEY] = held_merge
+    if narrow_skipped:
+        reply[PROMPTS_NARROW_SKIPPED_KEY] = narrow_skipped
     if set_aside_problems:
         reply[SET_ASIDE_REPORTS_KEY] = set_aside_problems
     if twin_rel is not None:

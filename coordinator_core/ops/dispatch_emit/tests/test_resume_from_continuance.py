@@ -25,6 +25,7 @@ _PLAN = textwrap.dedent(
     """\
     ---
     status: draft
+    sizing_object: state/sizings/p.yaml
     ---
 
     # Plan
@@ -69,6 +70,8 @@ def _repo(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / "docs" / "plans").mkdir(parents=True)
     (tmp_path / "docs" / "plans" / "p.md").write_text(_PLAN, encoding="utf-8")
+    (tmp_path / "state" / "sizings").mkdir(parents=True)
+    (tmp_path / "state" / "sizings" / "p.yaml").write_text("plan: docs/plans/p.md\n", encoding="utf-8")
     inv = Path(home_dir(str(tmp_path), "mise-inventory"))
     inv.mkdir(parents=True)
     _lane(

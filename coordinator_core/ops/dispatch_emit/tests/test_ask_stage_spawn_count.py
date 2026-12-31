@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops.dispatch_emit.ask_stage import _run_base_blobs, record_dir, stage
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
@@ -88,7 +89,7 @@ def test_a_refire_stage_needs_no_git_for_absent_base_blobs(tmp_path: Path, monke
 
 def test_refire_base_blob_read_batches_checkout_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def git(*args: str) -> bytes:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
              "-c", "commit.gpgsign=false", *args],
             cwd=tmp_path,

@@ -47,8 +47,12 @@ def test_readiness_verdict_is_returned_in_the_op_reply_never_via_a_shared_file()
 def test_revise_prompt_runs_the_readiness_verdict_op_with_pull_values():
     block = _pulled_block()
     assert "plan.readiness_verdict" in block
-    assert "_pulledEntry.coverage" in block
-    assert "_pulledEntry.reviews" in block
+    assert "const _pullData = (p = _pulledEntry) =>" in block
+    assert "p.coverage" in block
+    assert "p.reviews" in block
+    for label in ("plan-revise", "plan-patch"):
+        leg = next(ln for ln in block.splitlines() if f"label: '{label}'" in ln)
+        assert "_pullData()" in leg, label
     assert "re-run the op with the plan alone" in block
 
 
@@ -62,11 +66,13 @@ def test_mechanical_legs_run_the_applier_before_any_hand_edit():
 
 
 def test_mechanical_or_none_ready_reply_is_accepted_without_a_reblitz():
+    script = _script("run-1")
+    assert "const _applied = (r) => r?.verdict === 'ready' && (r?.pull_class === 'mechanical' || r?.pull_class === 'none');" in script
+    settle = script[script.index("const _settle = ") :].splitlines()[0]
+    assert "if (_applied(r)) { _planRel = q;" in settle and "_planSeen(r?.plan_rel) || p" in settle
     block = _pulled_block()
-    assert "_revised?.pull_class === 'none'" in block
-    branch = block.index("_revised?.verdict === 'ready' && (_revised?.pull_class === 'mechanical'")
-    accept = block.index("_planRel = _pullPlan", branch)
-    assert accept < block.index("else {", branch) < block.index("await planBlitz(")
+    accept = block.index("await _settle(_revised, _pullPlan); if (!_planRel) {")
+    assert accept < block.index("await planBlitz(")
 
 
 def test_substantive_branch_still_reblitzes_once():

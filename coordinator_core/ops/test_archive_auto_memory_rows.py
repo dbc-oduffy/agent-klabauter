@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.archive_auto_memory_rows import main
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.check_auto_memory_drained import _slugify_repo_root
 from coordinator_core.win_portability import (
     no_console_creationflags,
@@ -42,26 +43,26 @@ def _run(*extra_args: str) -> "tuple[int, str, str]":
 
 
 def _init_repo(root: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "config", "user.email", "test@example.com"],
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "config", "user.name", "Test"],
         check=True,
         **no_console_passthrough_kwargs(),
     )
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "add", "README.md"],
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "commit", "-q", "-m", "seed"],
         check=True,
         **no_console_passthrough_kwargs(),

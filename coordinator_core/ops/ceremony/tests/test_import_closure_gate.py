@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Dict, Sequence
 
 from coordinator_core.ops.ceremony.commit_gates import import_closure_gate
+from coordinator_core.testing import git_setup
 
 
 def _gate(tree: Dict[str, str], changed: Sequence[str], root: Path = Path("unused")):
@@ -135,7 +136,7 @@ def _commit_op_gates(tmp_path: Path, tree: Dict[str, str], worktree: Dict[str, s
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(tmp_path),
             check=True, capture_output=True, **no_console_creationflags(),
         )

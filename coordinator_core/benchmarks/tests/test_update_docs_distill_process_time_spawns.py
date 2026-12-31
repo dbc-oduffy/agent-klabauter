@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def test_measure_op_counts_spawns_bytes_and_worklist() -> None:
     def call() -> dict[str, list[int]]:
-        subprocess.run([sys.executable, "-c", "pass"], check=True)
+        subprocess.run([sys.executable, "-c", "pass"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return {"worklist": [1, 2, 3]}
 
     row = bench.measure_op("fake.op", call, bench.update_docs_worklist_len, "rag_off", runs=2)

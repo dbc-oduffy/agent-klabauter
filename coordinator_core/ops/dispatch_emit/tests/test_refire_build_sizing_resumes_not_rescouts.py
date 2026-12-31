@@ -17,10 +17,14 @@ import json
 import pytest
 import yaml
 
+from coordinator_core import ipc
+from coordinator_core.group_em import human_entry
+from coordinator_core.ops import canvas_harvest
 from coordinator_core.ops.dispatch_emit import ask_compose, design_approval, design_route, op
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, halted_run_to_resume, write_halt_marker
+from coordinator_core.ops.dispatch_emit.tests import test_ask_gate_design_approval as board
 from pathlib import Path
 
 STEM = "2026-11-05-methodology-deck-match-mobile-canvas-build-dd0a4b"
@@ -29,6 +33,7 @@ FLAT = f"state/sizings/{STEM}.yaml"
 HALTED = f"warp-{STEM}-20261105T220859-1ccfd2"
 BOARD_URL = "https://claude.ai/artifact/fixture-canvas-build"
 NOTE = "three visual defects: header clipped, tab bar overlaps, icon colour"
+SESSION = "11111111-2222-3333-4444-555555555555"
 BLITZ = "export const meta = { phases: [{ title: 'Plan' }] };\nreturn { ready: [] };\n"
 WATCHED = ("state/sizings", "docs/plans", "docs/design")
 
@@ -41,7 +46,10 @@ def _files(repo):
 def repo(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / ".git").mkdir()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
+    monkeypatch.setattr(board, "SESSION", SESSION)
+    monkeypatch.setattr(human_entry, "transcript_paths", lambda sid: [tmp_path / "read.jsonl"] if sid == SESSION else [])
+    monkeypatch.setitem(ipc._REGISTRY, "canvas.harvest", canvas_harvest._handler)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: BLITZ)
     doc = {
         "schema": "sizing-object", "name": "methodology-deck-match-mobile-canvas", "intent": "build the mobile canvas",
@@ -56,9 +64,10 @@ def repo(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Mon
     path = tmp_path / REL
     path.parent.mkdir(parents=True)
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    harvest = tmp_path / "docs/design/methodology-deck-match-mobile-canvas/harvest/harvest.json"
-    harvest.parent.mkdir(parents=True)
-    harvest.write_text("{}", encoding="utf-8")
+    board._read_board(tmp_path, url=BOARD_URL)
+    harvest_dir = tmp_path / "docs/design/methodology-deck-match-mobile-canvas/harvest"
+    harvested = board._rpc(tmp_path, "canvas.harvest", {"mode": "harvest", "url": BOARD_URL, "out": str(harvest_dir)})
+    assert harvested["ok"], harvested
     assert design_approval.record(tmp_path, REL, board_url=BOARD_URL) == {"exit_code": 0}
     rl.start(tmp_path, HALTED)
     bound = REL if request.param == "month-bound" else FLAT

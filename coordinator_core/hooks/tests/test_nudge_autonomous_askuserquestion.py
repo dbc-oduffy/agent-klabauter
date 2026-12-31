@@ -123,6 +123,86 @@ def test_op_suppresses_on_override_env_from_payload_not_os_environ(tmp_path: Pat
         os.remove(sentinel_path)
 
 
+def _ask_event(cwd: Path, *, cite_in: str, **extra) -> dict:
+    """The payload the hook door builds for an AskUserQuestion."""
+    from coordinator_core.warm.hook_http import payload_from_event
+
+    option = {"label": "Ship it", "description": "as is"}
+    question = {"question": "Ship it?", "header": "Ship", "options": [option]}
+    cited = "See `scratch/evidence.txt` first."
+    if cite_in == "question":
+        question["question"] = cited
+    elif cite_in in ("description", "preview"):
+        option[cite_in] = cited
+    event = {
+        "session_id": "sid-scratch-citation",
+        "cwd": str(cwd),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion",
+        "tool_input": {"questions": [question]},
+        "env": {},
+        **extra,
+    }
+    return payload_from_event(event, frozenset())
+
+
+@pytest.fixture
+def cited_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "sub").mkdir()
+    (repo / "scratch").mkdir()
+    (repo / "scratch" / "evidence.txt").write_text("evidence\n", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text("engagement_posture: precision\n", encoding="utf-8")
+    return repo
+
+
+@pytest.mark.parametrize("cite_in", ["question", "description", "preview"])
+@pytest.mark.parametrize(
+    "extra", [{}, {"agent_id": "a1"}, {"env": {"COORDINATOR_AUTONOMOUS_ASK_OK": "1"}}]
+)
+def test_scratch_citation_is_reported_in_every_suppressed_case(
+    cited_repo: Path, cite_in: str, extra: dict
+) -> None:
+    from coordinator_core.hooks.nudge_autonomous_askuserquestion import _handler
+
+    result = _handler({"payload": _ask_event(cited_repo, cite_in=cite_in, **extra)})
+    hso = result["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow"
+    text = hso["additionalContext"]
+    assert "scratch/evidence.txt" in text
+    assert "mkdir -p" in text and "cp " in text
+    assert "renders no verdict" not in text
+
+
+def test_scratch_citation_is_joined_to_the_posture_nudge(cited_repo: Path) -> None:
+    from coordinator_core.hooks.nudge_autonomous_askuserquestion import _handler
+
+    (cited_repo / "coordinator.local.md").write_text(
+        "engagement_posture: default\n", encoding="utf-8"
+    )
+    result = _handler({"payload": _ask_event(cited_repo, cite_in="question")})
+    text = result["hookSpecificOutput"]["additionalContext"]
+    assert "scratch/evidence.txt" in text
+    assert "renders no verdict" in text
+
+
+def test_scratch_citation_resolves_the_repo_root_from_a_subdirectory(cited_repo: Path) -> None:
+    from coordinator_core.hooks.nudge_autonomous_askuserquestion import _handler
+
+    result = _handler({"payload": _ask_event(cited_repo / "sub", cite_in="question")})
+    assert "evidence.txt" in result["hookSpecificOutput"]["additionalContext"]
+
+
+def test_no_citation_and_no_repo_stay_silent(cited_repo: Path, tmp_path: Path) -> None:
+    from coordinator_core.hooks.nudge_autonomous_askuserquestion import _handler
+
+    assert _handler({"payload": _ask_event(cited_repo, cite_in="nowhere")}) == {}
+    outside = _ask_event(tmp_path / "not-a-repo", cite_in="question")
+    assert _handler({"payload": outside}) == {}
+    assert _handler({"payload": {**outside, "cwd": ""}}) == {}
+
+
 def _write_identity(base_dir, posture: str) -> None:
     identity_dir = os.path.join(str(base_dir), ".claude")
     os.makedirs(identity_dir, exist_ok=True)

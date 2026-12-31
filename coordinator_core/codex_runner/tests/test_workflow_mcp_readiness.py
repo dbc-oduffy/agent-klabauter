@@ -8,7 +8,7 @@ import pytest
 from coordinator_core.codex_runner import workflow
 from coordinator_core.ops.workflow_fire import run_mcp_isolation as iso
 
-SPEC = {"example_retrieval_repo_url": "http://127.0.0.1:9911/mcp"}
+SPEC = {"project_rag_url": "http://127.0.0.1:9911/mcp"}
 PLANNER = {"agentType": "coordinator:plan-author"}
 
 
@@ -63,13 +63,13 @@ def test_argv_carries_the_cold_start_deadline_from_the_shared_constant():
     argv = iso.codex_argv(SPEC)
     assert argv[-4:] == ["-c", "mcp_servers.project-rag.required=true",
                          "-c", f"mcp_servers.project-rag.startup_timeout_sec={iso.MCP_STARTUP_TIMEOUT_SEC}"]
-    assert iso.server_argv("project-rag", SPEC["example_retrieval_repo_url"]) == argv[2:]
+    assert iso.server_argv("project-rag", SPEC["project_rag_url"]) == argv[2:]
 
 
 def test_slow_startup_is_waited_for_not_omitted():
     clock = _Clock()
     answers = iter([False, False, False, True])
-    iso.wait_ready({"project-rag": SPEC["example_retrieval_repo_url"]}, deadline_s=60,
+    iso.wait_ready({"project-rag": SPEC["project_rag_url"]}, deadline_s=60,
                    probe=lambda url: next(answers), sleep=clock.sleep, clock=clock)
     assert clock.now > 0
 
@@ -77,13 +77,13 @@ def test_slow_startup_is_waited_for_not_omitted():
 def test_server_still_down_at_the_deadline_halts_naming_it():
     clock = _Clock()
     with pytest.raises(iso.McpServerUnavailable, match="project-rag"):
-        iso.wait_ready({"project-rag": SPEC["example_retrieval_repo_url"]}, deadline_s=5,
+        iso.wait_ready({"project-rag": SPEC["project_rag_url"]}, deadline_s=5,
                        probe=lambda url: False, sleep=clock.sleep, clock=clock)
     assert clock.now >= 5
 
 
 def test_ready_server_returns_without_sleeping():
-    iso.wait_ready({"project-rag": SPEC["example_retrieval_repo_url"]}, probe=lambda url: True,
+    iso.wait_ready({"project-rag": SPEC["project_rag_url"]}, probe=lambda url: True,
                    sleep=lambda s: pytest.fail("slept"))
 
 
@@ -99,7 +99,7 @@ def test_run_agent_holds_the_spawn_until_the_server_answers(rig, monkeypatch):
     monkeypatch.setattr(iso.time, "monotonic", clock)
     with pytest.raises(_Spawned):
         _call(rig, mcp_isolation=SPEC)
-    assert "mcp_servers.project-rag.url=" + json.dumps(SPEC["example_retrieval_repo_url"]) in rig["seen"]["argv"]
+    assert "mcp_servers.project-rag.url=" + json.dumps(SPEC["project_rag_url"]) in rig["seen"]["argv"]
     assert clock.now > 0
 
 
@@ -135,13 +135,13 @@ def test_read_only_stage_with_isolation_adds_no_server_and_waits_for_none(rig, m
 
 
 def test_one_required_server():
-    assert iso.required_servers(SPEC["example_retrieval_repo_url"]) == {iso.MCP_SERVER_NAME: SPEC["example_retrieval_repo_url"]}
+    assert iso.required_servers(SPEC["project_rag_url"]) == {iso.RAG_SERVER: SPEC["project_rag_url"]}
 
 
 def test_undeclared_required_server_halts_naming_it():
     with pytest.raises(iso.McpServerUnavailable, match="project-rag"):
-        iso.assert_declared(["-c", "mcp_servers={}"], iso.required_servers(SPEC["example_retrieval_repo_url"]))
-    iso.assert_declared(iso.codex_argv(SPEC), iso.required_servers(SPEC["example_retrieval_repo_url"]))
+        iso.assert_declared(["-c", "mcp_servers={}"], iso.required_servers(SPEC["project_rag_url"]))
+    iso.assert_declared(iso.codex_argv(SPEC), iso.required_servers(SPEC["project_rag_url"]))
 
 
 def _codex_home(tmp_path, monkeypatch, body):
@@ -199,9 +199,20 @@ def test_ordinary_worker_without_a_declared_server_is_unchanged(rig, monkeypatch
     '[mcp_servers."project-rag"]\ncommand = "x"\n',
     '[mcp_servers."project-rag"]\nurl = "http://127.0.0.1:8767/mcp"\nenabled = false\n',
 ])
-def test_declared_url_ignores_stdio_and_disabled_entries(tmp_path, body):
+def test_declared_urls_ignore_stdio_and_disabled_entries(tmp_path, body):
     (tmp_path / "config.toml").write_text(body, encoding="utf-8")
-    assert iso.declared_url({"CODEX_HOME": str(tmp_path)}) is None
+    assert iso.declared_urls({"CODEX_HOME": str(tmp_path)}) == {}
+
+
+def test_every_declared_lookup_server_is_waited_for_and_marked_required(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text("".join(
+        f'[mcp_servers.{name}]\nurl = "http://127.0.0.1:8767/mcp/{name}"\n'
+        for name in ("this-repo", "reference-library", "index-builder")), encoding="utf-8")
+    probed = []
+    monkeypatch.setattr(iso, "tcp_probe", lambda url: probed.append(url) or True)
+    argv, note = iso.ordinary_argv({"CODEX_HOME": str(tmp_path)})
+    assert note is None and argv == [*iso.required_argv("this-repo"), *iso.required_argv("reference-library")]
+    assert probed == ["http://127.0.0.1:8767/mcp/this-repo", "http://127.0.0.1:8767/mcp/reference-library"]
 
 
 def test_read_only_worker_with_a_declared_server_is_untouched(rig, monkeypatch, tmp_path):

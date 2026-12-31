@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import deliverable_cascade, review_stamp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import close_background as cb
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.ceremony.tests import test_close_background_land_run_legs as legs
@@ -23,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_fanout as fanout_tests
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -67,7 +69,7 @@ class _CallWatch:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -106,7 +108,7 @@ def _declare(root: Path, *paths: str) -> None:
 
 def _drive_product(root: Path) -> dict:
     _record(root)
-    _write(root, "a.py", "x = 2\n")
+    journaled_write(root, RUN, "a.py", "x = 2\n")
     _declare(root, "a.py")
     sidecar = root.parent / "review-sidecar.md"
     sidecar.write_text("verdict: PASS\n", encoding="utf-8")

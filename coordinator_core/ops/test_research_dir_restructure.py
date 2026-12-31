@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import research_dir_restructure as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.session import safe_commit_offer
 from coordinator_core.session import core as session_core
 
@@ -85,16 +86,16 @@ def _mk_real_git_worktree(tmp_path: Path) -> Path:
     ``.git`` dir) — needed only by the claim-restatement test below, which
     asserts through ``safe_commit_offer.compute_offer`` and therefore needs
     a real ``git status`` to run against."""
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     (tmp_path / "docs" / "research" / "archive").mkdir(parents=True)
     (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 

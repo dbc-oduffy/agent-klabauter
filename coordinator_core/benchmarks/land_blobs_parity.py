@@ -547,11 +547,9 @@ def main(argv: list) -> int:
 
     declare_benchmark_origin()
     source = Path(args.source_repo).resolve()
-    scratch = source / "scratch"
-    scratch.mkdir(exist_ok=True)
-    from coordinator_core.temp_layout import mkdtemp_in
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    workdir = mkdtemp_in("land-blobs-parity-", scratch)
+    workdir = mkdtemp_for_clone(source, prefix="land-blobs-parity-")
     try:
         with fixture_settings_home(workdir):
             report = run_parity(source, args.last, workdir)

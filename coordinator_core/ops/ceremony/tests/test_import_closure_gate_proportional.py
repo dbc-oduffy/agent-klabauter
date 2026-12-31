@@ -14,6 +14,7 @@ from typing import Dict, List
 import pytest
 
 from coordinator_core.ops.ceremony import commit_gates
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.commit_gates import import_closure_gate
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -30,7 +31,7 @@ FILLER = "import os\nVALUE = 1\n"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(root), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     ).stdout

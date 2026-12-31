@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import shutil
 import subprocess
@@ -21,7 +20,8 @@ def _gate_js() -> str:
     start = next(n for n, line in enumerate(lines) if "const _ledgerBlocking = " in line)
     parts: list[str] = []
     for line in lines[start:]:
-        text = ast.literal_eval(line.strip().removesuffix(")").strip() if line.strip().endswith('    });")') else line.strip())
+        literal = line.strip().removesuffix(")").strip() if line.strip().endswith('    });")') else line.strip()
+        text = eval(literal, vars(ask_compose))  # noqa: S307 -- one string literal of our own source; an f-string names a module constant
         parts.append(text)
         if text.endswith("    });"):
             break

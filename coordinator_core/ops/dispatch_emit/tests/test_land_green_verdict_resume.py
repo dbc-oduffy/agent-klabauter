@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_deadline, land_run, land_resume
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
 from coordinator_core.warm import breadcrumb
@@ -36,7 +37,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "--allow-empty", "-m", "base")):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
             check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -99,7 +100,7 @@ def test_a_changed_head_or_landing_runs_the_gate_again(clock, repo, monkeypatch)
         with pytest.raises(land_deadline.LandDeadlineExceeded) as parked:
             _integrity(repo)
     assert land_run._queue_for_resume("product", repo, {"run_id": RUN}, parked.value) is True
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "moved"],
         check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

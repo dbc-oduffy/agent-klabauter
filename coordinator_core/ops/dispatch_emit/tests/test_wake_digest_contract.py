@@ -756,7 +756,7 @@ def _rag_use(**overrides):
 
 
 _DOE_SCHEMA_SOURCE_SHA = "0bb5828928"  # coordinator-content-repo coordinator/schemas/doe-wake-digest.schema.json at 1.6.0
-_DOE_SCHEMA_SHA256 = "d6d8b47682ebc58f693943eea432205a2c9cd5f2a2ed734eae367eca3ede407c"
+_DOE_SCHEMA_SHA256 = "79321fe0147b48c7499950982e3a54393d27bc8ab1f999595a1fa6fc636b069c"
 
 
 def test_doe_schema_is_vendored_at_1_6_0():

@@ -61,10 +61,23 @@ def _runs_modern(exe):
         return False
 
 
-def _reexec(exe, argv):
+def _descriptor_or_devnull(stream) -> int:
+    try:
+        return stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return subprocess.DEVNULL
+
+
+def _reexec(exe, argv) -> None:
     """Replace this process with *exe* running *argv*; Windows has no true exec, so it relays the exit code."""
     if sys.platform == "win32":
-        raise SystemExit(subprocess.call([exe, *argv], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+        code = subprocess.call(
+            [exe, *argv],
+            stdout=_descriptor_or_devnull(sys.stdout),
+            stderr=_descriptor_or_devnull(sys.stderr),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        raise SystemExit(code)
     os.execv(exe, [exe, *argv])
 
 
@@ -85,7 +98,7 @@ def ensure_modern_python(version_info=None, platform=None, env=None, pin=None, p
     if pinned:
         candidates.append(pinned)
     if (platform or sys.platform) == "darwin":
-        candidates.extend(c for c in HOMEBREW_PYTHONS if os.path.isfile(c) and os.access(c, os.X_OK))
+        candidates.extend(c for c in HOMEBREW_PYTHONS if os.path.isfile(c) and (os.name == "nt" or os.access(c, os.X_OK)))
     for exe in candidates:
         if probe(exe):
             env[_REEXEC_ENV] = "1"
@@ -346,6 +359,9 @@ def _um_paths():
             if bin_dir not in sys.path:
                 sys.path.insert(0, bin_dir)
         if has_pkg:
+            if bin_dir not in sys.path:
+                sys.path.insert(0, bin_dir)
+            import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
             import _unimatrix.paths as mod  # noqa: E402
             _UM_PATHS = mod
         else:
@@ -435,6 +451,16 @@ def router_is_live(dest):
         return bool(check and check(Path(dest)))
     except Exception:
         return False
+
+
+def installed_router_holder(dest) -> dict:
+    """{"pid", "program", "ours"} of whoever routes the box, by the installed autolink's `router_holder`; {} when it cannot say."""
+    mod = _installed_autolink(dest)
+    ask = getattr(mod, "router_holder", None)
+    if ask is None or mod._core_module("paths").native_router(Path(dest)):
+        return {}
+    holder = ask(mod._roster(), Path(dest))
+    return {**holder, "ours": holder["program"] == mod.ROUTER_SCRIPT}
 
 
 def restart_installed_router(dest, say):
@@ -663,7 +689,21 @@ def install_scripts(src_dir, dest_dir, on_copy=None, check=False) -> list:
         _copy_if_changed(Path(src_dir) / name, dest / name, on_copy, check)
     if all(name in extra for name in STATUS_COPY_SCRIPTS):
         _install_status_copy_command(dest.resolve(), on_copy, check)
+    _install_https_program(Path(src_dir), dest, on_copy, check)
     return wanted + extra
+
+
+def _install_https_program(src_dir, dest, on_copy, check) -> None:
+    """Put this platform's `unimatrix-https` in place; nothing on a platform it is not built for."""
+    package = src_dir.parent.parent / "coordinator_core" / "unimatrix_https"
+    if not (package / "program.py").is_file():
+        return
+    spec = importlib.util.spec_from_file_location("unimatrix_https_program", package / "program.py")
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    placed = program.install(dest / "bin", check)
+    if placed and on_copy:
+        on_copy(placed)
 
 
 def _install_status_copy_command(dest, on_copy, check):
@@ -927,7 +967,7 @@ def pair_key(alias, run=subprocess.run, remint=False, on_mint=None, adopt_only=F
     autolink, roster = _sibling(AUTOLINK_SCRIPT), _sibling("unimatrix-roster.py")
     found = autolink.resolve_key(
         roster, alias,
-        local_fn=lambda r, a: autolink.machine_local_key(r, a, run=run),
+        local_fn=autolink.machine_local_key,
         ssh_fn=lambda r, a: autolink.ssh_identity_file(r, a, run=run))
     alias_key = found != roster.default_key() and Path(found).is_file()
     if adopt_only and not alias_key:
@@ -954,7 +994,7 @@ def pair_key(alias, run=subprocess.run, remint=False, on_mint=None, adopt_only=F
     return priv, _pub_body(pub)
 
 
-def recorded_pair_keys(run=subprocess.run, peers=None):
+def recorded_pair_keys(run=subprocess.run, peers=None) -> dict:
     """{peer alias: (private key path, public key body)} for each peer in the machine-local `unimatrix.far_boxes`
     registry plus `peers` (member box names the caller asks about), keyed as the box's links key them: the
     `unimatrix.keys.<alias>` record, else the ssh-config IdentityFile `ssh -G <alias>` gives, whose private and
@@ -975,7 +1015,7 @@ def recorded_pair_keys(run=subprocess.run, peers=None):
     for alias in aliases:
         found = autolink.resolve_key(
             roster, alias,
-            local_fn=lambda ro, a: autolink.machine_local_key(ro, a, run=run),
+            local_fn=autolink.machine_local_key,
             ssh_fn=lambda ro, a: autolink.ssh_identity_file(ro, a, run=run))
         priv = Path(found)
         pub = Path(str(priv) + ".pub")
@@ -1908,6 +1948,7 @@ def seed_agy_hook(hooks_path, dest_dir, engine_root=None) -> str:
     quoting form; a fresh install, or a dead existing interpreter, takes the running console python.
     A hand-customised value and every other key in the file are left byte-identical.
     """
+    _refuse_temporary_scripts(hooks_path, dest_dir)
     path = Path(hooks_path)
     existed = path.exists()
     data = _load_hooks(path)
@@ -1974,6 +2015,18 @@ def _codex_handler_identity(handler) -> str:
     return str(handler.get("command", "")) if isinstance(handler, dict) else ""
 
 
+def _same_settings_dirs(target) -> list:
+    """`target` as text, plus the same folder under the other settings-home name when one is a link to the other."""
+    target = Path(target)
+    names = (SETTINGS_DIRNAME, LEGACY_SETTINGS_DIRNAME)
+    found = [target]
+    if target.parent.name in names:
+        other = target.parent.with_name(names[target.parent.name == names[0]]) / target.name
+        if os.path.realpath(other) == os.path.realpath(target):
+            found.append(other)
+    return [str(d).replace("\\", "/") for d in found]
+
+
 def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
     if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
         return None
@@ -1997,8 +2050,8 @@ def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
             return None
     script_path = argv[0].replace("\\", "/")
     target = dest_dir if dest_dir is not None else settings_home() / "unimatrix"
-    directory = str(target).replace("\\", "/")
-    windows_path = os.name == "nt" or str(target).startswith("\\\\") or re.match(r"^[a-zA-Z]:/", directory)
+    directories = _same_settings_dirs(target)
+    windows_path = os.name == "nt" or str(target).startswith("\\\\") or re.match(r"^[a-zA-Z]:/", directories[0])
     if windows_path:
         script_path = script_path.casefold()
     script_name = Path(script_path).name
@@ -2006,11 +2059,12 @@ def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
         script_path if windows_path else argv[0].replace("\\", "/")
     )
     for script in scripts:
-        wanted = (Path(directory) / script).as_posix()
-        wanted_cmp = wanted.casefold() if windows_path else wanted
-        script_cmp = script.casefold() if windows_path else script
-        if script_path == wanted_cmp or (in_legacy_home and script_name == script_cmp):
+        if in_legacy_home and script_name == (script.casefold() if windows_path else script):
             return script
+        for directory in directories:
+            wanted = (Path(directory) / script).as_posix()
+            if script_path == (wanted.casefold() if windows_path else wanted):
+                return script
     return None
 
 
@@ -2032,6 +2086,8 @@ def seed_muse_hooks(path, dest, *, uninstall=False, check=False, interpreter=Non
         return "absent"
     data = _load_hooks(path)
     before = json.dumps(data)
+    if not uninstall:
+        _refuse_temporary_scripts(path, dest)
     if not uninstall and not check and not (dest / MUSE_DRAIN).is_file():
         raise ValueError(f"Muse receive hook missing from {dest}")
     hooks = data.get("hooks", {})
@@ -2108,6 +2164,7 @@ def _without_codex_handlers(group, dest_dir=None):
 
 def seed_codex_hook(hooks_path, dest_dir, engine_root=None, interpreter=None):
     """Install owned handlers idempotently, retaining every foreign handler/group."""
+    _refuse_temporary_scripts(hooks_path, dest_dir)
     path = Path(hooks_path)
     existed = path.exists()
     baseline = path.read_bytes() if existed else None
@@ -2200,9 +2257,13 @@ def _codex_expected_handlers(hooks_path, dest_dir=None):
     return expected
 
 
-# trap: a spec-loaded import (tests, the installer run from another cwd) has no script dir on sys.path.
-if "_unimatrix" not in sys.modules and str(_BIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_BIN_DIR))
+def _put_bin_dir_on_path():
+    # trap: a spec-loaded import (tests, the installer run from another cwd) has no script dir on sys.path.
+    if "_unimatrix" not in sys.modules and str(_BIN_DIR) not in sys.path:
+        sys.path.insert(0, str(_BIN_DIR))
+
+
+_put_bin_dir_on_path()
 from _unimatrix.install_toml import (  # noqa: E402, F401
     _STATUS_DEFAULT,
     _footer_state,
@@ -2358,7 +2419,7 @@ def _grok_source(home, path_env, system_bin):
         if d in (local, system_bin):
             continue
         cand = d / "grok"
-        if cand.is_file() and os.access(cand, os.X_OK):
+        if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
             return cand
     return None
 
@@ -2391,15 +2452,15 @@ def _on_path(names):
 
 
 def host_present(host) -> bool:
-    """True when `host` is present: codex and grok only when on PATH (a leftover home directory is not presence), agy
-    on PATH or its home directory. A presence predicate only: an absent host is still staged (see main), and what
+    """True when `host` is present: codex and grok only when on PATH, agy on PATH or (POSIX)
+    in ~/.local/bin; a leftover home directory is not presence. A presence predicate only: an absent host is still staged (see main), and what
     needs its CLI is deferred."""
     if host == "grok":
         return grok_present()
     if host == "codex":
         return _on_path(("codex", "codex.exe", "codex.cmd"))
     if host == "agy":
-        return _on_path(("agy", "agy.exe", "agy.cmd")) or agy_hooks_path().parent.parent.is_dir()
+        return _on_path(("agy", "agy.exe", "agy.cmd")) or (os.name != "nt" and (Path.home() / ".local" / "bin" / "agy").is_file())
     try:
         return _on_path(_load_host_registry().spec(host).binaries)
     except (HostRegistryUnavailable, KeyError, ValueError, AttributeError):
@@ -2677,6 +2738,7 @@ def _grok_groups_with_entry(groups, event, want):
 
 def seed_grok_hook(hooks_path, dest_dir, engine_root=None):
     """Install the Grok guard and any available SessionStart hook, preserving foreign registrations."""
+    _refuse_temporary_scripts(hooks_path, dest_dir)
     path = Path(hooks_path)
     existed = path.exists()
     data = _load_hooks(path)
@@ -2904,6 +2966,13 @@ def _is_temp_dir_root(path) -> bool:
     return False
 
 
+def _refuse_temporary_scripts(target, dest) -> None:
+    """trap: a test with a settings home of its own, but the real HOME, pointed a box's live hooks at its folder; once that
+    was gone, the host ran without a guard. Both in a temporary folder is a sandbox, and fine."""
+    if _is_temp_dir_root(dest) and not _is_temp_dir_root(target):
+        raise ValueError(f"{target} would start scripts from a temporary folder ({dest})")
+
+
 def _is_ephemeral_temp_path(path) -> bool:
     if _is_temp_dir_root(path):
         return True
@@ -3047,11 +3116,13 @@ def agy_absolute_allow_rule():
 
 
 AGY_MCP_ALLOW_RULE = "mcp(project-rag/*)"
+#: That rule and one per server example-retrieval-repo is split into; `index-builder` stays ungranted.
+AGY_MCP_ALLOW_RULES = (AGY_MCP_ALLOW_RULE, "mcp(this-repo/*)", "mcp(reference-library/*)")
 AGY_BARE_SAFE_COMMIT_RULE = "command(coordinator-safe-commit *)"
 
 
 def agy_absolute_allow_rules(dest_dir=None, sac_blocked=False) -> list[str]:
-    """Full coordinator allowlist for agy `permissions.allow`: engine ops, safe-commit, unimatrix-send, bare doors and example-retrieval-repo MCP.
+    """Full coordinator allowlist for agy `permissions.allow`: engine ops, safe-commit, unimatrix-send, bare doors and project-rag MCP.
 
     `sac_blocked` swaps the Windows `.exe` launchers, which cannot run, for their `.cmd` siblings; every other rule is unchanged.
     """
@@ -3063,7 +3134,7 @@ def agy_absolute_allow_rules(dest_dir=None, sac_blocked=False) -> list[str]:
     rules.append(f"command({safe_commit})")
     rules.append(f"command({forced_command_interpreter()} {send_script})")
     rules.extend(f"command(coordinator-invoke {op})" for op in AGY_ENGINE_OPS)
-    rules.extend([AGY_BARE_SAFE_COMMIT_RULE, AGY_MCP_ALLOW_RULE])
+    rules.extend([AGY_BARE_SAFE_COMMIT_RULE, *AGY_MCP_ALLOW_RULES])
     return rules
 
 
@@ -3409,6 +3480,7 @@ def seed_vibe_receive_plugin(dest, *, uninstall=False, engine_root=None, check=F
                 if directory.is_dir() and not any(directory.iterdir()):
                     directory.rmdir()
         return "removed"
+    _refuse_temporary_scripts(hook, dest)
     if not check:
         for script in (VIBE_BOOT, VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT):
             if not (Path(dest) / script).is_file():
@@ -4147,6 +4219,7 @@ def _pid_alive(pid):
 
 
 DAEMON_SCRIPTS = ("unimatrix-roster.py", "unimatrix-peer-router.py", "warm/supervisor.py")
+SETTINGS_DIRNAME = ".agent-coordinator-settings"
 LEGACY_SETTINGS_DIRNAME = ".coordinator-claude-settings"
 
 
@@ -4668,15 +4741,11 @@ def record_running_engine(out) -> "str | None":
     if not reader.is_file():
         return None
     try:
-        done = subprocess.run([sys.executable, str(reader), "set", "repos.agent_klabauter", root],
-                              capture_output=True, text=True, timeout=30,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"engine root: could not record repos.agent_klabauter = {root}: {exc}", file=out)
-        return None
-    if done.returncode != 0:
-        print(f"engine root: could not record repos.agent_klabauter = {root}: "
-              f"{(done.stderr or done.stdout or '').strip()[:200]}", file=out)
+        rc, error = _lib("machine_local_impl_resolve").write_key("repos.agent_klabauter", root, impl=str(reader))
+    except (OSError, ImportError, AttributeError) as exc:
+        rc, error = 2, str(exc)
+    if rc != 0:
+        print(f"engine root: could not record repos.agent_klabauter = {root}: {error.strip()[:200]}", file=out)
         return None
     print(f"engine root: recorded repos.agent_klabauter = {root}", file=out)
     return root
@@ -4802,7 +4871,8 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     hp = codex_hooks_path()
     from coordinator_core.install import host_install_codex
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
+    from coordinator_core.install.host_targets import MCP_SERVERS_LABEL
+    from coordinator_core.rag_servers import RAG_SERVER
     if not host_present("codex"):
         print("Codex runtime: codex CLI absent; install Codex then rerun coordinator-install", file=out)
         return 7
@@ -4818,16 +4888,16 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         data = _load_hooks(hp)
         hook_drift = []
         interpreter = _hook_interpreter(check)
-        for event, want in codex_hook_events(dest, str(root), interpreter).items():
+        wanted = codex_hook_events(dest, str(root), interpreter)
+        for event, want in wanted.items():
             ours = [g for g in _codex_events(data, hp, event) if _codex_ours(g, dest)]
             if ours != [want]:
                 reason = ("no managed entry" if not ours else
                           "duplicate managed entries" if len(ours) > 1 else
                           "differs from the generated entry")
                 hook_drift.append((event, reason))
-        drift = bool(hook_drift)
         mcp = host_install_codex.apply(check=True)
-        print(f"Codex runtime: hooks={'drift' if drift else 'current'} mcp={mcp.mcp}", file=out)
+        print(f"Codex runtime: hooks={_hooks_word('Codex', hook_drift, wanted, dest, check, out)} mcp={mcp.mcp}", file=out)
         for event, reason in hook_drift:
             print(f"Codex runtime: hook {event} drift in {hp}: {reason}", file=out)
         for line in mcp.notes:
@@ -4878,11 +4948,11 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
             print(f"Codex runtime: incomplete: {', '.join(missing)}", file=out)
             return 7
         mcp = host_install_codex.apply()
-        print(f"Codex runtime: {MCP_SERVER_NAME} MCP {mcp.mcp}", file=out)
+        print(f"Codex runtime: {MCP_SERVERS_LABEL} MCP {mcp.mcp}", file=out)
         for line in mcp.notes:
             print(f"Codex runtime: {line}", file=out)
         if mcp.mcp == "drift":
-            print(f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}", file=out)
+            print(f"Codex runtime: {MCP_SERVERS_LABEL} MCP entries are operator-owned and left as found; confirm they reach {RAG_SERVER}", file=out)
         if mcp.mcp not in ("written", "current", "present", "replaced", "drift"):
             return 7
         foreign_left = mcp.mcp == "drift"
@@ -4890,7 +4960,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Codex runtime: {exc}", file=out)
         return 7
-    print(f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
+    print(f"Codex runtime enrolled; {MCP_SERVERS_LABEL} MCP entries unverified" if foreign_left else "Codex runtime ready", file=out)
     return 0
 
 
@@ -4930,12 +5000,13 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
             except (OSError, ValueError):
                 plugin_ok = False
         mcp = host_install_agy.apply(check=True)
-        print(f"Agy runtime: hooks={'drift' if hooks_drift else 'current'} plugin={'current' if plugin_ok else 'drift'} mcp={mcp.mcp}", file=out)
+        print(f"Agy runtime: hooks={_hooks_word('Agy', hooks_drift, want, dest, check, out)} plugin={'current' if plugin_ok else 'drift'} mcp={mcp.mcp}", file=out)
         if mcp.mcp not in ("current", "present", "would-write", "would-repair", "drift"):
             return 7
         source = _chosen_enroll_source("Agy", "agy", plugin_root, dest, out, engine_root=root)
         if source is None:
             return 7
+        _plugin_gen().validate_agy_core(source.root)
         if check:
             reg =register_agy_plugin(tree, pj, out, check=True, label="Agy runtime", engine_root=root)
             return 7 if reg is not None and not reg.ok else 0
@@ -5019,9 +5090,9 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
             tomllib.loads(config.read_text(encoding="utf-8"))
         data = _load_hooks(hp)
         owned = [g for g in _grok_pretool(data, hp) if _grok_group_ours(g)]
-        drift = owned != [grok_hook_entry(dest, str(root))]
+        wanted = grok_hook_entry(dest, str(root))
         trust = host_install_grok.apply(check=True)
-        print(f"Grok runtime: hooks={'drift' if drift else 'current'} trust={trust.mcp}", file=out)
+        print(f"Grok runtime: hooks={_hooks_word('Grok', owned != [wanted], wanted, dest, check, out)} trust={trust.mcp}", file=out)
         if trust.mcp not in ("current", "would-write"):
             return _grok_missing(out, f"folder trust {trust.mcp}: {'; '.join(trust.notes) or trust.config_path}",
                                  f"repair or remove {trust.config_path} (valid TOML), then rerun: python scripts/setup.py --i-am-agent")
@@ -5096,11 +5167,26 @@ def _enrollment_peer_rules(host, dest, source) -> tuple:
     return registry.home(registry.spec(host)) / "AGENTS.md", render_peer_doctrine(dest, source.template, source.skills, host=host)
 
 
-def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks) -> int:
+def _dead_hook_scripts(rows, dest) -> list:
+    """The scripts of ours that the generated hook rows run and `dest` lacks: a row that matches but runs nothing."""
+    text = rows if isinstance(rows, str) else json.dumps(rows)
+    named = dict.fromkeys((*VENDORED_SCRIPTS, *OPTIONAL_SCRIPTS))
+    return [str(Path(dest) / name) for name in named if name in text and not (Path(dest) / name).is_file()]
+
+
+def _hooks_word(label, drift, rows, dest, check, out) -> str:
+    """"current" or "drift" for a host's hook rows; a check also counts a missing script as drift and names it."""
+    dead = _dead_hook_scripts(rows, dest) if check else []
+    for script in dead:
+        print(f"{label} runtime: hook script missing: {script}", file=out)
+    return "drift" if drift or dead else "current"
+
+
+def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks, scripts) -> int:
     """Shared strict Muse/Vibe enrolment: the host's writer, the receive hooks, peer doctrine, doctrine and skills.
 
     `apply_host(root, interpreter, dest, catalog, check)` returns (status, notes) for the host's writer;
-    `seed_hooks(root, dest, interpreter, check)` returns the hook state string."""
+    `seed_hooks(root, dest, interpreter, check)` returns the hook state string; `scripts` are what its rows run."""
     root = Path(engine_root)
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     if not host_present(host):
@@ -5111,7 +5197,11 @@ def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_
         return 7
     selected, skills_root = str(source.root), source.skills
     try:
-        seed_hooks(root, dest, None, True)
+        if host == "muse":
+            _seed().host_skill_names(skills_root, host)
+        probed = seed_hooks(root, dest, None, True)
+        if check:
+            print(f"{label} runtime: hooks={_hooks_word(label, probed != 'present', ' '.join(scripts), dest, check, out)}", file=out)
         interpreter = _hook_interpreter(check)
         status, notes = apply_host(root, interpreter, dest, skills_root, True)
         print(f"{label} runtime: settings={status}", file=out)
@@ -5164,7 +5254,8 @@ def enroll_muse_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     def seed_hooks(root, dest, interpreter, probe) -> str:
         return seed_muse_hooks(muse_settings_path(), dest, interpreter=interpreter, check=probe)
 
-    return _skills_only_runtime("Muse", "muse", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
+    return _skills_only_runtime("Muse", "muse", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks,
+                                (MUSE_DRAIN, GUARD_SCRIPT))
 
 
 def enroll_vibe_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None) -> int:
@@ -5185,7 +5276,8 @@ def enroll_vibe_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     def seed_hooks(root, dest, interpreter, probe) -> str:
         return seed_vibe_receive_plugin(dest, engine_root=root, interpreter=interpreter, check=probe)
 
-    return _skills_only_runtime("Vibe", "mistral", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks)
+    return _skills_only_runtime("Vibe", "mistral", engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks,
+                                (VIBE_BOOT, VIBE_DRAIN, VIBE_SESSIONSTART_SCRIPT, GUARD_SCRIPT))
 
 
 def _runtime_enrollers() -> dict:
@@ -5554,7 +5646,7 @@ def reproject_codex(plugin_root, check, out, *, skills_dir=None, rules_path=None
     except OSError as exc:
         print(f"REFUSE: manifest not written ({exc}); nothing changed", file=out)
         return 2
-    undo = _quote_argv([sys.executable, str(Path(__file__).resolve()), "--undo", str(manifest_path)])
+    undo = _quote_argv([_console_python(), str(Path(__file__).resolve()), "--undo", str(manifest_path)])
     try:
         _reproject_apply(plan, fail_after, out)
         rm.stamp_lock_identity(plan["manifest"])
@@ -5788,7 +5880,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             return 2
         if not root:
             print(f"Runtime enrollment: engine unresolved ({provenance}); expected the published engine root "
-                  f"named by repos.agent_klabauter (lib/resolve-agent-klabauter)", file=out)
+                  f"named by repos.agent_klabauter", file=out)
             return 7
         if args.check and not _pin_file_present():
             print(f"Runtime enrollment: {PYTHON_PIN_KEY} pin unread; cannot compare hook commands against the "
@@ -6322,13 +6414,14 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         except (OSError, ValueError) as exc:
             missing.append("agy sidecar enable key")
             print(f"WARN: agy sidecar not enabled: {exc}", file=out)
+    rule_files = {"codex": codex_rp, "agy": agy_rp, "grok": grok_rp}
     try:
         template = _peer_doctrine_template(args.plugin_root, optional=True)
-        blocks = {h: render_peer_doctrine(dest, template, skills_root, host=h) for h in ("codex", "agy", "grok")}
+        blocks = {h: render_peer_doctrine(dest, template, skills_root, host=h) for h in rule_files}
     except (OSError, ValueError) as exc:
         blocks = None
         print(f"WARN: peer doctrine not installed: {exc}", file=out)
-    for label, rp in {"codex": codex_rp, "agy": agy_rp, "grok": grok_rp}.items():
+    for label, rp in rule_files.items():
         if not want.get(label):
             continue
         try:
@@ -6401,6 +6494,15 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             print("host enrolment: not run (settings paths overridden)", file=out)
         else:
             rc = _enroll_hosts(out, engine_root, dest, args.plugin_root, set(read_skipped_hosts(dest)), enroll_host)
+            if not rc and not unupgraded:
+                try:
+                    from coordinator_core.bash_guards._heavy_admission_seed import setup_report
+
+                    note = setup_report()
+                except Exception as exc:
+                    note = f"[ADVISORY] heavy_admission seed unavailable ({type(exc).__name__})"
+                if note:
+                    print(note, file=out)
     return ROUTER_RESTART_REFUSED_RC if restart_failed else ((rc or 4) if unupgraded else rc)
 
 

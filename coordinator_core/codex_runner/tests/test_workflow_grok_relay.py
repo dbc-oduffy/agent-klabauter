@@ -36,7 +36,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def spawn(argv, prompt, *, env, repo_root, stdout, stderr, **_kw) -> "Popen[bytes]":
         seen.append(list(argv))
         child = subprocess.Popen([sys.executable, str(script)], env={**env, **_ENV_BOX}, stdout=stdout,
-                                 stderr=stderr, cwd=repo_root)
+                                 stderr=stderr, cwd=repo_root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -349,7 +349,7 @@ def _allows(argv):
 @pytest.mark.parametrize("agent_type", ["coordinator:executor"])
 def test_headless_grok_stage_may_call_example_retrieval_repo_tools(tmp_path: Path, stub, agent_type) -> None:
     # A sizing scout gets only the shell allows (test_grok.py's sizing-scout argv contract);
-    # a code stage is the one told to call the example-retrieval-repo MCP read tools.
+    # a code stage is the one told to call the project-rag MCP read tools.
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}

@@ -1,6 +1,6 @@
 """
 WorkflowRun — one dispatch-emit run's progress, projected from its
-`run-stage.json` (CONTRACT_VERSION 4.17.0).
+`run-stage.json` (CONTRACT_VERSION 4.18.0).
 
 `status` is derived from `stage`: landed -> closed, halted -> halted, else live.
 """
@@ -14,6 +14,7 @@ from coordinator_core.contract.cockpit_schema.common import IsoDateTime
 
 WorkflowRunStage = Literal["minted", "staged", "halted", "landed"]
 WorkflowRunStatus = Literal["live", "halted", "closed"]
+WorkflowRunScope = Literal["repo", "machine"]
 
 
 class WorkflowRun(BaseModel):
@@ -35,3 +36,5 @@ class WorkflowRun(BaseModel):
     steps_planned: int | None
     """StageManifest row count, set at `staged`."""
     outcome: str | None
+    scope: WorkflowRunScope | None = None
+    """Optional; `machine` for a ceremony run, which belongs to no repo and is listed under every one. Absent on rows written before 4.18.0."""

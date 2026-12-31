@@ -69,12 +69,12 @@ def test_duplicate_node_id_collapses_to_one_row(tmp_path: Path) -> None:
     assert len(mint_tf_rows(tmp_path, "r1", dup, target_ref="t")) == 1
 
 
-def test_archived_row_suppresses_only_its_own_target(tmp_path: Path) -> None:
+def test_archived_row_reopens_only_its_own_target(tmp_path: Path) -> None:
     ids = mint_tf_rows(tmp_path, "r1", _six_targets()[:2], target_ref="t")
     _archive_first_row(tmp_path, ids[0])
     again = mint_tf_rows(tmp_path, "r2", _six_targets()[:2], target_ref="t")
-    assert again[0] == ids[0] and again[1] == ids[1]
-    assert len(_rows(tmp_path)) == 1
+    assert again[0] != ids[0] and again[1] == ids[1]
+    assert set(_rows(tmp_path)) == set(again)
 
 
 def test_file_level_target_renders_as_bare_file_never_trailing_colons(tmp_path: Path) -> None:
@@ -261,14 +261,50 @@ def _archive_first_row(root: Path, row_id: str) -> Path:
     return dest
 
 
-def test_archived_tf_row_for_the_surface_is_reused_not_reminted(tmp_path: Path) -> None:
+def test_archived_tf_row_gets_a_new_row_that_names_it(tmp_path: Path) -> None:
     ids = mint_tf_rows(tmp_path, "r1", _tests()[:1], target_ref="t")
     dest = _archive_first_row(tmp_path, ids[0])
     before = dest.read_bytes()
     again = mint_tf_rows(tmp_path, "r2", _tests()[:1], target_ref="t")
-    assert again == ids
-    assert _rows(tmp_path) == {}
+    assert again != ids
+    assert list(_rows(tmp_path)) == again
+    assert ids[0] in _rows(tmp_path)[again[0]]["body"]
     assert dest.read_bytes() == before
+
+
+def test_the_new_row_names_the_latest_of_two_archived_rows(tmp_path: Path) -> None:
+    ids = mint_tf_rows(tmp_path, "r1", _tests()[:1], target_ref="t")
+    older = _archive_first_row(tmp_path, ids[0])
+    later_id = "2099-01-01" + ids[0][len("2099-01-01"):]
+    later = older.parents[1] / "2099-01" / f"{later_id}.yaml"
+    later.parent.mkdir()
+    later.write_bytes(older.read_bytes())
+    from coordinator_core.bug_blitz.archive_index import backfill
+
+    backfill(tmp_path)
+
+    again = mint_tf_rows(tmp_path, "r2", _tests()[:1], target_ref="t")
+    body = _rows(tmp_path)[again[0]]["body"]
+    assert later_id in body and ids[0] not in body
+
+
+@pytest.mark.parametrize("indexed", [True, False], ids=["indexed", "unindexed"])
+def test_open_copy_of_an_archived_name_is_not_reused_and_the_new_row_is(tmp_path: Path, indexed: bool) -> None:
+    ids = mint_tf_rows(tmp_path, "r1", _tests()[:1], target_ref="t")
+    copy = tmp_path / "state" / "bug-backlog" / f"{ids[0]}.yaml"
+    data = copy.read_bytes()
+    _archive_first_row(tmp_path, ids[0])
+    copy.write_bytes(data)
+    if not indexed:
+        for index in (tmp_path / ".coordinator-local").rglob("*.json"):
+            index.unlink()
+
+    second = mint_tf_rows(tmp_path, "r2", _tests()[:1], target_ref="t")
+    assert second != ids
+    assert ids[0] in _rows(tmp_path)[second[0]]["body"]
+    assert mint_tf_rows(tmp_path, "r3", _tests()[:1], target_ref="t") == second
+    assert set(_rows(tmp_path)) == {ids[0], second[0]}
+    assert copy.read_bytes() == data
 
 
 def test_archived_row_on_another_surface_does_not_suppress_a_new_row(tmp_path: Path) -> None:
@@ -304,13 +340,50 @@ def test_archive_lookup_parses_only_rows_on_the_targets_surface(tmp_path: Path, 
     monkeypatch.setattr(mint_mod, "_load_tf_candidate", lambda text: parsed.append(1) or real_load(text))
 
     ids = mint_tf_rows(tmp_path, "r1", (wanted,), target_ref="t")
-    assert len(ids) == 1 and ids[0].endswith("f" * 12)
-    assert not _rows(tmp_path), "the archived row is reused, nothing is minted"
     assert len(parsed) <= 1, f"{len(parsed)} archived rows parsed for one target"
+    assert list(_rows(tmp_path)) == ids
+    assert "f" * 12 in _rows(tmp_path)[ids[0]]["body"]
 
     fresh = FailingTest(file=f"{prefix}/test_fresh.py", name="test_one", message="boom")
     assert mint_tf_rows(tmp_path, "r2", (fresh,), target_ref="t")[0] not in ids
-    assert len(_rows(tmp_path)) == 1
+    assert len(_rows(tmp_path)) == 2
+
+
+def test_an_unindexed_row_sharing_the_capped_slug_but_not_the_title_is_not_named(tmp_path: Path) -> None:
+    from coordinator_core.bug_blitz import mint as mint_mod
+
+    prefix = "pkg/a_directory_name_long_enough_to_fill_the_whole_slug"
+    wanted = FailingTest(file=f"{prefix}/test_a.py", name="test_one", message="boom")
+    other = f"TF: {prefix}/test_b.py::test_two"
+    slug = mint_mod._slug_from_title(other)
+    assert slug == mint_mod._slug_from_title(f"TF: {prefix}/test_a.py::test_one")
+    month = tmp_path / "archive" / "bug-backlog" / "2026-10"
+    month.mkdir(parents=True)
+    other_id = f"2026-10-01-{slug}-{'a' * 12}"
+    (month / f"{other_id}.yaml").write_text(f'title: "{other}"\ntags: [tf]\n', encoding="utf-8")
+
+    ids = mint_tf_rows(tmp_path, "r1", (wanted,), target_ref="t")
+
+    body = _rows(tmp_path)[ids[0]]["body"]
+    assert other_id not in body and "earlier row" not in body
+
+
+def test_unreadable_slug_matches_are_listed_five_and_the_rest_counted(tmp_path: Path) -> None:
+    from coordinator_core.bug_blitz import mint as mint_mod
+
+    wanted = _tests()[0]
+    slug = mint_mod._slug_from_title(f"TF: {wanted.file}::{wanted.name}")
+    month = tmp_path / "archive" / "bug-backlog" / "2026-10"
+    month.mkdir(parents=True)
+    old = [f"2026-10-0{i}-{slug}-{i:012x}" for i in range(1, 9)]
+    for row_id in old:
+        (month / f"{row_id}.yaml").write_text("{{{", encoding="utf-8")
+
+    ids = mint_tf_rows(tmp_path, "r1", (wanted,), target_ref="t")
+
+    body = _rows(tmp_path)[ids[0]]["body"]
+    assert [row_id for row_id in old if row_id in body] == old[3:]
+    assert "may be earlier rows" in body and "and 3 more" in body
 
 
 def test_submit_reports_missing_archive_index_without_reading_yaml(tmp_path, monkeypatch, caplog):

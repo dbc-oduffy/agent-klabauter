@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -28,9 +29,9 @@ def _repo(tmp_path):
     (root / "t").mkdir(parents=True)
     (root / "t" / "a.txt").write_text("a\n", encoding="utf-8")
     kw = no_console_creationflags()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **kw)
-    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, **kw)
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **kw)
+    git_setup.run(["git", "-C", str(root), "add", "-A"], check=True, **kw)
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "i"], check=True, **kw,
     )
     return root

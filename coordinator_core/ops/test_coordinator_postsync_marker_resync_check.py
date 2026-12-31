@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
 # Spawn ratchet: coordinator_core/tests/test_no_new_spawning_tests.py
@@ -30,7 +31,7 @@ _SCRIPT = (
 
 
 def _git_init(path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(path)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(path)], check=True, **no_console_passthrough_kwargs())
 
 
 def _make_meta_repo(tmp_path: Path) -> Path:

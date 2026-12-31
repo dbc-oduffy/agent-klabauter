@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "coordinator" / "lib"))
 
 from percolate.diff_commit import DestWrite, land_diff  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process]
 
@@ -37,7 +38,7 @@ _CHILD = textwrap.dedent(
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, **_NO_CONSOLE
     )
 

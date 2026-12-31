@@ -39,7 +39,6 @@ from coordinator_core.pickup_assemble import apply as pickup_apply
 from coordinator_core.plan_assemble.predicates import composition_graph, concurrent_preflight
 from coordinator_core.session import claims, session_facts
 from coordinator_core.workday_start import day_envelope, manifest
-from coordinator_core.write_guards import nudge_terminal_artifact_edit as nudge
 
 MONTH = "2026-01"
 FLAT = "2026-01-02-topic-flat"
@@ -215,16 +214,6 @@ def test_session_facts_terminal_sizings(tmp_path):
         tmp_path, {"degraded": False, "value": {"paths": set()}}
     )
     _both(entry["path"] for entry in fact["value"]["terminal"])
-
-
-def test_nudge_candidates_return_real_paths_newest_month_first(tmp_path):
-    _handoffs(tmp_path)
-    _seed(tmp_path, "state/sizings", ".yaml", lambda s: "status: sized\n")
-    for found, tree, suffix in (
-        (nudge._handoff_candidates(tmp_path, {"topic"}, limit=9), "state/handoffs", ".md"),
-        (nudge._sizing_candidates(tmp_path, {"topic"}, limit=9), "state/sizings", ".yaml"),
-    ):
-        assert found == [f"{tree}/{MONTH}/{SHARD}{suffix}", f"{tree}/{FLAT}{suffix}"]
 
 
 def test_dir_entries_read_flat_and_month_folders_only(tmp_path):

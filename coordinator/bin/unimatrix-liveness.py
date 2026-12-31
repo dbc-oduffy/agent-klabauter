@@ -104,6 +104,18 @@ def _park_cmd(verb, rest) -> int:
     reason = None
     if verb == "park" and len(rest) == 3 and rest[1] == "--reason":
         reason = rest[2]
+        _ensure_pkg()
+        import lib  # noqa: F401
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(__file__)
+        from coordinator_core.argv_fidelity import ArgvFidelityError, refuse_newline_argv
+
+        try:
+            refuse_newline_argv(reason, flag_name="--reason")
+        except ArgvFidelityError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     elif len(rest) != 1:
         print(_USAGE, file=sys.stderr)
         return 2

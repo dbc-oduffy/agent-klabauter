@@ -34,6 +34,18 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MINIMUM_SKILLS = ("consolidate-git", "pickup", "sizing")
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 @dataclass(frozen=True)
 class HostSpec:
     launcher: str
@@ -555,11 +567,15 @@ class Result:
     screen: str = ""
 
 
+def _fresh_results() -> dict:
+    return {c: Result() for c in CHECKS}
+
+
 @dataclass
 class Proof:
     host: str
     name: str = ""
-    results: dict = field(default_factory=lambda: {c: Result() for c in CHECKS})
+    results: dict = field(default_factory=_fresh_results)
     notes: list = field(default_factory=list)
 
     def set(self, check: str, ok: bool, detail: str, screen: str = "") -> None:
@@ -666,7 +682,7 @@ def find_launcher(host: str, override: str = "", environ=None, settings_dirs: Op
 
 
 def find_send_script() -> list[str]:
-    return [sys.executable, str(HERE / "unimatrix-send.py")]
+    return [_python(), str(HERE / "unimatrix-send.py")]
 
 
 def roster_now(env: dict, runner=subprocess.run) -> list[dict]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from contextlib import ExitStack
 
 import pytest
 
@@ -22,7 +23,8 @@ def test_replay_clone_makes_no_git_clone(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a) or pytest.fail("replay_clone spawned a process"))
     monkeypatch.setattr(lcp.base_profile, "real_record_params", lambda root, run_id: {"p": 1})
     monkeypatch.setattr(lcp.base_profile, "enter_record_fixture", lambda stack, root, params, **kw: entered.append(kw) or tmp_path)
-    monkeypatch.setattr(lcp.base_profile, "seed_real_record", lambda *a: None)
+    seeded: list = []
+    monkeypatch.setattr(lcp.base_profile, "seed_real_record", lambda *a: seeded.append(a))
     monkeypatch.setattr(lcp.base_profile, "scale_halted_runs", lambda *a: None)
     monkeypatch.setattr(lcp.base_profile, "seed_parse_verdicts", lambda *a: None)
     monkeypatch.setattr(lcp, "seed_live_halted_markers", lambda *a: None)
@@ -32,6 +34,7 @@ def test_replay_clone_makes_no_git_clone(monkeypatch, tmp_path):
     with lcp.replay_clone("ask-20260101T000000-abcdef", tmp_path, 2) as (clone, params, _before, _after):
         assert clone == tmp_path and params == {"p": 1}
     assert len(entered) == 1 and spawned == []
+    assert len(seeded) == 1 and isinstance(seeded[0][3], ExitStack)
 
 
 def test_flat_within_ten_percent():

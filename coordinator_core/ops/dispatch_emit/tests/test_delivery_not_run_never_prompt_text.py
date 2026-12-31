@@ -14,6 +14,7 @@ _WRITERS = [land_run._stage_returns, terminal_commit_review._stage_returns]
 _TIER = "tier XL excludes coordinator:delivery-verifier"
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_the_composed_ask_script_states_the_roster_reason() -> None:
     sink: dict[str, str] = {}
     script = _compose(staged_out=sink)

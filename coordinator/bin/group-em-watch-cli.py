@@ -64,6 +64,8 @@ def _seat_verdict() -> str:
         return f"held by {_holder(cands[0])}"
     if state == "ambiguous":
         return "ambiguous — several live sessions hold the seat: " + ", ".join(_holder(c) for c in cands)
+    if state == "unknown" and cands:
+        return f"unknown — recorded holder {_holder(cands[0])}, {cands[0]['reason']}"
     if state == "unknown":
         return "unknown — the holder record could not be read and no live session is named group-em-*"
     return "vacant — no box holds the seat"

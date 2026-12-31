@@ -9,6 +9,7 @@ import pytest
 from coordinator_core.ask_spool import drain
 from coordinator_core.hooks import submit_engine_ask
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 
 @pytest.fixture
@@ -17,7 +18,7 @@ def repos(tmp_path, monkeypatch):
     for name in ("spool-repo", "engine-cwd"):
         path = tmp_path / name
         path.mkdir()
-        subprocess.run(["git", "init", "-q", str(path)], check=True, **no_console_creationflags())
+        init_repo_from_template(path)
         made.append(path)
     monkeypatch.chdir(made[1])
     return made

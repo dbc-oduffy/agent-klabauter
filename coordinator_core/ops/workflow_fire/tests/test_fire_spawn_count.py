@@ -14,6 +14,7 @@ import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -60,7 +61,7 @@ def fire_target(tmp_path: Path) -> tuple[Path, Path]:
     cnw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, creationflags=cnw)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, creationflags=cnw)
     script = repo / "workflow.mjs"
     script.write_text("// emitted workflow\n", encoding="utf-8")
     return repo, script
@@ -69,7 +70,7 @@ def fire_target(tmp_path: Path) -> tuple[Path, Path]:
 def _fire(monkeypatch, fire_target, *, native_dir):
     """Run the wait=False fire; return (record, [argv of every Popen the op started])."""
     repo, script = fire_target
-    monkeypatch.setattr(fire, "_native_plugin_dir", lambda: native_dir)
+    monkeypatch.setattr(fire, "registered_coordinator_dir", lambda: native_dir)
     monkeypatch.setattr(fire.time, "sleep", lambda _s: None)
     shim_dir = str(repo)
     real_popen = subprocess.Popen

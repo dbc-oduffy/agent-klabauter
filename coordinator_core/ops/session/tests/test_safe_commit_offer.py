@@ -55,6 +55,7 @@ from coordinator_core.ipc import dispatch_message
 from coordinator_core.session import claim_index, core, scope, touch_record
 from coordinator_core.tests.git_seed import seeded_repo
 from coordinator_core.ops.session import safe_commit_offer
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
 # Real git spawn is load-bearing: compute_offer's dirty-set math and
@@ -1410,10 +1411,10 @@ class TestCommitGroupPhantomPreFilter:
         repo = _make_repo(tmp_path)
         core.init("mine", cwd=str(repo))
         (repo / "a.py").write_text("a")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "a.py"], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add a"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -1442,10 +1443,10 @@ class TestCommitGroupPhantomPreFilter:
         repo = _make_repo(tmp_path)
         core.init("mine", cwd=str(repo))
         (repo / "a.py").write_text("a")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "a.py"], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add a"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -1510,10 +1511,10 @@ class TestCommitGroupPhantomPreFilter:
         repo = _make_repo(tmp_path)
         core.init("mine", cwd=str(repo))
         (repo / "peer.py").write_text("peer\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "peer.py"], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add peer.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -1532,11 +1533,11 @@ class TestCommitGroupPhantomPreFilter:
             # pre-filter's spine read (already done -- `peer.py` classed
             # tracked) and this, `commit_paths`' own spine read. HEAD no
             # longer carries `peer.py` by the time the engine reads it.
-            subprocess.run(
+            git_setup.run(
                 ["git", "add", "--", "peer.py"], cwd=repo, check=True,
                 **no_console_passthrough_kwargs(),
             )
-            subprocess.run(
+            git_setup.run(
                 ["git", "commit", "-q", "-m", "peer removes peer.py"], cwd=repo,
                 check=True, **no_console_passthrough_kwargs(),
             )
@@ -1677,11 +1678,11 @@ class TestHandler:
         """
         repo = _make_repo(tmp_path)
         (repo / "claimed.py").write_text("tracked")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "claimed.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "add claimed.py"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -2058,8 +2059,8 @@ def _landed_commit(repo, filenames):
     """Commit `filenames` (created here) and return the new sha."""
     for name in filenames:
         (repo / name).write_text("x\n")
-    subprocess.run(["git", "add", *filenames], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "landed"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", *filenames], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "landed"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True,
         **no_console_creationflags(),
@@ -2389,15 +2390,15 @@ class TestRenderReportDegradedScopeInput:
 def _make_memo_send_receiver_repo(tmp_path):
     root = tmp_path / "receiver-repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "t"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "t"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True, **no_console_passthrough_kwargs())
     inbox = root / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
     (inbox / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init receiver"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init receiver"], cwd=root, check=True, **no_console_passthrough_kwargs())
     return root
 
 
@@ -2950,10 +2951,10 @@ class TestSpawnBudget:
         repo = _make_repo(tmp_path)
         for i in range(3):
             (repo / ("f%02d.txt" % i)).write_text("seed\n", newline="")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "."], cwd=repo, check=True, **no_console_passthrough_kwargs()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "seed files"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -2993,11 +2994,11 @@ class TestSpawnBudget:
         (repo / ".gitattributes").write_text(
             "[attr]crlfpin text eol=crlf\n*.cmd crlfpin\n"
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "add", ".gitattributes"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "pin"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -3019,11 +3020,11 @@ class TestSpawnBudget:
         """
         repo = _make_repo(tmp_path)
         (repo / ".gitattributes").write_text("*.cmd text eol=crlf\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", ".gitattributes"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "pin"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
         )
@@ -3076,10 +3077,10 @@ class TestGitignoredPathsAreWithheld:
     def _repo_with_ignore_rule(self, tmp_path):
         repo = _make_repo(tmp_path)
         (repo / ".gitignore").write_text("*.jsonl\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", ".gitignore"], cwd=repo, check=True, **no_console_creationflags()
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "ignore"], cwd=repo, check=True,
             **no_console_creationflags(),
         )
@@ -3109,11 +3110,11 @@ class TestGitignoredPathsAreWithheld:
     def test_commit_keeps_a_tracked_path_an_ignore_rule_matches(self, tmp_path):
         repo = self._repo_with_ignore_rule(tmp_path)
         (repo / "kept.jsonl").write_text("v1\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "-f", "kept.jsonl"], cwd=repo, check=True,
             **no_console_creationflags(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "commit", "-q", "-m", "kept"], cwd=repo, check=True,
             **no_console_creationflags(),
         )

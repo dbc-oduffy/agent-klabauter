@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import unclaimed_dirt_stage
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -26,7 +27,7 @@ DIRT = [*HEAD[:1], '    monkeypatch.setattr("coordinator_core.codex_runner.grok.
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

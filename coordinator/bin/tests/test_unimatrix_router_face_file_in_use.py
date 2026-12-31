@@ -222,6 +222,7 @@ def test_shutdown_with_a_held_file_completes_and_frees_the_lease(tmp_path, monke
     base.run(tmp_path, monkeypatch, scenario)
 
 
+@pytest.mark.deliberate_wall_clock(reason="a file is held by another process; the loop must not wait for it")
 def test_a_held_file_never_stalls_the_loop(tmp_path, monkeypatch):
     holds = Holds(monkeypatch)
 

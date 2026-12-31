@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.completion_receipts.model import receipt_rel_path
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.records_query import query_records
 from coordinator_core.ops.dispatch_emit import reverify_delivery, verdict_supersession
 from coordinator_core.ops.emit.sections import health
@@ -84,7 +85,7 @@ def test_spend_row_path_is_write_rel(tmp_path):
 @pytest.mark.cadence
 def test_superseding_review_path_is_write_rel(tmp_path):
     def git(*args):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
             cwd=tmp_path, capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout.strip()

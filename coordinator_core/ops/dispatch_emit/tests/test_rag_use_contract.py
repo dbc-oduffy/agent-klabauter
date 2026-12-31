@@ -225,6 +225,7 @@ def test_tier_none_when_example_retrieval_repo_absent(tmp_path):
 
 def test_tier_rag_when_installed_by_mcp_settings_dir_or_plugin(tmp_path):
     assert _tier(tmp_path, mcp=["project-rag"]) == "rag"
+    assert _tier(tmp_path, mcp=["this-repo"]) == _tier(tmp_path, mcp=["reference-library"]) == "rag"
     assert _tier(tmp_path, settings_dir=True) == "rag"
     plug = tmp_path / "example-retrieval-repo-plugin"
     (plug / ".claude-plugin").mkdir(parents=True)

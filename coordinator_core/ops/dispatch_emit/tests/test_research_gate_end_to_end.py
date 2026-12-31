@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import pipeline_compose as compose_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PIPELINE_RELAY_CLAUSE, WORKFLOW_SCRIPT_CAP_BYTES
 from coordinator_core.ops.dispatch_emit.tests.test_research_emit_script_cap import _emit
 from coordinator_core.ops.research_close import _handler
@@ -80,7 +81,7 @@ def test_the_close_params_require_the_notebooklm_claims(emitted):
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )

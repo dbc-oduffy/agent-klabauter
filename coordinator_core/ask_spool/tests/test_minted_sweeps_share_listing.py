@@ -1,4 +1,4 @@
-"""A drain, an idle-tick sweep and a classify_tree call each list the record root once, minted_shells and minted_bound included."""
+"""A drain lists the record root once, minted_shells included."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ask_spool import drain, minted_bound, minted_shells, record
+from coordinator_core.ask_spool import drain, minted_shells, record
 from coordinator_core.ask_spool.tests.test_drain import Engine, _spool
 from coordinator_core.ops import warp_run_deliverable as wrd
 from coordinator_core.ops.dispatch_emit import minted_run, run_pointers, run_token
@@ -24,7 +24,6 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: False)
     monkeypatch.setattr(host_session_registry, "terminal_receipt_dead", lambda sid, directory=None, **kw: False)
-    minted_bound._LAST_TICK.clear()
 
 
 def _minted(root: Path) -> str:
@@ -47,29 +46,6 @@ def _count(monkeypatch, root: Path) -> dict:
 
     monkeypatch.setattr(os, "scandir", counting)
     return count
-
-
-def test_idle_tick_sweeps_list_the_record_root_once(tmp_path, monkeypatch):
-    _minted(tmp_path)
-    count = _count(monkeypatch, tmp_path)
-    minted_bound._run_sweeps(str(tmp_path), time.time() + LATE)
-    assert count["n"] == 1
-
-
-def test_classify_tree_lists_the_record_root_once(tmp_path, monkeypatch):
-    _minted(tmp_path)
-    count = _count(monkeypatch, tmp_path)
-    minted_bound.classify_tree(tmp_path, time.time() + LATE)
-    assert count["n"] == 1
-
-
-def test_classify_tree_with_blocker_waiters_shares_the_listing_with_shells(tmp_path, monkeypatch):
-    _minted(tmp_path)
-    count = _count(monkeypatch, tmp_path)
-    monkeypatch.setattr(minted_bound, "_classify_tree", lambda *a, **k: [])
-    monkeypatch.setattr(minted_bound, "_minted_blocker_waiters", lambda root, now: minted_shells.shells(root, now=now) and [])
-    minted_bound.classify_tree(tmp_path, time.time() + LATE)
-    assert count["n"] == 1
 
 
 def test_a_drain_lists_the_record_root_once(tmp_path, monkeypatch):

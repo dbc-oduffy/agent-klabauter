@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, run_hunk_claims, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -33,7 +34,7 @@ IMPORT = "from pkg.definer import new_fn"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout
 

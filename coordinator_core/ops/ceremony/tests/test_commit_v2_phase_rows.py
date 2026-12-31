@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import json
 import subprocess
@@ -20,7 +21,7 @@ _SID = "11111111-2222-4333-8444-555555555555"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

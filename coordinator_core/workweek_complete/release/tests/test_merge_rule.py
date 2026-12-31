@@ -10,6 +10,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops import gate_validate_invocable as gvi
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete.release import merge_rule
 from coordinator_core.workweek_complete.release.contract import GATE_IDS, GateRecord
 
@@ -17,7 +18,7 @@ NOTES = "archive/release-notes/2026-10-12-v1.2.3.md"
 
 
 def _g(cwd: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args],
         cwd=cwd, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.git.run import GitResult  # noqa: E402
+from coordinator_core.testing import git_setup
 from percolate import dest_refresh  # noqa: E402
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -21,7 +22,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, **_NO_CONSOLE
     )
 

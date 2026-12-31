@@ -2,10 +2,12 @@
 
 Reply: ``checkouts[]`` (kind, caller, disk_bytes, cpu_seconds, avoidable), ``by_caller{}`` rollup,
 ``scratch_trees[]`` (producer, live references, reclaim disposition per top-level ``scratch/`` tree, with its
-nested git roots) and ``summary``.
+nested git roots), ``throwaway[]`` (path, folder, maker, maker_pid, maker_alive, age_secs, disk_bytes, truncated per
+copy in this repo's throwaway folders and ``scratch/benchmark-clones``) and ``summary``.
 
 Negative-spec: deletes, moves and writes nothing (``summary.deleted`` is always 0, no ``apply`` flag); scans
-only roots derived from ``repo_root`` (never a drive walk); the only process spawn is one
+only roots derived from ``repo_root``, plus this repo's throwaway folder under the configured scratch root
+(never a drive walk); the only process spawn is one
 ``git worktree list --porcelain``; checkouts are identified by reading ``.git``, ``commondir``,
 ``objects/info/alternates`` and ``config`` directly.
 """
@@ -23,12 +25,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from coordinator_core import run_scratch
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet.checkout_inventory_contract import (
     REUSE_SLOT_RELPATH,
     CheckoutRecord,
     caller_for_dirname,
 )
+from coordinator_core.ops.fleet.scratch_hygiene_plan import (
+    BENCHMARK_CLONES_DIRNAME,
+    MIRROR_PARENT_DIRNAME,
+    maker_pid,
+    mirror_held,
+    throwaway_roots,
+)
+from coordinator_core.temp_layout import THROWAWAY_DIRNAME
 from coordinator_core.win_portability import no_console_creationflags
 
 #: Whole-call allowance for the disk walks; each target gets a fair share of what remains.
@@ -44,7 +55,6 @@ MAX_NESTED_LISTED = 25
 MAX_PIDS_LISTED = 10
 
 _AGENT_WORKTREE_MARKER = ".claude/worktrees/"
-_BENCHMARK_CLONES_DIRNAME = "benchmark-clones"
 _HOLD_DIRNAME = "scratch-hold"
 #: Ceiling on the op's single `git worktree list` spawn.
 _GIT_TIMEOUT_SECS = 20
@@ -319,6 +329,34 @@ def _classify_dir(path: Path, repo: _Repo) -> _Target | None:
     return _Target(path, "em_duplicate", caller, _head_sha(gitdir), notes)
 
 
+def _throwaway_entries(repo_root: Path) -> list[tuple[Path, str]]:
+    """``(path, folder)`` for every throwaway folder of this repo, benchmark-clones leftovers included."""
+    found: list[tuple[Path, str]] = []
+    for root in throwaway_roots(repo_root):
+        for child in _child_dirs(root):
+            if child.name == "pytest":
+                continue
+            if child.name == MIRROR_PARENT_DIRNAME:
+                found.extend((key, str(child)) for key in _child_dirs(child))
+            else:
+                found.append((child, str(root)))
+    bench = repo_root / "scratch" / BENCHMARK_CLONES_DIRNAME
+    found.extend((child, str(bench)) for child in _child_dirs(bench))
+    return found
+
+
+def _maker_of(path: Path) -> tuple[str, int | None, bool | None]:
+    """``(maker, maker_pid, maker_alive)``: a mirror key answers from its lock, any other from its name."""
+    if path.parent.name == MIRROR_PARENT_DIRNAME:
+        return MIRROR_PARENT_DIRNAME, None, mirror_held(path)
+    pid = maker_pid(path.name)
+    maker = caller_for_dirname(path.name)
+    if maker is None:
+        prefix = path.name if pid is None else path.name[: path.name.rfind(f"{pid}-")].rstrip("-_")
+        maker = prefix or path.name
+    return maker, pid, None if pid is None else run_scratch.pid_alive(pid)
+
+
 def _collect_candidates(repo: _Repo, entries: list[dict[str, Any]] | None, seen: set[str]) -> list[_Target]:
     root = repo.root
     targets: list[_Target] = []
@@ -358,18 +396,28 @@ def _collect_candidates(repo: _Repo, entries: list[dict[str, Any]] | None, seen:
         add(target)
 
     scratch = root.joinpath("scratch")
-    slot_dir, bench_dir = scratch.joinpath(*REUSE_SLOT_RELPATH[1:]), scratch / _BENCHMARK_CLONES_DIRNAME
+    slot_dir, bench_dir = scratch.joinpath(*REUSE_SLOT_RELPATH[1:]), scratch / BENCHMARK_CLONES_DIRNAME
     for child in _child_dirs(slot_dir):
         gitdir = _gitdir_of(child)
         if gitdir is not None:
-            add(_Target(child, "engine_snapshot", "clean_clone_proof", _head_sha(gitdir), ["reuse slot under scratch/checkout-reuse"]))
+            add(_Target(child, "engine_snapshot", "clean_clone_proof", _head_sha(gitdir), [f"reuse slot under scratch/{slot_dir.name}"]))
     for child in _child_dirs(bench_dir):
         gitdir = _gitdir_of(child)
         if gitdir is not None:
             caller = caller_for_dirname(child.name) or "isolated_clone"
             add(_Target(child, "engine_snapshot", caller, _head_sha(gitdir), ["under scratch/benchmark-clones"]))
+    for entry, folder in _throwaway_entries(root):
+        if folder == str(bench_dir):
+            continue
+        # The clone is the folder itself (mkdtemp_for_clone) or a child of it (fresh_git_clone).
+        for candidate in (entry, *_child_dirs(entry)):
+            gitdir = _gitdir_of(candidate)
+            if gitdir is None or _shares_repo(candidate, repo, gitdir) is None:
+                continue
+            caller = _maker_of(entry)[0]
+            add(_Target(candidate, "engine_snapshot", caller, _head_sha(gitdir), [f"under {folder}"]))
     for child in _child_dirs(scratch):
-        if child in (slot_dir, bench_dir):
+        if child in (slot_dir, bench_dir) or child.name == THROWAWAY_DIRNAME:
             continue
         add(_classify_dir(child, repo))
     for sibling in _child_dirs(root.parent):
@@ -483,9 +531,10 @@ def inventory(
     scratch = root / "scratch"
     trees: list[Path] = []
     for child in _child_dirs(scratch):
-        if child.name == REUSE_SLOT_RELPATH[1] or child.name == _BENCHMARK_CLONES_DIRNAME or _norm(child) in seen:
+        if child.name in (REUSE_SLOT_RELPATH[1], BENCHMARK_CLONES_DIRNAME, THROWAWAY_DIRNAME) or _norm(child) in seen:
             continue
         trees.append(child)
+    copies = _throwaway_entries(root)
 
     cpu, pids = _cpu_buckets([t.path for t in targets] + trees)
 
@@ -493,13 +542,15 @@ def inventory(
     primary_skip = frozenset({_norm(p) for p in skipped} | {_fast_norm(p) for p in skipped})
     deadline_total = started + max(budget_secs, 0.0)
     plan: list[tuple[str, Any]] = [("checkout", t) for t in targets] + [("tree", p) for p in trees]
+    plan += [("copy", p) for p, _folder in copies]
     walks: dict[str, _Walk] = {}
+    copy_walks: dict[str, _Walk] = {}
     for index, (what, item) in enumerate(plan):
         path = item.path if what == "checkout" else item
         remaining = max(deadline_total - time.perf_counter(), 0.0)
         share = remaining / (len(plan) - index)
         skip = primary_skip if (what == "checkout" and item.kind == "primary") else frozenset()
-        walks[_norm(path)] = _walk(
+        (copy_walks if what == "copy" else walks)[_norm(path)] = _walk(
             path,
             entry_budget=entry_budget,
             deadline=time.perf_counter() + share,
@@ -584,6 +635,28 @@ def inventory(
             }
         )
 
+    throwaway: list[dict[str, Any]] = []
+    now = time.time()
+    for path, folder in copies:
+        walk = copy_walks[_norm(path)]
+        maker, pid, alive = _maker_of(path)
+        try:
+            age = round(max(now - path.stat().st_mtime, 0.0), 1)
+        except OSError:
+            age = None
+        throwaway.append(
+            {
+                "path": str(path),
+                "folder": folder,
+                "maker": maker,
+                "maker_pid": pid,
+                "maker_alive": alive,
+                "age_secs": age,
+                "disk_bytes": walk.bytes,
+                "truncated": walk.truncated,
+            }
+        )
+
     by_kind: dict[str, int] = {}
     for rec in checkouts:
         by_kind[rec["kind"]] = by_kind.get(rec["kind"], 0) + 1
@@ -596,7 +669,9 @@ def inventory(
         "scratch_trees": len(scratch_trees),
         "scratch_tree_disk_bytes": sum(t["disk_bytes"] for t in scratch_trees),
         "nested_em_duplicate_roots": nested_em,
-        "truncated_any": any(r["truncated"] for r in checkouts) or any(t["truncated"] for t in scratch_trees),
+        "throwaway": len(throwaway),
+        "throwaway_disk_bytes": sum(c["disk_bytes"] for c in throwaway),
+        "truncated_any": any(r["truncated"] for r in [*checkouts, *scratch_trees, *throwaway]),
         "git_spawns": 1,
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
         "process_ms": round((time.process_time() - cpu_started) * 1000, 1),
@@ -606,6 +681,7 @@ def inventory(
         "checkouts": checkouts,
         "by_caller": by_caller,
         "scratch_trees": scratch_trees,
+        "throwaway": throwaway,
         "summary": summary,
         "exit_code": 0,
     }

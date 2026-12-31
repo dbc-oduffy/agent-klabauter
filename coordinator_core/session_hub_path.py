@@ -10,8 +10,18 @@ hooks hot path must not pay it). Zero spawns on the path-math functions.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
+
+# Set only by a test run: children that resolve the hub then report their hub writes.
+if os.environ.get("COORDINATOR_HUB_WITNESS_FILE"):
+    try:
+        from coordinator_core.testing.hub_witness import install as _install_hub_witness
+
+        _install_hub_witness()
+    except Exception:  # noqa: BLE001 -- a test aid never breaks the resolver
+        pass
 
 HUB_NAME = "coordinator-sessions"
 

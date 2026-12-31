@@ -1,4 +1,6 @@
-"""The halted-record landing stage commits only its own claimed paths, never a sibling run's."""
+"""The halt-record commit stages run records only, and never a sibling run's claimed path.
+
+Own product stays dirty for the landing commit, and a sibling's claim on a declared path does not take it away."""
 
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_record_commit, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.session import touch_record
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
@@ -69,12 +72,12 @@ def test_sibling_sizing_is_withheld_and_stays_dirty(repo, halted, monkeypatch):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    assert out["withheld"] == {SIBLING_SIZING: "sibling-claimed"}
+    assert out["halt_commit"]["committed"] is True, out
+    assert out["withheld"] == {SIBLING_SIZING: "sibling-claimed", "a.py": HALT_PRODUCT_REASON}
     names = _landed(repo, out, "--name-only")
-    assert "a.py" in names and SIBLING_SIZING not in names and SIBLING_FILE not in names
+    assert "a.py" not in names and SIBLING_SIZING not in names and SIBLING_FILE not in names
     status = _git(["status", "--porcelain", "-uall"], repo)
-    assert SIBLING_SIZING in status and SIBLING_FILE in status and "a.py" not in status
+    assert SIBLING_SIZING in status and SIBLING_FILE in status and "a.py" in status
     assert SIBLING_SIZING not in _git(["log", "-1", "--format=%B"], repo)
 
 
@@ -85,7 +88,7 @@ def test_commit_halt_withholds_sibling_path(repo, halted, monkeypatch):
 
     out = _call(repo, {"halted": "commit", "reason": "review"})
 
-    assert out["committed"] is True, out
+    assert out["halt_commit"]["committed"] is True, out
     names = _landed(repo, out, "--name-only")
     assert SIBLING_SIZING not in names and SIBLING_FILE not in names
     assert out["withheld"][SIBLING_SIZING] == "sibling-claimed"
@@ -102,23 +105,25 @@ def test_halted_run_leaves_review_edits_unlanded_and_names_them(repo, monkeypatc
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
+    assert out["halt_commit"]["committed"] is True, out
     assert out["review_edits_unlanded"] == {"a_review.py": "halted-run", SIBLING_FILE: "halted-run"}
     names = _landed(repo, out, "--name-only")
-    assert "a.py" in names and "a_review.py" not in names and SIBLING_FILE not in names
+    assert "a.py" not in names and "a_review.py" not in names and SIBLING_FILE not in names
     status = _git(["status", "--porcelain", "-uall"], repo)
-    assert "a.py" not in status and "a_review.py" in status and SIBLING_FILE in status
+    assert "a.py" in status and "a_review.py" in status and SIBLING_FILE in status
     message = _git(["log", "-1", "--format=%B"], repo)
     assert "Review-Edit-Unlanded: a_review.py" in message
 
 
-def test_own_declared_path_a_sibling_also_claims_still_lands(repo):
+def test_own_declared_path_a_sibling_also_claims_is_owed_to_the_landing_commit(repo):
     _sibling(repo, halted=True)
     _run_a(repo)
     _marker_script(repo, [("C1", [SIBLING_FILE])], DONE)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    assert SIBLING_FILE in _landed(repo, out, "--name-only")
-    assert SIBLING_FILE not in (out.get("withheld") or {})
+    assert out["halt_commit"]["committed"] is True, out
+    assert out["withheld"][SIBLING_FILE] == HALT_PRODUCT_REASON
+    assert out["missing_code_writes"] == [SIBLING_FILE]
+    assert SIBLING_FILE not in _landed(repo, out, "--name-only")
+    assert SIBLING_FILE in _git(["status", "--porcelain", "-uall"], repo)

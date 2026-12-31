@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: 6 of this file's tests spawn a real git process because the
 # property under test is git's own behaviour -- idempotent annotated-tag cut/push
@@ -43,7 +44,7 @@ cmd_recovery_branch = _mod.cmd_recovery_branch
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
     )
 
@@ -176,7 +177,7 @@ def test_cut_tag_must_contain_fails_loud_when_not_ancestor(tmp_path: Path) -> No
 
 
 def _run_git_allow_fail(args: list[str], cwd: Path) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

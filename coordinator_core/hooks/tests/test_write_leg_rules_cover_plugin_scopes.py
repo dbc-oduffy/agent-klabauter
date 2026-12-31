@@ -16,7 +16,7 @@ import pytest
 from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_RULES
 
 #: Answered by the engine, so deliberately in no row.
-_ENGINE_ANSWERED = frozenset({"guard-abs-path-literal-on-write.py", "em-presubmit-advisory.py"})
+_ENGINE_ANSWERED = frozenset({"em-presubmit-advisory.py"})
 
 _DOCTRINE = ("coordinator/skills/", "coordinator/agents/", "coordinator/commands/", "coordinator/snippets/",
              "coordinator/docs/wiki/")

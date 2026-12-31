@@ -44,8 +44,10 @@ def test_default_ask_reports_answer_run_id_and_ordered_sites() -> None:
     assert result["run_id"]
     assert result["injected_wait_ms"] == 2000.0 * sum(s["count"] for s in result["charged_sites"])
     assert result["pre_answer_ms"] == round(result["injected_wait_ms"] + result["process_ms"], 1)
-    # The premint answer writes one run-token record; the state/warp directory walk is off the pre-answer path.
-    assert not any(s["kind"] == "scandir" for s in result["charged_sites"])
+    # The raw ask's emit runs in the hook and asks once whether the repo is Unreal, which lists the repo root alone;
+    # the state/warp directory walk is off the pre-answer path.
+    walks = [s for s in result["charged_sites"] if s["kind"] == "scandir"]
+    assert [(s["caller"], s["example"], s["count"]) for s in walks] == [("ue_project_detection.py:root_uprojects", ".", 1)]
     assert any(s["kind"] == "write" for s in result["charged_sites"])
-    assert result["bulk_charged"] == 0
-    assert "[BULK]" not in prof.render(result)
+    assert result["bulk_charged"] == 1
+    assert prof.render(result).count("[BULK]") == 1

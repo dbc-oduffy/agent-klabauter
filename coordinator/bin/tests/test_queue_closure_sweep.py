@@ -24,6 +24,7 @@ from queue_closure import (  # noqa: E402
     DUPLICATE_KEY, SURFACE_ELSEWHERE, SURFACE_VANISHED, VERIFIED_OPEN, classify_repo,
 )
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -297,7 +298,7 @@ def _git(root, *args, date=None) -> str:
            if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
     if date:
         env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"{date}T12:00:00Z"
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", root, *args],
         capture_output=True, text=True, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

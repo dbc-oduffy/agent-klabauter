@@ -19,6 +19,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import
     _write,
     repo,  # noqa: F401  (fixture)
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -31,7 +32,7 @@ ONE_VERDICT = {**EMPTY_WAVE, "wave_reviews": [WAVE_REVIEW]}
 
 
 def _docs_only(repo) -> None:
-    _write(repo, "docs/reference/x.md", "x\n")
+    journaled_write(repo, RUN, "docs/reference/x.md", "x\n")
     request = CommitRequest(
         chunks=(ChunkCommit(id="C1", title="t", paths=("docs/reference/x.md",)),), deliverable_id=DLV, plan_path=PLAN
     )

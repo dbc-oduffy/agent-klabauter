@@ -96,12 +96,15 @@ def test_revise_and_staged_stall_match_emitted_root_on_deferred_fire(root: Path)
     ],
 )
 def test_fire_lookup_matches_script_path_basename_when_run_id_absent(root: Path, script_path: str):
+    from coordinator_core.ops.workflow_fire.fire import _pid_birth
+
     _write_fire(
         root,
         {
             "fire_id": "f-basename",
             "state": "running",
             "pid": os.getpid(),
+            "pid_birth": _pid_birth(os.getpid()),
             "script_path": script_path,
         },
     )

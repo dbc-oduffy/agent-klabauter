@@ -12,6 +12,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_REPO_ROOT))
 
 from coordinator_core.hooks import auto_push  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import (  # noqa: E402
     resolve_git_common_dir,
     resolve_git_dir,
@@ -21,7 +22,7 @@ _NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(args, cwd, check=True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

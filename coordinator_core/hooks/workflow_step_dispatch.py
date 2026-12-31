@@ -24,10 +24,9 @@ from coordinator_core.ipc import register_op
 GENERATES: list = []
 
 
-def _settle_shell_windows(params: dict) -> None:
+def _settle_shell_windows(payload: dict) -> None:
     """On SubagentStop, credit and end the agent's open own-edit windows; fails open."""
     try:
-        payload = payload_of(params)
         if payload.get("hook_event_name") != "SubagentStop" or not payload.get("agent_id"):
             return
         from coordinator_core.write_guards import record_run_own_edit
@@ -39,7 +38,8 @@ def _settle_shell_windows(params: dict) -> None:
 
 @register_op("hooks.workflow_step_dispatch")
 async def _handler(params: dict, repo_root=None) -> dict:
-    await asyncio.to_thread(_settle_shell_windows, params)  # off the loop: a settle sweeps and writes files
+    payload = payload_of(params)
+    await asyncio.to_thread(_settle_shell_windows, payload)  # off the loop: a settle sweeps and writes files
     return no_advisory()
 
 

@@ -100,10 +100,10 @@ def _timed(root: Path) -> tuple:
 
 def run_benchmark(base: Optional[Path] = None, size: int = TRANSCRIPT_BYTES) -> dict:
     """`{cold, repeat, append}` rows of `(process_ms, live run id)` under `base` (a temp dir when None)."""
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     owned = base is None
-    base = make_managed_temp_dir(prefix="warp-live-earlier-") if owned else Path(base)
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="warp-live-earlier-") if owned else Path(base)
     try:
         with live_environment(base):
             warm_root, _ = build_fixture(base / "warm", size=2 * 1024 * 1024)

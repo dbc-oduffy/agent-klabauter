@@ -37,7 +37,7 @@ def test_judge_clause_carries_halt_gap_lines_and_the_gaps_closed_instruction() -
     assert "JSON.stringify(_gate.resume_ledger.remaining ?? {})" in clause
     assert "pins the gap and does not close it" in clause
     assert f"return {GAPS_CLOSED_FIELD} with one {{gap, how}} per halt gap line" in clause
-    assert "asserts a gap line's state is not_met" in clause
+    assert "asserts a gap line\\'s state is not_met" in clause
     assert clause.index("Halt gap lines, by row: ") > clause.index("Judge only these requirement rows")
     assert clause.index("Halt gap lines, by row: ") < clause.index("No requirement row is left to judge")
 
@@ -49,7 +49,7 @@ def test_refire_legs_say_gaps_still_open_and_carry_the_rule(monkeypatch: pytest.
     assert script.count(_NEW_LEAD) == 3
     labels = [script[script.index("label:", m.start()) :].split(",", 1)[0] for m in re.finditer(re.escape(_NEW_LEAD), script)]
     assert labels == ["label: 'ledger-replan'", "label: 'ledger-late'", "label: 'ledger-remaining'"]
-    assert HALT_GAP_RULE in script
+    assert ask_compose._js_string_literal(HALT_GAP_RULE)[1:-1] in script
 
 
 def test_the_next_action_ledger_verdict_forwards_gaps_closed(monkeypatch: pytest.MonkeyPatch) -> None:

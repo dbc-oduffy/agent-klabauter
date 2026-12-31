@@ -70,7 +70,7 @@ def test_dispatch_emit_returns_run_token_in_flight_and_the_holders_token_stays_a
     assert run_token.admits(repo, run_id, holder, script)
 
 
-def test_a_refire_after_the_reaper_halts_the_holder_mints_a_new_token_and_retires_the_old(tmp_path) -> None:
+def test_a_refire_after_the_reaper_halts_the_holder_mints_a_new_token_and_keeps_the_old_for_landing(tmp_path) -> None:
     (tmp_path / ".git").mkdir()
     old = run_token.mint(tmp_path, RUN, SCRIPT, launcher_pid=_other_live_pid())
     directory = record_dir(tmp_path, RUN)
@@ -81,6 +81,9 @@ def test_a_refire_after_the_reaper_halts_the_holder_mints_a_new_token_and_retire
     halted_run.mark_resumed(directory)
     assert fresh != old
     assert run_token.admits(tmp_path, RUN, fresh, SCRIPT)
+    assert run_token.admits(tmp_path, RUN, old, SCRIPT)
+    newer = run_token.mint(tmp_path, RUN, SCRIPT)
+    assert run_token.admits(tmp_path, RUN, newer, SCRIPT)
     assert not run_token.admits(tmp_path, RUN, old, SCRIPT)
 
 

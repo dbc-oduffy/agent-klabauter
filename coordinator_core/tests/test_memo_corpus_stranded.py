@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core import memo_corpus
 from pathlib import Path
 
@@ -13,7 +14,7 @@ _INBOX = "state/cross-repo/inbox"
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

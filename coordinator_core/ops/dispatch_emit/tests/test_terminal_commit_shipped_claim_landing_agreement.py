@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered
     _write,
     repo,  # noqa: F401  (fixture)
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -32,10 +33,16 @@ def _note(*paths: str) -> str:
     return "# Delivery\n\n## What shipped\n\n" + "".join(f"- `{p}`\n" for p in paths)
 
 
+def _met_verdict() -> dict:
+    """A verdict the ledger passes, so the call reaches the shipped-claim gate: the sizing holds PM words,
+    so the changelog row is mandatory and is departed with a reason."""
+    return _verdict({"status": "departed", "departure_reason": "no changelog in this fixture"})
+
+
 def _call(root, incomplete=("C9",), token=None) -> dict:
     params = {
         "script_path": "run.mjs", "incomplete_chunks": list(incomplete), "inline_review": _REVIEWED,
-        "session_id": _SID, "ledger_verdict": _verdict({"essential": False}), "run_id": RUN,
+        "session_id": _SID, "ledger_verdict": _met_verdict(), "run_id": RUN,
     }
     if token:
         params["run_token"] = token
@@ -51,15 +58,15 @@ def _strand_c3(root, report: str) -> None:
         deliverable_id="dlv-alpha-aaaaaa", plan_path="docs/plans/p.md",
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
-    _write(root, "reports/C3.md", report)
-    _write(root, "y.py", "y = 1\n")
-    _write(root, "a.py", "a = 1\n")
+    journaled_write(root, RUN, "reports/C3.md", report)
+    journaled_write(root, RUN, "y.py", "y = 1\n")
+    journaled_write(root, RUN, "a.py", "a = 1\n")
 
 
 def test_a_claim_on_a_halted_peers_withheld_file_is_peer_owned_and_lands(repo, monkeypatch):  # noqa: F811
-    _write(repo, "a.py", "a = 1\n")
-    _write(repo, "x.py", "x = 1\n")
-    _write(repo, NOTE, _note("a.py", "x.py"))
+    journaled_write(repo, RUN, "a.py", "a = 1\n")
+    journaled_write(repo, RUN, "x.py", "x = 1\n")
+    journaled_write(repo, RUN, NOTE, _note("a.py", "x.py"))
     halted_withheld_index.add_run(repo, SIBLING, ["x.py"])
     real_gate = terminal_commit.shipped_gate
 
@@ -84,9 +91,9 @@ def test_a_claim_on_a_halted_peers_withheld_file_is_peer_owned_and_lands(repo, m
 
 
 def test_a_claim_on_this_runs_own_halted_hold_is_not_peer_owned(repo):  # noqa: F811
-    _write(repo, "a.py", "a = 1\n")
-    _write(repo, "x.py", "x = 1\n")
-    _write(repo, NOTE, _note("a.py", "x.py"))
+    journaled_write(repo, RUN, "a.py", "a = 1\n")
+    journaled_write(repo, RUN, "x.py", "x = 1\n")
+    journaled_write(repo, RUN, NOTE, _note("a.py", "x.py"))
     halted_withheld_index.add_run(repo, RUN, ["x.py"])
 
     out = _call(repo)
@@ -98,7 +105,7 @@ def test_a_claim_on_this_runs_own_halted_hold_is_not_peer_owned(repo):  # noqa: 
 
 def test_a_claim_on_a_stranded_partial_rows_file_refuses_row_grade_owed_until_credited(repo):  # noqa: F811
     _strand_c3(repo, "PARTIAL: edits done\nNot done: `rebuild-plugin` rc=0 AC, EM must run it\n")
-    _write(repo, NOTE, _note("a.py", "y.py"))
+    journaled_write(repo, RUN, NOTE, _note("a.py", "y.py"))
 
     out = _call(repo, incomplete=("C3",))
 
@@ -121,9 +128,9 @@ def test_a_claim_on_an_em_withheld_declared_file_refuses_naming_the_withhold_rea
         deliverable_id="dlv-alpha-aaaaaa", plan_path="docs/plans/p.md",
     )
     _write(repo, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
-    _write(repo, "a.py", "a = 1\n")
-    _write(repo, "b.py", "b = 1\n")
-    _write(repo, NOTE, _note("a.py", "b.py"))
+    journaled_write(repo, RUN, "a.py", "a = 1\n")
+    journaled_write(repo, RUN, "b.py", "b = 1\n")
+    journaled_write(repo, RUN, NOTE, _note("a.py", "b.py"))
     _write(
         repo, f"state/warp/{RUN}/withhold.jsonl",
         json.dumps({"path": "b.py", "reason": "peer owns this", "at": "t"}) + "\n",
@@ -142,10 +149,10 @@ def test_a_plain_unbacked_claim_still_refuses_naming_source_and_reason(repo):  #
         deliverable_id="dlv-alpha-aaaaaa", plan_path="docs/plans/p.md",
     )
     _write(repo, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
-    _write(repo, "a.py", "a = 1\n")
-    _write(repo, "ghost.py", "x = 1\n")
+    journaled_write(repo, RUN, "a.py", "a = 1\n")
+    journaled_write(repo, RUN, "ghost.py", "x = 1\n")
     _write(repo, ".gitignore", "scratch/\n.coordinator-local/\nghost.py\n")  # declared yet ignored: never lands
-    _write(repo, NOTE, _note("ghost.py"))
+    journaled_write(repo, RUN, NOTE, _note("ghost.py"))
     token = run_token.mint(repo, RUN, "run.mjs")
 
     out = _call(repo, token=token)

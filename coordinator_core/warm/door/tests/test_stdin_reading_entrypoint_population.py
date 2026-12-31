@@ -30,8 +30,10 @@ Cross-repo consequence (staff-eng finding 5, EM-accepted): each allowlisted
 name is resolved to a `.py` body under the CONFIGURED bin roots —
 `repos.agent_klabauter` and `repos.content_root` in the machine-local
 registry (`coordinator_core.machine_resolver.registry_get`), both SIBLING
-WORKING TREES, not this repo. Neither this module nor C2's parity test can
-be made to pass or fail by a agent-klabauter commit alone: an edit landed only in
+WORKING TREES, not this repo. On a box with no published engine this checkout,
+the tree that engine is published from, answers in its place. Elsewhere neither
+this module nor C2's parity test can be made to pass or fail by a agent-klabauter commit
+alone: an edit landed only in
 klabauter's or coordinator-content-repo's own `coordinator/bin/` changes this derivation's
 answer with no corresponding commit here. GREEN IS THE DANGEROUS POLARITY: a
 newly stdin-reading DoE entrypoint whose body this derivation cannot resolve
@@ -68,11 +70,14 @@ _BIN_ROOT_REGISTRY_KEYS = ("repos.agent_klabauter", "repos.content_root")
 
 #: Hand-maintained exclusion the derivation honours (a name enrolled by a
 #: docstring/comment/dead-branch match, or otherwise a known false positive
-#: this textual scan cannot itself tell apart from a live read). Empty
-#: today -- add a name here only with a citation of WHY the match is not a
-#: live stdin read. Kept per this chunk's C1 body, which requires "a
-#: hand-maintained exclusion the derivation honours" even while unused.
-HAND_EXCLUDED_NAMES: frozenset = frozenset()
+#: this textual scan cannot itself tell apart from a live read). Add a name
+#: here only with a citation of WHY the match is not a
+#: live stdin read.
+#:
+#: percolate-mirror, percolate-round: `sys.stdin.isatty()` guards the publish
+#: prompt, and a run with no terminal is refused by name (exit 3), never read.
+#: Neither is published, so the engine the door dials does not carry them.
+HAND_EXCLUDED_NAMES: frozenset = frozenset({"percolate-mirror", "percolate-round"})
 
 #: Allowlisted entrypoints whose stdin read lives in the engine module the
 #: bin trampoline calls into, never in the bin body this scan reads. The
@@ -107,17 +112,18 @@ def load_allowlisted_names() -> "frozenset[str]":
 def configured_bin_roots() -> "list[Path]":
     """The `coordinator/bin` directories under every configured sibling
     working tree, in registry-key order, filtered to directories that exist
-    on this machine. An unset registry key or an absent tree is silently
-    skipped here -- an entrypoint that cannot be resolved under any
-    configured root simply does not match and drops off the derived set."""
+    on this machine; this checkout's own stands in for an absent published
+    engine. An absent content root is silently skipped here -- an entrypoint
+    that cannot be resolved under any configured root simply does not match
+    and drops off the derived set."""
     roots = []
     for key in _BIN_ROOT_REGISTRY_KEYS:
         raw = registry_get(key)
-        if not raw:
-            continue
-        candidate = Path(raw) / "coordinator" / "bin"
-        if candidate.is_dir():
+        candidate = Path(raw) / "coordinator" / "bin" if raw else None
+        if candidate is not None and candidate.is_dir():
             roots.append(candidate)
+        elif key == "repos.agent_klabauter":
+            roots.append(_REPO_ROOT / "coordinator" / "bin")
     return roots
 
 
@@ -184,16 +190,7 @@ def test_derivation_runs_and_returns_non_empty_set():
     bin roots and returns at least one name. This test does NOT assert the
     set equals any particular list of names (see module docstring's
     Negative-spec) -- C2's parity test is where the set is compared against
-    the static table.
-
-    Skips (rather than fails) when this machine has neither configured bin
-    root available -- per `no-single-machine-assumptions`, a box carrying
-    neither sibling clone is a portability fact, not a derivation defect."""
-    if not configured_bin_roots():
-        pytest.skip(
-            "neither repos.agent_klabauter nor repos.content_root resolves to an "
-            "existing coordinator/bin on this machine"
-        )
+    the static table."""
     result = derive_stdin_reading_entrypoints()
     assert isinstance(result, frozenset)
     assert len(result) > 0, (

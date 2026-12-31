@@ -60,7 +60,7 @@ def test_pytest_runs_the_runs_only_test_when_it_is_a_new_untracked_file(tmp_path
     out = cov.verify(root, RUN, head, [PY_TEST], touched=[PY_TEST])
 
     assert out.verdict == "green", out
-    assert PY_TEST in out.detail
+    assert "1 passed" in out.detail, out.detail
 
 
 def test_vitest_runs_the_runs_only_test_when_it_is_a_new_untracked_file(tmp_path, monkeypatch):

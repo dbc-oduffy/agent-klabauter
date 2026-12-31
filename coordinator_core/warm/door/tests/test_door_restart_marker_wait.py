@@ -65,6 +65,9 @@ def arranged():
         (root / "coordinator_core" / "_engine_stamp").write_text(
             f"restart-marker-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
         )
+        (root / "coordinator_core" / "_engine_source_head").write_text(
+            f"restart-marker-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
+        )
         (root / "coordinator" / "bin").mkdir(parents=True)
         (root / "coordinator" / "bin" / "coordinator-invoke.py").write_text(
             f"print({FALLBACK_MARKER!r})\nraise SystemExit(42)\n", encoding="utf-8"
@@ -94,13 +97,15 @@ def arranged():
 
 def _run(door: Path, root: Path, sentinel: Path):
     env = dict(os.environ)
+    env.pop("COORDINATOR_WARM", None)  # a caller's opt-out sends every door call cold
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     env[_SENTINEL_ENV] = str(sentinel)
     env.pop("COORDINATOR_DOOR_STDIN_MODE", None)
     env.pop("COORDINATOR_WARM", None)
     started = time.monotonic()
     proc = subprocess.run(
-        [str(door), "ping"], input=b"", capture_output=True, env=env, timeout=60, cwd=str(root)
+        [str(door), "ping"], input=b"", capture_output=True, env=env, timeout=60, cwd=str(root),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return proc, time.monotonic() - started
 
@@ -187,11 +192,13 @@ def test_fresh_restart_marker_queues_the_door_and_spawns_nothing_while_held(arra
     root, door, svc, sentinel, _ = arranged
     marker = _hold(svc)
     env = dict(os.environ)
+    env.pop("COORDINATOR_WARM", None)  # a caller's opt-out sends every door call cold
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     env[_SENTINEL_ENV] = str(sentinel)
     proc = subprocess.Popen(
         [str(door), "ping"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, env=env, cwd=str(root),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         time.sleep(1.5)

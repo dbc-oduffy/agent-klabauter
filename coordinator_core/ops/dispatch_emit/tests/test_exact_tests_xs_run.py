@@ -103,7 +103,7 @@ def test_a_listed_xs_run_stages_the_list_not_the_default_and_the_leg_runs_only_i
     writes = [SRC]
     manifest = _stage(repo, run_id, writes)
     assert [r["id"] for r in manifest["rows"]] == ["X1"]
-    assert manifest["rows"][0]["writes"] == writes
+    assert manifest["rows"][0]["writes"] == [*writes, DEFAULT_TEST]
     assert manifest["exact_tests"] == manifest["test_targets"] == LIST
     assert DEFAULT_TEST in manifest["exact_tests_not_run"]
     assert not manifest.get("no_test_target")
@@ -111,7 +111,7 @@ def test_a_listed_xs_run_stages_the_list_not_the_default_and_the_leg_runs_only_i
     again = _stage(repo, run_id, writes)
     assert again["exact_tests"] == again["test_targets"] == LIST
     assert tuple(again["exact_tests"]) == exact_tests.read_pin(repo, run_id)
-    assert again["rows"][0]["writes"] == writes
+    assert again["rows"][0]["writes"] == [*writes, DEFAULT_TEST]
 
     ok = _leg(run_id, list(again["test_targets"]), tmp_path / "ok.json")
     assert ok["_code"] == 0 and ok["status_after"] == "pass", ok

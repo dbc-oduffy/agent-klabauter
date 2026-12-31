@@ -1,6 +1,5 @@
 """bump-out-of-repo-tool-write names `repo.provision_local` in its deny text for a Write into a
-provisioned or absent sibling, verdict unchanged, and names nothing for a target outside the
-session repo's parent."""
+provisioned sibling, verdict unchanged. A Write into no repo gets the one advisory line (DR-475), without the route."""
 
 from __future__ import annotations
 
@@ -9,7 +8,11 @@ import subprocess
 
 import pytest
 
+from coordinator_core.bash_guards import _write_bump_applicability as applicability
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
+from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RISK
+from coordinator_core.machine_profile import ADVISORY_PREFIX
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.sibling_repo_provision_contract import MARKER_NAME, ROUTE_REMEDY
 from coordinator_core.testing.home_sandbox import sandbox_home
 from coordinator_core.tests.git_seed import seeded_repo
@@ -26,12 +29,18 @@ _SESSION = "sess-tool-remedy"
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     root = tmp_path.resolve()
     sandbox_home(monkeypatch, root / "home")
+    # The guard is silent below the temp root, where this world may stand.
+    monkeypatch.setattr(applicability.tempfile, "gettempdir", lambda: str(root / "temp"))
+    monkeypatch.setattr(applicability, "_posix_tmp_literal", lambda: str(root / "temp"))
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
     own = seeded_repo(root / "work" / "own", name="Test")
     session_start.write_session_start_record(_SESSION, launch_cwd=str(own))
 
     provisioned = root / "work" / "provisioned"
     provisioned.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=provisioned, check=True, capture_output=True,
+    git_setup.run(["git", "init", "-q"], cwd=provisioned, check=True, capture_output=True,
                    **no_console_creationflags())
     (provisioned / ".git" / MARKER_NAME).write_text(json.dumps({"name": "provisioned"}),
                                                    encoding="utf-8")
@@ -46,24 +55,25 @@ def _payload(path, own):
 
 
 def _reason(result) -> str:
-    return result["hookSpecificOutput"]["additionalContext"]
+    hso = result["hookSpecificOutput"]
+    return hso.get("permissionDecisionReason") or hso["additionalContext"]
 
 
 def test_write_into_provisioned_target_advises_and_names_route(world) -> None:
     result = guard.check(_payload(world["provisioned"] / "a.txt", world["own"]))
     assert result is not None
-    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert _reason(result).endswith(ROUTE_REMEDY)
 
 
-def test_write_into_absent_sibling_names_route_when_it_advises(world) -> None:
+def test_write_into_absent_sibling_gets_the_advisory_line(world) -> None:
     from coordinator_core.ops.sibling_repo_provision_contract import remedy_applies
 
     assert remedy_applies(world["absent"] / "a.txt", world["own"]) is True
     result = guard.check(_payload(world["absent"] / "a.txt", world["own"]))
-    if result is not None:
-        assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
-        assert _reason(result).endswith(ROUTE_REMEDY)
+    assert result is not None
+    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert _reason(result) == ADVISORY_PREFIX + CROSS_REPO_WARN_RISK
 
 
 def test_write_into_unmarked_sibling_repo_has_no_route(world) -> None:
@@ -75,8 +85,8 @@ def test_write_into_unmarked_sibling_repo_has_no_route(world) -> None:
 def test_write_outside_parent_has_no_route(world) -> None:
     world["elsewhere"].mkdir()
     result = guard.check(_payload(world["elsewhere"] / "a.txt", world["own"]))
-    if result is not None:
-        assert ROUTE_REMEDY not in _reason(result)
+    assert result is not None
+    assert _reason(result) == ADVISORY_PREFIX + CROSS_REPO_WARN_RISK
 
 
 def test_remedy_is_text_only_verdict_matches_unremedied(world, monkeypatch: pytest.MonkeyPatch) -> None:

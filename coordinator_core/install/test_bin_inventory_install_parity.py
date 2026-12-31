@@ -40,9 +40,12 @@ oracle surface.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
-from coordinator_core.install import substrate
+from coordinator_core.install import door_install, substrate
 from coordinator_core.install.substrate import (
     _derive_agent_helper_target_map,
     _install_bin_resolvers,
@@ -61,7 +64,7 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def test_every_live_bin_inventory_entry_lands_in_a_real_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _run_real_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     ml_bin = tmp_path / "ml_bin"
     ch_bin = tmp_path / "ch_bin"
     bin_dst = tmp_path / "bin_dst"
@@ -88,16 +91,29 @@ def test_every_live_bin_inventory_entry_lands_in_a_real_install(monkeypatch: pyt
     # carries no stamp, so resolve the root directly for this same-repo test.
     monkeypatch.setattr(substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test"))
 
-    forwarder_candidates = set(_derive_agent_helper_target_map(_REPO_ROOT / "coordinator" / "bin"))
-    assert forwarder_candidates, (
-        "the forwarder-candidate scan must be non-empty for this test to assert anything"
-    )
-
     _install_bin_resolvers(
         ml_bin, ch_bin, bin_dst,
         check_only=False,
         python3_cmd_resolved_bin="/usr/bin/python3",
     )
+    return bin_dst
+
+
+def test_every_live_bin_inventory_entry_lands_in_a_real_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    forwarder_candidates = set(_derive_agent_helper_target_map(_REPO_ROOT / "coordinator" / "bin"))
+    assert forwarder_candidates, (
+        "the forwarder-candidate scan must be non-empty for this test to assert anything"
+    )
+
+    bin_dst = _run_real_install(monkeypatch, tmp_path)
+
+    # Windows cannot run an extensionless forwarder by bare name, so a
+    # publish-renamed name has no launcher there under its source spelling.
+    door_root = substrate._door_engine_root()
+    unlaunchable = {
+        name for name in forwarder_candidates
+        if sys.platform == "win32" and door_root and door_install.renamed_script(door_root, name)
+    }
 
     inventory = big.load_bin_inventory()
     assert inventory.ok, f"bin-inventory.json failed to load: {inventory.error}"
@@ -116,6 +132,7 @@ def test_every_live_bin_inventory_entry_lands_in_a_real_install(monkeypatch: pyt
         if name in forwarder_candidates
         and name.lower() not in disposed_stems
         and name not in installed_names
+        and name not in unlaunchable
     ]
     assert not missing, (
         f"{len(missing)} bin-inventory.json entr(y/ies) are forwarder-eligible "
@@ -123,3 +140,39 @@ def test_every_live_bin_inventory_entry_lands_in_a_real_install(monkeypatch: pyt
         f"relocation-ledger disposition) but did NOT land in a real "
         f"_install_bin_resolvers pass: {sorted(missing)}"
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="renamed names get no launcher on Windows")
+def test_renamed_launchers_run_the_published_script_with_an_empty_name_map(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    table = door_install.publish_rename_table()
+    renamed = {
+        name: table[target]
+        for name, target in _derive_agent_helper_target_map(_REPO_ROOT / "coordinator" / "bin").items()
+        if target in table
+    }
+    assert {"check-agent-klabauter-doctor-sentinel", "probe-cwd-example-retrieval-repo-relevance"} <= set(renamed)
+    engine = tmp_path / "engine"
+    (engine / "coordinator" / "bin").mkdir(parents=True)
+    (engine / "coordinator_core").mkdir()
+    (engine / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
+    _write(engine / "coordinator" / "bin" / "published-name-map.json", "{}\n")
+    # The resolver accepts a root only when this sentinel CLI is present.
+    _write(engine / "coordinator" / "bin" / "archive-stamp-cli.py", "")
+    for published in renamed.values():
+        _write(engine / "coordinator" / "bin" / published, f"print('ran {published}')\n")
+    monkeypatch.setattr(substrate, "_door_engine_root", lambda: engine)
+
+    bin_dst = _run_real_install(monkeypatch, tmp_path)
+
+    assert not (bin_dst / "publish").exists()
+    env = {**os.environ, "COORDINATOR_ENGINE_ROOT": str(engine)}
+    for name, published in renamed.items():
+        done = subprocess.run(
+            [str(bin_dst / name)],
+            capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert done.returncode == 0, done.stderr
+        assert f"ran {published}" in done.stdout

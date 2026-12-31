@@ -12,7 +12,7 @@ PORTED_OPS = (
     "hooks.em_presubmit_advisory",
     "hooks.guard_corpus_first",
     "hooks.guard_git_merge_dirty_tree",
-    "hooks.example_retrieval_repo_abort_banner",
+    "hooks.project_rag_abort_banner",
     "hooks.preuse_python_thread_caps",
 )
 

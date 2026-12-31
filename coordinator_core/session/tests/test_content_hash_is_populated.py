@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.session import core, touch_record
 from coordinator_core.win_portability import no_console_creationflags
@@ -39,7 +40,7 @@ def _run(coro):
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path) -> str:

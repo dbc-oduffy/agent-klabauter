@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from coordinator_core.git.commit import checkin_blob_sha
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halted_run import (
     HALT_REFUSED_PATHS_FIELD, HALTED_FILE, refused_path_entries, write_halt_marker,
@@ -100,7 +101,7 @@ def test_halted_record_commit_records_every_refused_path(tmp_path):
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args):
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout
 

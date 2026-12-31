@@ -47,6 +47,7 @@ from .fixtures.real_git import (
     make_peer_staged_path,
     real_git_repo,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Real-git spawn is load-bearing: the docstring says it plainly -- index/
@@ -57,7 +58,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True
     , **no_console_creationflags())
 
@@ -469,8 +470,9 @@ def test_red_proof_empty_path_set_bare_dashdash_sweeps_whole_index(tmp_path):
     make_agree_path(repo, "file.txt", "content\n")
     msg_file = _write_msg(tmp_path)
 
-    result = subprocess.run(
+    result = git_setup.real_git(
         ["git", "commit", "-F", str(msg_file), "--"],
+        reason="what git commit does with an empty trailing pathspec is the assertion",
         cwd=str(repo), capture_output=True, text=True,
     **no_console_creationflags())
 

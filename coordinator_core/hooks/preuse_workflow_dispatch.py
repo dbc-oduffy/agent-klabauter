@@ -288,10 +288,10 @@ def _args_inline(payload: dict) -> Optional[dict]:
 def _handler(params: dict, repo_root=None) -> dict:
     """Merged PreToolUse(Workflow) verdict: first deny verbatim, else one composed envelope."""
     params = payload_of(params)
-    return run_phased(OP_NAME, params, _chain, told_unjudged)
+    return run_phased(OP_NAME, params, lambda payload: _chain(payload, repo_root), told_unjudged)
 
 
-def _chain(params: dict) -> dict:
+def _chain(params: dict, repo_root=None) -> dict:
     payload = dict(payload_of(params))
     envs: List[dict] = []
 
@@ -332,10 +332,27 @@ def _chain(params: dict) -> dict:
         envs.append(inlined)
 
     skipped: List[str] = []
+    from coordinator_core.hooks.allow_emitted_workflow_fire import RECEIPT_SCRIPT_SNAPSHOT_KEY
+    from coordinator_core.ops.dispatch_emit.script_tier_admission import admitted_snapshot
+
+    snapshot = admitted_snapshot(payload, repo_root) if not payload.get("agent_id") else None
+    path_input = dict(payload["tool_input"]) if snapshot is not None else None
+    bound_input = None
+    if snapshot is not None:
+        try:
+            bound_input = {**payload["tool_input"], "script": snapshot.content.decode("utf-8")}
+            bound_input.pop("scriptPath", None)
+        except UnicodeDecodeError:
+            snapshot = None
+    payload[RECEIPT_SCRIPT_SNAPSHOT_KEY] = snapshot
     threaded: Optional[dict] = None
     later_rewrite = False
     for leg_name, module in LEGS:
         check_deadline(leg_name)
+        if leg_name == _THREADED_REWRITE_LEG and bound_input is not None:
+            # Bind even when the tier leg fails open; receipt approval covers these bytes.
+            payload["tool_input"] = bound_input
+            envs.append({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": bound_input}})
         try:
             with leg(leg_name):
                 out = _load_handler(module)(dict(payload))
@@ -354,17 +371,44 @@ def _chain(params: dict) -> dict:
         if leg_name == _THREADED_REWRITE_LEG and isinstance(rewritten, dict):
             threaded = rewritten
             payload["tool_input"] = rewritten
-            hso = dict(_hso(out))
-            hso.pop("updatedInput")
-            out = {**out, "hookSpecificOutput": hso}
+            if snapshot is None:
+                hso = dict(_hso(out))
+                hso.pop("updatedInput")
+                out = {**out, "hookSpecificOutput": hso}
         elif isinstance(rewritten, dict):
             later_rewrite = True
         envs.append(out)
 
-    _breadcrumb(skipped)
     composed = _compose(envs)
-    if threaded is not None and not later_rewrite:
+    if threaded is not None and not later_rewrite and snapshot is None:
         composed = composed or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
         out_hso = composed["hookSpecificOutput"]
         out_hso["updatedInput"] = {**(out_hso.get("updatedInput") or {}), **threaded}
+    if composed is not None and (bound_input is not None or (threaded is not None and "script" in threaded)):
+        merged_input = _hso(composed).get("updatedInput")
+        if isinstance(merged_input, dict) and "script" in merged_input:
+            merged_input.pop("scriptPath", None)
+            if bound_input is not None:
+                # The receipt and tier legs judged frozen bytes, not a mutable path.
+                fallbacks: List[str] = []
+                current = admitted_snapshot({**payload, "tool_input": path_input}, repo_root,
+                                            fallbacks=fallbacks)
+                if current == snapshot and merged_input["script"] == bound_input["script"]:
+                    merged_input.pop("script")
+                    merged_input["scriptPath"] = path_input["scriptPath"]
+                elif fallbacks:
+                    # The record expired or collided during this launch; pin the frozen
+                    # script at definition tier without repeating receipt advisories.
+                    try:
+                        from coordinator_core.hooks.block_workflow_unmodeled_agent import _handler as pin_tiers
+
+                        fallback = pin_tiers({**payload, "tool_input": merged_input,
+                                              RECEIPT_SCRIPT_SNAPSHOT_KEY: None}, repo_root)
+                        rewritten = _hso(fallback).get("updatedInput")
+                        if isinstance(rewritten, dict):
+                            merged_input.update(rewritten)
+                    except Exception:
+                        if _THREADED_REWRITE_LEG not in skipped:
+                            skipped.append(_THREADED_REWRITE_LEG)
+    _breadcrumb(skipped)
     return composed or no_advisory()

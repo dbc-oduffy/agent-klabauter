@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon, locked_write
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_byte_gate, land_deadline, land_leg_record, land_resume, land_run
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -49,7 +50,7 @@ class _Clock:
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True, creationflags=_NO_WINDOW
     )
     real = locked_write.held_lock

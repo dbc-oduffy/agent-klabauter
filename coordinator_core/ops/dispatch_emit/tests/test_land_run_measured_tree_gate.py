@@ -9,8 +9,9 @@ import json
 import pytest
 
 from coordinator_core.git import commit
-from coordinator_core.ops.dispatch_emit import land_run
-from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit import edit_guarded, land_run, own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path, record_dir
+from coordinator_core.ops.dispatch_emit.in_run_widen import widened_paths
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import (  # noqa: F401
     RUN2,
     halted,
@@ -21,6 +22,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_met_over_footprint_b
     C4_PATH,
     LANE,
     LANE_TEST,
+    RUN_DIR_ROOT,
     _stage_replanned_run,
 )
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_remaining_leg_footprint_fence import _terminal_with
@@ -60,7 +62,7 @@ def test_breach_path_the_record_omits_refuses_naming_it(halted) -> None:  # noqa
     out = _terminal_with(halted, token, resume, _VERDICT)
 
     assert out["committed"] is False and out["refused"] == land_run.LANDING_TREE_DIFFERS, out
-    assert set(out["paths"]) == {LANE, LANE_TEST}
+    assert set(out["paths"]) == {C4_PATH, LANE, LANE_TEST}
     assert _git(halted, "rev-parse", "HEAD") == head
     assert LANE in _git(halted, "status", "--porcelain", "--", LANE)
     assert land_run._measured_rev_call(RUN2) in out["error"]
@@ -81,7 +83,7 @@ def test_breach_path_the_record_carries_lands_and_is_disclosed(halted) -> None: 
     out = _terminal_with(halted, token, resume, _VERDICT)
 
     assert out["committed"] is True, out.get("paths")
-    assert out["scope_expanded"] == sorted([LANE, LANE_TEST])
+    assert {LANE, LANE_TEST} <= set(widened_paths(halted / RUN_DIR_ROOT / RUN2))
     landed = set(_git(halted, "show", "--name-only", "--format=", out["sha"]).split())
     assert {C3_PATH, LANE, LANE_TEST} <= landed
 
@@ -98,15 +100,21 @@ def test_landing_a_declared_path_the_record_omits_refuses(halted) -> None:  # no
     assert _git(halted, "rev-parse", "HEAD") == head
 
 
-def test_no_record_keeps_the_silent_withhold(halted) -> None:  # noqa: F811
+def test_no_record_keeps_the_silent_withhold(halted, monkeypatch) -> None:  # noqa: F811
+    # Only an edit-guarded path is withheld for being outside the footprint.
+    monkeypatch.setattr(edit_guarded, "is_edit_guarded", lambda p, root=None: "doctrine" if p == LANE_TEST else None)
     resume, token = _stage(halted)
-    measured_rev_record_path(halted, RUN2).parent.mkdir(parents=True, exist_ok=True)  # the dir the record would sit in
+    journal = own_edit_journal.journal_path(record_dir(halted, RUN2))
+    state = measured_rev_record_path(halted, RUN2).parent
+    state.mkdir(parents=True, exist_ok=True)  # the dir the record would sit in
+    # trap: the empty state dir moves `record_dir` there, so the journal has to follow.
+    (state / journal.name).write_bytes(journal.read_bytes())
 
     out = _terminal_with(halted, token, resume, _VERDICT)
 
     assert out["committed"] is True, out
     assert "scope_expanded" not in out
-    assert out["footprint_breach"]
+    assert out["footprint_breach"] == [LANE_TEST]
     landed = set(_git(halted, "show", "--name-only", "--format=", out["sha"]).split())
     assert LANE_TEST not in landed
 

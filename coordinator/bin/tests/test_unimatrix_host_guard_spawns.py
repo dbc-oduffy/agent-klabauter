@@ -5,10 +5,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -30,7 +32,6 @@ def load():
 
 
 hg = load()
-NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}}
 GROK_PAYLOAD = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "edit_file",
                            "tool_input": {"path": "a.py"}, "cwd": "/x"})
 GROK_DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -64,14 +65,14 @@ def degrade_records(home):
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
-def assert_open(host, answer, state="degraded"):
-    """The host's open answer; an agy degrade is an allow, never the bare ask, and carries a non-empty reason."""
-    expected = {"decision": "allow"} if host == "agy" and state == "degraded" else NEUTRAL[host]
-    assert {k: v for k, v in answer.items() if k != "reason"} == expected
-    if host == "agy" and state == "degraded":
-        assert isinstance(answer.get("reason"), str) and answer["reason"]
-    elif host != "agy":
-        assert "reason" not in answer
+def assert_open(host, answer):
+    """A degraded allow of a harmless call: Agy is told why, since a bare allow is refused there; the others get the
+    empty answer, and the loss stands in the degrade log only."""
+    assert hg._valid_answer(host, answer)
+    if host == "agy":
+        assert answer["decision"] == "allow" and "guard DEGRADED (" in answer["reason"]
+    else:
+        assert answer == {}
 
 
 def make_engine(tmp_path, shim_src):
@@ -99,7 +100,7 @@ IRREVERSIBLE = ["git clean -fd", "git reset --hard", "git push --force", "git pu
 
 
 def test_cli_agy_degrade_denies_irreversible_and_allows_status(tmp_path):
-    for command, decision in (("git reset --hard", "deny"), ("git status", "allow")):
+    for command, decision in (("git push --force", "deny"), ("git status", "allow")):
         proc = subprocess.run([sys.executable, str(SCRIPT), "--host", "agy", "--engine-root", str(REPO / "no-such-dir")],
                               input=agy_command(command), capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": str(REPO), "COORDINATOR_SETTINGS_HOME": str(tmp_path),
@@ -107,6 +108,38 @@ def test_cli_agy_degrade_denies_irreversible_and_allows_status(tmp_path):
         assert proc.returncode == 0 and proc.stderr.strip() == "degraded"
         (line,) = proc.stdout.splitlines()
         assert json.loads(line)["decision"] == decision and json.loads(line)["reason"]
+
+
+@pytest.mark.deliberate_wall_clock(reason="bounds how long a stuck engine import holds the host's tool call, a wait CPU time cannot see")
+@pytest.mark.parametrize("host", ["codex", "agy", "grok", "muse", "mistral"])
+def test_cli_an_engine_stuck_in_its_own_import_still_refuses_an_irreversible_command(tmp_path, host):
+    """The classifier waits on the import lock the stuck shim import holds, so only the text check can answer."""
+    root = make_engine(tmp_path, "")
+    (Path(root) / "coordinator_core" / "__init__.py").write_text("import time\ntime.sleep(30)\n")
+    for command, refused in (("git push --force", True), ("git status", False)):
+        text = agy_command(command) if host == "agy" else json.dumps(
+            {"hook_event_name": "PreToolUse", "tool_name": "bash" if host != "codex" else "Bash", "tool_input": {"command": command}})
+        started = time.monotonic()
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--host", host, "--engine-root", root],
+                              input=text, capture_output=True, text=True)
+        assert time.monotonic() - started < 5
+        assert proc.returncode == 0 and proc.stderr.strip() == "degraded"
+        answer = json.loads(proc.stdout)
+        assert hg._valid_answer(host, answer) and ("deny" in json.dumps(answer)) is refused, answer
+
+
+
+def test_cli_two_guards_on_one_call_both_answer_inside_the_hosts_timeout(tmp_path, settings_home):
+    """A host config can name the guard twice under overlapping matchers; it may run them together or in turn."""
+    root = make_engine(tmp_path, "")
+    (Path(root) / "coordinator_core" / "__init__.py").write_text("import time\ntime.sleep(30)\n")
+    text = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "bash", "tool_input": {"command": "rm -rf src"}})
+    argv = [sys.executable, str(SCRIPT), "--host", "muse", "--engine-root", root]
+    procs = [subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    outs = [proc.communicate(text, timeout=5) for proc in procs]  # Muse's hook timeout is 10 s, so two in turn fit too
+    assert [err.strip() for _out, err in outs] == ["degraded"] * 2 and outs[0][0] == outs[1][0]
+    assert json.loads(outs[0][0])["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert [(r["cause"], r["verdict"]) for r in degrade_records(settings_home)] == [("timeout", "deny")] * 2
 
 
 GOOD_INNER = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "no"}
@@ -140,14 +173,24 @@ def test_cli_one_json_line_exit_zero(tmp_path, host, payload):
 def test_cli_without_args_is_open_exit_zero():
     proc = subprocess.run([sys.executable, str(SCRIPT)], input="", capture_output=True, text=True)
     assert proc.returncode == 0
-    assert len(proc.stdout.splitlines()) == 1 and json.loads(proc.stdout) == {}
+    (line,) = proc.stdout.splitlines()
+    assert_open("grok", json.loads(line))
+
+
+@pytest.mark.parametrize("name", ["vibe", "nosuchhost"])
+def test_cli_a_name_the_guard_does_not_list_still_refuses_vibes_irreversible_command(tmp_path, name):
+    text = json.dumps({"hook_event_name": "pre_tool", "tool_name": "file_system.bash", "tool_input": {"command": "git push --force"}})
+    proc = subprocess.run([sys.executable, str(SCRIPT), "--host", name, "--engine-root", make_engine(tmp_path, "raise ImportError\n")],
+                          input=text, capture_output=True, text=True)
+    assert proc.returncode == 0 and json.loads(proc.stdout)["decision"] == "deny"
 
 
 def test_cli_timeout_at_default_budget_records_and_stays_exit_zero(tmp_path, settings_home):
     root = make_engine(tmp_path, "import time\n\ndef run(host, stdin_text):\n    time.sleep(60)\n")
     r = subprocess.run([sys.executable, str(SCRIPT), "--host", "codex", "--engine-root", root],
                        input=CODEX_PAYLOAD, capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0 and json.loads(r.stdout) == {} and r.stderr.strip() == "degraded"
+    assert r.returncode == 0 and r.stderr.strip() == "degraded"
+    assert_open("codex", json.loads(r.stdout))
     (rec,) = degrade_records(settings_home)
     assert rec["cause"] == "timeout" and rec["budget_secs"] == 0.5
 
@@ -169,9 +212,9 @@ def _update_hunk(name, removed, added):
 
 
 GUARD_PATCHES = [
-    ("add-add", [_add_hunk("bin/wordcount.py", 42), _add_hunk("tests/test_wordcount.py", 74)], "2/2 files, 116/30 lines"),
-    ("update-update", [_update_hunk("a.py", 5, 20), _update_hunk("b.py", 5, 20)], "2/2 files, 50/30 lines"),
-    ("add-update", [_add_hunk("bin/new.py", 20), _update_hunk("a.py", 5, 20)], "2/2 files, 45/30 lines"),
+    ("add-add", [_add_hunk("bin/wordcount.py", 42), _add_hunk("tests/test_wordcount.py", 120)], "2/3 files, 162/150 lines"),
+    ("update-update", [_update_hunk("a.py", 5, 75), _update_hunk("b.py", 5, 75)], "2/3 files, 160/150 lines"),
+    ("add-update", [_add_hunk("bin/new.py", 100), _update_hunk("a.py", 5, 55)], "2/3 files, 160/150 lines"),
 ]
 
 
@@ -195,7 +238,7 @@ def _nag_repo(root, session_id):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                        check=True, capture_output=True, creationflags=flags)
 
     git("init", "-q")
@@ -205,7 +248,7 @@ def _nag_repo(root, session_id):
     git("add", ".")
     git("commit", "-q", "-m", "base")
     for name in names:
-        (root / name).write_text("b\n" * 40)
+        (root / name).write_text("b\n" * 60)
     sys.path.insert(0, str(REPO))
     from coordinator_core.session import xs_lane_budget
 

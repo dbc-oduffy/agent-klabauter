@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.merge_assemble import apply as merge_apply
+from coordinator_core.testing import git_setup
 from coordinator_core.merge_assemble import ops as ma_ops
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -24,7 +25,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,
@@ -45,7 +46,9 @@ def feature_repo(tmp_path: Path) -> Path:
     _git(repo, "config", "commit.gpgsign", "false")
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
     (repo / "coordinator.local.md").write_text("---\ntag_prefix: v\n---\n", encoding="utf-8")
-    _git(repo, "add", "base.txt", "coordinator.local.md")
+    # An installed repo ignores the engine's runtime dir.
+    (repo / ".gitignore").write_text(".coordinator-local/\n", encoding="utf-8")
+    _git(repo, "add", "base.txt", "coordinator.local.md", ".gitignore")
     _git(repo, "commit", "-q", "-m", "base")
     _git(repo, "tag", "v0.1.0")
     _git(repo, "checkout", "-q", "-b", "feature/x")
@@ -55,7 +58,7 @@ def feature_repo(tmp_path: Path) -> Path:
     _git(repo, "add", "feature.txt", "CHANGELOG.md")
     _git(repo, "commit", "-q", "-m", "feature work")
     origin = tmp_path / "origin.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
         check=True,
         creationflags=_NO_WINDOW,
@@ -169,7 +172,7 @@ def _make_series_repo(
     _git(repo, "add", "feature.txt", "CHANGELOG.md")
     _git(repo, "commit", "-q", "-m", "feature work")
     origin = tmp_path / "origin.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
         check=True,
         creationflags=_NO_WINDOW,

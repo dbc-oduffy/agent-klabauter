@@ -28,8 +28,9 @@ import subprocess
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
-from coordinator_core.ops.dispatch_emit import peer_hunk_gate, run_hunk_claims, run_write_prints
+from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, peer_hunk_gate, run_hunk_claims, run_write_prints
 from coordinator_core.ops.dispatch_emit.emit import _CHECKPOINT_COMMIT_SCHEMA, compose_script
 from coordinator_core.ops.dispatch_emit.run_hunk_claims import HunkSplit
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -50,10 +51,13 @@ SCHEMA_BASE = "".join(f'  "k{i}": {i},\n' for i in range(1, 11))
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
+
+
+OTHER_ROW_PY = "tools/likeness/other_row.py"
 
 
 def _plan_text() -> str:
@@ -114,6 +118,24 @@ def _checkpoint_params(repo) -> dict:
     }
 
 
+def _add_rows(repo) -> dict:
+    """C2, not named by the checkpoint, declares the same writes as C1, so C1's paths get no plan-row
+    adoption; C3, named, owns one new file, so the checkpoint still carries a row when C1 is withheld."""
+    plan = repo / PLAN
+    writes = "".join(f"    - {p}\n" for p in DECLARED)
+    head = plan.read_text(encoding="utf-8").rsplit("```\n", 1)[0]
+    rows = (
+        f"- id: C2\n  title: T2\n  disposition: open\n  writes:\n{writes}"
+        f"- id: C3\n  title: T3\n  disposition: open\n  writes:\n    - {OTHER_ROW_PY}\n```\n"
+    )
+    plan.write_bytes((head + rows).encode())
+    _w(repo / OTHER_ROW_PY, "OTHER = 1\n")
+    params = _checkpoint_params(repo)
+    params["paths"].append(OTHER_ROW_PY)
+    params["message"] = params["message"].replace("1 rows — C1", "2 rows — C1, C3")
+    return params
+
+
 def _unaccounted(repo, reply: dict) -> list[str]:
     """Declared changed paths neither in the commit nor named withheld with a reason."""
     landed = set()
@@ -133,8 +155,9 @@ def test_all_own_checkpoint_commits_every_declared_path_across_both_directories(
 
 def test_unprinted_paths_are_each_named_withheld_with_a_reason(repo, monkeypatch):
     monkeypatch.setattr(run_write_prints, "read", lambda r, run: {})
+    params = _add_rows(repo)
 
-    reply = commit_v2._handler(_checkpoint_params(repo), repo_root=repo / ".git")
+    reply = commit_v2._handler(params, repo_root=repo / ".git")
 
     assert reply.get("committed") is True, reply
     assert NEW_PY in _git(["show", "--name-only", "--format=", reply["sha"]], repo).split()
@@ -146,9 +169,10 @@ def test_unprinted_paths_are_each_named_withheld_with_a_reason(repo, monkeypatch
 
 def test_a_chunk_with_only_some_paths_printed_commits_them_and_names_each_withheld_path(repo, monkeypatch):
     monkeypatch.setattr(run_write_prints, "read", lambda r, run: {TAXONOMY: "recorded"})
+    params = _add_rows(repo)
     head = _git(["rev-parse", "HEAD"], repo).strip()
 
-    reply = commit_v2._handler(_checkpoint_params(repo), repo_root=repo / ".git")
+    reply = commit_v2._handler(params, repo_root=repo / ".git")
 
     assert reply.get("committed") is True, reply
     assert _git(["rev-parse", "HEAD"], repo).strip() != head
@@ -166,9 +190,17 @@ def test_a_chunk_split_across_commit_and_withhold_commits_the_carried_part(repo,
             HunkSplit(unattributed=list(hunks)) if path == SCHEMA else HunkSplit(own=list(hunks))
         ),
     )
+    params = _add_rows(repo)
     head = _git(["rev-parse", "HEAD"], repo).strip()
+    # A run with a manifest baseline: a printed path is judged by its hunks, not by plan-row adoption.
+    baseline = {
+        line.split("\t")[1]: line.split()[2]
+        for line in _git(["ls-tree", "-r", "HEAD"], repo).splitlines()
+    }
+    baseline[NEW_PY] = baseline[OTHER_ROW_PY] = None
+    monkeypatch.setattr(halted_hunk_attribution, "_baseline", lambda root, run: baseline)
 
-    reply = commit_v2._handler(_checkpoint_params(repo), repo_root=repo / ".git")
+    reply = commit_v2._handler(params, repo_root=repo / ".git")
 
     assert reply.get("committed") is True, reply
     assert _git(["rev-parse", "HEAD"], repo).strip() != head

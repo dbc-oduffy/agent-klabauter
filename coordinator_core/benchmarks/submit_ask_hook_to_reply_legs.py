@@ -217,7 +217,7 @@ if _legs_connect_pipe is not None:
 
 def installed_door() -> Optional[Path]:
     """The installed `hook-run` door (the image the PreToolUse hook wiring runs) under the settings home, or None."""
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     for name in (f"{ENTRYPOINT}.exe", ENTRYPOINT):
         door = Path(home) / "bin" / name
         if door.is_file():
@@ -476,10 +476,10 @@ def measure(concurrent_runs: int = DEFAULT_CONCURRENT_RUNS, runs: int = DEFAULT_
     door = door or installed_door()
     if door is None:
         raise RuntimeError(f"no installed {ENTRYPOINT} door under the settings home")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     source_root = Path(__file__).resolve().parents[2]
-    scratch = make_managed_temp_dir(prefix="submit-legs-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-legs-")
     rounds: list[list[dict]] = []
     try:
         repo = scratch / "repo"
@@ -518,7 +518,7 @@ def measure(concurrent_runs: int = DEFAULT_CONCURRENT_RUNS, runs: int = DEFAULT_
 
 
 def _fail_open_log() -> Path:
-    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or str(Path.home())))
     return Path(home) / "state" / "door-fail-open.log"
 
 
@@ -534,11 +534,11 @@ def measure_installed(runs: int = DEFAULT_RUNS, door: Optional[Path] = None,
     door = door or installed_door()
     if door is None:
         raise RuntimeError(f"no installed {ENTRYPOINT} door under the settings home")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     log = _fail_open_log()
     before = log.stat().st_size if log.exists() else 0
-    scratch = make_managed_temp_dir(prefix="submit-legs-inst-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-legs-inst-")
     rows: list[dict] = []
     try:
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "legs-installed-probe",
@@ -693,11 +693,11 @@ def measure_starved(runs: int = 1, door: Optional[Path] = None, legs: tuple = ST
     door = door or installed_door()
     if door is None:
         raise RuntimeError(f"no installed {ENTRYPOINT} door under the settings home")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
     from coordinator_core.warm import breadcrumb
 
     source_root = Path(__file__).resolve().parents[2]
-    scratch = make_managed_temp_dir(prefix="submit-legs-starve-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-legs-starve-")
     rows: list[dict] = []
     try:
         repo = scratch / "repo"

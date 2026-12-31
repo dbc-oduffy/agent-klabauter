@@ -118,6 +118,7 @@ def test_the_queue_bound_expires_to_the_saturated_refusal_naming_the_holder(tmp_
     assert pool.submitted == []
 
 
+@pytest.mark.deliberate_wall_clock(reason="both slots are held; the read must be refused, not queued")
 def test_two_holders_refuse_a_read_at_once_but_still_queue_a_commit(tmp_path, monkeypatch):
     _setup(monkeypatch, 2)
     monkeypatch.setattr(server, "_SATURATION_QUEUE_SECS", 0.1)

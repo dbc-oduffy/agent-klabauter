@@ -1,4 +1,4 @@
-"""percolate-round refuses a door prebuilt that attests another engine stamp before any row syncs.
+"""percolate-round refuses an unusable door prebuilt before any row syncs; an older stamp passes.
 
 Run: python -m pytest coordinator/bin/tests/test_publish_door_prebuilt_preflight.py -q
 """
@@ -87,14 +87,31 @@ def round_main(monkeypatch, tmp_path):
     return run
 
 
-def test_a_prebuilt_attesting_another_stamp_refuses_before_any_row_runs(round_main, tmp_path, capsys):
+def test_a_prebuilt_attesting_an_older_stamp_proceeds_to_row_sync(round_main, tmp_path, capsys):
     code, row_sync_calls = round_main(_prebuilt_dir(tmp_path, STALE_STAMP))
+
+    assert code == "row-sync"
+    assert row_sync_calls == ["reached"]
+    assert "refused" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fault", ["image", "stamp"])
+def test_an_unusable_prebuilt_refuses_before_any_row_runs(round_main, tmp_path, capsys, fault):
+    directory, _ = _prebuilt_dir(tmp_path, STALE_STAMP)
+    if fault == "image":
+        (directory / "door-w.exe").write_bytes(b"substituted")
+        expected = "door-w.exe: image is missing or differs"
+    else:
+        (directory / "door-w.exe.provenance.json").write_text("{}")
+        expected = "door-w.exe.provenance.json: missing, unreadable or records no engine stamp"
+    digest = publish._write_door_prebuilt(directory, lambda rel: (directory / Path(rel).name).read_bytes())
+
+    code, row_sync_calls = round_main((directory, digest))
 
     assert code == 1
     assert row_sync_calls == []
     err = capsys.readouterr().err
-    assert ROUND_STAMP in err
-    assert STALE_STAMP in err
+    assert expected in err
     assert publish._DOOR_PREBUILT_PRODUCER in err
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_reverify as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import repo_gate_env
 
@@ -20,7 +21,7 @@ GOOD_SCRIPT = (
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True)
+    done = git_setup.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout.strip()
 
 

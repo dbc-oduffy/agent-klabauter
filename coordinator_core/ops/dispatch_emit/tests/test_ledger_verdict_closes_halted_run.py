@@ -11,6 +11,7 @@ pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cade
 import yaml
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops.dispatch_emit import halted_run as hr
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
@@ -21,7 +22,7 @@ RUN = "ask-20261001T000000-cccccc"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -51,7 +52,7 @@ def repo(tmp_path: Path) -> Path:
 
 def _verdict(repo, status: str = "met", sha=None):
     ledger = rl.read_ledger(repo, rl.run_dir(repo, RUN))
-    out = {"items": [{"id": i.id, "status": status, "wired": True} for i in ledger.items]}
+    out = {"items": [{"id": i.id, "status": status, "wired": True, "evidence": "the landed commit carries it"} for i in ledger.items]}
     if sha:
         out["landed_sha"] = sha
     return out

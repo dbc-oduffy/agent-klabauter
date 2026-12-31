@@ -49,6 +49,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.lifecycle import git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.session import claims as _session_claims
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.session import core as _session_core_mod
@@ -69,7 +70,7 @@ pytestmark = [
 
 
 def _git(*args: str, cwd) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False,
         **no_console_creationflags(),
     )
@@ -362,7 +363,7 @@ def test_git_failure_on_touched_paths_walk_raises_not_empty(repo, monkeypatch):
 
 
 def _this_repo_toplevel() -> Path:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "rev-parse", "--show-toplevel"],
         cwd=str(Path(__file__).resolve().parent),
         capture_output=True,
@@ -407,7 +408,7 @@ def hooks_live_repo(tmp_path, monkeypatch):
     src = _this_repo_toplevel()
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(src))
     dest = tmp_path / "hooks-live-repo"
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "core.longpaths=true", "clone", "--depth", "1", str(src), str(dest)],
         capture_output=True,
         text=True,

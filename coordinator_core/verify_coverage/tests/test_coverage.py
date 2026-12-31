@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.verify_coverage import coverage
+from coordinator_core.testing import git_setup
 from coordinator_core.verify_coverage.contract import (
     COVERED,
     REQUIREMENT_SCOPE_UNDECLARED,
@@ -57,7 +58,29 @@ def test_instrument_without_root_constants_is_uncheckable(monkeypatch, tmp_path)
     _with_sites(monkeypatch, f"{LIKENESS}\n")
     report = coverage.instrument_coverage("x = 1\n", "census.py", _scope(roots=("mcp_server",)), tmp_path)
     assert report["verdict"] == UNCHECKABLE
-    assert "no readable root constant" in report["detail"]
+    assert "ROOT*/SEARCH_*" in report["detail"]
+    assert report["requirement_sites"] == [LIKENESS]
+
+
+@pytest.mark.parametrize(
+    "source, filename",
+    [("x = 1\n", "i.py"), ("def (:\n", "i.py"), ("echo hi\n", "i.sh")],
+)
+def test_valid_scope_lists_its_sites_whatever_the_instrument_declares(monkeypatch, tmp_path, source, filename):
+    _with_sites(monkeypatch, f"{LIKENESS}\n")
+    report = coverage.instrument_coverage(source, filename, _scope(), tmp_path)
+    assert report["verdict"] == UNCHECKABLE
+    assert report["requirement_sites"] == [LIKENESS]
+    assert report["missed_sites"] == []
+
+
+def test_unreadable_census_is_named_beside_the_missing_constant(monkeypatch, tmp_path):
+    monkeypatch.setattr(coverage, "_run_sites", lambda command, root: (None, "printed no site"))
+    report = coverage.instrument_coverage("x = 1\n", "i.py", _scope(), tmp_path)
+    assert report["verdict"] == UNCHECKABLE
+    assert report["requirement_sites"] == []
+    assert "ROOT*/SEARCH_*" in report["detail"]
+    assert "printed no site" in report["detail"]
 
 
 @pytest.mark.parametrize(
@@ -139,12 +162,12 @@ def test_empty_census_is_uncheckable(monkeypatch, tmp_path):
 
 def _git_repo(path: Path, files: list[str]) -> None:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q"], cwd=path, check=True, creationflags=flags)
+    git_setup.run(["git", "init", "-q"], cwd=path, check=True, creationflags=flags)
     for rel in files:
         target = path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=path, check=True, creationflags=flags)
+    git_setup.run(["git", "add", "-A"], cwd=path, check=True, creationflags=flags)
 
 
 def test_real_census_run_through_the_production_entry(tmp_path):
@@ -275,7 +298,9 @@ def test_nested_quantifier_match_is_uncheckable_and_never_scanned(monkeypatch, t
     assert report["verdict"] == UNCHECKABLE
     assert "nested quantifier" in report["detail"]
     source = 'ROOTS = ("gpu_sidecar",)\nMATCH = "(a*)*b"\n'
-    assert coverage.instrument_coverage(source, "i.py", _scope(), tmp_path)["verdict"] == UNCHECKABLE
+    report = coverage.instrument_coverage(source, "i.py", _scope(), tmp_path)
+    assert report["verdict"] == UNCHECKABLE
+    assert report["requirement_sites"] == ["gpu_sidecar/a.py"]
 
 
 def test_match_search_text_is_capped(monkeypatch, tmp_path):

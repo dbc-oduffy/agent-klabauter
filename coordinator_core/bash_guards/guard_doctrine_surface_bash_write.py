@@ -2017,6 +2017,8 @@ def _is_unimatrix_send_read_shape(segment: str) -> bool:
     without_single_quotes = _SINGLE_QUOTED_SPAN_RE.sub(" ", without_heredocs)
     if any(tok in without_single_quotes for tok in ("$(", "`", "<(", ">(")):
         return False
+    if exceeds_tokenizable_ceiling(without_heredocs):
+        return False
     try:
         tokens = shlex.split(without_heredocs, posix=True)
     except ValueError:
@@ -3329,6 +3331,8 @@ _PRINTF_V_RE = re.compile(r"(?<![\w-])printf\s+-v\b")
 
 def _binds_a_variable(pipeline: str) -> bool:
     for segment in _split_top_level_segments(pipeline):
+        if exceeds_tokenizable_ceiling(segment):
+            return True
         try:
             words = shlex.split(segment)
         except ValueError:
@@ -3342,6 +3346,8 @@ def _binds_a_variable(pipeline: str) -> bool:
 
 def _moves_cwd(pipeline: str) -> bool:
     for segment in _split_top_level_segments(pipeline):
+        if exceeds_tokenizable_ceiling(segment):
+            return True
         try:
             words = shlex.split(segment)
         except ValueError:
@@ -3443,10 +3449,13 @@ def _removal_operands(segment: str) -> List[str]:
     """The operands one command segment removes or replaces: every operand of
     ``rm``, the operand of ``unlink``, and the destination of a forced ``ln``.
     ``[]`` for any other command, so a read or a ``ln -s <doctrine> other`` is untouched."""
-    try:
-        tokens = shlex.split(segment, comments=True)
-    except ValueError:
-        tokens = segment.split()
+    if exceeds_tokenizable_ceiling(segment):
+        tokens = [word.strip("\"'") for word in segment.split()]
+    else:
+        try:
+            tokens = shlex.split(segment, comments=True)
+        except ValueError:
+            tokens = segment.split()
     while tokens and (
         re.fullmatch(r"\w+=.*", tokens[0]) or tokens[0].lstrip("\\") in _REMOVAL_WRAPPERS
     ):

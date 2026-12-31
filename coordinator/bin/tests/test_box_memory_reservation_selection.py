@@ -44,11 +44,11 @@ def grant(directory, sid=SID, run="mine", gib=6, issuer=HOLDER, expires=None):
     return record
 
 
-def run(directory, *args):
+def run(directory, *args, rss_mb=0):
     return mod.main(["--admission-file", str(directory / "box/admission.jsonl"), "--json", *args],
         platform="win32", status_fn=lambda: host.MemoryStatus(10 * host.GIB, 32 * host.GIB, 1 * host.GIB, 64 * host.GIB),
         nonpaged_fn=lambda: None, cache_host_fn=lambda: None, proc_table_fn=lambda: [], cmdline_fn=lambda pid: "",
-        rss_fn=lambda pid: 0, alive_fn=lambda pid: True, create_time_fn=lambda pid: 1000,
+        rss_fn=lambda pid: rss_mb, alive_fn=lambda pid: True, create_time_fn=lambda pid: 1000,
         image_fn=lambda pid: "python.exe")
 
 
@@ -106,7 +106,7 @@ def test_concurrent_selected_check_and_register_still_serialize(env):
     def worker(pid):
         verdict, reserved, selected = host.admit_selected_reservation(
             admission, 6, status, lambda: slot_grant.own_admission_selector(SID, "mine", 6144),
-            key=f"job-{pid}", pid=pid, rss_fn=lambda p: 0, alive_fn=lambda p: True,
+            key=f"job-{pid}", pid=pid, rss_fn=lambda p: 6144, alive_fn=lambda p: True,
             create_time_fn=lambda p: 1000, image_fn=lambda p: "python.exe")
         return verdict.admit
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -119,7 +119,7 @@ def test_live_start_is_not_erased_by_own_grant_credit(env, capsys):
     admission.parent.mkdir(parents=True)
     admission.write_text(json.dumps({"phase": "START", "session_id": SID, "run": "mine",
         "pids": [111], "create_time": 1000, "declared_peak_mb": 6144}) + "\n")
-    assert run(env, "--admit-peak", "6", "--run", "mine") == 4
+    assert run(env, "--admit-peak", "6", "--run", "mine", rss_mb=6144) == 4
     snap = json.loads(capsys.readouterr().out)
     assert snap["admit"]["reserved_gib"] == 6
     assert snap["reservation_selection"]["credited_gib"] == 0
@@ -236,8 +236,8 @@ def test_selected_parent_pool_allocates_within_registered_budget_and_coalesces(p
     assert snap["reservation_selection"]["remaining_peak_mb"] == 0
     assert child_run(directory, "three", 103) == 4
     assert "exceed" in capsys.readouterr().err
-    assert host.reserved_bytes(admission, rss_fn=lambda p: 0, alive_fn=lambda p: True,
-        create_time_fn=lambda p: 1000, image_fn=lambda p: "python.exe") == 8 * host.GIB
+    assert host.reserved_bytes(admission, rss_fn=lambda p: 1024, alive_fn=lambda p: True,
+        create_time_fn=lambda p: 1000, image_fn=lambda p: "python.exe") == host.GIB
     child = [json.loads(line) for line in admission.read_text().splitlines() if '"run": "one"' in line][0]
     assert child["pool_session_id"] == PARENT and child["pool_run"] == "parent-pool"
     assert child["session_id"] == CHILD and child["create_time"] == 1000

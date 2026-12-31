@@ -115,3 +115,12 @@ def test_the_stall_advisory_names_a_deferred_reap_once_with_its_remedy(tmp_path,
     first = hook.workflow_stall_resume_text("sess", "", now)
     assert "abandonment deferred" in first and "action\":\"abandon" in first
     assert hook.workflow_stall_resume_text("sess", "", now + 1) == ""
+
+
+def test_a_run_only_found_dead_is_no_accepted_abandonment(tmp_path):
+    rdir = _repo(tmp_path, REAPED, outcome=False)
+    (rdir / "halted.json").write_text(
+        json.dumps({"status": "halted", "halted": "abandoned", "reason": "owner exited with no terminal record; reaped"}),
+        encoding="utf-8",
+    )
+    assert emit_status.abandonment_view(tmp_path, REAPED) is None

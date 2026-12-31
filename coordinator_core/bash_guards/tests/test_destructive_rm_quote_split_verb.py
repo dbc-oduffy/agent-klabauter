@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -60,7 +61,7 @@ def _dirty_repo(tmp_path_factory: pytest.TempPathFactory) -> str:
     # Trap: the guard records a touch claim under <cwd>/.coordinator-local/coordinator-sessions/
     # <sid>; pointing it at the real checkout leaks a phantom `test-session`.
     root = tmp_path_factory.mktemp("rm-split-verb")
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_passthrough_kwargs())
     work = root / TARGET / "in-flight.md"
     work.parent.mkdir(parents=True)
     work.write_text("uncommitted work\n", encoding="utf-8")

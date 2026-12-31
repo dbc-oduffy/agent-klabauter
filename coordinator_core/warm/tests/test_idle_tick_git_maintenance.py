@@ -24,7 +24,8 @@ class _FakeVersionState:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "served"
-    path.mkdir()
+    (path / ".git").mkdir(parents=True)
+    (path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     return path
 
 
@@ -62,6 +63,7 @@ def test_idle_tick_offers_a_registered_non_served_store(ctx, tmp_path: Path, mon
     from coordinator_core.git import git_objects, pack_deletion_pause
 
     monkeypatch.setattr(pack_deletion_pause, "PACK_DELETION_PAUSED", False)
+    monkeypatch.setattr(server._ServerContext, "served_repos", lambda self: [])
     registry = tmp_path / "engine-read-stores"
     registry.mkdir()
     other = tmp_path / "other"

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.tracker.fold_ownership  # noqa: F401
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY, dispatch_message
 from coordinator_core.op_scopes import _OP_KEY_SCOPE
@@ -37,7 +38,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,

@@ -6,6 +6,7 @@ from pathlib import Path
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.bash_guards import guard_deploy_dirty_tree as g
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.guard_messages.testing import envelope_of
 
@@ -20,7 +21,7 @@ def _payload(cmd, cwd, tool: str = "Bash"):
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     return tmp_path
 
 
@@ -64,10 +65,10 @@ def test_powershell_tool_name_matches(repo) -> None:
 
 def test_tracked_modification_denies(repo) -> None:
     for k, v in (("user.email", "t@t"), ("user.name", "t")):
-        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(repo), "config", k, v], check=True, **no_console_creationflags())
     (repo / "a.txt").write_text("1")
-    subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "c"], check=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(repo), "add", "a.txt"], check=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(repo), "commit", "-qm", "c"], check=True, **no_console_creationflags())
     assert _enveloped(g.check)(_payload("vercel deploy", repo)) is None
     (repo / "a.txt").write_text("2")
     assert _enveloped(g.check)(_payload("vercel deploy", repo))
@@ -81,8 +82,8 @@ def test_ignored_files_pass(repo) -> None:
     (repo / ".gitignore").write_text("build/\n")
     (repo / "build").mkdir()
     (repo / "build" / "o.js").write_text("x")
-    subprocess.run(["git", "-C", str(repo), "add", ".gitignore"], check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(repo), "add", ".gitignore"], check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c"],
         check=True,
         **no_console_creationflags(),

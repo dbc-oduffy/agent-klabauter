@@ -35,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from coordinator_core import pickup_assemble as pa  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.pickup_assemble import apply as pa_apply  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -45,7 +46,7 @@ pytestmark = [
 
 
 def _git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
@@ -92,7 +93,7 @@ def test_scoped_commit_commits_new_artifact(repo: Path):
     rel = "state/handoffs/2026-07-23_example-handoff.md"
     target = repo / rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("# handoff\n")
+    target.write_text("---\ntitle: example\nstatus: open\n---\n# handoff\n")
 
     sha = pa_apply._scoped_commit(repo, rel, "handoff", "example-handoff.md", ["d1"])
 

@@ -71,9 +71,9 @@ def _blocker(release: threading.Event):
 
 @pytest.mark.deliberate_wall_clock(reason="bounds the hook window against a blocked mint write; blocked time burns no CPU")
 def test_blocked_mint_detaches_the_resume_token_within_the_window(tmp_path, monkeypatch, release):
-    monkeypatch.setattr(run_token, "mint", _blocker(release))
+    monkeypatch.setattr(run_token, "bind_resume_token", _blocker(release))
     started = time.monotonic()
-    out = mod._resume_fire_args(_repo(tmp_path), "ask-20261103T000000-abcdef", "state/sizings/x.yaml", "s")
+    out = mod._resume_fire_args(_repo(tmp_path), "ask-20261103T000000-abcdef", "state/sizings/x.yaml", "s", "scratch/warp/x.workflow.mjs")
     assert time.monotonic() - started < BOUND_S
     assert out == {"detached": ["run_token.mint"]}
 
@@ -81,14 +81,14 @@ def test_blocked_mint_detaches_the_resume_token_within_the_window(tmp_path, monk
 def test_raised_mint_keeps_the_mint_failure_path(tmp_path, monkeypatch):
     root = _repo(tmp_path)
     for exc in (OSError("disk"), ValueError("no git dir")):
-        monkeypatch.setattr(run_token, "mint", lambda *a, _e=exc, **k: (_ for _ in ()).throw(_e))
-        assert mod._resume_fire_args(root, "ask-20261103T000000-abcdef", "state/sizings/x.yaml", "s") == {}
+        monkeypatch.setattr(run_token, "bind_resume_token", lambda *a, _e=exc, **k: (_ for _ in ()).throw(_e))
+        assert mod._resume_fire_args(root, "ask-20261103T000000-abcdef", "state/sizings/x.yaml", "s", "scratch/warp/x.workflow.mjs") == {}
 
 
 def test_landed_mint_hands_the_token_over(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_token, "mint", lambda *a, **k: "tok")
+    monkeypatch.setattr(run_token, "bind_resume_token", lambda *a, **k: "tok")
     root = _repo(tmp_path)
-    out = mod._resume_fire_args(root, "ask-20261103T000000-abcdef", "state/sizings/x.yaml", "s")
+    out = mod._resume_fire_args(root, "ask-20261103T000000-abcdef", "state/sizings/x.yaml", "s", "scratch/warp/x.workflow.mjs")
     assert out == {"fire_args": {"repoRoot": root.as_posix(), "runToken": "tok"}}
 
 

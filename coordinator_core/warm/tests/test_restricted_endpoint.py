@@ -7,6 +7,7 @@ import sys
 import threading
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="darwin-only endpoint")
 
@@ -55,7 +56,7 @@ def test_real_mutating_dispatch_is_excluded(endpoint, tmp_path):
     _, request = endpoint
     params = {"run_id": "run1", "paths": ["scratch/example"], "repo_root": str(tmp_path)}
     method = scratch_record.RECORD_OP_KEY
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     record = ledger_path(tmp_path, "run1")
     assert request({"op": method, "params": params}) == {"refused": "operation-denied"}
     assert not record.exists()
@@ -90,7 +91,7 @@ def test_other_peer_denied_before_request(endpoint):
             "import socket,sys; s=socket.socket(socket.AF_UNIX); "
             "s.connect(sys.argv[1]); print(s.recv(256).decode())",
             listener.getsockname(),
-        ], timeout=4)
+        ], timeout=4, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert json.loads(response)["refused"] == "peer-denied"
         assert thread.is_alive()
         assert exchange(listener.getsockname(), {"op": "ping", "params": {}})["ok"]
@@ -142,7 +143,7 @@ def test_recover_dead_socket_only(tmp_path, monkeypatch):
     directory.mkdir(mode=0o700)
     address = directory / "diagnostic.sock"
     code = "import os, socket; s=socket.socket(socket.AF_UNIX); s.bind('private/diagnostic.sock'); s.listen(); os._exit(0)"
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert address.is_socket()
     with bound_listener(directory):
         with pytest.raises(OSError):
@@ -234,7 +235,7 @@ def test_serve_one_stops_when_idle_peer_exits(endpoint):
     from coordinator_core.warm.restricted_endpoint import serve_one
 
     listener, _ = endpoint
-    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as child:
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
         peer = psutil.Process(child.pid)
         thread = threading.Thread(target=serve_one, args=(listener, peer), daemon=True)
         thread.start()

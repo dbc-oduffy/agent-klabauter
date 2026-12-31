@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import call_io_scope
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import commit_paths
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -19,7 +20,7 @@ def _git(root: Path, *args: str) -> None:
         os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t.example", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t.example",
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], env=env, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -46,10 +47,10 @@ def _count_attr_reads(monkeypatch) -> list[str]:
     reads: list[str] = []
     orig = call_io_scope._read
 
-    def counting(path: str):
+    def counting(path: str, bounded: bool = False) -> "bytes | None":
         if path.endswith("attributes") or path.endswith(".gitattributes"):
             reads.append(path)
-        return orig(path)
+        return orig(path, bounded)
 
     monkeypatch.setattr(call_io_scope, "_read", counting)
     return reads
@@ -74,15 +75,14 @@ def test_index_snapshot_requested_once_per_pass_not_per_path(tmp_path, monkeypat
 
     names = _repo(tmp_path, 24, "* text=auto\n")
     calls: list[int] = []
-    orig = commit_mod.read_index
+    for name in ("locate_selective", "parse_index_identity"):
+        def counting(*args, _orig=getattr(commit_mod, name), **kwargs) -> "dict | None":
+            calls.append(1)
+            return _orig(*args, **kwargs)
 
-    def counting(*args, **kwargs):
-        calls.append(1)
-        return orig(*args, **kwargs)
-
-    monkeypatch.setattr(commit_mod, "read_index", counting)
+        monkeypatch.setattr(commit_mod, name, counting)
     commit_paths(tmp_path / "repo", names, "pin loop")
-    assert len(calls) == 1, (len(calls), len(names))
+    assert len(calls) == 2, (len(calls), len(names))  # staged read, post-landing stat refresh
 
 
 def test_commit_blob_stays_the_git_blob(tmp_path):

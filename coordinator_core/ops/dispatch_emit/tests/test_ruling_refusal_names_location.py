@@ -81,11 +81,11 @@ def test_each_sizing_field_is_labelled_alone(ruled):
         ruled,
         intent=RESTATEMENT,
         premise={"provenance": "read", "evidence": f"tests/x.py:3\n{RESTATEMENT}"},
-        exit_criterion={"statement": "done", "accepted": None},
+        exit_criterion={"statement": f"done\n{RESTATEMENT}", "accepted": None},
     )
     with pytest.raises(SizingFireRefused) as caught:
         _gate_sizing_at_emit(ruled, REL, ["x.py"])
-    assert [(l["source"], l["line"]) for l in caught.value.locations] == [("intent", 1), ("premise.evidence", 2)]
+    assert [(l["source"], l["line"]) for l in caught.value.locations] == [("intent", 1), ("exit_criterion.statement", 2)]
 
 
 def test_a_sizing_that_restates_nothing_raises_no_locations(ruled):

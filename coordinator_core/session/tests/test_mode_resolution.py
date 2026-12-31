@@ -1,7 +1,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import sys
 from pathlib import Path
 
@@ -155,7 +154,7 @@ class TestRegistryInvariant:
 
     def test_mode_key_is_frozen(self):
         entry = MODE_KEYS["autonomous"]
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        with pytest.raises(AttributeError):
             entry.precedence = "fleet-wins"
 
 

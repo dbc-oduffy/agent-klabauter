@@ -78,6 +78,17 @@ def test_registered_guard_without_a_block_row_is_a_problem(monkeypatch):
     assert any(p.startswith("registry:blanket-git-add") for p in problems)
 
 
+def test_a_rust_only_guard_is_a_block_row_with_a_redirect():
+    rows = {r.name: r for r in gc.plane_rows("bash_guards")}
+    for name in dr.RUST_ONLY_GUARDS:
+        assert rows[name].fate == gc.BLOCK and rows[name].redirect.strip(), name
+
+
+def test_a_registered_guard_in_no_roster_and_not_rust_only_is_a_problem(monkeypatch):
+    monkeypatch.setitem(dr.GUARD_DENY_CLASS, "block-injected-new-deny", dr.BOX_DEGRADING)
+    assert "registry:block-injected-new-deny: no block row" in gc.reconcile()
+
+
 @pytest.mark.parametrize("name", sorted(dr.GUARD_DENY_CLASS) + sorted(dr.SUBAGENT_DENY_CLASS))
 def test_every_registry_entry_has_a_class_in_the_closed_list(name):
     assert dr.guard_deny_class(name, subagent=True) in dr.GUARD_CLASSES

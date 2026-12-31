@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.review_freeze_diff as review_freeze_diff  # fires @register_op
+from coordinator_core.testing import git_setup
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.review_freeze_diff import (
     _handler,
@@ -43,7 +44,7 @@ DIFFS_SUBDIR = ("state", "review-trail", "diffs")
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

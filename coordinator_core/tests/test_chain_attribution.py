@@ -9,6 +9,7 @@ from typing import Optional
 import pytest
 
 from coordinator_core import chain_attribution, session_attribution
+from coordinator_core.testing import git_setup
 from coordinator_core.session_attribution import GitLogFailed
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -24,7 +25,7 @@ pytestmark = [
 
 
 def _git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git"] + args, cwd=str(cwd), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git"] + args, cwd=str(cwd), capture_output=True, check=True, **no_console_creationflags())
 
 
 def _init_repo(root: Path) -> str:
@@ -54,7 +55,7 @@ def _commit(
         env = dict(os.environ)
         env["GIT_AUTHOR_DATE"] = date
         env["GIT_COMMITTER_DATE"] = date
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", message],
         cwd=str(root), capture_output=True, check=True, env=env,
     **no_console_creationflags())

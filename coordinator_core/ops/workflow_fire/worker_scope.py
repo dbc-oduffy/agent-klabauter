@@ -1,9 +1,9 @@
 """Worker settings scope for a headless claude worker: project settings plus the coordinator plugin only.
 
 ``resolve_worker_scope`` finds the installed coordinator plugin root through ``resolve_plugin_root`` and
-returns the argv flags and env that launch a worker with ``--setting-sources project --plugin-dir <root>``,
-so the plugin's own hooks (the guards) load natively while user-level settings, rules and other plugins
-stay out. When the root does not resolve the scope is empty and carries an advisory: the worker launches
+returns the argv flags and env that launch a worker with ``--setting-sources project`` and
+``claude_plugin_flags.plugin_dir_flags(<root>)``, so the plugin's own hooks (the guards) load natively while
+user-level settings, rules and other plugins stay out. When the root does not resolve the scope is empty and carries an advisory: the worker launches
 as before, never with project-only settings and no guards.
 """
 
@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from coordinator_core.claude_plugin_flags import plugin_dir_flags
 from coordinator_core.subagent_sandbox.plugin_root import resolve_plugin_root
 
 __all__ = ["WORKER_SCOPE_ENV", "WorkerScope", "resolve_worker_scope"]
@@ -54,7 +55,7 @@ def resolve_worker_scope(
     if not plugin_root.is_dir():
         return _empty(f"plugin root {plugin_root} is not a directory")
     return WorkerScope(
-        argv=["--setting-sources", "project", "--plugin-dir", str(plugin_root)],
+        argv=["--setting-sources", "project", *plugin_dir_flags(plugin_root)],
         env={WORKER_SCOPE_ENV: "1"},
         plugin_root=plugin_root,
     )

@@ -9,6 +9,7 @@ from pathlib import Path
 _BIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_BIN.parent / "lib"))
 import output_tree_layout as otl  # noqa: E402
+from coordinator_core.testing import git_setup
 
 _NC = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -22,7 +23,7 @@ OLD_FILES = (DATED, f"{RUN}/outcome.json", UNDATED, f"{DOT_DIR}/old.md")
 
 def _git(repo: Path, *args: str) -> None:
     env = dict(os.environ, GIT_AUTHOR_DATE="2026-03-15T12:00:00Z", GIT_COMMITTER_DATE="2026-03-15T12:00:00Z")
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env, creationflags=_NC)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env, creationflags=_NC)
 
 
 def _commit(repo: Path) -> None:

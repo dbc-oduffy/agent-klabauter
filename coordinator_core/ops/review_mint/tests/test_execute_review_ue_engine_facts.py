@@ -22,10 +22,10 @@ def _fake_enabled(root: Path) -> bool:
 @pytest.fixture
 def addon(monkeypatch):
     pkg = types.ModuleType("project_rag_ue_addon")
-    mod = types.ModuleType("example_retrieval_repo_ue_addon.tooling_opt_in")
+    mod = types.ModuleType("project_rag_ue_addon.tooling_opt_in")
     mod.ue_tooling_enabled = _fake_enabled
     monkeypatch.setitem(sys.modules, "project_rag_ue_addon", pkg)
-    monkeypatch.setitem(sys.modules, "example_retrieval_repo_ue_addon.tooling_opt_in", mod)
+    monkeypatch.setitem(sys.modules, "project_rag_ue_addon.tooling_opt_in", mod)
     monkeypatch.setattr(uef.importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: False)
 
@@ -56,7 +56,7 @@ def _briefs(repo_root: str | None, prompt_head: str = "BRIEF PRECEDENCE CLAUSE")
 def test_served_repo_reviewer_briefs_carry_clause(tmp_path, addon):
     out = _briefs(str(_repo(tmp_path, index=True, uproject=True)))
     assert "your training data on UE5 APIs is stale" in out
-    assert "project_rag_instructions" in out
+    assert "code-index server instructions map the rest" in out
     assert "BRIEF PRECEDENCE CLAUSE" in out
 
 

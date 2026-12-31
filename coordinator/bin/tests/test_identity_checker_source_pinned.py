@@ -7,6 +7,7 @@ Run: python -m pytest coordinator/bin/tests/test_identity_checker_source_pinned.
 from __future__ import annotations
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -32,7 +33,7 @@ publish = _load_publish_module()
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+    return git_setup.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def test_checker_source_is_the_pinned_commit_not_the_working_tree(tmp_path):

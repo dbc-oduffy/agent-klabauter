@@ -227,7 +227,7 @@ def test_ac6_body_prose_citation_never_scanned(capsys: pytest.CaptureFixture[str
         repo_root,
         "docs",
         "plans",
-        "2026-08-06-plan-sizing-citation-gate.md",
+        "2026-08/2026-08-06-plan-sizing-citation-gate.md",
     )
     assert os.path.isfile(target), "fixture plan must exist in the real corpus"
     with open(target, "r", encoding="utf-8") as fh:
@@ -237,5 +237,5 @@ def test_ac6_body_prose_citation_never_scanned(capsys: pytest.CaptureFixture[str
     )
 
     dangling, _missing, _unreadable = _scan_plans(repo_root)
-    rel = "docs/plans/2026-08-06-plan-sizing-citation-gate.md"
+    rel = "docs/plans/2026-08/2026-08-06-plan-sizing-citation-gate.md"
     assert rel not in [d[0] for d in dangling]

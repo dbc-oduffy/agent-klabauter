@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import core, scope, shape, touch_record
+from coordinator_core.testing import git_setup
 from coordinator_core.tests.git_seed import seeded_repo
 from coordinator_core.win_portability import (
     no_console_creationflags,
@@ -352,10 +353,10 @@ class TestSessionShapeMagnitude:
         (sdir / "head_at_start").write_text(head0 + "\r\n")
         for i in range(3):
             (repo / f"f{i}.txt").write_text(str(i))
-            subprocess.run(
+            git_setup.run(
                 ["git", "add", "."], cwd=repo, **no_console_passthrough_kwargs()
             )
-            subprocess.run(
+            git_setup.run(
                 ["git", "commit", "-q", "-m", f"c{i}"],
                 cwd=repo,
                 **no_console_passthrough_kwargs(),

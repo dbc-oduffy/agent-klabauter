@@ -332,3 +332,63 @@ def test_a_wedged_backend_is_hedged_to_a_cold_deny_inside_the_deadline(tmp_path,
         r.get("rung") == forwarder.RUNG_COLD and r.get("cause") == forwarder.CAUSE_BACKEND_WEDGED
         for r in rows
     )
+
+
+# --- the vetoed-channel deny names the installed plugin key -----------------------------------
+
+
+def _claude_home_with_marketplace(tmp_path, name):
+    claude_home = tmp_path / "home" / ".claude"
+    location = claude_home / "plugins" / "marketplaces" / name
+    (location / ".claude-plugin").mkdir(parents=True)
+    (location / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": name, "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    (claude_home / "plugins" / "known_marketplaces.json").write_text(
+        json.dumps({name: {"installLocation": str(location)}}), encoding="utf-8"
+    )
+    return claude_home
+
+
+def test_a_vetoed_channel_deny_names_the_registered_marketplace_plugin_key(tmp_path, monkeypatch):
+    import threading
+    from http.client import HTTPConnection
+
+    from coordinator_core.warm import hook_http
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(_claude_home_with_marketplace(tmp_path, "agent-coordinator")))
+    server = forwarder._ExclusiveServer(("127.0.0.1", 0), forwarder._ForwarderHandler)
+    server.dial_counter = forwarder.DialCounter(tmp_path / "dial.json")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        conn = HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
+        conn.request(
+            "POST",
+            "/hook",
+            body=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            headers={
+                "Content-Type": "application/json",
+                forwarder.ROUTING_HEADER_NAME: "x",
+                hook_http.OVERRIDE_CHANNEL_HEADER: "declared",
+                hook_http.OVERRIDE_CANARY_HEADER: "",
+            },
+        )
+        data = json.loads(conn.getresponse().read())
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    reason = data["hookSpecificOutput"]["permissionDecisionReason"]
+    assert data["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert 'set "coordinator@agent-coordinator" to false' in reason
+    assert "coordinator-claude" not in reason
+
+
+def test_a_vetoed_channel_deny_names_no_marketplace_it_cannot_resolve(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty" / ".claude"))
+
+    reason = forwarder._vetoed_env_reason()
+
+    assert 'set "coordinator@<marketplace>" to false' in reason
+    assert "coordinator-claude" not in reason

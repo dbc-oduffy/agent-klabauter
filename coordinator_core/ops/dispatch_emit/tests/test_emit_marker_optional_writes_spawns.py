@@ -3,6 +3,7 @@
 import subprocess
 
 from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.emit import _terminal_commit_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
@@ -22,7 +23,7 @@ _SID = "11111111-2222-3333-4444-555555555555"
 
 
 def _git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

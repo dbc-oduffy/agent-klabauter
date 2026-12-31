@@ -34,6 +34,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.strategic_generate as strategic_generate_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.strategic.competitor_deltas import derive_competitor_deltas
 from coordinator_core.ops.strategic.draft_writer import DRAFT_REL, write_draft
 from coordinator_core.ops.strategic.version_highlights import (
@@ -93,7 +94,7 @@ def _write_changelog_file(changelog_dir: Path, filename: str, date: str, host: s
 
 def _init_bare_git_repo(root: Path) -> None:
     """git init a tmp dir so it passes as a repo (tag-less, no commits needed for our reader)."""
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=_NO_CONSOLE)
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=_NO_CONSOLE)
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +190,7 @@ def test_track_a_tagless_and_fallback_branches_exercised(tmp_path):
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
          "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
         cwd=str(root), check=True, capture_output=True, creationflags=_NO_CONSOLE,

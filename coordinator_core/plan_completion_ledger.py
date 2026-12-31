@@ -5,6 +5,8 @@ Row: {schema: "plan-completion", v: 1, plan, status, completed_at (UTC ISO), com
 plan_blob, tshirt, writes[]}. `plan_blob` is the git blob id of the exact plan bytes committed,
 computed in-process, so a preview is one `cat-file --batch` over blob ids with no history.
 Paths are repo-relative with forward slashes; lines end in LF. Nothing here spawns a process.
+`completing_sha` is the flip commit for a row from a committing stamp verb, and the run's terminal
+commit for a row written in a background close.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ LEDGER = "state/plan-completions.jsonl"
 SCHEMA = "plan-completion"
 SCHEMA_VERSION = 1
 DEFAULT_WINDOW_DAYS = 7
+# A `since` earlier than any row: `read_window(root, EPOCH)` reads the whole ledger.
+EPOCH = "1970-01-01"
 ROW_KEYS = ("schema", "v", "plan", "status", "completed_at", "completing_sha", "plan_blob", "tshirt", "writes")
 
 # Plan `status` values meaning the plan's work is on the branch; each must be a member of
@@ -127,6 +131,11 @@ def read_window(
         if at is not None and at >= start:
             rows.append(row)
     return rows
+
+
+def has_blob(root: Path, blob: str) -> bool:
+    """True when a ledger row holds `blob` as its `plan_blob`; False when there is no ledger."""
+    return any(row.get("plan_blob") == blob for row in read_window(root, EPOCH))
 
 
 def _unquote(value: str) -> str:

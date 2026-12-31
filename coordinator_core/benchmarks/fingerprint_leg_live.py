@@ -199,9 +199,9 @@ def measure_fixture(commits: int = 8) -> dict:
     from coordinator_core.benchmarks import submit_hook_resume_emit as fixture
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="fingerprint-leg-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="fingerprint-leg-")
     try:
         root = scratch / "repo"
         root.mkdir()

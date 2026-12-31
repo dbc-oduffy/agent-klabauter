@@ -19,7 +19,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Mapping
 
-from coordinator_core.ops import _path_guard
+from coordinator_core.ops import _path_guard, kept_runs
 from coordinator_core.ops.dispatch_emit import run_token as _run_token
 from coordinator_core.ops.dispatch_emit import nested_run_contract as _nested
 from coordinator_core.session import record_homes
@@ -135,6 +135,7 @@ def sweep_expired_twins(root: Path, now: float | None = None) -> int:
     except OSError:
         return 0
     removed = 0
+    kept = kept_runs.open_pass(root, "launcher_staged_twin")
     resumable: dict[str, bool] = {}
     for name in names:
         match = _TWIN_NAME.search(name)
@@ -151,7 +152,7 @@ def sweep_expired_twins(root: Path, now: float | None = None) -> int:
                 run_id = name[: match.start()]
                 if run_id not in resumable:
                     resumable[run_id] = run_resumable(root, run_id)
-                if resumable[run_id]:
+                if resumable[run_id] or kept.holds(path):
                     continue
                 path.unlink()
                 _unlink_receipt(path)

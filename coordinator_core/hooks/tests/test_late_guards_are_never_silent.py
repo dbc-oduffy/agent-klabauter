@@ -98,7 +98,7 @@ def late(request, engine, running_out, monkeypatch):
 @pytest.fixture
 def stalled_chain(running_out, monkeypatch):
     release = threading.Event()
-    monkeypatch.setattr(ed, "_chain", lambda _event: running_out() or release.wait(20.0) and {})
+    monkeypatch.setattr(ed, "_chain", lambda _event, *_mail: running_out() or release.wait(20.0) and {})
     yield
     release.set()
 
@@ -153,6 +153,33 @@ def test_late_guards_allow_the_rest_and_say_so(late, log, tmp_path, tool, comman
     assert log() and all("allowed, not evaluated" in line and "session=late" in line for line in log()), log()
 
 
+@pytest.mark.parametrize("tool, form, runs", [
+    *((("PowerShell", form, True)) for form in (
+        "if ($true) { %s }", "if($true){%s}", "if ($a) { 1 } else { %s }", "foreach ($b in 1,2) { %s }", "1 | % { %s }",
+        "1 | ForEach-Object { %s }", "try { %s } catch { 1 }", "switch (1) { 1 { %s } }", "function f { %s }",
+        "$x = { %s }", "$r = %s", "$r=%s", "if ($a) { $r = %s }", "# it's\nif ($a) { %s }", "Write-Output `{ ; & { %s }",
+    )),
+    *((("Bash", form, True)) for form in (
+        "f() { %s; }; f", "function f { %s; }", "case a in a) %s;; esac", "if a; then b; elif %s; then c; fi",
+        "until %s; do x; done",
+    )),
+    *((("PowerShell", form, False)) for form in (
+        "Write-Output '{ %s }'", 'Write-Output "if ($a) { %s }"', "$x = '%s'", "$x = @{ text = '%s' }", "# { %s }",
+        "git commit -m 'x { %s }'",
+    )),
+    *((("Bash", form, False)) for form in ("echo '{ %s; }'", 'git commit -m "f() { %s; }"', "echo %s", "# %s")),
+])
+def test_the_reader_finds_a_command_wherever_the_shell_runs_it(tool, form, runs):
+    powershell = tool == "PowerShell"
+    assert pbd._runs_irreversible(form.replace("%s", "git push origin main"), powershell) is runs
+    assert pbd._runs_irreversible(form.replace("%s", "git branch -D x"), powershell) is runs
+    assert pbd._unjudged_work_loss.form_of(form.replace("%s", "git reset --hard"), powershell) == ("git reset --hard" if runs else None)
+
+
+def test_a_ref_in_braces_is_no_block():
+    assert pbd._unjudged_work_loss.form_of("git reset HEAD@{1} --hard", True) == "git reset --hard"
+
+
 @pytest.mark.parametrize("command, name", [
     ("git reset --hard", "COORDINATOR_ALLOW_ORPHAN"), ("git reset --hard", "COORDINATOR_OVERRIDE_GIT_REVERT"),
     ("git clean -fd", "COORDINATOR_OVERRIDE_GIT_CLEAN"), ("rm -rf /", "COORDINATOR_ALLOW_RM"),
@@ -186,7 +213,7 @@ def test_late_guards_of_a_cold_run(monkeypatch, running_out, log, tmp_path, comm
     monkeypatch.setattr(residency, "_serving", False, raising=False)
     monkeypatch.delenv(op_latency.ROUTE_ENV, raising=False)
 
-    def outlast(_event):
+    def outlast(_event, *_mail):
         if engine_comes_up:
             monkeypatch.setenv(op_latency.ROUTE_ENV, op_latency.WARM_SERVER)
         running_out()
@@ -314,3 +341,43 @@ def test_only_a_shell_question_is_told(stalled_chain, log, tmp_path):
     after = ed.dispatch_event({**_event("Bash", "ls", tmp_path), "hook_event_name": "PostToolUse"})
     before = ed.dispatch_event(_event("Bash", "ls", tmp_path))
     assert after == {} and _told(before), (after, before)
+
+
+def _late_guard(monkeypatch, name, running_out):
+    """Guard `name` of the real chain runs until released."""
+    import dataclasses
+
+    release = threading.Event()
+    real = dispatch._build_guard_chain
+    monkeypatch.setattr(dispatch, "_build_guard_chain", lambda *a, **k: [
+        dataclasses.replace(entry, fn=lambda: running_out() or release.wait(20.0) and None) if entry.name == name else entry
+        for entry in real(*a, **k)])
+    return release.set
+
+
+def test_a_late_advisory_guard_costs_its_advice_not_the_verdict(running_out, monkeypatch, log, tmp_path):
+    """The guards that can refuse had all passed when the live-run question took over a second."""
+    release = _late_guard(monkeypatch, "block-em-post-fire-product-write", running_out)
+    out = ed.dispatch_event(_event("Bash", "ls", tmp_path))
+    release()
+    assert not _denied(out) and "not evaluated" not in str(out) and log(0.2) == []
+
+
+def test_a_late_refusing_guard_is_still_no_verdict(running_out, monkeypatch, log, tmp_path):
+    release = _late_guard(monkeypatch, "destructive-rm", running_out)
+    out = ed.dispatch_event(_event("Bash", "ls", tmp_path))
+    release()
+    assert _told(out), out
+
+
+@pytest.mark.parametrize("command,last", [
+    ("ls", "bump-foreign-repo-write"), ("git commit -m x", "validate-commit"), ("sed -i s/a/b/ x.py", "em-code-edit-pause"),
+])
+def test_the_verdict_stands_after_the_last_guard_that_can_refuse(tmp_path, command, last):
+    from coordinator_core.deny_registry import GUARD_DENY_CLASS
+
+    chain = dispatch._build_guard_chain(command, "s", str(tmp_path), _event("Bash", command, tmp_path), None, None, None)
+    end = dispatch._refusers_end(chain, command)
+    assert chain[end - 1].name == last
+    after = {e.name for e in chain[end:] if e.fail_closed or e.name in GUARD_DENY_CLASS}
+    assert after <= set(dispatch._refuses_only_with()), after

@@ -11,6 +11,7 @@ out to a synthetic `discover-working-repos.sh`.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -276,27 +277,27 @@ class TestWriteSurfaceDeclaration:
         assert rdr.WRITE_SURFACE.clauses[0].entry_template.key == "repos.<derived-key>"
 
 
-def test_no_machine_local_subprocess_for_n_repos(env, tmp_path, monkeypatch):
-    """Registration, prune and only-if-absent are in-process: zero spawns
-    regardless of how many repos discovery surfaces."""
-    import subprocess
-
+def test_one_machine_local_process_for_n_repos(env, tmp_path, monkeypatch):
+    """Every registration is one `machine-local replace`, regardless of how many repos discovery surfaces; a run
+    with nothing left to register starts none."""
     lib_dir, reg_dir = env
-    spawns = []
+    starts = []
+    real = subprocess.Popen.__init__
 
-    def _trap(*args, **kwargs):
-        spawns.append(args)
-        raise AssertionError("subprocess spawned")
+    def _counted(self, argv, *args, **kwargs):
+        starts.append(argv)
+        real(self, argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", _trap)
-    monkeypatch.setattr(subprocess, "Popen", _trap)
+    monkeypatch.setattr(subprocess.Popen, "__init__", _counted)
     repos = [str(tmp_path / "dev" / f"repo-{i}") for i in range(6)]
     _stub_discover(monkeypatch, repos)
 
     assert main(["--non-interactive"], self_dir=lib_dir) == 0
-
-    assert spawns == []
+    assert len(starts) == 1
     assert _read_registry(reg_dir) == {f"repos.repo_{i}": repos[i] for i in range(6)}
+
+    assert main(["--non-interactive"], self_dir=lib_dir) == 0
+    assert len(starts) == 1
 
 
 def _seed(reg_dir: Path, entries: dict) -> None:

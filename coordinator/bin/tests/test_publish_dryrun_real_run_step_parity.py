@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -55,7 +56,7 @@ publish = _load_publish_module()
 
 
 def _git(args: "list[str]", cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         [
             "git",
             "-c", "user.email=publish-step-parity-test@example.invalid",
@@ -163,8 +164,8 @@ def test_dryrun_and_real_run_phase_sets_differ_by_exactly_the_swap(tmp_path, mon
         tmp_path, monkeypatch, row_name="real-row", dry_run=False
     )
 
-    dry_run_phases = {phase for (_row, phase, _wall, _cpu) in dry_run_timings}
-    real_run_phases = {phase for (_row, phase, _wall, _cpu) in real_run_timings}
+    dry_run_phases = {phase for (_row, phase, _wall, _cpu, *_) in dry_run_timings}
+    real_run_phases = {phase for (_row, phase, _wall, _cpu, *_) in real_run_timings}
 
     # `process_target` writes no destination in either run mode: `_run_round` lands the diff
     # once per round, after every gate. The two phase sets are therefore IDENTICAL, and

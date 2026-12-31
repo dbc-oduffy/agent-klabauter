@@ -13,14 +13,14 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import halt_refire as hr
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_REFUSAL, HALT_REVIEWER_UNREADY
 from coordinator_core.ops.dispatch_emit.ask_roadmap import NO_READY_LITERAL
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, shared_decls
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, needed_decls
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = pytest.mark.usefixtures("m_plus_known_arm")
 
 _NODE = shutil.which("node")
 _SIZING = "docs/s.yaml"
-_HEAD = "if (!_planRel) { _halted = "
+_HEAD = "if (!_planRel) { const _pulledPivot = "
 _TAIL = "if (_halted && _halted.halted === 'split')"
 
 
@@ -42,9 +42,8 @@ def _eval(blitz: dict, pre: str = "") -> dict:
     script = _script()
     start = script.index(_HEAD)
     branch = script[start : script.index(_TAIL, start)]
-    consts = shared_decls(script)
     program = (
-        f"const _runId = 'run-1'; const _sizingRel = {json.dumps(_SIZING)};\n{consts}\n"
+        f"const _runId = 'run-1'; const _sizingRel = {json.dumps(_SIZING)};\n"
         f"const _blitz = {json.dumps(blitz)}; let _planRel = null, _halted = null, _pullPlan = null, "
         "_pullRulings = [], _pullBlocking = 0, _pullFindings = null, _replanCapped = false, _pullSplit = false, "
         "_splitSlices = null, _pulledEntry = {};\n"
@@ -52,6 +51,9 @@ def _eval(blitz: dict, pre: str = "") -> dict:
         + ask_compose._refire_next_action_helper_js(_SIZING)
         + "\n{{" + branch + "\n_refireNextAction();\nconsole.log(JSON.stringify(_halted));\n"
     )
+    rule_next = script[script.index("const _ruleNext = ") :].splitlines()[0]
+    program = rule_next + "\n" + program
+    program = needed_decls(script, program) + "\n" + program
     proc = subprocess.run(
         [_NODE, "-"], input=program, capture_output=True, text=True, timeout=30, **no_console_creationflags()
     )

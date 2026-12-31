@@ -277,7 +277,8 @@ def _driver_dispatch_stages(repo: str, out: str) -> None:
     skew._REFRESH_INTERVAL_SECS = 1e9
     stamped = Path(out).parent / "stamped-root"
     (stamped / "coordinator_core").mkdir(parents=True, exist_ok=True)
-    (stamped / "coordinator_core" / "_engine_stamp").write_text("sha:attribution\n", encoding="utf-8")
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (stamped / "coordinator_core" / name).write_text("sha:attribution\n", encoding="utf-8")
     version_state = skew.ServerVersionState(stamped)
     token = skew.compute_client_token(version_state._root)
     wire = json.dumps({**resp_msg, "_engine_token": token}).encode() + b"\n"

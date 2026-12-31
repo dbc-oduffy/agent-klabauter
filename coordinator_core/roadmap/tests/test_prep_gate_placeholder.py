@@ -35,7 +35,7 @@ from coordinator_core.roadmap.prep_gate import (
 )
 
 _ANSWERED = {
-    "statement": "The gate refuses a placeholder criterion.",
+    "statement": "`coordinator-invoke plan.gate_check` refuses a placeholder criterion.",
     "derived_from": "state/sizings/2026-09-08-example.yaml",
 }
 

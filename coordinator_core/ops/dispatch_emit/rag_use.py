@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from coordinator_core.rag_servers import SPLIT_SERVERS
+
 DANGER_CALLS = 0
 # Provisional: recalibrate from host meter rows once example-retrieval-repo usage lands.
 WARNING_BELOW = 5
@@ -37,7 +39,7 @@ GATED_ROLES_RELPATH = "coordinator/contract/project-rag-gated-roles.json"
 DEFAULT_TOOL_PREFIX = "mcp__project-rag__"
 DEGRADED = "degraded"
 SEARCH_DEGRADED_KEY = "search_degraded"
-# The checker made no example-retrieval-repo call: a checker-behaviour gap, not an outage.
+# The checker made no project-rag call: a checker-behaviour gap, not an outage.
 RAG_NOT_USED = "rag_not_used"
 # The checker transcript could not be located or read: unknown, not an outage.
 TRANSCRIPT_UNREADABLE = "transcript_unreadable"
@@ -214,10 +216,10 @@ def rag_tier(
 ) -> str:
     """Enforcement tier for `repo_root`: "none" (example-retrieval-repo not installed), "rag", or "ue".
 
-    Installed means an in-repo or settings-home index/dir, an installed plugin or a registered MCP
-    server named for project-rag, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
-    such a box: what the box has installed never makes a repo UE. Staleness or a broken layer never
-    lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
+    Installed means an in-repo or settings-home index/dir, or an installed plugin or registered MCP
+    server named for project-rag, a server it is split into, a ue-addon or example-game-repo. "ue" means
+    `is_ue_repo(repo_root)` holds on such a box: what the box has installed never makes a repo UE.
+    Staleness or a broken layer never lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
     """
     try:
         root = Path(repo_root)
@@ -227,7 +229,7 @@ def rag_tier(
 
             settings = settings_home()
         installed = (
-            any(("project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
+            any((n in SPLIT_SERVERS or "project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
             or (Path(settings) / "project-rag").is_dir()
             or rag_installed(root)
         )
@@ -753,7 +755,7 @@ def stage_rag_verdict(*, served: bool, rows: Optional[list[dict]]) -> dict:
 
     `rows` are agent_usage rows (`label`, `agent_id`, `rag_calls`, `rag_failed`); None or empty
     means no worker transcript was read: TRANSCRIPT_UNREADABLE, never zero. A served repo whose
-    workers made no example-retrieval-repo call in total is RAG_NOT_USED; calls that all failed are DEGRADED.
+    workers made no project-rag call in total is RAG_NOT_USED; calls that all failed are DEGRADED.
     """
     if not served:
         return {"verdict": "not_applicable", "rag_calls": 0, "per_worker": []}

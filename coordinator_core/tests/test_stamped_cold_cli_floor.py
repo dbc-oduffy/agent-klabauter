@@ -1,5 +1,5 @@
 """Falsifier: on a stamped engine copy with no warm server, each assembler brief CLI serves
-in one interpreter under its high-water; an unstamped copy still spawns a child and refuses.
+in one interpreter under its high-water; an unstamped copy refuses its own dispatch.
 
 Measures process time and spawn count only (never wall clock). Run serially:
     python -m pytest coordinator_core/tests/test_stamped_cold_cli_floor.py -m cadence -p no:randomly
@@ -8,6 +8,7 @@ Measures process time and spawn count only (never wall clock). Run serially:
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,8 +40,9 @@ pytestmark = [
     pytest.mark.spawns_process,
 ]
 
-_UNSTAMPED_PROCS = 4 if IS_WINDOWS else 2
 _BRIEF_COUNT = 3
+_PUBLISHED_ENGINE_KEY = "repos.agent_klabauter"
+_SERVED_BY_ENV = "COORDINATOR_TEST_SERVED_BY"
 
 _skip = _skip_reason_for_platform()
 if _skip is not None:
@@ -108,12 +110,71 @@ def test_stamped_brief_serves_in_one_interpreter(name, seed, high_water, stamped
     assert total_procs <= GATE_TOTAL_PROCS_CEILING / _BRIEF_COUNT
 
 
-def test_unstamped_copy_still_refuses_via_child(unstamped_engine, tmp_path):
-    repo, cmd = _seed_pickup_repo(tmp_path, unstamped_engine / "coordinator" / "bin")
+def test_unstamped_copy_refuses_its_own_dispatch(unstamped_engine, tmp_path):
+    cmd = [sys.executable, "-m", "coordinator_core.invoke", "ping", "{}"]
+    out, err = tmp_path / "direct.out", tmp_path / "direct.err"
+    r = single_invocation_tree_process_time(
+        cmd,
+        cwd=str(tmp_path),
+        env={**cold_cli_env(unstamped_engine), "PYTHONPATH": str(unstamped_engine)},
+        stdout_path=str(out),
+        stderr_path=str(err),
+    )
+    assert r["rc"] != 0
+    assert "has no build stamp" in out.read_text(encoding="utf-8") + err.read_text(encoding="utf-8")
+    assert r["procs"] == 1, f"unstamped: tree spawned {r['procs']} processes, expected 1"
+    assert r["process_time_ms"] <= GATE_HARD_CEILING_MS
+
+
+def _isolated_home(tmp_path: Path, monkeypatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    for key in ("HOME", "USERPROFILE", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(key, str(home))
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    return home
+
+
+def _seed_pickup_from(engine: Path, tmp_path: Path):
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    return _seed_pickup_repo(seed, engine / "coordinator" / "bin")
+
+
+def test_launcher_of_an_unstamped_copy_runs_nothing_without_a_published_engine(
+    unstamped_engine, tmp_path, monkeypatch
+):
+    _isolated_home(tmp_path, monkeypatch)
+    repo, cmd = _seed_pickup_from(unstamped_engine, tmp_path)
     r = _measure(cmd, repo, unstamped_engine, tmp_path, "unstamped")
     assert r["rc"] != 0
-    assert "has no build stamp" in r["stderr"]
-    assert r["procs"] == _UNSTAMPED_PROCS, (
-        f"unstamped: tree spawned {r['procs']} processes, expected {_UNSTAMPED_PROCS}"
-    )
+    assert "did not run" in r["stderr"]
+    assert not r["stdout"].strip()
     assert r["process_time_ms"] <= GATE_HARD_CEILING_MS
+
+
+def test_launcher_of_an_unstamped_copy_is_served_by_the_published_engine_never_by_the_copy(
+    stamped_engine, unstamped_engine, tmp_path, monkeypatch
+):
+    home = _isolated_home(tmp_path, monkeypatch)
+    (home / "machine-local").mkdir()
+    (home / "machine-local" / "registry.local.toml").write_text(
+        f"\"{_PUBLISHED_ENGINE_KEY}\" = '{stamped_engine}'\n", encoding="utf-8"
+    )
+    served_by = tmp_path / "served-by"
+    monkeypatch.setenv(_SERVED_BY_ENV, str(served_by))
+    for engine in (stamped_engine, unstamped_engine):
+        worker = engine / "coordinator_core" / "ipc.py"
+        with worker.open("a", encoding="utf-8") as fh:
+            fh.write(
+                "\nimport os as _os\n"
+                f"if _os.environ.get({_SERVED_BY_ENV!r}):\n"
+                f"    with open(_os.environ[{_SERVED_BY_ENV!r}], 'a', encoding='utf-8') as _fh:\n"
+                "        _fh.write(__file__ + '\\n')\n"
+            )
+    repo, cmd = _seed_pickup_from(unstamped_engine, tmp_path)
+    r = _measure(cmd, repo, unstamped_engine, tmp_path, "published")
+    assert r["rc"] == 0, r["stderr"]
+    assert json.loads(r["stdout"])
+    served = {Path(line).resolve() for line in served_by.read_text(encoding="utf-8").splitlines()}
+    assert served == {(stamped_engine / "coordinator_core" / "ipc.py").resolve()}

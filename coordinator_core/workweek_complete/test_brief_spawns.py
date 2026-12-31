@@ -25,13 +25,10 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.cadence.period_mode import week_window
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete import brief as wwc_brief
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
-
-backfill_scan = wwc_brief.backfill_scan
-
 
 _CONCLUDING = (
     "d_step13_archive_close",
@@ -62,21 +59,11 @@ def _brief_at(
     return wwc_brief.brief(now_local=now, **flags)
 
 
-@pytest.fixture(autouse=True)
-def _no_git_scan(monkeypatch) -> None:
-    from coordinator_core.ops.workday_complete_backfill_scan import GapScan
-
-    monkeypatch.setattr(wwc_brief.backfill_scan, "scan", lambda root, *a, **k: GapScan())
-
-
-_REAL_GAP_SCAN = backfill_scan.scan
-
-
 def _git(repo: Path, *args: str, when: str | None = None) -> None:
     env = dict(os.environ)
     if when:
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
@@ -106,7 +93,6 @@ def gap_repo(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("TZ", "UTC")
     if hasattr(time, "tzset"):
         time.tzset()
-    monkeypatch.setattr(wwc_brief.backfill_scan, "scan", _REAL_GAP_SCAN)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "symbolic-ref", "HEAD", "refs/heads/main")
     for key, val in (("user.email", "t@t.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
@@ -128,23 +114,14 @@ def gap_repo(monkeypatch, tmp_path: Path) -> Path:
         time.tzset()
 
 
-def _gap_scan_weeks(repo: Path) -> list[str]:
-    result = _REAL_GAP_SCAN(str(repo), today="2026-10-15")
-    days = [date.fromisoformat(d) for d in [*(r.date for r in result.rows), *result.older_gaps]]
-    chain = date(2026, 9, 28)
-    active = week_window(date(2026, 10, 15), chain)[0]
-    return sorted({week_window(d, chain)[0].isoformat() for d in days if d < active})
-
-
 @pytest.mark.spawns_process
 @pytest.mark.parametrize("header_anchor", [None, "2026-09-28"])
-def test_missed_equals_the_daily_gap_scan_weeks_with_or_without_header(
+def test_missed_weeks_hold_the_missed_days_with_or_without_header(
     monkeypatch, gap_repo: Path, header_anchor
 ) -> None:
-    expected = _gap_scan_weeks(gap_repo)
-    assert expected == ["2026-09-21", "2026-09-28"]
     _, env = _brief_at(monkeypatch, gap_repo, header_anchor, datetime(2026, 10, 15, 10, 0))
-    assert env["period_mode"]["missed"] == expected
+    assert env["missed_days"] == ["2026-09-24", "2026-10-01", "2026-10-13"]
+    assert env["period_mode"]["missed"] == ["2026-09-21", "2026-09-28"]
     assert env["period_mode"]["in_progress"] == "2026-10-12"
     assert "2026-10-05" not in env["period_mode"]["missed"]
     assert any(
@@ -157,6 +134,5 @@ def test_week_with_a_week_summary_is_never_missed(monkeypatch, gap_repo: Path) -
     week = gap_repo / "archive" / "week-changelogs" / "2026-09-28"
     week.mkdir(parents=True)
     (week / "WEEK-SUMMARY.md").write_text("summary\n", encoding="utf-8")
-    assert _gap_scan_weeks(gap_repo) == ["2026-09-21", "2026-09-28"]
     _, env = _brief_at(monkeypatch, gap_repo, None, datetime(2026, 10, 15, 10, 0))
     assert env["period_mode"]["missed"] == ["2026-09-21"]

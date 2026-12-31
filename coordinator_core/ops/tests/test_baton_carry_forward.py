@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import subprocess
 import sys
@@ -22,8 +23,8 @@ def _make_repo(tmp_path):
                 ["git", "config", "user.name", "t"]):
         subprocess.run(cmd, cwd=tmp_path, **no_console_passthrough_kwargs())
     (tmp_path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path,
+    git_setup.run(["git", "add", "."], cwd=tmp_path, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path,
                    **no_console_passthrough_kwargs())
     return tmp_path
 

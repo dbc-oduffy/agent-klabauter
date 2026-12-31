@@ -16,6 +16,7 @@ import pytest
 from coordinator_core import protected_rm_target
 from coordinator_core.bash_guards import destructive_rm_support
 from coordinator_core.hooks.event_dispatch import dispatch_event
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -32,8 +33,9 @@ _MARKERS = (
 @pytest.fixture()
 def world(tmp_path, monkeypatch):
     """A home, a settings home, a session repository and a registered one, with the
-    temp and scratch names moved out of the way (tmp_path is under the OS temp dir)."""
-    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset({"scratch"}))
+    temp and scratch names moved out of the way (tmp_path is under the scratch root or the OS temp dir)."""
+    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset())
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", raising=False)
     other_temp = tmp_path / "ostemp"
     other_temp.mkdir()
     base = tmp_path.resolve()
@@ -56,7 +58,7 @@ def world(tmp_path, monkeypatch):
         d.mkdir(parents=True, exist_ok=True)
     (repo / "docs" / "a.md").write_text("a\n")
     (home / "note.txt").write_text("a\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(repo),
         check=True,
@@ -112,6 +114,15 @@ def _assert_denied(command, cwd, tool="Bash"):
 
 _BASH_DENIED = [
     "rm -rf /",
+    'D=/; rm -rf "$D"',
+    "D=/ && rm -rf ${{D}}",
+    'export D=/\nrm -rf "$D"',
+    'D=; rm -rf "$D/"',
+    'D=""; rm -rf "$D"/*',
+    'A=/; B=$A; rm -rf "$B"',
+    'D={home}; cd "$D" && rm -rf ./*',
+    'D=/tmp/x; D=/; rm -rf "$D"',
+    '(HOME=/tmp/x); rm -rf "$HOME"',
     "rm -rf /*",
     "rm -rf C:/",
     "rm -rf 'C:\\'",
@@ -122,7 +133,6 @@ _BASH_DENIED = [
     "rm -rf /c",
     "rm -rf /d/",
     "rm -rf /mnt/c",
-    "rm -rf '\\\\server\\share'",
     "rm -rf /c/*",
     "rm -rf ~",
     "rm -rf ~/",
@@ -184,8 +194,13 @@ _BASH_DENIED = [
     "env -C build rm -rf ~",
     "bash -lc \"sh -c 'rm -rf ..'\"",
 ]
+
+_SHARE_ROOTS = [
+    "rm -rf '\\\\server\\share'",
+    "rm -rf //server/share",
+]
 if os.name == "nt":
-    _BASH_DENIED.append("rm -rf //server/share")
+    _BASH_DENIED.extend(_SHARE_ROOTS)
 
 
 @pytest.mark.parametrize("template", _BASH_DENIED)
@@ -199,6 +214,8 @@ _POWERSHELL_DENIED = [
     "Remove-Item -Recurse -Force D:\\*",
     "Remove-Item -Recurse -Force ~",
     "Remove-Item -Recurse -Force $HOME",
+    "$d = 'C:\\'; Remove-Item -Recurse -Force $d",
+    "$env = 'x'; Remove-Item -Recurse -Force $env:USERPROFILE",
     "Remove-Item -Recurse -Force $env:USERPROFILE",
     "Remove-Item -Recurse -Force %USERPROFILE%",
     'Remove-Item -Recurse -Force "$env:USERPROFILE\\*"',
@@ -231,7 +248,7 @@ def test_drive_root_from_below_it_is_a_deny(world):
 
 
 def test_home_under_a_tmp_name_is_still_denied(world, monkeypatch):
-    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset({"scratch", "users"}))
+    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset({"users"}))
     _assert_denied("rm -rf ~", world["repo"])
 
 
@@ -296,7 +313,7 @@ _ALLOWED = [
     "bash -euo pipefail -c 'rm -rf build'",
     "env -C {home}/dev/plain rm -rf ./*",
     "rm -rf build,old",
-    "ls | xargs rm -rf",
+    "ls build | xargs rm -rf",
     "rm -rf build/{{a,b}} dist",
     'powershell -Command "Remove-Item -Recurse -Force build"',
     "rm -rf scratch/clone",
@@ -306,7 +323,12 @@ _ALLOWED = [
     "rm docs/a.md",
     "rm -f {home}/note.txt",
     "rm -f ~/note.txt",
-    'rm -rf "$DIR"/*',
+    'DIR=build; rm -rf "$DIR"/*',
+    'D=build; rm -rf "$D"',
+    'D=$(mktemp -d); rm -rf "$D"',
+    'D=/; D=$(mktemp -d); rm -rf "$D"',
+    'D=`mktemp -d`; rm -rf "$D"/*',
+    'D=/; echo "$D"',
     "(cd / && ls); rm -rf build",
     "echo 'cleanup; rm -rf / is refused'",
     'git commit -m "guard: rm -rf ~ and rd /s /q C:\\ are denied"',
@@ -314,6 +336,8 @@ _ALLOWED = [
     "rm -rf build 2>/dev/null",
     "cd docs && pushd ~ && popd && rm -rf *",
 ]
+if os.name != "nt":
+    _ALLOWED.extend(_SHARE_ROOTS)
 
 
 @pytest.mark.parametrize("template", _ALLOWED)
@@ -321,6 +345,15 @@ def test_neighbour_is_not_denied(world, template):
     command = template.format(**world)
     decision, reason = _ask(command, world["repo"])
     assert decision != "deny", (command, reason)
+
+
+@pytest.mark.parametrize("command,tool", [
+    ('D=/ make clean; rm -rf "$D"', "Bash"),
+    ("$d = Join-Path $x 'y'; Remove-Item -Recurse -Force $d", "PowerShell"),
+])
+def test_a_target_the_line_does_not_spell_out_is_asked_for_and_not_called_protected(world, command, tool):
+    decision, reason = _ask(command, world["repo"], tool=tool)
+    assert decision == "deny" and "write the path out" in reason and "root" not in reason
 
 
 @pytest.mark.parametrize(
@@ -332,6 +365,7 @@ def test_neighbour_is_not_denied(world, template):
         "ri -r -fo Q:\\other",
         "Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue",
         "Remove-Item -Recurse -Force ~ -WhatIf",
+        "$d = 'build'; Remove-Item -Recurse -Force $d",
         "Remove-Item -Recurse -Force .\\* -Include *.pyc",
     ],
 )

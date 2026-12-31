@@ -8,6 +8,7 @@ import types
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 _SCRIPT = _BIN_DIR / "coordinator-safe-commit.py"
@@ -20,7 +21,7 @@ spec.loader.exec_module(safe_commit)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args],
         check=True,
         capture_output=True,

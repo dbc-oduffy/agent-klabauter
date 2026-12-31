@@ -98,6 +98,13 @@ def test_an_unpinned_engine_repo_is_not_probed(tmp_path, monkeypatch):
     assert ip.resolve_test_runner_python(repo).command is None
 
 
+def test_an_unpinned_repo_with_no_pytest_capable_python_names_no_command(tmp_path, monkeypatch):
+    repo = tmp_path / "bare"
+    repo.mkdir()
+    monkeypatch.setattr(ip, "_probe_pytest", lambda c: False)
+    assert ip.resolve_test_runner_python(repo).command is None
+
+
 def test_the_engine_interpreter_is_answered_in_process():
     assert ip._probe_pytest(sys.executable) is True
 

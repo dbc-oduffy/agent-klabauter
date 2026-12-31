@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import run as git_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import emit, test_import_table
 from coordinator_core.ops.dispatch_emit.emit import emit_script
 
@@ -23,7 +24,7 @@ _PLAN = (
 
 
 def _git(repo: Path, *args: str) -> None:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args],
         cwd=repo,
         capture_output=True,
@@ -99,6 +100,39 @@ def test_a_longer_tracked_path_ending_in_the_candidate_does_not_make_it_tracked(
     _git(repo, "add", "-f", "x/out/kept.txt")
     _forbid_git(monkeypatch)
     assert emit._gitignored_paths(["out/kept.txt"], repo_root=repo).matched == frozenset({"out/kept.txt"})
+
+
+@pytest.mark.parametrize("path", ["out", "out/", "./out/gen.txt", "pkg/../out/gen.txt", "/elsewhere/a.txt"])
+def test_a_directory_or_a_path_in_another_form_is_left_to_git(repo: Path, path: str) -> None:
+    (repo / "out").mkdir()
+    assert emit._gitignored_paths_in_process(["pkg/foo.py", path], repo) is None
+
+
+def test_an_uncommitted_new_importer_is_found_without_git(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / "pkg" / "tests" / "test_late.py").write_text("y = 2\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    test_import_table.rebuild(repo)
+    (repo / "pkg" / "tests" / "test_late.py").write_text("from pkg.foo import x\n", encoding="utf-8")
+    calls = _forbid_git(monkeypatch)
+    script = emit_script(repo / "p.md", repo_root=repo, **REVIEW_KW)
+    assert calls == [] and "pkg/tests/test_late.py" in script
+
+
+def test_a_failed_table_refresh_falls_back_to_git_grep(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    test_file = repo / "pkg" / "tests" / "test_foo.py"
+    test_file.write_text("from pkg.foo import x  # edited\n", encoding="utf-8")
+    read_bytes = Path.read_bytes
+
+    def refuse(self):
+        if self.name == "test_foo.py":
+            raise PermissionError(self)
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    monkeypatch.setattr(test_import_table, "schedule_refresh", lambda root: None)
+    assert test_import_table.grep_current("^import", test_import_table.TEST_PATHSPECS, repo) is None
+    script = emit_script(repo / "p.md", repo_root=repo, **REVIEW_KW)
+    assert "pkg/tests/test_foo.py" in script
 
 
 def test_matcher_is_rebuilt_when_the_root_gitignore_moves(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

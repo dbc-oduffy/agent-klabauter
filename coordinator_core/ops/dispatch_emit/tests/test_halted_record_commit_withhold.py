@@ -11,6 +11,7 @@ from coordinator_core.ops.dispatch_emit import run_artifacts, run_withhold
 from coordinator_core.ops.dispatch_emit.tests.test_halted_record_withholds_peer_claims import oracle  # noqa: F401
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
+    _records_only,
     LEDGER,
     PASSING,
     RUN,
@@ -33,7 +34,7 @@ def test_artifacts_only_ledger_halt_with_zero_review_verdicts_commits(repo):
 
     out = _call(repo, LEDGER, inline_review={"integration_stem": "s", "slices": 1, "fixes": 0})
 
-    assert out["committed"] is True, out
+    _records_only(out, "done.py")
     assert out.get("refused") != "review-floor"
     names = _landed(repo, out, "--name-only")
     assert "done.py" not in names

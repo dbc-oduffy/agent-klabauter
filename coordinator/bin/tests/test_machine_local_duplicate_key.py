@@ -1,4 +1,5 @@
-"""Tests for machine-local set/unset on a key defined twice (quoted flat root key plus a [repos] leaf).
+"""Tests for machine-local set/unset on a key defined twice (quoted flat root key plus a [repos] leaf)
+and on a key whose dotted prefix holds a plain string.
 
 Loads `_machine_local.py` from its file path and drives `main()` in-process against
 a tmp_path registry.
@@ -105,7 +106,7 @@ def test_set_rewrites_every_site_of_both_keys(tmp_path, raw, new):
         assert r.returncode == 0, r.stderr
         if real_dir:
             got = _run(sb, ["get", key])
-            assert got.returncode == 0 and got.stdout.strip() == value
+            assert got.returncode == 0 and Path(got.stdout.strip()) == Path(value)
         text = _local(sb).decode("utf-8")
         assert text.count(f"'{value}'") == 2
     text = _local(sb).decode("utf-8")
@@ -135,6 +136,36 @@ def test_unset_removes_every_site(tmp_path, raw):
     parsed = tomllib.loads(_local(sb).decode("utf-8"))
     assert "repos.agent_klabauter" not in parsed and "repos.content_root" not in parsed
     assert set(parsed["repos"]) == {"other"}
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_key_under_string_parent_sets_overwrites_and_unsets(tmp_path, eol):
+    repo = tmp_path / "example-game-repo"
+    repo.mkdir()
+    raw = eol.join(["schema = 1", "", "# repo paths", "[repos]", f"example_game_workbench_repo = '{repo}'", ""])
+    sb = _sandbox(tmp_path, raw)
+    parent, key = "repos.claude_unreal_holodeck", "repos.claude_unreal_holodeck.refresh_hold_until"
+    for value in ("2026-12-23T10:00:00Z", "2026-12-24T10:00:00Z"):
+        r = _run(sb, ["set", key, value])
+        assert r.returncode == 0, r.stderr
+        assert _run(sb, ["get", key]).stdout.strip() == value
+        got = _run(sb, ["get", parent])
+        assert got.returncode == 0 and Path(got.stdout.strip()) == repo
+    assert _local(sb).decode("utf-8").count("refresh_hold_until") == 1
+    assert f"# repo paths{eol}[repos]" in _local(sb).decode("utf-8")
+    assert _local(sb).count(b"\r\n") == (_local(sb).count(b"\n") if eol == "\r\n" else 0)
+    r = _run(sb, ["unset", key])
+    assert r.returncode == 0, r.stderr
+    assert _run(sb, ["get", key]).returncode != 0
+    assert "# repo paths" in _local(sb).decode("utf-8")
+    assert tomllib.loads(_local(sb).decode("utf-8"))["repos"] == {"claude_unreal_holodeck": str(repo)}
+
+
+def test_key_under_table_parent_stays_a_table_leaf(tmp_path):
+    sb = _sandbox(tmp_path, "schema = 1\n\n[repos]\nother = '/keep/me'\n")
+    r = _run(sb, ["set", "repos.some_repo.hold", "x"])
+    assert r.returncode == 0, r.stderr
+    assert tomllib.loads(_local(sb).decode("utf-8"))["repos"]["some_repo"] == {"hold": "x"}
 
 
 def test_site_listing_names_line_and_shape():

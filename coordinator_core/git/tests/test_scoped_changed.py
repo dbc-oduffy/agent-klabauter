@@ -18,6 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from coordinator_core.git.scoped_changed import scoped_changed, scoped_changed_detail  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -32,8 +33,9 @@ def _isolated_git_env(monkeypatch):
 
 
 def _git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
-    res = subprocess.run(
+    res = git_setup.real_git(
         ["git", "-C", str(repo), *args],
+        reason="parity against git status over git's own index bytes",
         input=stdin,
         capture_output=True,
         creationflags=_NOWIN,

@@ -133,6 +133,7 @@ from typing import Optional
 # already-hand-composed document, never to construct it.
 import yaml
 
+from coordinator_core import temp_layout
 from coordinator_core._agent_klabauter_root import _claude_home
 from coordinator_core.machine_resolver import registry_get
 from coordinator_core.frontmatter import schema_validate
@@ -290,7 +291,7 @@ def _verify_override_session_ownership(override: str) -> None:
         )
 
 
-def _is_swept_tmp_root(path: str) -> bool:
+def _temp_root_candidates() -> "list[str | None]":
     # "/tmp" only off Windows: realpath("/tmp") there anchors to the current drive root.
     candidates = [tempfile.gettempdir(), tempfile.tempdir]
     candidates += [os.environ.get(n) for n in ("TMPDIR", "TEMP", "TMP")]
@@ -299,13 +300,51 @@ def _is_swept_tmp_root(path: str) -> bool:
         candidates.append(os.path.join(local_app, "Temp"))
     if os.name != "nt":
         candidates.append("/tmp")
+    return candidates
+
+
+def _is_under_any(path: str, candidates: "list[str | None]") -> bool:
+    real = os.path.normcase(os.path.realpath(path))
+    roots = (os.path.normcase(os.path.realpath(c)) for c in candidates if c)
+    return any(real == root or real.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+
+def _is_swept_tmp_root(path: str) -> bool:
     try:
-        real = os.path.realpath(path)
-        roots = {os.path.realpath(c) for c in candidates if c}
+        under_tmp = _is_under_any(path, _temp_root_candidates())
     except OSError:
         return False
-    under_tmp = any(real == tmp or real.startswith(tmp + os.sep) for tmp in roots)
     return under_tmp and not os.path.isdir(path)
+
+
+def _lesson_temp_roots() -> "list[str | None]":
+    """Every root a test may write a lesson under, Linux disk-backed pytest parents included."""
+    roots = _temp_root_candidates() + [str(r) for r in temp_layout.pytest_sweep_roots()]
+    # A test run repoints TMPDIR, so the platform's own temp trees are named too:
+    # ``/var/folders`` holds the macOS per-user temp dir that pytest's basetemp sits in.
+    if os.name != "nt":
+        roots += ["/var/tmp", "/var/folders"]
+    return roots
+
+
+def _refuse_live_lesson_write(target: str) -> None:
+    """Raise when a test is running and ``target`` is under no temporary root; touches nothing.
+
+    Independent of the execution route and of any output-root redirect.
+    """
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    if _is_under_any(target, _lesson_temp_roots()):
+        return
+    raise _LiveLessonWriteUnderTest(
+        f"queue.append: refusing to write a lesson to {target!r} while a test is running -- "
+        f"it is not under a temporary root. Set {_QUEUE_APPEND_OUTPUT_ROOT_ENV} to an existing "
+        f"temporary directory, or pass a temporary repo root."
+    )
+
+
+class _LiveLessonWriteUnderTest(RuntimeError):
+    """A test aimed a lesson write outside every temporary root."""
 
 
 class _StaleIsolationRoot(RuntimeError):
@@ -777,6 +816,14 @@ def _output_path(
     Spec backlink (store-schema filename keying): pln-teach-the-native-queue-append--8bd701 § C4
     """
     output_dir = _output_dir_for_schema(schema_name)
+    # Before the override is honoured: honouring it creates the root and stamps an owner marker.
+    raw_override = os.environ.get(_QUEUE_APPEND_OUTPUT_ROOT_ENV)
+    if (
+        schema_name == "lessons"
+        and raw_override
+        and op_latency.execution_route() == op_latency.IN_PROCESS
+    ):
+        _refuse_live_lesson_write(os.path.join(raw_override, output_dir))
     override_root = _output_root_override()
 
     if override_root:
@@ -1226,6 +1273,8 @@ def write_prepared_entry(prepared: "PreparedEntry", *, new_in_ready_dir: bool = 
     """
     schema = prepared.schema
     out_path = prepared.out_path
+    if schema == "lessons":
+        _refuse_live_lesson_write(out_path)
     if not new_in_ready_dir:
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
 

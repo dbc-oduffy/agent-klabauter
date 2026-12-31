@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import read_fm_field_unquoted, split_frontmatter
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_status_transition import (
     _read_and_normalize_status,
     _resolve_worktree_root_and_check_containment,
@@ -64,22 +65,22 @@ def _ensure_git_repo(tmp_path: Path) -> None:
     import os
 
     env = {**os.environ, **_GIT_ENV_KEYS}
-    subprocess.run(
+    git_setup.run(
         ["git", "init"], cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
     (tmp_path / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "--", ".gitkeep"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", "initial commit"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
@@ -100,12 +101,12 @@ def _track(tmp_path: Path, p: Path) -> None:
 
     env = {**os.environ, **_GIT_ENV_KEYS}
     rel = p.relative_to(tmp_path)
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "--", str(rel)],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", f"seed {rel}"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
@@ -993,8 +994,8 @@ def test_no_head_plan_flips_on_disk_and_skips_commit(tmp_path: Path, capsys: pyt
     import os
 
     env = {**os.environ, **_GIT_ENV_KEYS}
-    subprocess.run(["git", "init"], cwd=str(tmp_path), capture_output=True, env=env, timeout=15, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init"], cwd=str(tmp_path), capture_output=True, env=env, timeout=15, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
@@ -1043,12 +1044,12 @@ def test_ac1_plan_trigger_never_stamps_own_flip_commit_as_shipped_in_e2e(tmp_pat
     # trailer so the scope-derived stamp clears the ownership guard.
     feature = tmp_path / "feature.txt"
     feature.write_text("feature body\n", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "--", "feature.txt"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", f"implement the feature this handoff scopes\n\nSession-Id: {session_id}"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
@@ -1724,7 +1725,7 @@ def test_changed_body_message_names_restamp_only_when_executing() -> None:
     msg = check_approved_body(
         base.replace("executing", "approved").replace("Body.", "New.")
     )[1]
-    assert "restamp" not in msg and "re-approve" in msg
+    assert "restamp" not in msg and "plan.reapprove_reviewed_body" in msg
 
 
 @pytest.mark.parametrize("verb,target", _RUNG_VERBS)
@@ -2186,7 +2187,7 @@ def test_ledger_met_without_no_commit_is_refused(tmp_path: Path, capsys: pytest.
 # ---------------------------------------------------------------------------
 
 def _git(tmp_path: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, timeout=15,
         **no_console_creationflags(),
     ).stdout.strip()

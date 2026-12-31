@@ -1,6 +1,7 @@
 """A Windows-shaped settings home lacking resolve-coordinator-clone.exe: one typed infrastructure refusal, named in census."""
 from __future__ import annotations
 
+import subprocess
 import asyncio
 import os
 from pathlib import Path
@@ -87,7 +88,7 @@ def test_observed_census_reports_a_worker_from_its_own_process():
     import sys
 
     child_env = dict(os.environ, COORDINATOR_SETTINGS_HOME="/own/worker/home")
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=child_env)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=child_env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         rows = resolver_family.observed_process_census()
         workers = [r for r in rows if r["label"] == "worker" and r["pid"] == proc.pid]

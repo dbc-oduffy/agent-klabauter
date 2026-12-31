@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import bump_foreign_repo_write as guard
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
     _commit_advisory_off,  # noqa: F401 -- autouse fixture reused
@@ -71,7 +72,7 @@ def _posix(p) -> str:
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path, name: str) -> Path:

@@ -58,12 +58,47 @@ def gate_signal_selects(
     return kept, flags
 
 
+_UE_HELPERS = re.compile(r"^(?:const UE_[A-Z_]+ = .*\n|function (?:isUeRepo|ueAgentFor)\([^)]*\) \{\n(?:.*\n)*?\}\n)", re.MULTILINE)
+_UE_AGENT_CALL = re.compile(r"\bueAgentFor\(")
+_ROADMAP_UE_REVIEW = "  const ueReview = ueAgentFor('reviewer', { ...parsedArgs, flavor }) === 'game-dev:staff-game-dev'\n"
+_ROADMAP_UE_BRANCH = "  if (ueReview) {\n"
+
+
+def _without_ue_helpers(text: str) -> str:
+    """`text` of a non-UE script without the helpers that choose a UE reviewer; what still calls `ueAgentFor` gets null.
+
+    The text comes back unchanged when a helper is still named elsewhere."""
+    out = _UE_HELPERS.sub("", text)
+    if re.search(r"\bisUeRepo\b|\bUE_[A-Z]", out):
+        return text
+    first = next(_UE_HELPERS.finditer(text), None)
+    if first is None or not _UE_AGENT_CALL.search(out):
+        return out
+    return out[: first.start()] + "const ueAgentFor = () => null\n" + out[first.start():]
+
+
+def gate_roadmap_text(text: str, *, ue_repo: bool) -> str:
+    """Inlined roadmap-blitz `text`; for a non-UE repo without its UE review leg and the helpers that choose it.
+
+    `flavor` comes from the planner as data, ux, front-end or empty, so outside a UE repo that leg never runs. A text
+    that spells the leg differently comes back unchanged."""
+    if ue_repo or text.count(_ROADMAP_UE_REVIEW) != 1 or text.count(_ROADMAP_UE_BRANCH) != 1:
+        return text
+    at = text.index(_ROADMAP_UE_BRANCH)
+    end = text.find("\n  }\n", at)
+    if end < 0:
+        return text
+    out = text[:at] + text[end + len("\n  }\n"):]
+    out = out.replace(_ROADMAP_UE_REVIEW, "")
+    return text if re.search(r"\bueReview\b", out) else _without_ue_helpers(out)
+
+
 def gate_blitz_text(text: str, *, ue_repo: bool, installed: frozenset[str]) -> tuple[str, list[str]]:
     """Inlined plan-blitz `text` with the UE reviewer stripped and `isUeRepo` baked to the emit-time answer.
 
     A UE repo with the reviewer plugin installed gets `text` back unchanged. Otherwise the roster member, its
-    `reviewerCall` case and the `UE_FALLBACK_AGENT` value are removed; a non-UE repo also bakes `isUeRepo` to
-    `false`, a UE repo to `true` with a skip flag. Any `game-dev:` left after the strip raises AskComposeRefused.
+    `reviewerCall` case and the `UE_FALLBACK_AGENT` value are removed; a non-UE repo also drops the helpers that
+    choose a UE reviewer, a UE repo bakes `isUeRepo` to `true` with a skip flag. Any `game-dev:` left after the strip raises AskComposeRefused.
     """
     if ue_repo and _plugin_of(UE_STAFF_REVIEWER) in installed:
         return text, []
@@ -74,6 +109,8 @@ def gate_blitz_text(text: str, *, ue_repo: bool, installed: frozenset[str]) -> t
     out = _ROSTER_MEMBER.sub("", out)
     out = _CASE_LINE.sub("", out)
     out = _FALLBACK_AGENT.sub(lambda m: f"{m.group(1)}null", out)
+    if not ue_repo:
+        out = _without_ue_helpers(out)
     for number, line in enumerate(out.splitlines(), 1):
         if f"{_plugin_of(UE_STAFF_REVIEWER)}:" in line:
             raise AskComposeRefused(

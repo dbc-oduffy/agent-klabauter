@@ -154,14 +154,15 @@ def test_a_path_a_live_peer_also_declares_reaches_the_mirror_at_head_plus_the_de
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {MOD: "warp-peer-run"})
     monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["warp-peer-run"] for p in paths if p == MOD})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: ["warp-peer-run"] for p in paths if p == MOD})
     monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
-    probe = (
-        "t = open('pkg/mod.py', encoding='utf-8').read();"
-        "raise SystemExit(0 if 'def added' in t and 'PEER' not in t and 'def old' in t else 3)"
-    )
-    paths, overrides = cov.own_delta(taken_over, RUN, list(WRITES))
-
+    # The run executes in the live tree (no export copy), so the split is asserted on `own_delta_detail`.
+    paths, overrides, excluded = cov.own_delta_detail(taken_over, RUN, list(WRITES))
+    probe = "raise SystemExit(0 if 'PEER' in open('pkg/mod.py', encoding='utf-8').read() else 3)"
     ran = cov.run_in_export(taken_over, RUN, paths, [sys.executable, "-c", probe], overrides)
 
+    own = overrides[MOD].decode("utf-8")
+    assert "def added" in own and "def old" in own and "PEER" not in own, own
+    assert excluded[MOD] == ["warp-peer-run"], excluded
     assert ran.returncode == 0, ran.stdout + ran.stderr

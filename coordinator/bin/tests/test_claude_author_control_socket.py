@@ -31,9 +31,16 @@ def ca(tmp_path, monkeypatch):
     launched: list = []
     monkeypatch.setattr(mod, "_launch", lambda prefix, argv: launched.append(argv) or 0)
     mod._test = type("T", (), {"plugin": plugin, "base": base, "launched": launched})
+    before = _loaded_control_modules()
     yield mod
-    for name in [n for n in sys.modules if n.startswith("claude_author_control")]:
+    # trap: other test files hold the modules loaded before this test; a second copy would escape their patches.
+    for name in _loaded_control_modules():
         del sys.modules[name]
+    sys.modules.update(before)
+
+
+def _loaded_control_modules() -> dict:
+    return {n: m for n, m in sys.modules.items() if n.startswith("claude_author_control")}
 
 
 def _stub_supervisor(plugin: Path, body: str) -> None:

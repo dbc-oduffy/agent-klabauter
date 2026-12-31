@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import git_native, push as push_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.git_native import GitResult
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -45,7 +46,7 @@ _NON_FAST_FORWARD_STDERR = (
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -205,11 +206,11 @@ def test_genuine_divergence_on_a_dirty_tree_merges_and_lands(tmp_path):
     assert (repo / "peer-scratch.txt").read_text(encoding="utf-8") == "a peer is mid-edit"
 
 
-def test_divergence_over_a_peers_uncommitted_edit_declines_touching_nothing(tmp_path):
+def test_divergence_over_a_peers_uncommitted_edit_publishes_touching_nothing(tmp_path):
     """The counterweight to the ruling: when the merge would have to
-    overwrite a path a peer is mid-edit on, it must DECLINE -- reporting the
-    failure, leaving that peer's bytes, the index and the branch ref exactly
-    as it found them. Never a stash, never an overwrite."""
+    overwrite a path a peer is mid-edit on, only the merge commit is published
+    -- that peer's bytes, the index and the branch ref stay exactly as they
+    were found. Never a stash, never an overwrite."""
     repo = _init_repo_with_upstream(tmp_path)
     _advance_the_remote(tmp_path, repo, "README.md", "rewritten on the remote")
 
@@ -220,11 +221,14 @@ def test_divergence_over_a_peers_uncommitted_edit_declines_touching_nothing(tmp_
     head_before = _git(["rev-parse", "HEAD"], repo).strip()
     (repo / "README.md").write_text("a peer is mid-edit here", encoding="utf-8")
 
+    index_before = _git(["ls-files", "--stage"], repo)
+
     outcome = push_mod.push_with_retry(repo)
 
-    assert outcome.exit_code != 0
-    assert outcome.failed
-    assert "nothing touched" in outcome.failed[0], outcome.failed
+    assert outcome.exit_code == 0, outcome.failed
+    assert "without touching the worktree" in outcome.message, outcome.message
+    assert _git(["ls-files", "--stage"], repo) == index_before
+    _git(["merge-base", "--is-ancestor", head_before, "@{upstream}"], repo)
     assert (repo / "README.md").read_text(encoding="utf-8") == "a peer is mid-edit here"
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
 

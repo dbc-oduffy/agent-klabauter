@@ -577,18 +577,15 @@ def _read_events_for_dedup_scan(*, repo_root: Path) -> list[dict]:
     (2026-09-21 fix).
 
     `tracker_store.read_events` filters to `applied_at`-populated events by
-    design (see its docstring's load-bearing-exclusion note) and sorts on
-    `(applied_at, observed_at, id)`, which raises `TypeError` the moment a
-    null-`applied_at` record reaches that key. `_find_existing_by_address`
+    design (see its docstring's load-bearing-exclusion note).
+    `_find_existing_by_address`
     needs the OPPOSITE: it must be able to see a stored `suggest`-tier
     event, or that event is permanently invisible to its own dedup check
     (the defect this function exists to close — see module docstring's
     `applied_at` semantics paragraph). This function therefore walks the
     same shard files `read_events` does but skips both the filter and the
     sort — `_find_existing_by_address` returns the first address match and
-    does not depend on ratified order, so an unsorted scan is correct here,
-    and sorting it would reintroduce the exact `TypeError` this function
-    exists to avoid.
+    does not depend on ratified order, so an unsorted scan is correct here.
 
     Reads `EVENTS_DIR_RELPATH`/`EVENTS_SHARD_GLOB` from `tracker_store`
     rather than re-literalizing them, so the shard layout stays a single

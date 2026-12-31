@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import plan_stamp_prepped as mod
 from coordinator_core.ops.tests.test_plan_stamp_prepped import BY, REL, _plan
 from coordinator_core.win_portability import no_console_creationflags
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=str(repo),
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout

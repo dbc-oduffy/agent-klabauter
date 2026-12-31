@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import subprocess
 import textwrap
 
 import pytest
@@ -135,7 +136,7 @@ def test_the_emit_prewarm_runs_off_the_calling_thread_and_returns_at_once(monkey
 
 def test_only_the_dispatch_pool_asks_for_the_emit_prewarm() -> None:
     assert "forward_queue, True)" in inspect.getsource(server._ServerContext._ensure_dispatch_pool)
-    assert "True)" not in inspect.getsource(server._ServerContext._ensure_guard_pool).split("initargs")[1]
+    assert "forward_queue, False," in inspect.getsource(server._ServerContext._build_guard_pool)
 
 
 def test_a_dispatch_on_a_module_mid_import_still_opens_the_import_phase(monkeypatch, tmp_path) -> None:
@@ -265,13 +266,10 @@ def _called_attrs(fn) -> set:
     }
 
 
-def test_boot_version_state_spawns_no_git_process_before_the_first_answer() -> None:
-    """`resolve_engine_sha` runs `git rev-parse` (64-260ms, the dominant boot phase under load);
-    the pre-ready constructor reads HEAD from the git dir in-process."""
-    called = _called_attrs(server._BootVersionState.__init__)
-    assert "resolve_engine_sha" not in called
-    assert "resolve_engine_source_head" in called
-    assert "resolve_engine_sha" not in _called_attrs(server._run_guarded)
+@pytest.mark.parametrize("state", [server._BootVersionState, server.skew.ServerVersionState])
+def test_a_version_state_starts_no_process_and_names_the_engines_commit(monkeypatch, state) -> None:
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, *a, **k: pytest.fail(f"started {argv}"))
+    assert state().server_sha
 
 
 def test_the_pre_ready_disk_writes_keep_their_stall_bounds() -> None:

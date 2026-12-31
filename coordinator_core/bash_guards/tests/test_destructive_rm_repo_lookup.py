@@ -11,6 +11,7 @@ from typing import Any, List, Optional
 import pytest
 
 from coordinator_core.bash_guards import _dc_git_probe, _dc_rm, _rm_repo_lookup
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _repo(root: Path) -> Path:

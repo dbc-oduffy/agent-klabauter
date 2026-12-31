@@ -734,6 +734,50 @@ def _carried_prior_draft(
         return frozenset()
 
 
+def _hold_and_split_catalogs(
+    root: Path, run_id: str, wanted: Sequence[str], blobs: dict[str, str], withheld: list[str], why: dict[str, str],
+) -> list[str]:
+    """The `wanted` paths left for hunk attribution. A path the run's lineage withholds goes to `withheld`;
+    a generated op catalog that differs from HEAD goes to `blobs` as HEAD plus the run's own entries, or to
+    `withheld` when it holds none or cannot be split. Each withheld path gets its reason in `why`."""
+    from coordinator_core.ops.dispatch_emit import run_withhold
+
+    held = run_withhold.read(run_withhold.lineage_dirs(root, run_id))
+    for path in wanted:
+        if path in held:
+            withheld.append(path)
+            why[path] = held[path]
+    rest = [p for p in wanted if p not in held]
+
+    from coordinator_core.contract.landing_render import GENERATED
+
+    catalogs = [p for p in dict.fromkeys(rest) if p in GENERATED]
+    if not catalogs:
+        return rest
+
+    from coordinator_core.contract import catalog_entry_split as ces
+    from coordinator_core.git import git_objects
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    head, tree = ces.load_images(root)
+    dirty = [p for p in catalogs if head.get(p) != tree.get(p)]
+    for path in dirty:
+        try:
+            image = ces.own_image(root, run_id, path, head, tree)
+        except ces.CatalogUnsplittable as exc:
+            withheld.append(path)
+            why[path] = str(exc)
+            continue
+        if image["bytes"] == head[path]:
+            withheld.append(path)
+            why[path] = "no catalog entry is this run's: " + ", ".join(
+                f"{e['op']} of {e['owner']}" for e in image["excluded"]
+            )
+            continue
+        blobs[path] = git_objects.write_object(resolve_git_common_dir(root), b"blob", image["bytes"])
+    return [p for p in rest if p not in dirty]
+
+
 def checkpoint_own_blobs(
     root: Path, run_id: Optional[str], paths: Sequence[str], message: str = "",
     reasons: Optional[dict[str, str]] = None, *, later_own_edits: bool = False, unresolved: str = "",
@@ -767,6 +811,9 @@ def checkpoint_own_blobs(
             run_hunk_claims, run_write_prints,
         )
 
+        if run_id:
+            wanted = _hold_and_split_catalogs(root, run_id, wanted, blobs, withheld, why)
+
         diffs, unreadable = own_hunk_stage.read_diff_each(root, wanted)
         for path in unreadable:
             withheld.append(path)
@@ -777,10 +824,10 @@ def checkpoint_own_blobs(
         in_head = head_blobs(root, undiffed) if undiffed else {}
         absent = [p for p in undiffed if p not in in_head]
         if not pending and not (absent and run_id):
-            return {}, sorted(set(withheld))
+            return blobs, sorted(set(withheld))
         if not run_id:
             why.update({p: unresolved or f"{UNRESOLVED_PREFIX}no live run of this session works the Checkpoint-Plan" for p in pending})
-            return {}, sorted(set(pending) | set(withheld))
+            return blobs, sorted(set(pending) | set(withheld))
         prints = run_write_prints.read(root, run_id) or {}
         for path in absent:
             if path in prints:
@@ -859,6 +906,7 @@ def checkpoint_own_blobs(
                 whole.append(path)
         _apply_peer_recorded(root, run_id, whole, blobs, withheld, why)
     except Exception:  # noqa: BLE001 -- unknown holds
-        why.update({p: "attribution read failed" for p in wanted if p not in why})
-        return {}, sorted(set(wanted))
+        unsettled = {*wanted, *blobs}
+        why.update({p: "attribution read failed" for p in unsettled if p not in why})
+        return {}, sorted(unsettled | set(withheld))
     return blobs, sorted(set(withheld))

@@ -1,27 +1,7 @@
-"""coordinator_core.bash_guards._dc_rewrites -- BX-16 rewrite/advisory band, multiprobe banner shim and check_runaway_find.
-
-Folded: guard family 12-18 of the
-``dispatch_checks`` split: the BX-16 rewrite/advisory band
-(``check_find_exec_rewrite``, ``check_grep_via_bash_rewrite``,
-``check_cat_heredoc_write_advise``,
-``check_heredoc_repo_write_advise``) and the multiprobe banner shim
-(``check_multiprobe_banner_rewrite``), with their grep-dialect and
-heredoc-target helpers.
-
-Imports only the shared ``_dc_*`` layer and pre-existing sibling modules,
-never the ``dispatch_checks`` facade or another family module.
-
-Folded: guard family 7 of the
-``dispatch_checks`` split: ``check_runaway_find`` (block-runaway-find.sh) and
-its leading env-var / wrapper-word strip helpers.
-
-Imports only the shared ``_dc_*`` layer and pre-existing sibling modules,
-never the ``dispatch_checks`` facade or another family module.
-"""
+"""Bash command rewrites and checks for unbounded find."""
 
 from __future__ import annotations
 
-import os
 import posixpath
 import re
 import shlex
@@ -30,18 +10,15 @@ from coordinator_core.bash_guards._command_tokenizer import (
     exceeds_tokenizable_ceiling,
     segments_from_tokens_with_pipe_flag as _bt_segments_from_tokens_with_pipe_flag,
     token_matches_binary as _bt_token_matches_binary,
-    tokenize_full_command as _bt_tokenize_full_command,
 )
+from coordinator_core.bash_guards._dialect import Dialect, dialect_from_tool_name
 from coordinator_core.bash_guards._dc_shell_text import (
-    _HEREDOC_INTRO_RE,
-    _classify_heredoc_intro,
     _join_backslash_newlines,
     _shell_c_unwrap_payloads,
     _strip_q,
     _word_present,
 )
 from coordinator_core.bash_guards._dc_blanket_add import _awk_quote_aware_split
-from coordinator_core.bash_guards._helpers import operator_override_note
 from coordinator_core.bash_guards._rewrite_support import (
     _GREP_FAMILY_BINARIES_BT,
     _alt_record,
@@ -110,6 +87,8 @@ def check_find_exec_rewrite(
 
 
 _BARE_PY_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+#: PowerShell text that arrives under the `Bash` name (a host that names every shell so).
+_PS_ASSIGN_RE = re.compile(r"\$[A-Za-z_][\w:]*=")
 _BARE_PY_KEYWORDS = frozenset(("!", "if", "then", "elif", "else", "while", "until", "do", "time"))
 _BARE_PY_WORD_STOPS = " \t\r\n|&;<>()"
 
@@ -140,20 +119,64 @@ def _bare_py_word_end(cmd: str, i: int) -> int:
     return min(j, n)
 
 
+def _bare_py_past_paren(cmd: str, i: int) -> int:
+    """Index after the unquoted `)` that closes the list opened just before ``i``, or the end."""
+    n, depth = len(cmd), 1
+    while i < n and depth:
+        c = cmd[i]
+        if c in "()":
+            depth += 1 if c == "(" else -1
+        if c in _BARE_PY_WORD_STOPS:
+            i += 1
+        else:
+            i = max(_bare_py_word_end(cmd, i), i + 1)
+    return i
+
+
+def _bare_py_past_pattern(cmd: str, i: int) -> int:
+    """Index after a `case` pattern and its `)`; after `esac`, when no further pattern follows."""
+    n = len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == ")":
+            return i + 1
+        if c in _BARE_PY_WORD_STOPS:
+            i += 1
+            continue
+        end = max(_bare_py_word_end(cmd, i), i + 1)
+        if cmd[i:end] == "esac":
+            return end
+        i = end
+    return n
+
+
 def _bare_py_insert_points(cmd: str) -> List[int]:
     """Offsets of every command word that is a bare ``*.py`` path (no
     interpreter ahead of it). Text scan only: a heredoc command is declined
-    whole, since a body line is not a command."""
+    whole, since a body line is not a command. Array elements (`a=(x.py)`) and
+    `case` patterns (`x.py)`) are words, not commands."""
     if "<<" in cmd:
         return []
     n = len(cmd)
     points: List[int] = []
     cmd_pos = True
     skip_word = False
+    awaits_in = False
+    cases = 0
     i = 0
     while i < n:
         c = cmd[i]
-        if c in " \t\r":
+        if cases and c == ";" and cmd[i + 1 : i + 2] in (";", "&"):
+            i = _bare_py_past_pattern(cmd, i + 2 + (cmd[i + 2 : i + 3] == "&"))
+            if cmd[i - 1 : i] != ")":
+                cases -= 1
+                cmd_pos = False
+            else:
+                cmd_pos = True
+        elif c == "(" and i and cmd[i - 1] in "=@":
+            i = _bare_py_past_paren(cmd, i + 1)
+            cmd_pos = False
+        elif c in " \t\r":
             i += 1
         elif c == "\\" and i + 1 < n and cmd[i + 1] == "\n":
             i += 2
@@ -178,8 +201,17 @@ def _bare_py_insert_points(cmd: str) -> List[int]:
             word = cmd[i:end]
             if skip_word:
                 skip_word = False
+            elif awaits_in and word == "in":
+                awaits_in = False
+                cases += 1
+                end = _bare_py_past_pattern(cmd, end)
+                cmd_pos = True
+            elif cmd_pos and word == "case":
+                awaits_in, cmd_pos = True, False
             elif cmd_pos:
-                if _BARE_PY_ENV_ASSIGN_RE.match(word) or word in _BARE_PY_KEYWORDS or word == "{":
+                if _PS_ASSIGN_RE.match(word):
+                    cmd_pos = False
+                elif _BARE_PY_ENV_ASSIGN_RE.match(word) or word in _BARE_PY_KEYWORDS or word == "{":
                     pass
                 else:
                     cmd_pos = False
@@ -197,7 +229,11 @@ def _bare_py_command_word_rewrite(
     makes bash take the ENOEXEC fallback and read the Python as shell text,
     which under the Claude bash wrapper re-invokes itself without bound.
     Advisory-only (allow + updatedInput), spawns nothing, never denies; a
-    segment already led by an interpreter or wrapper word is left alone."""
+    segment already led by an interpreter or wrapper word is left alone, and so
+    is all PowerShell text: no ENOEXEC fallback there, and a leading `'x.py'` or
+    `$s='x.py'` is a value."""
+    if dialect_from_tool_name((payload or {}).get("tool_name")) is Dialect.POWERSHELL:
+        return None
     points = _bare_py_insert_points(cmd)
     if not points:
         return None
@@ -263,7 +299,7 @@ def check_grep_via_bash_rewrite(
         return _alt_record(
             "advisory", "grep-via-bash-rewrite",
             rag_hint,
-            (_offer("project-rag project_semantic_search ...", "the query"),),
+            (_offer("project-rag semantic search ...", "the query"),),
             em_text=rag_hint,
         )
     parsed = _bt_grep_flags_and_operands(tokens)
@@ -293,357 +329,6 @@ def check_grep_via_bash_rewrite(
         updated_input={"command": rewrite},
         em_text=line,
     )
-
-
-def _heredoc_target_outside_any_session_repo(
-    target: str, payload: Optional[Dict[str, Any]]
-) -> bool:
-    """True when ``target`` has no enclosing git repo, or its enclosing repo
-    is the user's home directory (a dotfiles-style repo no session commits
-    to). Pure filesystem walk, no git spawn; fails open (False) on any error
-    so the advisory still fires."""
-    try:
-        t = os.path.expanduser(target)
-        if not t or any(c in t for c in "$`*?"):
-            return False
-        cwd = (payload or {}).get("cwd") if isinstance(payload, dict) else None
-        base = cwd if isinstance(cwd, str) and cwd else request_cwd.current()
-        path = os.path.realpath(t if os.path.isabs(t) else os.path.join(base, t))
-        home = os.path.realpath(os.path.expanduser("~"))
-        cur = os.path.dirname(path)
-        while True:
-            if os.path.exists(os.path.join(cur, ".git")):
-                return cur == home
-            parent = os.path.dirname(cur)
-            if parent == cur:
-                return True
-            cur = parent
-    except Exception:  # noqa: BLE001 -- fail open: keep the advisory
-        return False
-
-
-def check_cat_heredoc_write_advise(
-    cmd: str,
-    session_id: str = "",
-    payload: Optional[Dict[str, Any]] = None,
-    git_root: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """BX-16 shape 4 -- `cat > FILE <<'EOF' ... EOF` writes a file via a
-    subprocess heredoc. Advisory only, for the same reason as the sed check
-    above -- but the fact it states is a recording one, not a tool
-    preference: since 2026-08-30 this write is recorded and claimed for the
-    session's commit the same as any other,
-    so the message names what stays true regardless of which tool wrote the
-    file (the redirect target is what's recorded; a path the command does
-    not name is not), mirroring `check_heredoc_repo_write_advise`'s register
-    rather than nudging toward the Write tool.
-    """
-    if not cmd:
-        return None
-    cmd = _crlf_strip(cmd)
-    if _override("COORDINATOR_ALLOW_CAT_HEREDOC", payload=payload):
-        return None
-    if "<<" not in cmd or not _word_present(r"\bcat\b", cmd):
-        return None
-    intro, _, _ = cmd.partition("<<")
-    tokens = _bt_tokenize_full_command(intro)
-    if not tokens:
-        return None
-    segments = _bt_segments_from_tokens_with_pipe_flag(tokens)
-    if not segments:
-        return None
-    seg_tokens, pipe_before = segments[-1]
-    if pipe_before or not seg_tokens:
-        return None
-    if not _bt_token_matches_binary(seg_tokens[0], "cat"):
-        return None
-    redir = ">" if ">" in seg_tokens else (">>" if ">>" in seg_tokens else None)
-    if redir is None:
-        return None
-    redir_idx = seg_tokens.index(redir)
-    if redir_idx + 1 >= len(seg_tokens):
-        return None
-    target = seg_tokens[redir_idx + 1]
-    if _heredoc_target_outside_any_session_repo(target, payload):
-        return None
-    _cat_note = operator_override_note(
-        "COORDINATOR_ALLOW_CAT_HEREDOC", payload=payload, git_root=git_root
-    )
-    _cat_text = (
-        "Advisory: this heredoc writes `%s`. This write is recorded; if "
-        "the path is inside this session's repo it will be in this "
-        "session's commit; a path this "
-        "command does not name is not." % target
-    )
-    return _alt_record(
-        "advisory", "cat-heredoc-write-advise", _cat_text, (), "COORDINATOR_ALLOW_CAT_HEREDOC",
-        report="the heredoc write you need kept out of the commit", authorize="the heredoc write",
-        em_text=_cat_text + (" %s" % _cat_note if _cat_note else ""),
-    )
-
-
-#: A literal-string open()/Path(...).write_text()/write_bytes() call inside a
-#: scriptable-interpreter heredoc body (the same "scriptable" classification
-#: `check_cat_heredoc_write_advise`'s neighbours use -- see
-#: `_HEREDOC_SCRIPTABLE_INTERPRETERS`). Three shapes, each captured with the
-#: (quote, path, quote) group at a fixed position so a caller can reject any
-#: match whose path group contains an f-string/format placeholder:
-#:   1. ``open(<path>, <mode>)`` where mode starts with w/a/x (not a bare 'r').
-#:   2. ``pathlib.Path(<path>).write_text(``/``.write_bytes(``
-#:   3. ``Path(<path>).write_text(``/``.write_bytes(`` (the un-prefixed import
-#:      shape, e.g. ``from pathlib import Path``).
-#: A quote prefixed by an f/F/rb/br/etc. string-prefix letter is excluded at
-#: the call site (checked via the character immediately before the opening
-#: quote), not in the regex itself -- Python's string-prefix alphabet is
-#: small but not fixed-width, and a lookbehind can't express "zero or more
-#: prefix letters, but not zero-plus-anything-else" cleanly. Same for a path
-#: containing ``{`` (an f-string placeholder that slipped through because the
-#: opening quote itself wasn't prefixed, e.g. a `.format()`-style literal
-#: reused as an f-string body) -- rejected post-match, not in-regex.
-_HEREDOC_WRITE_TARGET_RE = re.compile(
-    r"""
-    (?:
-        \bopen\s*\(\s*
-        (?P<q1>['"])(?P<path1>[^'"]*)(?P=q1)
-        \s*,\s*
-        (?P<q1m>['"])(?P<mode1>[a-zA-Z+]+)(?P=q1m)
-    )
-    |
-    (?:
-        (?:pathlib\.)?Path\s*\(\s*
-        (?P<q2>['"])(?P<path2>[^'"]*)(?P=q2)
-        \s*\)\s*\.\s*write_(?:text|bytes)\s*\(
-    )
-    """,
-    re.VERBOSE,
-)
-
-#: Scratch/temp roots a heredoc write into is the CORRECT use of a heredoc
-#: (ephemeral working files, never repo content) -- never advised. Mirrors
-#: the scratchpad shape this session's own harness uses
-#: (``…/AppData/Local/Temp/claude/…``), plus the bare OS temp dirs.
-_HEREDOC_SCRATCH_ROOT_MARKERS = ("/appdata/local/temp/claude/",)
-
-
-def _heredoc_write_target_is_scratch(abs_path: str) -> bool:
-    """True if `abs_path` (already absolute, forward-slash-normalized by the
-    caller) resolves under a scratch/temp root: the coordinator scratchpad
-    shape, or the live ``$TEMP``/``$TMP``/``%TEMP%``/``%TMP%`` env var's own
-    directory. Env vars are read fresh per call (never cached at module
-    scope) for the same reason `_override` reads fresh -- a test that
-    monkeypatches ``os.environ`` must see it take effect on the very next
-    call, not a stale import-time snapshot.
-
-    Deliberately does NOT treat a bare ``/tmp`` literal as scratch on its
-    own: this function's sole production caller
-    (`check_heredoc_repo_write_advise`) only reaches it AFTER confirming
-    `candidate` already resolves inside `git_root` via `_paths_match_prefix`
-    -- so a bare-/tmp check here was never distinguishing "scratch write
-    outside the repo" from "the repo checkout itself lives under /tmp"
-    (a real pytest `tmp_path` fixture, or a real cloud-container checkout),
-    and always misfired in the latter case, permanently silencing a real
-    in-repo write advisory. TF-20260923-bb-081."""
-    norm = abs_path.replace("\\", "/").lower()
-    if any(marker in norm for marker in _HEREDOC_SCRATCH_ROOT_MARKERS):
-        return True
-    for env_var in ("TEMP", "TMP"):
-        val = os.environ.get(env_var)
-        if not val:
-            continue
-        val_norm = os.path.normcase(os.path.normpath(val))
-        if _paths_match_prefix(val_norm, abs_path):
-            return True
-    return False
-
-
-def _heredoc_write_target_is_claude_memory(abs_path: str) -> bool:
-    """True if `abs_path` is a file under ``<claude-config>/projects/<slug>/memory/``
-    -- Claude auto-memory, never part of a session's commit. The config dir is
-    ``$CLAUDE_CONFIG_DIR`` or ``~/.claude``, read fresh per call; matching is
-    pure string arithmetic, separator- and case-insensitive."""
-    target = abs_path.replace("\\", "/").lower()
-    roots = [os.environ.get("CLAUDE_CONFIG_DIR"), os.path.join(os.path.expanduser("~"), ".claude")]
-    for root in roots:
-        if not root:
-            continue
-        root_n = os.path.normpath(root).replace("\\", "/").lower().rstrip("/")
-        prefix = root_n + "/projects/"
-        if target.startswith(prefix):
-            parts = target[len(prefix):].split("/")
-            if len(parts) >= 3 and parts[1] == "memory":
-                return True
-    return False
-
-
-def _paths_match_prefix(root: str, target: str) -> bool:
-    """True if normalized `target` is `root` itself or lives underneath it --
-    pure `os.path` string arithmetic, no `stat`/`samefile` (the target of a
-    write-in-progress heredoc usually does not exist on disk yet, so
-    `os.path.samefile` would raise for the common case). Case-insensitive
-    (`os.path.normcase`) so this behaves identically on Windows, where the
-    guard's own repo (`agent-klabauter`, "Windows is first-class" per this
-    repo's CLAUDE.md) actually runs."""
-    root_n = os.path.normcase(os.path.normpath(root))
-    target_n = os.path.normcase(os.path.normpath(target))
-    return target_n == root_n or target_n.startswith(root_n + os.sep)
-
-
-def _heredoc_scriptable_bodies(cmd: str) -> List[List[str]]:
-    """Yield the RAW body-line lists of every heredoc in `cmd` whose intro
-    classifies as `"scriptable"` (`_classify_heredoc_intro`) -- the identical
-    classification walk `_strip_heredoc_bodies_for_prose_scan` performs, but
-    collecting bodies for a write-pattern content scan instead of a
-    strip/keep decision. Does not itself decide spawn-indicator visibility
-    (`_heredoc_body_has_spawn_indicator` is a DIFFERENT question -- whether
-    the body might shell out -- orthogonal to whether it writes a file).
-    Fails closed by yielding nothing on an unterminated heredoc, matching
-    every sibling heredoc walker in this module."""
-    lines = cmd.split("\n")
-    out: List[List[str]] = []
-    in_hd = False
-    hd_word = ""
-    hd_strip = False
-    hd_class = "unknown"
-    pending: List[str] = []
-    for line in lines:
-        if not in_hd:
-            m = _HEREDOC_INTRO_RE.search(line)
-            if m:
-                seg = m.group(0)
-                hd_strip = len(seg) > 2 and seg[2] == "-"
-                w = seg[3:] if hd_strip else seg[2:]
-                if w and w[0] in ("'", '"'):
-                    w = w[1:-1]
-                hd_word = w
-                in_hd = True
-                hd_class = _classify_heredoc_intro(line[: m.start()], line)
-                pending = []
-        else:
-            check = line
-            if hd_strip:
-                check = re.sub(r"^\t+", "", check)
-            if check == hd_word:
-                in_hd = False
-                if hd_class == "scriptable" and pending:
-                    out.append(pending)
-                pending = []
-            elif hd_class == "scriptable":
-                pending.append(line)
-    return out
-
-
-def check_heredoc_repo_write_advise(
-    cmd: str,
-    session_id: str = "",
-    payload: Optional[Dict[str, Any]] = None,
-    git_root: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """BX-16-family sibling of `check_cat_heredoc_write_advise`, for the
-    write a scriptable-interpreter heredoc performs (`python3 - <<'PY' ...
-    PY`, a generator, a formatter). The PostToolUse touch-tracker
-    (`coordinator_core/hooks/track_touched_files.py::_handler`, matcher
-    `Write|Edit|MultiEdit|NotebookEdit` ONLY -- a ratified permanent limit,
-    NOT touched or widened by this guard) still never sees that
-    write. What it no longer implies is a dropped file: since 2026-08-30
-    `bash_guards.write_claim_record.record_write_claims` appends a claim from
-    THIS SAME PreToolUse call for every path the command literally names, so
-    `safe-commit-offer` carries them.
-    The residue this guard's message still names is the path a heredoc
-    COMPUTES at runtime and never spells out -- unclaimable by construction,
-    and deliberately so.
-
-    Advisory only, and silence-biased: it states what is and is not recorded
-    for the path it resolved, and stays silent on anything it cannot resolve
-    to a literal repo-relative path rather than risk a false positive on
-    every python heredoc.
-
-    Detection is pure path arithmetic on `git_root` (handed in by the
-    caller, never derived here) -- NO subprocess, NO `git status`/`git
-    ls-files`. **What production actually hands in is the payload's `cwd`**,
-    not a resolved git root: this module never resolves one (F0 -- see
-    `dispatch`'s module docstring), so the containment test is "under the
-    invoking cwd," and a repo-relative write from a subdirectory resolves
-    against that subdirectory. That is narrower than "inside the repo" and
-    the difference is a SILENCE, never a false advisory, which is the bias
-    this guard is built around. `git_root` empty/None means "cannot classify," which fails
-    CLOSED to silence (the mirror image of every hard-deny in this module
-    failing closed to DENY): a false silence here costs nothing but a missed
-    advisory; a false advisory would be noise on every unrelated heredoc.
-
-    Known-uncovered sibling case, NOT this guard's job: a PowerShell
-    here-string (`@'...'@`) has the identical invisibility to the touch
-    tracker, but `matchers=("Bash",)` (deliberate, see this function's
-    `GuardEntry` registration) makes a Bash-matched guard inert under the
-    PowerShell tool. PowerShell here-string syntax is different enough
-    (`@'`/`'@` delimiters, no interpreter-intro line to classify) that
-    covering it is separate work, not a gap in this guard's own logic.
-    """
-    if not cmd:
-        return None
-    cmd = _crlf_strip(cmd)
-    if _override("COORDINATOR_ALLOW_HEREDOC_REPO_WRITE", payload=payload):
-        return None
-    if not git_root:
-        return None
-    if "<<" not in cmd:
-        return None
-    bodies = _heredoc_scriptable_bodies(cmd)
-    if not bodies:
-        return None
-    git_root_abs = os.path.normpath(git_root)
-    for body_lines in bodies:
-        body = "\n".join(body_lines)
-        for m in _HEREDOC_WRITE_TARGET_RE.finditer(body):
-            if m.group("path1") is not None:
-                path = m.group("path1")
-                mode = m.group("mode1")
-                if not any(c in mode for c in ("w", "a", "x")):
-                    continue  # read-only mode ('r', 'rb') -- not a write
-                q_idx = m.start("q1")
-            else:
-                path = m.group("path2")
-                q_idx = m.start("q2")
-            if not path:
-                continue
-            if "{" in path or "%" in path:
-                continue  # likely an interpolation placeholder, not a literal
-            # Reject an f-string/raw/byte-prefixed quote -- the character(s)
-            # immediately before the opening quote, if they look like a
-            # Python string-prefix letter run, mean `path` is a template,
-            # not the literal text it appears to be.
-            pre = body[:q_idx]
-            pre_word = re.search(r"([A-Za-z]{1,2})$", pre)
-            if pre_word and set(pre_word.group(1).lower()) <= set("frbu"):
-                continue
-            target = path.replace("\\", "/")
-            if os.path.isabs(target) or re.match(r"^[A-Za-z]:/", target):
-                candidate = os.path.normpath(target)
-            else:
-                candidate = os.path.normpath(os.path.join(git_root_abs, target))
-            if not _paths_match_prefix(git_root_abs, candidate):
-                continue  # outside git_root -- stay silent
-            rel = os.path.relpath(candidate, git_root_abs).replace("\\", "/")
-            if rel == ".git" or rel.startswith(".git/"):
-                continue
-            if _heredoc_write_target_is_scratch(candidate):
-                continue
-            if _heredoc_write_target_is_claude_memory(candidate):
-                continue
-            _hd_note = operator_override_note(
-                "COORDINATOR_ALLOW_HEREDOC_REPO_WRITE", payload=payload, git_root=git_root
-            )
-            _hd_text = (
-                "Advisory: this heredoc writes `%s`, a path inside this repo. "
-                "This write is recorded and will be in this session's commit; "
-                "a path this command does not "
-                "name is not." % rel
-            )
-            return _alt_record(
-                "advisory", "heredoc-repo-write-advise", _hd_text, (), "COORDINATOR_ALLOW_HEREDOC_REPO_WRITE",
-                report="the heredoc write you need kept out of the commit", authorize="the heredoc write",
-                em_text=_hd_text + (" %s" % _hd_note if _hd_note else ""),
-            )
-    return None
 
 
 # ---------------------------------------------------------------------------

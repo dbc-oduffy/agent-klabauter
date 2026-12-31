@@ -822,12 +822,15 @@ def step_entries(image: str, before: str, after: str) -> Optional[list]:
 
 
 def whole_write_entries(root: Path, run_id: str, rel: str, new: str) -> Optional[list]:
-    """What a Write of `new` over the present file changes, as `edit` entries, when the file holds the last state
-    the run recorded for it. None when it does not, so the caller journals the `write` itself, which replays only as
-    the first entry of a path HEAD holds."""
+    """What a Write of `new` over the present file changes, as `edit` entries: at the run's first write of a path
+    whose file differs from HEAD, and at a later one when the file holds the last state the run recorded. None
+    otherwise, so the caller journals the `write` itself, which replays only as the first entry of a path HEAD holds.
+
+    invariant: a first write over a changed file is never journaled whole; the text would claim every line another
+    writer left there. Edits that do not apply to HEAD make the landing refuse the path."""
     try:
         if not _journal_entries(root, run_id, rel):
-            return None
+            return _first_write_entries(root, run_id, rel, new)
         image, tracked = run_image(root, run_id, rel)
         data = _read(root / rel)
         if image is None or not tracked or data is None:
@@ -839,6 +842,67 @@ def whole_write_entries(root: Path, run_id: str, rel: str, new: str) -> Optional
         return step_entries(image, before, _lf(new))
     except Exception:  # noqa: BLE001 -- the caller journals the plain write
         return None
+
+
+def _first_write_entries(root: Path, run_id: str, rel: str, new: str) -> Optional[list]:
+    """None when the file is absent, as HEAD holds it, or one HEAD lacks that is this run's own (`_own_new_file`). Text
+    that is not UTF-8 gives one edit whose old text matches nothing in HEAD."""
+    from coordinator_core.authoring_leaks import HeadView
+
+    data, head = _read(root / rel), HeadView(root, [rel])
+    if data is None:
+        return None
+    tracked = head.entry(rel) is not None
+    if not tracked and _own_new_file(root, run_id, rel, data):
+        return None
+    base = head.head_bytes(rel) if tracked else None
+    if base is not None and data.replace(b"\r\n", b"\n") == base.replace(b"\r\n", b"\n"):
+        return None
+    try:
+        return _edits(_lf(data.decode("utf-8")), _lf(new))
+    except UnicodeDecodeError:
+        return [_entry("edit", data.decode("utf-8", "replace"), _lf(new))]
+
+
+def _own_new_file(root: Path, run_id: str, rel: str, data: bytes) -> bool:
+    """Whether a file HEAD lacks is this run's work so far: its chain recorded these bytes, or the stage saw no file
+    there and no other run's journal or write print names the path. Without a stage record it is taken as there before."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate, stage_dirt_snapshot, write_baseline
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    home = record_dir(root, run_id)
+    baseline = own_hunk_candidate._json_doc(home / "manifest.json").get("write_baseline")
+    if not isinstance(baseline, dict) or rel not in baseline:
+        return False
+    if baseline[rel] is not None:
+        sha = write_baseline.blob_sha(data)
+        return baseline[rel] == sha and rel in write_baseline.chain_recorded(root, home, {rel: sha})
+    staged_ns = stage_dirt_snapshot.read_snapshot(home)
+    if staged_ns is None:
+        return False
+    named = _runs_naming_since(root, rel, staged_ns)
+    return not named or not (named - own_hunk_candidate._lineage_ids(root, run_id))
+
+
+def _runs_naming_since(root: Path, rel: str, since_ns: int) -> set:
+    """The runs whose journal or write prints name `rel` and were written at or after `since_ns`."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    def newer(path: str) -> bool:
+        try:
+            return os.stat(path).st_mtime_ns >= since_ns
+        except OSError:
+            return False
+
+    found, base = set(), str(root / RECORD_DIR_ROOT)
+    for name in os.listdir(base):  # plain strings: thousands of record dirs
+        home = f"{base}/{name}/"
+        if (newer(home + own_edit_journal.JOURNAL_FILE) and rel in own_edit_journal.entries(Path(home))) or (
+            newer(home + run_write_prints.PRINTS_FILE) and rel in own_hunk_candidate.printed_blobs(Path(home))
+        ):
+            found.add(name)
+    return found
 
 
 def _journaled_since(root: Path, record: dict, rel: str) -> list:

@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
-
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.ask_compose import XS_EXECUTOR_TEST_JS, compose_ask_script
+from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.xs_review_waiver import MAX_XS_DIFF_LINES, xs_review_waived
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
-from coordinator_core.win_portability import no_console_creationflags
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
@@ -32,39 +27,16 @@ def _script(monkeypatch: pytest.MonkeyPatch) -> str:
     )
 
 
-def _eval(arm: str, targets: list[str]) -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    prog = (
-        f"const _gate = {{ arm: {json.dumps(arm)} }};\n"
-        f"const _manifest = {{ test_targets: {json.dumps(targets)} }};\n"
-        f"console.log(JSON.stringify({XS_EXECUTOR_TEST_JS}));"
-    )
-    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=30, **no_console_creationflags())
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout.strip())
-
-
-def test_xs_executor_prompt_names_the_manifest_test_targets_and_asks_to_run_them() -> None:
-    text = _eval("xs", ["tests/test_a.py::test_one", "tests/test_b.py"])
-    assert "run these test targets and report their status" in text
-    assert "tests/test_a.py::test_one, tests/test_b.py" in text
-
-
-@pytest.mark.parametrize("arm", ["s", "m_plus", "roadmap"])
-def test_other_arms_executor_prompt_carries_no_xs_test_clause(arm: str) -> None:
-    assert _eval(arm, ["tests/test_a.py"]) == ""
-
-
-def test_xs_with_no_test_targets_adds_no_test_clause() -> None:
-    assert _eval("xs", []) == ""
-
-
-def test_the_xs_test_clause_rides_the_executor_row_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("readable_compose")
+def test_the_xs_executor_prompt_names_the_manifest_test_targets_and_asks_to_run_them(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    assert XS_EXECUTOR_TEST_JS in script
-    assert script.index(XS_EXECUTOR_TEST_JS) < script.index("const _groups = {};")
+    rule = "Scoped tests: run any test targets listed below after the change; report pass or fail and the tests run."
+    lines = [ln.lstrip() for ln in script.splitlines()]
+    assert any(ln.startswith("const _rowPrompt = (r) => _gate.arm === 'xs' ? _xsRowPrompt(r) : ") for ln in lines)
+    row_prompt = next(ln for ln in lines if ln.startswith("const _xsRowPrompt = "))
+    assert rule in row_prompt
+    assert "(_manifest.test_targets ?? []).length ? '\\n\\nTest targets: ' + _manifest.test_targets.join(', ') : ''" in row_prompt
+    assert "When the ask needs a choice between behaviours, make it and state it in your DONE line." in row_prompt
 
 
 def test_xs_review_legs_are_off_and_the_wave_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:

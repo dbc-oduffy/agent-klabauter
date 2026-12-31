@@ -76,6 +76,17 @@ def build_payload(command: str, cwd: str) -> dict[str, Any]:
     }
 
 
+@contextlib.contextmanager
+def _fixture_parent(prefix: str) -> Generator[Path]:
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    parent = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix=prefix)
+    try:
+        yield parent
+    finally:
+        rmtree_or_raise(parent, label=prefix.rstrip("-"))
+
+
 def make_tmp_repo(parent: Path) -> Path:
     """An initialised git repo under `parent` holding a `src/` dir and a `tests/` dir."""
     repo = parent / "repo"
@@ -115,8 +126,8 @@ def measure_axis_a(n: int = DEFAULT_N, warmup: int = WARMUP) -> dict[str, Any]:
     """In-process process-CPU of `_warm_guard_evaluate` over the pinned payload set; see module docstring."""
     from coordinator_core.ops import warm_guard_evaluate as wge
 
-    with tempfile.TemporaryDirectory(prefix="hook-lane-isolation-") as tmp:
-        repo = make_tmp_repo(Path(tmp))
+    with _fixture_parent("hook-lane-isolation-") as tmp:
+        repo = make_tmp_repo(tmp)
         payloads = {name: build_payload(cmd, str(repo)) for name, cmd in PAYLOAD_COMMANDS.items()}
 
         async def _drive() -> dict[str, dict[str, list[float]]]:
@@ -311,8 +322,8 @@ def measure_live(n: int, repos: list[Path], engine_root: Path | None) -> dict[st
     start = time.time()
     hits = 0
     errors: collections.Counter = collections.Counter()
-    with tempfile.TemporaryDirectory(prefix="hook-lane-isolation-live-") as tmp:
-        repo = make_tmp_repo(Path(tmp))
+    with _fixture_parent("hook-lane-isolation-live-") as tmp:
+        repo = make_tmp_repo(tmp)
         req_id = 0
         for cmd in PAYLOAD_COMMANDS.values():
             for _ in range(n):
@@ -383,4 +394,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

@@ -50,7 +50,7 @@ from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.subagent_sandbox import engine
 
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
-    _repo_template,  # noqa: F401 -- module-scoped autouse fixture `repos` copies from
+    _repo_template,  # noqa: F401 -- autouse fixture `repos`/`_init_repo` copy from
     _clean_bump_env,  # noqa: F401 -- fixture, autoused by name in this package.
     _commit_advisory_off,  # noqa: F401 -- autouse fixture reused
     _git,
@@ -156,14 +156,15 @@ def test_command_with_no_write_sink_resolves_no_root_at_all(
     assert root_resolutions == []
 
 
-def test_sibling_outside_repo_guard_resolves_no_root(repos, monkeypatch, root_resolutions):  # noqa: F811
+@pytest.mark.parametrize("check", ["check_bump_outside_repo_write", "check_memory_write"])
+def test_sibling_outside_repo_guard_resolves_no_root(repos, monkeypatch, root_resolutions, check):  # noqa: F811
     from coordinator_core.bash_guards import bump_outside_repo_write as sibling
 
     _set_anchor(monkeypatch, repos, "sess-budget-5")
     outside = repos["home"] / "not-a-repo"
     cmd = f"echo hi > {_posix(outside / 'f.txt')}"
 
-    _enveloped(sibling.check_bump_outside_repo_write)(
+    _enveloped(getattr(sibling, check))(
         cmd, "sess-budget-5", str(repos["anchor"]), {}
     )
 

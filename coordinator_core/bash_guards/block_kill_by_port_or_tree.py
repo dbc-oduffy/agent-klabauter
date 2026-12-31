@@ -31,6 +31,7 @@ and no script, before any file read.
 from __future__ import annotations
 
 import ast
+import functools
 import os
 import re
 import time
@@ -368,6 +369,23 @@ def _argument_for(a: ast.arguments, call: ast.Call, name: str) -> ast.AST | None
     return None
 
 
+def _is_kill_site(node: ast.AST) -> bool:
+    """A node `_python_taint_verdict` may judge: `.kill(...)`, `.killpg(...)`, `.terminate(...)` or a string naming a kill command."""
+    if isinstance(node, ast.Call):
+        return isinstance(node.func, ast.Attribute) and node.func.attr in ("kill", "killpg", "terminate")
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(_PY_KILL_STRING.search(node.value))
+
+
+def _names_a_lookup(node: ast.AST) -> bool:
+    """True when a name or literal of `node` itself matches `_SOURCE`: without one in it, no expression's source text can."""
+    if isinstance(node, ast.Attribute) and node.attr.lower().endswith("connections"):
+        return True
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, bytes)) and bool(
+            _SOURCE.search(str(node.value)) or _SOURCE.search(repr(node.value)))
+    return any(isinstance(value, str) and _SOURCE.search(value) for _, value in ast.iter_fields(node))
+
+
 def _python_taint_verdict(tree: ast.AST) -> str | None:
     """Deny label when a port, name or process-table lookup flows into a kill sink, else None.
 
@@ -378,10 +396,22 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
     Popen handle only when every visible call site passes one.
     """
     nodes = list(ast.walk(tree))
+    if not any(_is_kill_site(n) for n in nodes):
+        return None
+    lookups = [n for n in nodes if _names_a_lookup(n)]
+    if not lookups:
+        return None
     parents: dict[int, ast.AST] = {}
     for n in nodes:
         for c in ast.iter_child_nodes(n):
             parents[id(c)] = n
+    # Only a node on the way up from a lookup can hold one in its text; unparsing every node took over a second.
+    may_name: set[int] = set()
+    for n in lookups:
+        up: ast.AST | None = n
+        while up is not None and id(up) not in may_name:
+            may_name.add(id(up))
+            up = parents.get(id(up))
     funcs: dict[str, ast.AST] = {}
     defs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
     for n in nodes:
@@ -421,9 +451,12 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
     def is_tainted(node: ast.AST | None) -> bool:
         if node is None:
             return False
-        if _SOURCE.search(text_of(node)) or refs(node) & tainted:
+        if id(node) in may_name and _SOURCE.search(text_of(node)):
             return True
-        return any(isinstance(s, ast.Call) and _call_name(s) in tainted_funcs for s in ast.walk(node))
+        if tainted and refs(node) & tainted:
+            return True
+        return bool(tainted_funcs) and any(
+            isinstance(s, ast.Call) and _call_name(s) in tainted_funcs for s in ast.walk(node))
 
     def taint(keys: set[str]) -> bool:
         new = keys - tainted
@@ -691,6 +724,7 @@ def _parses(text: str) -> bool:
     return True
 
 
+@functools.lru_cache(maxsize=16)
 def _scan_python(text: str) -> str | None:
     for m in re.finditer(r"taskkill", text, re.I):
         rest = text[m.end():m.end() + 300].split("\n", 1)[0]
@@ -824,10 +858,10 @@ def _deny_record(label: str, where: str) -> Any:
     from coordinator_core.guard_messages.alternative_record import AdaptableOffer
 
     place = f" in script {where}" if where else ""
+    offer = "coordinator-invoke proc.stop_own_child '{\"pid\":<pid>}'"
     text = (
-        f"BLOCKED: {label}{place}. A kill chosen by port, name or process tree reaches jobs this "
-        f"session never spawned. {ANCHOR}. "
-        f"Instead: `coordinator-invoke proc.stop_own_child '{{\"pid\":<pid>}}'` (any pid in your own process tree: a descendant of your agent session)."
+        f"BLOCKED: {label}{place} can reach other sessions' jobs. {ANCHOR}. "
+        f"Instead: `{offer}` (your own process tree)."
     )
     return _build(
         GUARD_NAME,
@@ -835,7 +869,7 @@ def _deny_record(label: str, where: str) -> Any:
         em_text=text,
         members=(
             AdaptableOffer(
-                template="kill <pid> (taskkill /PID <pid>, Stop-Process -Id <pid>) with no /T",
+                template=offer,
                 what_to_adapt="<pid>, a pid recorded at spawn (`$!`, `Start-Process -PassThru`, Popen `.pid`)",
             ),
         ),

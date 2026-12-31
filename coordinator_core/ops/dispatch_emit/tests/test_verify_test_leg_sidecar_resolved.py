@@ -20,11 +20,11 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, literal_pool_decls, needed_decls
 from coordinator_core.session.record_homes import record_path
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_bodies")]
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _RESOLVER_DECL = "const _resolveVerifyEvidence"
@@ -77,16 +77,12 @@ def _resolver(script: str) -> str:
     return script[start:end]
 
 
-def _twins(script: str) -> str:
-    return "\n".join(line for line in script.splitlines() if re.match(r"\s*const _BB\d+ = ", line))
-
-
 def _run_resolver(monkeypatch, input_js: str, agent_js: str) -> dict:
     script = _script(monkeypatch)
+    harness = f"const agent = {agent_js};\nlet _verifyTest = {input_js}; let _verifyEvidence = 'UNSET';\n"
+    carved = literal_pool_decls(script) + "\n" + _resolver(script)
     program = (
-        f"const agent = {agent_js};\n"
-        f"let _verifyTest = {input_js}; let _verifyEvidence = 'UNSET';\n"
-        + _twins(script) + "\n" + _resolver(script) + "\n"
+        harness + needed_decls(script, carved, harness) + "\n" + carved + "\n"
         + "(async () => { await _resolveVerifyEvidence(); "
         "console.log(JSON.stringify({ e: _verifyEvidence, t: _verifyTest })); })()"
         ".catch(e => { console.error(e); process.exitCode = 1; });"

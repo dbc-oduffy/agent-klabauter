@@ -28,7 +28,9 @@ Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c0929
 Exit codes (parity-critical, preserved from the bash oracle):
     0 — sync completed (including all-SKIP runs — missing source dir, missing
         plugin.json, or unreadable version are non-fatal per-plugin SKIPs)
-    1 — safety-guard trip only: `cache_target` computed empty, or resolved
+    1 — no registered marketplace ships the coordinator plugin, so there is no
+        cache to sync into; nothing is written
+    1 — safety guard: `cache_target` computed empty, or resolved
         outside `$HOME/.claude/plugins/cache` — refuses to `rm -rf` and aborts
 
 Negative-spec (retired/never-had patterns — do NOT reintroduce):
@@ -59,13 +61,12 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from coordinator_core.install.hook_plane_verdict import registered_coordinator_marketplace
 from coordinator_core.install.plugin_cache_sessions import (
     prune_dead_bindings,
     relaunch_lines,
     sessions_bound_to,
 )
-
-MARKETPLACE = "coordinator-claude"
 
 # Generator-provenance: writes only into ~/.claude/plugins/cache/<marketplace>/
 # <plugin>/<version>/ under Path.home() -- outside agent-klabauter's own tracked tree.
@@ -160,13 +161,22 @@ def _sync_plugin(name: str, source_dir: Path, cache_dir: Path) -> str:
 def main(argv: list[str]) -> int:
     repo_root = Path(os.environ.get("DEV_SYNC_REPO_ROOT") or Path.cwd()).resolve()
     source_dir = repo_root / "plugins"
-    cache_dir = Path.home() / ".claude" / "plugins" / "cache" / MARKETPLACE
+    claude_home = Path.home() / ".claude"
+    registered = registered_coordinator_marketplace(claude_home)
 
     target = argv[0] if argv else ""
 
     print(f"dev-sync: {source_dir} → cache")
     print("")
 
+    if registered is None:
+        print(
+            "  ERROR: no registered marketplace ships the coordinator plugin — nothing synced. "
+            "Register it, then re-run: claude plugin marketplace add <path or repo>",
+            file=sys.stderr,
+        )
+        return 1
+    cache_dir = claude_home / "plugins" / "cache" / registered[0]
     if target:
         print(_sync_plugin(target, source_dir, cache_dir))
     else:

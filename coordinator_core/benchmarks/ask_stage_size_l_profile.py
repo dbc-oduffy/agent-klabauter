@@ -93,11 +93,11 @@ def profile(
     plan: str | None = None,
 ) -> dict:
     from coordinator_core import warp_live
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
     from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_receipt
     from coordinator_core.ops.dispatch_emit.tests._size_l_plan import build_size_l_plan
 
-    scratch = make_managed_temp_dir(prefix="ask-stage-size-l-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="ask-stage-size-l-")
     mp = pytest.MonkeyPatch()
     try:
         managed = scratch / "managed"

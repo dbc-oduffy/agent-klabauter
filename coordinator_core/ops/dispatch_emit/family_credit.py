@@ -27,7 +27,7 @@ from typing import Iterable, Optional
 ROW_START_DIR = "row-start"
 AUTHORED_FALSE = "family_authored:false"
 FAMILY_OK_TRAILER = "Checkpoint-Family-Ok"
-_TRAILER_RE = re.compile(rf"^{FAMILY_OK_TRAILER}:\s*(?P<ids>.+)$", re.M)
+_TRAILER_RE = re.compile(rf"^{FAMILY_OK_TRAILER}:[ \t]*(?P<ids>.+)$", re.M)
 _SAFE_ROW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 

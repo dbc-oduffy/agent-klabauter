@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import re
+import shutil
 import time
 from pathlib import Path
 
@@ -37,6 +37,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    # The answer must carry the emit's own script, not the early minted-run receipt a slow box gets.
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "600")
+    monkeypatch.setattr(mod, "_DOOR_HOOK_READ_DEADLINE_S", 600.0)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
     monkeypatch.setattr(mod, "_is_first_turn", lambda _payload: True)
     return root
@@ -48,8 +51,8 @@ def _register(session_id: str, pid: int) -> None:
 
 
 def _submit(root: Path, session_id: str, ask: str) -> str:
-    """Submit one raw ask through the hook's PreToolUse handler; the premint run id it defers. The deferred
-    script is never run: the mint stays unstarted with no run dir."""
+    """Submit one raw ask through the hook's PreToolUse handler; the minted run id it answers. The emitted
+    script is never run and its run dir is dropped, leaving the dirless mint a deferred emit leaves."""
     env = mod.evaluate({
         "tool_name": "Workflow",
         "tool_input": {"name": warp_fire.SUBMIT_WORKFLOW_NAME, "args": {"ask": ask, "source": "relayed"}},
@@ -59,11 +62,9 @@ def _submit(root: Path, session_id: str, ask: str) -> str:
     })
     hso = env["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow", env
-    script = Path(hso["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    found = re.search(r"^const PARAMS_FILE = (.*);$", script, re.M)
-    assert found is not None, env
-    params = json.loads(Path(json.loads(found.group(1))).read_text(encoding="utf-8"))
-    return params["preminted_run_id"]
+    run_id = hso["successorRunId"]
+    shutil.rmtree(root / "state" / "warp" / run_id, ignore_errors=True)
+    return run_id
 
 
 def _age(root: Path, run_id: str, seconds: float) -> None:
@@ -85,8 +86,9 @@ def test_a_live_owner_keeps_its_deferred_mint_when_another_ask_is_submitted(repo
 
     second = _submit(repo, _CALLER, "remove the gadget completely")
 
-    assert not (repo / "state" / "warp" / first).exists()
     assert _live(repo) == {first, second}
+    home = run_token._record_home(repo)
+    assert not (home / run_token._DIR / run_token._RETIRED / f"{first}.json").exists()
 
 
 def test_a_deferred_mint_of_an_exited_owner_survives_another_ask_submission(repo) -> None:

@@ -54,16 +54,25 @@ from coordinator_core.ue_project_detection import root_uprojects, ue_evidence
 
 _OVERRIDE_KEY = "holodeck-control@claude-unreal-holodeck"
 
-# The full set of plugin keys claude-ue-bootstrap.sh wrote/merged to true.
-# Mirrors that script's EXPECTED_KEYS array verbatim (C5 port target).
 _BOOTSTRAP_KEYS = (
     "holodeck-control@claude-unreal-holodeck",
     "holodeck@claude-unreal-holodeck",
     "game-dev@claude-unreal-holodeck",
-    "game-dev@coordinator-claude",
     "project-rag@project-rag",
     "project-rag-ue-addon@project-rag-ue-addon",
 )
+
+
+def _bootstrap_keys() -> tuple[str, ...]:
+    """`_BOOTSTRAP_KEYS`, plus the `game-dev` key of the registered coordinator marketplace when it ships one."""
+    try:
+        from coordinator_core._settings_home import claude_config_dir
+        from coordinator_core.install.hook_plane_verdict import registered_coordinator_plugin_key
+
+        key = registered_coordinator_plugin_key(claude_config_dir(), "game-dev")
+    except Exception:  # noqa: BLE001
+        key = None
+    return (*_BOOTSTRAP_KEYS, key) if key else _BOOTSTRAP_KEYS
 
 
 _RAG_PLUGIN = "project-rag"
@@ -71,9 +80,8 @@ _RAG_ADDON_PLUGIN = "project-rag-ue-addon"
 
 _RAG_LOOKUP_SENTENCE = (
     " Before using any UE type, macro or function, look it up via "
-    "project_symbol_source or validate_ue_api (project-rag; "
-    "project_rag_instructions() lists the rest). Report a corpus gap, "
-    "never guess."
+    "project-rag symbol lookup or validate_ue_api (the "
+    "project-rag server instructions list the rest). Report a corpus gap, never guess."
 )
 
 
@@ -164,8 +172,8 @@ def _run_bootstrap(plugin_root: str, cwd: str) -> tuple[bool, str]:
 
     Mirrors the bash oracle's two paths:
       - No existing "<cwd>/.claude/settings.json": write it fresh with all
-        `_BOOTSTRAP_KEYS` set true (oracle's here-doc fast path).
-      - Existing settings.json: merge `_BOOTSTRAP_KEYS` into its
+        `_bootstrap_keys()` set true (oracle's here-doc fast path).
+      - Existing settings.json: merge `_bootstrap_keys()` into its
         "enabledPlugins" object, preserving every other key untouched
         (oracle's jq/node merge path -- `. * $new` / shallow key-assignment).
         A no-op (message only, no write) when every key is already true
@@ -187,8 +195,9 @@ def _run_bootstrap(plugin_root: str, cwd: str) -> tuple[bool, str]:
     except OSError as exc:
         return False, f"ERROR: could not create {claude_dir}: {exc}"
 
+    keys = _bootstrap_keys()
     if not settings_path.is_file():
-        data = {"enabledPlugins": {key: True for key in _BOOTSTRAP_KEYS}}
+        data = {"enabledPlugins": {key: True for key in keys}}
         tmp_path = settings_path.with_name(f"{settings_path.name}.tmp.{os.getpid()}")
         try:
             tmp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -211,11 +220,11 @@ def _run_bootstrap(plugin_root: str, cwd: str) -> tuple[bool, str]:
     if not isinstance(enabled, dict):
         enabled = {}
 
-    if all(enabled.get(key) is True for key in _BOOTSTRAP_KEYS):
+    if all(enabled.get(key) is True for key in keys):
         return True, f"{settings_path} already carries UE override — no change"
 
     merged = dict(enabled)
-    for key in _BOOTSTRAP_KEYS:
+    for key in keys:
         merged[key] = True
     existing["enabledPlugins"] = merged
 

@@ -281,6 +281,7 @@ def test_relay_sha256_js_matches_hashlib_under_node(tmp_path: Path) -> None:
 def test_import_adds_no_non_stdlib_module() -> None:
     code = (
         "import sys\n"
+        "import coordinator_core\n"
         "before = set(sys.modules)\n"
         "import coordinator_core.ops.dispatch_emit.grind_commit_contract\n"
         "new = set(sys.modules) - before\n"

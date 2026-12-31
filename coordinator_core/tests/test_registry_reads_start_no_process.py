@@ -69,9 +69,10 @@ PROCESS_LOAD_STOP_FOR = {"cli-and-background-jobs": "test_a_start_put_back_turns
 
 
 def test_a_start_put_back_turns_the_check_red(box, monkeypatch):
-    # A reader without resolve_one cannot be read in-process, so the site starts it.
-    (box.home / "bin" / "_machine_local.py").write_text("", encoding="utf-8")
-    tool = _load("bin/publish-repo-bundle-at-ceremony.py", "publish_bundle_put_back", monkeypatch)
+    # A reader without resolve_one cannot be read in-process, so `read_registry_key` starts it.
+    reader = box.home / "bin" / "_machine_local.py"
+    reader.write_text("", encoding="utf-8")
+    mlir = _load("bin/lib/machine_local_impl_resolve.py", "mlir_put_back", monkeypatch)
     started: list = []
 
     def refuse(self, args, *a, **kw):
@@ -79,7 +80,8 @@ def test_a_start_put_back_turns_the_check_red(box, monkeypatch):
         raise OSError("process start")
 
     monkeypatch.setattr(subprocess.Popen, "__init__", refuse)
-    tool._resolve_registry_key("project_rag.bin.project_rag_cli")
+    with pytest.raises(OSError, match="process start"):
+        mlir.read_registry_key("demo.key", reader, lambda: sys.executable, 10.0, subprocess.run)
     with pytest.raises(AssertionError):
         _assert_no_start(started)
 

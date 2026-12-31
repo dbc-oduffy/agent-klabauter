@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -137,16 +136,15 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--files", type=int, default=FILES)
     ap.add_argument("--changed", type=int, default=CHANGED)
     args = ap.parse_args(argv)
-    scratch = _REPO / "scratch"
-    scratch.mkdir(exist_ok=True)
-    from coordinator_core.temp_layout import mkdtemp_in
-    base = mkdtemp_in("dirty-scan-bytes-", scratch)
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    base = mkdtemp_for_clone(_REPO, prefix="dirty-scan-bytes-")
     try:
         with fixture_settings_home(base):
             for variant in VARIANTS:
                 print(json.dumps(run_variant(variant, base, args.files, args.changed), sort_keys=True))
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        rmtree_or_raise(base, label="dirty-scan-bytes")
     return 0
 
 

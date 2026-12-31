@@ -21,10 +21,28 @@ _SHELL_STASH = re.compile(r"\s*git\s+(?:-\S+\s+)*stash\s+(?:push|save|pop|apply|
 _STASH_CARVE_OUTS: dict[str, str] = {}
 
 
+def _compared_literals(tree: ast.AST) -> set:
+    """Ids of the literals that stand directly in a comparison, nested tuples and lists included: words read, never run."""
+    found = set()
+    todo = [side for node in ast.walk(tree) if isinstance(node, ast.Compare) for side in (node.left, *node.comparators)]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            found.add(id(node))
+            todo.extend(node.elts)
+        elif isinstance(node, ast.Constant):
+            found.add(id(node))
+    return found
+
+
 def _stash_invocations(source: str):
     """Line numbers where a list/tuple literal or a command string spells a mutating `git stash` or `--autostash`."""
     hits = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    compared = _compared_literals(tree)
+    for node in ast.walk(tree):
+        if id(node) in compared:
+            continue
         if isinstance(node, ast.Constant) and node.value == "--autostash":
             hits.append(node.lineno)
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and _SHELL_STASH.match(node.value):
@@ -63,6 +81,9 @@ def test_ratchet_detector_sees_the_shapes_it_bans():
     assert _stash_invocations('run("git stash push -u", shell=True)')
     assert not _stash_invocations('x = "git stash"')
     assert not _stash_invocations('run("git stash list", shell=True)')
+    assert not _stash_invocations('if action not in (["stash", "drop"], ["stash", "clear"]): pass')
+    assert _stash_invocations('if run(["git", "stash"]) == 0: pass')
+    assert _stash_invocations('ok = action in names and run(["stash", "drop"])')
 
 
 def test_no_engine_module_stashes_a_worktree_outside_a_named_carve_out():

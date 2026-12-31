@@ -834,6 +834,67 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
         ),
         "spinoff": None,
     },
+    "cartography.edges": {
+        "measured": {
+            "max_ms": 18125.0,
+            "p50_ms": 18125.0,
+            "n": 5,
+            "unit": "process_ms",
+        },
+        "note": (
+            "n=5, p50 18125ms process time over 5108 files. No maximum was "
+            "recorded, so max_ms repeats the p50 and is a floor."
+        ),
+        "disposition": (
+            "gravestone -- job was 'build a static import and call graph over a "
+            "file list'. Not needed: the atlas path that runs without example-retrieval-repo "
+            "never called the op, and DR-398 places whole-corpus call graphs with "
+            "example-retrieval-repo. Over the DR-344 bar. See docs/plans/2026-12/2026-12-22-"
+            "hnd-cartography-over-bar-deletions-9e7940.md."
+        ),
+        "spinoff": None,
+    },
+    "cartography.tree": {
+        "measured": {
+            "max_ms": 750.0,
+            "p50_ms": 750.0,
+            "n": 5,
+            "unit": "process_ms",
+        },
+        "note": (
+            "n=5, p50 750ms process time over 5452 files. No maximum was "
+            "recorded, so max_ms repeats the p50 and is a floor."
+        ),
+        "disposition": (
+            "gravestone -- job was 'list tracked files with language and line "
+            "count'. Served already: cartography.file_index lists and groups the "
+            "files, and cartography.chunk_table replaced the tree reply for the "
+            "survey (DR-228 D6a). Over the DR-344 bar; DR-398 rules whole-corpus "
+            "queries out of this engine. See docs/plans/2026-12/2026-12-22-hnd-"
+            "cartography-over-bar-deletions-9e7940.md."
+        ),
+        "spinoff": None,
+    },
+    "cartography.op_edges": {
+        "measured": {
+            "max_ms": 28000.0,
+            "p50_ms": 28000.0,
+            "n": 1,
+            "unit": "process_ms",
+        },
+        "note": (
+            "n=1, 28000ms process time over 13615 files, from the 2026-12-22 "
+            "cartography audit. max_ms repeats the single run and is a floor."
+        ),
+        "disposition": (
+            "gravestone -- job was 'join registered op producers to dispatch call "
+            "sites, which static call graphs miss'. The job was real and no "
+            "replacement exists. Over the DR-344 bar, and DR-398 rules whole-corpus "
+            "queries out of this engine. See docs/plans/2026-12/2026-12-22-hnd-"
+            "cartography-over-bar-deletions-9e7940.md."
+        ),
+        "spinoff": None,
+    },
     "handoff.has_live_children": {
         "c2_citation": {
             "route": "warm_server",

@@ -161,7 +161,7 @@ def test_committed_token_at_the_answer_names_the_run_and_never_says_nothing_take
     finally:
         release.set()
     text = _reason(env)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert RUN_ID in text and mod._MINTED_OP in text and NOTHING_TAKEN not in text, env
     assert done.wait(10)
 
@@ -195,7 +195,7 @@ def test_a_sizing_whose_run_has_no_runner_past_the_grace_is_named_resumable(repo
     _stranded_token(repo, warp_live.MINTED_RUNNER_GRACE_SECONDS + 60)
     env = mod.evaluate(real._payload(repo, {"sizing": SIZING}))
     text = _reason(env)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert RUN_ID in text and mod._MINTED_OP in text and "already working" not in text
 
 

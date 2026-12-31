@@ -13,12 +13,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import locked_write
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

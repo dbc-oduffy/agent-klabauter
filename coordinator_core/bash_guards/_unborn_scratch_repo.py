@@ -2,7 +2,7 @@
 for removing a whole repo under an enclosing repo's scratch/: a history-less repo, or a clone
 provably recoverable by re-clone.
 
-`is_unborn_scratch_repo` is spawn-free. `scratch_clone_failures` runs two bounded git reads
+`is_unborn_scratch_repo` and `clone_failures` are spawn-free. `scratch_clone_failures` runs two bounded git reads
 (`rev-list`, `status`) and is called only for a scratch repo root the guard would otherwise refuse.
 """
 
@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import Callable, List, Optional, Tuple
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
 
 UNPUSHED = "unpushed local ref"
 STASH = "stash present"
@@ -114,7 +115,7 @@ def scratch_clone_failures(root: str, run_git: GitRunner) -> list[str] | None:
     """
     if not os.path.isdir(os.path.join(root, ".git")) or not _in_scratch(root):
         return None
-    return clone_failures(root, run_git)
+    return clone_failure(root, run_git)
 
 
 def _has_stash(gitdir: str) -> bool:
@@ -127,7 +128,77 @@ def _has_stash(gitdir: str) -> bool:
         return False
 
 
-def clone_failures(root: str, run_git: GitRunner) -> list[str]:
+#: Above this size of the index git itself is the faster reader of the work tree.
+_INDEX_BYTES_READ = 512 * 1024
+
+
+def _refs(gitdir: str) -> dict[str, str]:
+    """Every ref with its value. Raises OSError when one cannot be read."""
+    found: dict[str, str] = {}
+    try:
+        with open(os.path.join(gitdir, "packed-refs"), encoding="utf-8") as fh:
+            for line in fh:
+                value, _, name = line.rstrip("\n").partition(" ")
+                if name.startswith("refs/"):
+                    found[name] = value
+    except FileNotFoundError:
+        pass
+    folders = ["refs"]
+    while folders:
+        folder = folders.pop()
+        with os.scandir(os.path.join(gitdir, folder)) as entries:
+            for entry in entries:
+                name = f"{folder}/{entry.name}"
+                if entry.is_symlink():
+                    raise OSError(f"{name} is a link")
+                if entry.is_dir():
+                    folders.append(name)
+                elif not name.endswith(".lock"):
+                    with open(entry.path, encoding="utf-8") as fh:
+                        found[name] = fh.read().strip()
+    return found
+
+
+def _all_pushed(gitdir: str) -> bool:
+    """True when each branch, each tag and a detached HEAD is itself the tip of a remote-tracking ref."""
+    refs = _refs(gitdir)
+    tips = {value for name, value in refs.items() if name.startswith(("refs/heads/", "refs/tags/"))}
+    with open(os.path.join(gitdir, "HEAD"), encoding="utf-8") as fh:
+        head = fh.read().strip()
+    if not head.startswith("ref:"):
+        tips.add(head)
+    # trap: a repository with a reftable store shows no ref here, so no tip at all proves nothing.
+    return bool(tips) and tips <= {value for name, value in refs.items() if name.startswith("refs/remotes/")}
+
+
+def _nothing_uncommitted(root: str, gitdir: str) -> bool:
+    from coordinator_core.git.git_state import read_index_paths
+    from coordinator_core.git.scoped_worktree_status import scoped_worktree_status
+
+    if os.path.getsize(os.path.join(gitdir, "index")) > _INDEX_BYTES_READ:
+        return False
+    folders = {path.split("/", 1)[0] for path in read_index_paths(root) if "/" in path}
+    with os.scandir(root) as entries:
+        folders.update(e.name for e in entries if e.name != ".git" and e.is_dir(follow_symlinks=False))
+    found = scoped_worktree_status(Path(root), [], sorted(folders), [":(glob)*"])
+    return found is not None and not found[0]
+
+
+def clone_failures(roots: Sequence[str]) -> dict[str, list[str]]:
+    """The answers of `clone_failure` that the files of the repositories give without git: `[]` for each root that
+    provably loses nothing. A root that is missing here has to be asked of git."""
+    known: dict[str, list[str]] = {}
+    for root in roots:
+        gitdir = os.path.join(root, ".git")
+        try:
+            if os.path.isdir(gitdir) and not _has_stash(gitdir) and _all_pushed(gitdir) and _nothing_uncommitted(root, gitdir):
+                known[root] = []
+        except Exception:  # invariant: what cannot be read is not proven
+            continue
+    return known
+
+
+def clone_failure(root: str, run_git: GitRunner) -> list[str]:
     """`scratch_clone_failures` for the repository at `root`, wherever it lies. A bare one has no files to ask about.
     Where `.git` is a file the history lies elsewhere and stays, so only the files count."""
     gitdir = os.path.join(root, ".git")

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import block_subagent_destructive_action as guard
 from coordinator_core.bash_guards.dispatch import evaluate_payload_json
 
@@ -56,11 +57,11 @@ def _channel_live(monkeypatch):
 @pytest.fixture
 def repo(tmp_path):
     nowin = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=nowin)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=nowin)
     (tmp_path / "pkg").mkdir()
     (tmp_path / DECLARED).write_text("x", encoding="utf-8")
     (tmp_path / UNDECLARED).write_text("y", encoding="utf-8")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "pkg"], check=True, creationflags=nowin)
+    git_setup.run(["git", "-C", str(tmp_path), "add", "pkg"], check=True, creationflags=nowin)
     _write_run(tmp_path)
     return tmp_path
 

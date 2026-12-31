@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks.process_time import in_process_time_ms
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.workday_start import runtime_ignore_set as rset
 from coordinator_core.workday_start.watch_state_ignore import watch_state_ignore
@@ -17,7 +18,7 @@ TRACKED_FILES = 3000
 
 
 def _git(root, *args) -> None:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         cwd=root, capture_output=True, text=True, **no_console_creationflags(),
     )

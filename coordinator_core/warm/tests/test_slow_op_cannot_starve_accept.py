@@ -54,7 +54,7 @@ def _close(ctx):
 
 
 def _accept_records(ctx):
-    return sorted(ctx._stall_dir.glob("*-accept-*.txt")) if ctx._stall_dir.exists() else []
+    return sorted(ctx._stall_dir.glob("*-pool-*.txt")) if ctx._stall_dir.exists() else []
 
 
 def _is_typed_busy(out):
@@ -62,6 +62,7 @@ def _is_typed_busy(out):
     return error.get("code") == server.POOL_NOT_STARTED_ERROR and error["data"]["diagnosis"]["phase"] == "queued"
 
 
+@pytest.mark.deliberate_wall_clock(reason="every worker is held; the request must be answered busy, not kept")
 def test_a_request_behind_workers_all_held_by_a_slow_op_gets_a_typed_busy_and_no_accept_dump(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, workers=1)
     holder = ctx._dispatch_pool.submit(_body, _msg(1, slow=True), None)
@@ -91,6 +92,7 @@ def test_a_request_parked_at_the_gate_gets_a_typed_busy_and_no_accept_dump(tmp_p
         _close(ctx)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the budget is spent; the answer must not wait")
 def test_a_request_that_spent_its_budget_in_the_connection_queue_is_answered_busy_at_once(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, deadline=5.0)
     long_ago = time.time() - 60.0
@@ -126,9 +128,9 @@ def test_the_accept_watcher_waits_out_a_capacity_wait_and_dumps_once_it_clears(t
         assert not list(stall_dir.glob("*.txt")) if stall_dir.exists() else True
         capacity[0] = False
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not (stall_dir.exists() and list(stall_dir.glob("*-accept-k1.txt"))):
+        while time.monotonic() < deadline and not (stall_dir.exists() and list(stall_dir.glob("*-pool-result-k1.txt"))):
             time.sleep(0.02)
-        assert list(stall_dir.glob("*-accept-k1.txt"))
+        assert list(stall_dir.glob("*-pool-result-k1.txt"))
     finally:
         disarm()
 
@@ -155,8 +157,8 @@ def test_a_raising_capacity_predicate_keeps_the_dump(tmp_path):
     disarm = server._arm_accept_stall(stall_dir, 0.05, None, "k2", ["result"], capacity_wait=_boom)
     try:
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not (stall_dir.exists() and list(stall_dir.glob("*-accept-k2.txt"))):
+        while time.monotonic() < deadline and not (stall_dir.exists() and list(stall_dir.glob("*-pool-result-k2.txt"))):
             time.sleep(0.02)
-        assert list(stall_dir.glob("*-accept-k2.txt"))
+        assert list(stall_dir.glob("*-pool-result-k2.txt"))
     finally:
         disarm()

@@ -23,7 +23,7 @@ from typing import Any, Optional
 from coordinator_core._settings_home import default_settings_home
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, HALT_WAITS_ON_FIELD
 from coordinator_core.ops.dispatch_emit.halt_refire import is_exit_next_action, is_refire_next_action
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import HALT_REMEDY
+from coordinator_core.ops.dispatch_emit.halt_remedy_class import HALT_REMEDY, wrapped_kind
 from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
 from coordinator_core.ops.dispatch_emit.run_hold import HELD_FILE, read_hold
 
@@ -240,7 +240,7 @@ def classify(run_dir: Any) -> dict:
             "halt_kind": kind,
             "status": status,
             "stage": stage,
-            "remedy_class": HALT_REMEDY.get(kind, (None, None))[0] if kind else None,
+            "remedy_class": HALT_REMEDY.get(wrapped_kind({**marker, "halted": kind}), (None, None))[0] if kind else None,
             "registered": kind in HALT_REMEDY if kind else False,
             "handled": cause in HANDLED_CAUSES,
             "signals": signals,

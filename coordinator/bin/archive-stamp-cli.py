@@ -230,10 +230,10 @@ _SUBCOMMAND_USAGE = {
     "release-memo-revert": "archive-stamp-cli release-memo-revert <memo_path>",
     "stamp-plan-implemented": (
         "archive-stamp-cli stamp-plan-implemented <plan_path> "
-        "[--falsifier-verdict pass --falsifier-output <obs> --prose <obs>]"
+        "[--falsifier-verdict pass --falsifier-output <obs> --prose <obs>] [--check]"
     ),
     "stamp-plan-superseded": (
-        "archive-stamp-cli stamp-plan-superseded <plan_path> --by <successor>"
+        "archive-stamp-cli stamp-plan-superseded <plan_path> --by <successor> [--check]"
     ),
     "gate-recheck-handoff": (
         "archive-stamp-cli gate-recheck-handoff <handoff_path> <at> [--cleared]"
@@ -428,7 +428,8 @@ def _reject_unknown_flags(subcmd: str, rest: list[str]) -> int | None:
     while i < len(rest):
         tok = rest[i]
         if tok in known:
-            i += 2
+            # --check takes no value: the token after it is still in flag position.
+            i += 1 if tok == "--check" else 2
             continue
         if tok.startswith("--"):
             print(
@@ -917,6 +918,10 @@ def main(argv: list[str]) -> int:
                         "--falsifier-output": "falsifier_output", "--prose": "prose"}
         kwargs = {}
         while tail:
+            if tail[0] == "--check":
+                kwargs["check"] = True
+                tail = tail[1:]
+                continue
             if tail[0] not in record_flags or len(tail) < 2:
                 return _usage_line(_SUBCOMMAND_USAGE["stamp-plan-implemented"])
             kwargs[record_flags[tail[0]]] = tail[1]
@@ -927,6 +932,14 @@ def main(argv: list[str]) -> int:
         if not rest:
             return _usage_line(_SUBCOMMAND_USAGE["stamp-plan-superseded"])
         plan_path, tail = rest[0], rest[1:]
+        kwargs = {}
+        i = 0
+        while i < len(tail):
+            if tail[i] == "--check":
+                kwargs["check"] = True
+                del tail[i]
+                continue
+            i += 2 if tail[i] == "--by" else 1
         by = _scan_flag_value(tail, "--by")
         if not by:
             print(
@@ -935,7 +948,7 @@ def main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 2
-        return mod.cs_stamp_plan_superseded(plan_path, by)
+        return mod.cs_stamp_plan_superseded(plan_path, by, **kwargs)
 
     if subcmd == "gate-recheck-handoff":
         if len(rest) < 2:

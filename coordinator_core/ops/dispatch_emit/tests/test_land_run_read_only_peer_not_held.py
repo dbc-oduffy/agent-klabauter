@@ -11,6 +11,7 @@ import psutil
 import pytest
 
 from coordinator_core.ipc import _SCOPE_TOUCH_PATHS_KEY, _record_self_reported_touches
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.session import core as session_core
 from coordinator_core.session import liveness, touch_record
@@ -26,7 +27,7 @@ P = "coordinator/bin/tests/test_peer_read.py"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

@@ -40,6 +40,7 @@ from coordinator_core.hooks.cater_subagent_start import (
     SIDECAR_PATH_MARKER_PREFIX,
     compose_catering,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -50,7 +51,7 @@ INELIGIBLE_TYPE = "Explore"
 
 @pytest.fixture
 def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs()
     )
     (tmp_path / "coordinator" / "snippets").mkdir(parents=True)

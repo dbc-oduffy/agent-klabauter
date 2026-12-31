@@ -41,7 +41,7 @@ _FIXTURE_INPUT = (
 )
 _FIXTURE_SIZING = (
     _REPO_ROOT / "state" / "sizings"
-    / "2026-08-13-em-exercisable-in-band-grant-route-for-t.yaml"
+    / "2026-08/2026-08-13-em-exercisable-in-band-grant-route-for-t.yaml"
 )
 
 

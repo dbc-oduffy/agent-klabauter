@@ -35,9 +35,12 @@ def test_wave_reviews_sidecar_paths_are_relativised():
 def test_review_wave_agents_are_prefixed_with_the_design_brief():
     script = _compose()
     assert "const _reviewOuterAgent = agent;" in script
-    shadow = f"const agent = (p, o) => _reviewOuterAgent({_PREFIX} + p, o);"
-    assert script.count(shadow) == 1
-    start = script.index(shadow)
+    # The host gate receipt may precede the design brief; the brief stays adjacent to the prompt.
+    shadows = list(re.finditer(
+        re.escape("const agent = (p, o) => _reviewOuterAgent(") + ".*" + re.escape(f"{_PREFIX} + p, o);"), script
+    ))
+    assert len(shadows) == 1
+    start = shadows[0].start()
     review = script[script.index("_reviewPrep = (() =>", start):]
     end = review.index("_reviewWave = []; }")
     # Call sites stay the literal `agent(` token the leg register and phase checks scan for; the

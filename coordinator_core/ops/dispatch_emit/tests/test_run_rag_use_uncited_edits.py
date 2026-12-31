@@ -44,7 +44,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(rag_use, "rag_tier", lambda _root, **_kw: "ue" if state["ue"] else "rag")
     monkeypatch.setattr(rag_use, "is_ue_repo", lambda _root: state["ue"])
     monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda _root, **_kw: state["example-game-repo"])
-    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: True)
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serving_state", lambda _cwd=None: True)
     plugin = tmp_path / "plugin"
     roles = plugin / rag_use.GATED_ROLES_RELPATH
     roles.parent.mkdir(parents=True)
@@ -97,7 +97,7 @@ def test_uncited_edit_is_listed_with_its_reason_and_agent(env):
         {"path": "Source/Foo/MyActor.cpp", "agent_id": "a1", "agent_type": "coordinator:executor",
          "label": "work", "reason": "no_citation"},
         {"path": "Source/Foo/MyActor.cpp", "agent_id": "a2", "agent_type": "coordinator:tuner",
-         "label": "work2", "reason": "no_example_retrieval_repo_call"},
+         "label": "work2", "reason": "no_project_rag_call"},
     ]
 
 
@@ -106,7 +106,7 @@ def test_backslash_and_absolute_paths_are_made_repo_relative(env):
     env.add("a1", "work", _edit(path="Source\\Foo\\MyActor.cpp") + _edit(path=absolute, uid="e2"))
     env.add("a2", "work2", _edit(path="/elsewhere/Source/Other.cpp"))
     out = env()
-    assert _rows(out) == {("Source/Foo/MyActor.cpp", "a1"): "no_example_retrieval_repo_call"}
+    assert _rows(out) == {("Source/Foo/MyActor.cpp", "a1"): "no_project_rag_call"}
 
 
 def test_non_ue_path_is_not_an_edit(env):
@@ -117,7 +117,7 @@ def test_non_ue_path_is_not_an_edit(env):
 def test_bash_heredoc_redirect_is_an_edit(env):
     cmd = "cat > Source/Foo/MyActor.cpp <<'EOF'\nint x;\nEOF"
     env.add("a1", "work", [_assistant(_use("b1", "Bash", command=cmd)), _result("b1")])
-    assert _rows(env()) == {("Source/Foo/MyActor.cpp", "a1"): "no_example_retrieval_repo_call"}
+    assert _rows(env()) == {("Source/Foo/MyActor.cpp", "a1"): "no_project_rag_call"}
 
 
 @pytest.mark.parametrize("cmd", [
@@ -127,7 +127,7 @@ def test_bash_heredoc_redirect_is_an_edit(env):
 ])
 def test_other_bash_write_shapes_are_edits(env, cmd):
     env.add("a1", "work", [_assistant(_use("b1", "Bash", command=cmd)), _result("b1")])
-    assert _rows(env()) == {("Source/Foo/MyActor.cpp", "a1"): "no_example_retrieval_repo_call"}
+    assert _rows(env()) == {("Source/Foo/MyActor.cpp", "a1"): "no_project_rag_call"}
 
 
 @pytest.mark.parametrize("cmd", [
@@ -150,7 +150,7 @@ def test_failed_edit_is_not_an_edit(env):
 def test_all_failed_rag_calls_are_listed_and_add_no_halt(env):
     env.add("a1", "work", _rag(error=True) + _edit() + [_assistant(_text(f"Source/Foo/MyActor.cpp {CITE}"))])
     out = env()
-    assert _rows(out) == {("Source/Foo/MyActor.cpp", "a1"): "example_retrieval_repo_failed"}
+    assert _rows(out) == {("Source/Foo/MyActor.cpp", "a1"): "project_rag_failed"}
     env.state["example-game-repo"] = False
     without = env()
     assert "ue_uncited_edits" not in without
@@ -208,7 +208,7 @@ def test_reply_lists_on_halted_and_unhalted_alike_and_is_never_inside_rag_use(en
     env.add("a1", "scout", _edit(), agent_type="coordinator:scout")
     out = env()
     assert "halted_by" not in out and "ue_uncited_edits" in out and "ue_uncited_edits" not in out["rag_use"]
-    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: False)
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serving_state", lambda _cwd=None: False)
     halted = env()
     assert halted["halted_by"] and "ue_uncited_edits" in halted and "ue_uncited_edits" not in halted["rag_use"]
 
@@ -240,7 +240,7 @@ def test_empty_transcript_and_relay_agents_make_no_row(env):
     (env.wf / "agent-a1.jsonl").write_text("", encoding="utf-8")
     env.add("a2", "relay", _edit(), agent_type="coordinator:op-relay")
     env.add("a3", "keep", _edit())
-    assert _rows(env()) == {("Source/Foo/MyActor.cpp", "a3"): "no_example_retrieval_repo_call"}
+    assert _rows(env()) == {("Source/Foo/MyActor.cpp", "a3"): "no_project_rag_call"}
 
 
 def test_a_transcript_with_no_edit_and_no_ue_path_is_never_parsed(env, monkeypatch):
@@ -294,3 +294,13 @@ def test_installed_plugin_names_scan_once_then_rescan_on_manifest_change(tmp_pat
     names = rag_use._installed_plugin_names()
     assert "other-plugin" in names and "holodeck-control" not in names
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("tool,reason", [
+    ("mcp__reference-library__symbol", None), ("mcp__this-repo__symbol", None),
+    ("mcp__github__symbol", "no_project_rag_call"),
+])
+def test_a_split_server_call_backs_its_citation(env, tool, reason):
+    call = [_assistant(_use("r1", tool, name="AMyActor", source="unreal")), _result("r1")]
+    env.add("a1", "work", call + _edit() + [_assistant(_text("Changed Source/Foo/MyActor.cpp [rag: symbol AMyActor]"))])
+    assert _rows(env()) == ({("Source/Foo/MyActor.cpp", "a1"): reason} if reason else {})

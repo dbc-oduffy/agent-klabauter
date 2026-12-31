@@ -92,6 +92,19 @@ severity_if_fail = "degraded"
 remediation = "Land each listed change in agent-klabauter source, then git restore it in the mirror clone; the next publish carries it"
 
 [[probe]]
+id = "agent-klabauter.registry.shallow_checkout"
+cluster = "registry"
+weight = "cheap"
+interactivity = "assert"
+fix = "none (run the git fetch --unshallow line the probe prints; the probe never fetches)"
+symptom_keywords = ["shallow clone", "shallow checkout", "history reads fail", "git log stops early", "unshallow"]
+triage = true
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_shallow_checkout"
+required = false
+severity_if_fail = "degraded"
+remediation = "Run each git fetch --unshallow command the probe prints, then re-run the doctor"
+
+[[probe]]
 id = "agent-klabauter.registry.machine_profile"
 cluster = "registry"
 weight = "cheap"

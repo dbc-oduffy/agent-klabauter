@@ -47,6 +47,7 @@ def warm_worker_state(monkeypatch):
 def test_mint_baton_bootstrap_resolves_python_interp(warm_worker_state, monkeypatch):
     from coordinator_core.ops.dispatch_emit import ask_gate
 
+    ask_gate._load_doc_new.cache_clear()  # an earlier test of this process may have made the first call already
     doc_new = ask_gate._load_doc_new()
     monkeypatch.delitem(sys.modules, "coordinator_doc_new_for_ask_gate", raising=False)
 

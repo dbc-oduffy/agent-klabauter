@@ -722,3 +722,23 @@ def test_the_deny_reason_names_the_lookup_that_feeds_the_kill(tmp_path):
     _write(tmp_path, "label.py", body)
     reason = denied("python label.py", tmp_path)
     assert reason and "net_connections" in reason
+
+
+@pytest.mark.parametrize("tail", ["", "child.kill()\n", "rows = psutil.process_iter()\n"])
+def test_a_long_script_without_both_a_kill_and_a_lookup_is_not_walked(tmp_path, monkeypatch, tail):
+    """The walk unparsed every node: 1.2 s for a script of 315 KB, past the half second a Codex question has."""
+    _write(tmp_path, "long.py", "import psutil\n" + "x = [i for i in range(3)]\n" * 50 + tail)
+    monkeypatch.setattr(guard.ast, "unparse", lambda _node: pytest.fail("unparsed"))
+    guard._scan_python.cache_clear()
+    assert denied("python long.py", tmp_path) is None
+
+
+def test_only_code_around_a_lookup_is_unparsed(tmp_path, monkeypatch):
+    filler = "".join(f"v{i} = [i for i in range({i})]\n" for i in range(200))
+    _write(tmp_path, "reap.py", filler + "import os, psutil\nfor p in psutil.process_iter():\n    os.kill(p.pid, 9)\n")
+    seen = []
+    real = guard.ast.unparse
+    monkeypatch.setattr(guard.ast, "unparse", lambda node: seen.append(node) or real(node))
+    guard._scan_python.cache_clear()
+    assert denied("python reap.py", tmp_path)
+    assert 0 < len(seen) < 60, len(seen)

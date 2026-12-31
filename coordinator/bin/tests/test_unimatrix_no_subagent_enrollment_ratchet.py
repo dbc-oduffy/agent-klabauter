@@ -290,6 +290,10 @@ def test_agy_bind_peer_stamps_the_session_role_on_the_row(home, monkeypatch):
 
     class Hook:
         @staticmethod
+        def settings_home():
+            return home
+
+        @staticmethod
         def register_peer(peers_file, name, vendor, target, *a, **kw):
             seen.update(kw)
             return "added"

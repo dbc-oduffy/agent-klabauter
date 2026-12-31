@@ -160,7 +160,7 @@ def test_two_processes_hold_intervals_do_not_overlap(tmp_path):
     env = dict(os.environ, COORDINATOR_SETTINGS_HOME=str(tmp_path / "home"), PYTHONPATH=str(repo))
     logs = [tmp_path / "log0", tmp_path / "log1"]
     procs = [
-        subprocess.Popen([sys.executable, "-c", _CHILD, str(log), f"run{i}"], env=env, cwd=repo)
+        subprocess.Popen([sys.executable, "-c", _CHILD, str(log), f"run{i}"], env=env, cwd=repo, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         for i, log in enumerate(logs)
     ]
     for p in procs:

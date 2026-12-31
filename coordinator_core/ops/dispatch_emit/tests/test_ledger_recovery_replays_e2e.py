@@ -55,7 +55,7 @@ _DISK = {
     "run_dir": "d", "plan_id": "p", "rows": _ROWS, "review_declared_paths": [p for r in _ROWS for p in r["writes"]],
     "test_targets": [], "marker_path": "m", "head_sha": "c" * 40,
 }
-_R5_MET = {"id": "R5", "status": "met", "wired": True}
+_R5_MET = {"id": "R5", "status": "met", "wired": True, "evidence": f"{_TEST_FILE} passes"}
 _R5_OPEN = loop._unmet(
     [f"Fix the 2 failing tests in {_TEST_FILE}", "Prove bare-name or production-entry run from a foreign cwd"],
     "the foreign-cwd recogniser test fails", rid="R5",
@@ -143,7 +143,7 @@ def _tree(repo: Path, *, substrate: bool = False) -> None:
 
 def _drive(monkeypatch, replies: dict, *, items=None, manifest=None, test=None) -> dict:
     return loop._run(
-        loop._script(monkeypatch), items=items or [_R5_OPEN], replies=replies, manifest=manifest or _DISK, test=test,
+        loop._script(monkeypatch, manifest or _DISK), items=items or [_R5_OPEN], replies=replies, manifest=manifest or _DISK, test=test,
     )
 
 
@@ -275,7 +275,7 @@ def test_432570_held_chunks_run_no_fix_leg_and_t5_is_reported_open(monkeypatch: 
 def test_432570_as_recorded_ends_without_a_ledger_check_halt(monkeypatch: pytest.MonkeyPatch, repo, tmp_path: Path) -> None:  # noqa: F811
     """The manifest exactly as run 432570 staged it carries no `held_ids`; the ledger-resume stage derives them
     from the recorded manifest and the plan spine, with no hand edit."""
-    plan = _REPO_ROOT / "docs" / "plans" / "2026-10-23-xl-xxl-fan-out-sizing-seam-pass.md"
+    plan = _REPO_ROOT / "docs" / "plans" / "2026-10/2026-10-23-xl-xxl-fan-out-sizing-seam-pass.md"
     if not plan.is_file():
         pytest.skip("432570 plan is not in this tree")
     raw_by_id = ask_stage._parse_plan(_REPO_ROOT, plan, plan.read_text(encoding="utf-8")).raw_by_id

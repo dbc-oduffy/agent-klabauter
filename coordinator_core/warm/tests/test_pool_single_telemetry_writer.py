@@ -23,6 +23,7 @@ def _restore_worker_globals(monkeypatch: pytest.MonkeyPatch):
 
 
 def _stub_heavy_init(monkeypatch) -> None:
+    monkeypatch.setenv(server._BASE_NICE_ENV, "0")
     monkeypatch.setattr(polite_io, "lower_own_priority", lambda: None)
     monkeypatch.setattr(server, "_bind_null_std_streams", lambda: None)
     monkeypatch.setattr(server, "_bind_worker_stderr_log", lambda d: None)

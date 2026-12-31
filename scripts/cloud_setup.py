@@ -158,7 +158,7 @@ TRUST_ANCHOR_KEYS: dict[str, str] = {
 #: records — so registering it under the content key makes every doctrine read
 #: resolve against a tree that does not carry the content, silently.
 #: Same key-split reasoning as `PUBLISH_MIRROR_KEYS` below, for the same reason.
-PLUGIN_MIRROR_LIVE_PATH_KEY = "plugin.mirrors.coordinator-claude.live_path"
+PLUGIN_MIRROR_LIVE_PATH_KEY = "plugin.mirrors.agent-coordinator.live_path"
 
 #: The fleet-wide dev-vs-OSS discriminant, per coordinator-content-repo's own `CLAUDE.md`. Its
 #: presence at a checkout's ROOT is what makes that checkout the authoring tree;
@@ -495,6 +495,7 @@ class Report:
     #: The headersHelper this run armed: the helper path and the daemon-start
     #: argv baked into it. See `arm_retrieval_connect_helper`.
     connect_helper: dict | None = None
+    index_hook: dict | None = None
     #: Verdict of the stale-pytest-tree reaper (claude-klabauter#27): which
     #: `pytest-of-*` trees under the system temp dir were removed vs. left
     #: alone as too young, and the bytes freed.
@@ -1024,7 +1025,7 @@ def seed_trust_anchor_keys(report: Report) -> None:
 
     TWO KEYS, NOT ONE, for the coordinator clone. `repos.content_root` names where
     schemas, wikis and decision records are READ from.
-    `plugin.mirrors.coordinator-claude.live_path` names the tree a session RUNS.
+    `plugin.mirrors.agent-coordinator.live_path` names the tree a session RUNS.
     On a workstation those are one directory and the
     distinction never surfaces; here they diverge, because what runs is the flat
     published mirror and the mirror publishes none of the authoring content. Writing
@@ -2652,16 +2653,17 @@ def _resolved_root(name: str, report: Report) -> Path:
 
 
 def _machine_local_argv() -> list[str]:
-    """Argv for one `machine-local` invocation, resolved from the coordinator clone.
+    """Argv for one `machine-local` invocation, resolved from the engine clone.
 
-    Two rungs, mirroring `coordinator_core.install._shared.resolve_machine_local_cli`
-    (rungs 1 and 2 of three; the PATH rung is deliberately absent — nothing has
-    put this CLI on the setup script's PATH, and a `machine-local` found there
-    would belong to some other install):
+    Two rungs, after `coordinator_core.install._shared.resolve_machine_local_cli`
+    (the PATH rung is deliberately absent — nothing has put this CLI on the
+    setup script's PATH, and a `machine-local` found there would belong to some
+    other install):
 
-      1. ``<coordinator clone>/templates/bin/_machine_local.py`` under this
+      1. ``<engine clone>/coordinator/templates/bin/_machine_local.py`` under this
          interpreter — the implementation, and the only rung that cannot be
-         defeated by a missing executable bit or a Windows extension rule.
+         defeated by a missing executable bit or a Windows extension rule. The
+         coordinator clone's copy is never run.
       2. ``<settings home>/bin/machine-local`` — the installed forwarder, which
          exists only once the trampoline has run.
 
@@ -2669,7 +2671,7 @@ def _machine_local_argv() -> list[str]:
     re-implements its refusal: this module is dependency-free by design and
     `coordinator_core` is not importable from the ambient interpreter.
     """
-    impl = Path(CLONES["coordinator-claude"]["dest"]) / "templates" / "bin" / "_machine_local.py"
+    impl = Path(CLONES["klabauter"]["dest"]) / "coordinator" / "templates" / "bin" / "_machine_local.py"
     if impl.is_file():
         return [sys.executable, str(impl)]
     settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
@@ -3270,7 +3272,8 @@ def _defer_rag_install(argv: list[str], report: Report) -> None:
 HISTORY_DEEPEN_DAYS = 180
 #: Mounted checkouts fetched to FULL history instead: other repos' tests pin SHAs in these
 #: (agent-klabauter's schema-drift tests pin coordinator-content-repo SHAs older than any date bound would keep).
-FULL_HISTORY_CHECKOUTS = frozenset({"DoE-claude"})
+#: Matched by the root marker file, never by name: a publish rewrites the name.
+FULL_HISTORY_MARKER = ".coordinator-dev-repo"
 HISTORY_DEEPEN_LOG = Path("/root/history-deepen.log")
 
 
@@ -3293,7 +3296,7 @@ def deepen_shallow_checkouts(report: Report) -> None:
         for cand in children:
             if not (cand / ".git" / "shallow").is_file() or cand.resolve() in own:
                 continue
-            depth = "--unshallow" if cand.name in FULL_HISTORY_CHECKOUTS else f"--shallow-since={since}"
+            depth = "--unshallow" if (cand / FULL_HISTORY_MARKER).exists() else f"--shallow-since={since}"
             HISTORY_DEEPEN_LOG.parent.mkdir(parents=True, exist_ok=True)
             with open(HISTORY_DEEPEN_LOG, "ab") as log:
                 proc = subprocess.Popen(
@@ -3632,7 +3635,8 @@ def run_declared_cloud_preboots(report: Report) -> None:
     its combined output in a named log and the step raises at the end.
     """
     roots: dict[str, Path] = {}
-    for path in [*mounted_sibling_checkouts().values(), *map(Path, report.rag_roots.values())]:
+    located = [Path(root) for root in report.rag_roots.values() if root]
+    for path in [*mounted_sibling_checkouts().values(), *located]:
         if path.is_dir():
             roots.setdefault(str(path.resolve()), path)
     results: list[dict] = []
@@ -3763,10 +3767,101 @@ def _github_owner_repo(checkout: Path) -> str | None:
     return f"{match.group(1)}/{match.group(2)}"
 
 
-#: Wall-clock ceiling for one `pull-repo-bundle` invocation. A network
-#: transfer (module docstring's "Scope: engine ops, not bulk transfer"), so
-#: this is sized for a large index bundle over a slow link, not the 500ms bar.
+#: Wall-clock ceiling for one `pull-repo-bundle` invocation after boot.
 RAG_BUNDLE_PULL_TIMEOUT_S = 600
+#: Ceiling for ALL pre-launch pulls together: they share the platform's setup-script budget
+#: with the install, and what does not land here is pulled again by the readiness worker.
+RAG_BUNDLE_BOOT_BUDGET_S = 120
+#: trap: the read profile cannot query vectors, and they are most of a bundle's bytes.
+RAG_BUNDLE_LAYERS = "structural,graph,scip,nav"
+
+INDEX_READY = "ready"
+#: The repo was readable and publishes no index. The only state a local build may answer.
+INDEX_NOT_PUBLISHED = "no_published_index"
+INDEX_FAILED = "failed"
+#: `land.verdict` values after which an index stands under the root.
+_INDEX_IN_PLACE = frozenset(
+    {"landed", "local_index_present", "local_index_newer", "local_index_diverged", "vectors_filled"}
+)
+
+
+def pull_index_argv(cli: "str | Path", root: str, owner_repo: str, *, replace: bool = False) -> list[str]:
+    return [
+        sys.executable, str(cli), "pull-repo-bundle", "--project-root", root, "--repo", owner_repo,
+        "--layers", RAG_BUNDLE_LAYERS, "--no-roll-forward", "--json", *(["--replace"] if replace else []),
+    ]
+
+
+def register_index_argv(cli: "str | Path", root: str) -> list[str]:
+    """invariant: a landed index answers no query until its root is registered."""
+    return [sys.executable, str(cli), "index", "--project-root", root, "--register-only"]
+
+
+def pull_outcome(returncode: int, output: str) -> dict:
+    """What one `pull-repo-bundle --json` run did: `state`, plus `commit` or `reason`.
+
+    trap: exit 3 covers "nothing is published", "the repo could not be read" and "a published
+    index did not land". Only the report's `recovery_action` tells them apart.
+    """
+    lines = [line.strip() for line in (output or "").splitlines() if line.strip()]
+    land = None
+    for line in reversed(lines):
+        if line.startswith("{"):
+            try:
+                land = json.loads(line).get("land")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(land, dict):
+                break
+            land = None
+    if land is None:
+        return {"state": INDEX_FAILED, "reason": f"exit {returncode}: {(lines or ['no output'])[-1][:400]}"}
+    why = "; ".join(str(detail) for _sha, detail in land.get("reasons") or [])[:600]
+    if land.get("verdict") in _INDEX_IN_PLACE and returncode in (0, 2):
+        done = {"state": INDEX_READY, "verdict": land["verdict"], "commit": land.get("commit_sha")}
+        return {**done, "note": why} if why else done
+    state = INDEX_NOT_PUBLISHED if land.get("recovery_action") == "publish_index" else INDEX_FAILED
+    reason = why or f"exit {returncode}: verdict {land.get('verdict')}"
+    return {"state": state, "verdict": land.get("verdict"), "reason": reason}
+
+
+def _run_retrieval_cli(argv: list[str], timeout: float) -> "subprocess.CompletedProcess":
+    return subprocess.run(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def land_published_index(cli: Path, checkout: Path, owner_repo: str, timeout: float) -> dict:
+    """Pull `checkout`'s published index and register the root, so the daemon answers for it.
+
+    `--replace`: before launch the store holds nothing but what the installer's own daemon
+    boot left, and that must not read as an index worth keeping.
+    """
+    started = time.monotonic()
+    try:
+        pulled = _run_retrieval_cli(pull_index_argv(cli, str(checkout), owner_repo, replace=True), timeout)
+        outcome = pull_outcome(pulled.returncode, pulled.stdout)
+        if outcome["state"] == INDEX_READY:
+            registered = _run_retrieval_cli(register_index_argv(cli, str(checkout)), timeout)
+            if registered.returncode != 0:
+                outcome = {
+                    "state": INDEX_FAILED,
+                    "reason": f"the index landed but registering the root exited {registered.returncode}: "
+                    f"{_output_tail(registered.stdout)[-400:]}",
+                }
+    except subprocess.TimeoutExpired:
+        outcome = {"state": INDEX_FAILED, "reason": f"did not finish in {timeout:.0f}s"}
+    except OSError as exc:
+        outcome = {"state": INDEX_FAILED, "reason": f"{type(exc).__name__}: {exc}"}
+    outcome["root"] = str(checkout)
+    outcome["elapsed_s"] = round(time.monotonic() - started, 1)
+    return outcome
 
 
 def land_example_retrieval_repo_repo_bundle(report: Report) -> None:
@@ -3776,15 +3871,20 @@ def land_example_retrieval_repo_repo_bundle(report: Report) -> None:
     example-retrieval-repo-em#2026-09-29 (`state/cross-repo/inbox/2026-09-29-example-retrieval-repo-
     em-cloud-setup-pull-bundle-before-daemon.md`): a session boots with the
     daemon holding the store before a bundle can land, so the pull must run
-    from THIS process — the one leg in the whole pipeline with a live proxy
-    and token in its environment (only tool shells get them; the daemon,
-    started later via the headersHelper, gets Claude Code's own bare env) —
-    and before `arm_retrieval_connect_helper` bakes in the daemon-start argv.
+    from THIS process and before `arm_retrieval_connect_helper` bakes in the daemon-start argv.
     Ordering pinned by `scripts/tests/test_cloud_setup_step_order.py`.
 
-    Advisory, never fatal: a failed pull is retried after boot by
-    `rag_work_target_index.py`, which reindexes only when no bundle exists. Each repo's verdict is
-    recorded individually; one failure does not stop the loop or fail the step.
+    One failure does not stop the loop. Each repo's outcome is recorded
+    individually (`pull_outcome`), and the step raises at the end naming every
+    repo whose published index did not land. A repo that publishes none is
+    recorded as that and fails nothing. The session-start hook
+    (`register_index_hook`) retries the failures; it never answers one with a local build.
+
+    external-constraint: a cloud setup script has no GitHub credentials (only the
+    session's tool shells get them), so a private repo's pull fails here with a 403.
+
+    invariant: gated on the installer having run to an end, not on its verdict.
+    The pull needs the installed packages, not a healthy daemon.
 
     Also sets `PROJECT_RAG_FOCUS_REPO` in the settings.json env block this
     script writes for the session — to the `repos.*` MACHINE-LOCAL KEY naming
@@ -3803,8 +3903,8 @@ def land_example_retrieval_repo_repo_bundle(report: Report) -> None:
         return
     rag_root = report.rag_roots.get(RETRIEVAL_REPO_SLUG)
     install = report.rag_install
-    # invariant: the pull is a CLI run, so an installer that failed on its daemon boot must not skip it
     if not rag_root or install is None or install.get("exit_code") is None:
+        report.rag_bundle_pull = {"skipped": "the retrieval install did not run to an end"}
         print("[cloud_setup] repo bundle pull: skipped — retrieval install did not run to an end.")
         return
     cli = Path(rag_root) / f"{RETRIEVAL_MODULE_PREFIX}_cli.py"
@@ -3813,40 +3913,26 @@ def land_example_retrieval_repo_repo_bundle(report: Report) -> None:
         print(f"[cloud_setup] repo bundle pull: skipped — {cli} not found.")
         return
 
-    verdicts: dict[str, str] = {}
+    outcomes: dict[str, dict] = {}
+    deadline = time.monotonic() + RAG_BUNDLE_BOOT_BUDGET_S
     for checkout, owner_repo in _mounted_github_checkouts(report):
-        argv = [
-            sys.executable,
-            str(cli),
-            "pull-repo-bundle",
-            "--project-root",
-            str(checkout),
-            "--repo",
-            owner_repo,
-            "--replace",
-            "--no-roll-forward",
-        ]
-        try:
-            result = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                timeout=RAG_BUNDLE_PULL_TIMEOUT_S,
-                stdin=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except Exception as e:  # noqa: BLE001 - advisory; recorded, never raised
-            verdicts[owner_repo] = f"error: {type(e).__name__}: {e}"
-            continue
-        tail = (result.stdout or "").strip().splitlines()[-1:] or [""]
-        detail = tail[0]
-        if result.returncode == 0:
-            verdicts[owner_repo] = f"ok: {detail}"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            outcomes[owner_repo] = {
+                "state": INDEX_FAILED, "root": str(checkout),
+                "reason": f"not tried: the {RAG_BUNDLE_BOOT_BUDGET_S}s pre-launch budget was spent",
+            }
         else:
-            verdicts[owner_repo] = f"failed (exit {result.returncode}): {detail or result.stderr.strip()}"
-        _safe_print(f"[cloud_setup] repo bundle pull {owner_repo}: {verdicts[owner_repo]}")
-    report.rag_bundle_pull = verdicts or {"skipped": "no mounted checkout has a GitHub origin"}
+            outcomes[owner_repo] = land_published_index(cli, checkout, owner_repo, remaining)
+        _safe_print(f"[cloud_setup] published index {owner_repo}: {outcomes[owner_repo]}")
+    report.rag_bundle_pull = outcomes or {"skipped": "no mounted checkout has a GitHub origin"}
+    _write_session_focus(report)
+    failed = [f"{name} ({o['reason']})" for name, o in outcomes.items() if o["state"] == INDEX_FAILED]
+    if failed:
+        raise RuntimeError("published index not landed before launch: " + "; ".join(failed))
 
+
+def _write_session_focus(report: Report) -> None:
     preset = (os.environ.get(SESSION_FOCUS_ENV) or "").strip()
     if preset:
         # A launcher-declared focus (possibly a comma-separated list) is the
@@ -3885,13 +3971,17 @@ def work_target_script(report: Report) -> Path | None:
 
 
 def start_work_target_indexing(report: Report) -> None:
-    """Start `rag_work_target_index.py` detached for the session's work targets.
+    """Start `rag_work_target_index.py` detached for what boot did not finish.
 
-    Targets are `SESSION_FOCUS_ENV` when this process has it (one key or a comma
-    list), else the focus key `land_example_retrieval_repo_repo_bundle` wrote. The worker
-    installs example-retrieval-repo's write profile and indexes — bulk transfer, so it never
-    holds boot. The initial readiness file is written here, synchronously, so a
-    session that reads it before the worker's first write still finds a verdict.
+    Targets are the work targets (`SESSION_FOCUS_ENV`, else the focus key
+    `land_example_retrieval_repo_repo_bundle` wrote) plus every other mounted repo
+    with a boot outcome. Only a work target that publishes no index reaches the
+    worker. The readiness file is written here, synchronously and for every repo,
+    so a session that reads it before the worker's first write still finds a verdict.
+
+    trap: a failed pull is recorded, never handed to the worker. It would inherit this
+    process's missing GitHub credentials, and hold the verdict at "indexing" through
+    retries that cannot succeed while a session shell could land the index at once.
     """
     if retrieval_half_skipped(report) or not report.rag_install or report.rag_install.get("exit_code") is None:
         report.rag_work_targets = {"skipped": "retrieval install did not run to an end"}
@@ -3910,22 +4000,41 @@ def start_work_target_indexing(report: Report) -> None:
         return
 
     raw = os.environ.get(SESSION_FOCUS_ENV) or (report.session_focus_env or {}).get(SESSION_FOCUS_ENV)
-    keys = worker.parse_targets(raw)
-    if not keys:
+    focus = worker.parse_targets(raw)
+    landed = {
+        _focus_repo_machine_local_key(outcome["root"], report) or sibling_repo_key(Path(outcome["root"]).name): outcome
+        for outcome in (report.rag_bundle_pull or {}).values()
+        if isinstance(outcome, dict)
+    }
+    every = [*focus, *(key for key in landed if key not in focus)]
+    if not every:
         report.rag_work_targets = {"skipped": f"no work target: {SESSION_FOCUS_ENV} unset"}
         return
     rag_root = report.rag_roots.get(RETRIEVAL_REPO_SLUG)
-    known = {k: v for k, v in report.machine_local_keys.items() if isinstance(v, str) and Path(v).is_dir()}
-    malformed = worker.malformed_targets(keys)
-    roots = worker.resolve_roots([k for k in keys if k not in malformed], known)
+    known = {
+        **{k: v for k, v in report.machine_local_keys.items() if isinstance(v, str) and Path(v).is_dir()},
+        **{key: outcome["root"] for key, outcome in landed.items()},
+    }
+    malformed = worker.malformed_targets(every)
+    roots = worker.resolve_roots([key for key in every if key not in malformed], known)
     # invariant: the worker refuses a list holding one target it cannot resolve, so only resolved
     # keys reach it; the rest are recorded here.
-    unresolved = [k for k in keys if not roots.get(k)]
-    keys = [k for k in keys if roots.get(k)]
-    if not keys:
+    unresolved = [key for key in every if not roots.get(key)]
+    every = [key for key in every if roots.get(key)]
+    if not every:
         report.rag_work_targets = {"skipped": "no work target names a checkout", "unresolved": unresolved}
         return
-    worker.write_status(worker.initial_status({k: roots[k] for k in keys}, rag_root))
+    status = worker.initial_status({key: roots[key] for key in every}, rag_root)
+    for key, outcome in landed.items():
+        if roots.get(key) and (outcome["state"] != INDEX_NOT_PUBLISHED or key not in focus):
+            status["targets"][key].update(outcome)
+    worker.write_status(status)
+    keys = [key for key in every if status["targets"][key]["state"] == "queued"]
+    if not keys:
+        report.rag_work_targets = {
+            "targets": every, "unresolved": unresolved, "status_file": str(worker.STATUS_PATH), "worker": "not needed",
+        }
+        return
     worker.LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(worker.LOG_PATH, "ab") as log:
         proc = subprocess.Popen(  # popup-intentional-last-resort: Linux-only cloud bootstrap
@@ -4192,6 +4301,9 @@ def _expected_daemon_url(rag_root: Path) -> tuple[str | None, str]:
 #: records a mismatch once it lands.
 RETRIEVAL_MCP_DEFAULT_URL = "http://127.0.0.1:8767/mcp"
 
+#: The servers a session registers, each at <url>/<name>. index-builder is registered by hand only.
+RETRIEVAL_MCP_SERVERS = ("this-repo", "reference-library")
+
 #: Claude Code gives a headersHelper 10 s, fixed, and runs it before every
 #: connect (code.claude.com/docs/en/mcp § dynamic headers). The wait stays well
 #: inside that so interpreter start and the final print never get cut off; a
@@ -4226,7 +4338,7 @@ def _connect_helper_source(url: str, start_argv: list[str] | None) -> str:
     host, port = parts.hostname, parts.port
     return (
         "#!/usr/bin/env python3\n"
-        f'"""headersHelper for mcpServers.{RETRIEVAL_REPO_SLUG}, generated by\n'
+        f'"""headersHelper for mcpServers {", ".join(RETRIEVAL_MCP_SERVERS)}, generated by\n'
         "scripts/cloud_setup.py :: arm_retrieval_connect_helper. Do not hand-edit.\n"
         "\n"
         "Claude Code runs this before its one connect to the daemon. Start the\n"
@@ -4274,9 +4386,9 @@ def _write_connect_helper(start_argv: list[str] | None, url: str) -> Path:
 
 
 def register_retrieval_mcp_entry(report: Report) -> None:
-    """Write ``mcpServers."project-rag"`` into ``$HOME/.claude.json``, always.
+    """Write the `RETRIEVAL_MCP_SERVERS` entries into ``$HOME/.claude.json``, always.
 
-    THIS STEP HAS NO DEPENDENCIES AND MUST NOT ACQUIRE ANY. The entry is a
+    THIS STEP HAS NO DEPENDENCIES AND MUST NOT ACQUIRE ANY. An entry is a
     pointer to a loopback URL, not a reference to code: nothing about writing it
     requires the repository to be present, cloned, installed, or reachable. That
     matters because the registration is the one half a session CANNOT repair —
@@ -4305,16 +4417,12 @@ def register_retrieval_mcp_entry(report: Report) -> None:
         "start_argv": start_argv,
         "url": RETRIEVAL_MCP_DEFAULT_URL,
     }
-    entry = {
-        "type": "http",
-        "url": RETRIEVAL_MCP_DEFAULT_URL,
-        "headersHelper": _connect_helper_command(),
-    }
-    config_path, read_error = _merge_retrieval_entry(entry, replace=True)
-    report.mcp_entry_written = {"config_path": str(config_path), "entry": entry}
+    config_path, entries, read_error = _merge_retrieval_entries(RETRIEVAL_MCP_DEFAULT_URL, replace=True)
+    report.mcp_entry_written = {"config_path": str(config_path), "entries": entries}
     if read_error:
         report.mcp_entry_written["read_error"] = read_error
-    print(f"[cloud_setup] MCP entry registered: {RETRIEVAL_REPO_SLUG} -> {entry['url']}")
+    for name, entry in entries.items():
+        print(f"[cloud_setup] MCP entry registered: {name} -> {entry['url']}")
 
 
 def _preboot_start_argv() -> list[str]:
@@ -4343,11 +4451,15 @@ def _connect_helper_command() -> str:
     return shlex.join([sys.executable, str(_connect_helper_path())])
 
 
-def _merge_retrieval_entry(fields: dict, *, replace: bool) -> tuple[Path, str | None]:
-    """Write ``fields`` into ``mcpServers.<slug>`` of ``.claude.json``: as the whole entry
-    (``replace``), or merged over whatever entry is there. Every other key in the file is kept.
+def _merge_retrieval_entries(url: str | None, *, replace: bool) -> tuple[Path, dict, str | None]:
+    """Write one ``mcpServers`` entry per `RETRIEVAL_MCP_SERVERS` name into ``.claude.json``, each with the
+    connect helper: whole (``replace``), or merged over an http entry already there. ``url`` is the daemon's base
+    MCP url; None keeps an existing entry's own. The older single entry is dropped, and every other key is kept.
 
-    Returns the config path and the read error of an unreadable file, which is replaced.
+    trap: Claude Code runs a ``headersHelper`` only for an http entry, so any other type is
+    replaced, not merged into.
+
+    Returns the config path, the entries, and the read error of an unreadable file, which is replaced.
     """
     config_path = _claude_json_path()
     data: dict = {}
@@ -4363,18 +4475,20 @@ def _merge_retrieval_entry(fields: dict, *, replace: bool) -> tuple[Path, str | 
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
         servers = {}
-    current = servers.get(RETRIEVAL_REPO_SLUG)
-    if replace:
-        current = {}
-    elif not isinstance(current, dict):
-        current = {"type": "http", "url": RETRIEVAL_MCP_DEFAULT_URL}
-    servers[RETRIEVAL_REPO_SLUG] = {**current, **fields}
+    servers.pop(RETRIEVAL_REPO_SLUG, None)
+    entries = {}
+    for name in RETRIEVAL_MCP_SERVERS:
+        current = servers.get(name)
+        if replace or not isinstance(current, dict) or current.get("type") != "http":
+            current = {"type": "http", "url": f"{RETRIEVAL_MCP_DEFAULT_URL}/{name}"}
+        entries[name] = {**current, **({"url": f"{url}/{name}"} if url else {}), "headersHelper": _connect_helper_command()}
+    servers.update(entries)
     data["mcpServers"] = servers
     config_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = config_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n")
     tmp.replace(config_path)
-    return config_path, read_error
+    return config_path, entries, read_error
 
 
 def arm_retrieval_connect_helper(report: Report) -> None:
@@ -4383,13 +4497,12 @@ def arm_retrieval_connect_helper(report: Report) -> None:
     The argv is example-retrieval-repo's own idempotent ensure path
     (``ensure_project_rag_server.py``: O_EXCL supervisor lock, reap, crash-loop
     breaker), run against the project the install used, so a helper racing
-    example-retrieval-repo's SessionStart hook cannot double-start the daemon. The
+    example-retrieval-repo's SessionStart hook, or the other entry's helper, cannot double-start the daemon. The
     helper's port is re-derived from the checkout's truth source, like
     `verify_mcp_registration`.
 
-    Also re-asserts ``headersHelper`` on the entry: example-retrieval-repo's installer
-    can rewrite the entry to a bare ``{type, url}`` during the install that
-    just ran, and a helper file no entry names starts nothing.
+    Also re-asserts the http entries: example-retrieval-repo's installer has just written its
+    stdio launcher, which never starts the daemon, so after a container restart nothing would.
     """
     if retrieval_half_skipped(report):
         print("[cloud_setup] connect helper: probe-only — retrieval half not installed.")
@@ -4411,18 +4524,19 @@ def arm_retrieval_connect_helper(report: Report) -> None:
         install["project_root"],
     ]
     helper = _write_connect_helper(start_argv, url or RETRIEVAL_MCP_DEFAULT_URL)
-    _merge_retrieval_entry({"headersHelper": _connect_helper_command()}, replace=False)
+    _merge_retrieval_entries(url, replace=False)
     report.connect_helper = {"path": str(helper), "start_argv": start_argv, "url": url}
     print(f"[cloud_setup] connect helper armed: {helper}")
 
 
 def verify_mcp_registration(report: Report) -> None:
     """Read `~/.claude.json` back OFF DISK and record what a session launched in
-    this VM will actually see for `mcpServers.project-rag`.
+    this VM will actually see for each `RETRIEVAL_MCP_SERVERS` entry.
 
     Never asserts what the installer reported doing: a session reads this file at
     startup and cannot be told afterwards, so the only fact worth recording is
-    the one on disk. A missing or mismatched entry is a RECORDED verdict, not a
+    the one on disk. ``registered`` and the two checks hold only when every
+    entry passes. A missing or mismatched entry is a RECORDED verdict, not a
     raise — the coordinator half of this install is still good without it, and
     aborting would trade a retrieval-less session for no session at all.
 
@@ -4438,8 +4552,7 @@ def verify_mcp_registration(report: Report) -> None:
     result = {
         "config_path": str(config_path),
         "registered": False,
-        "type": None,
-        "url": None,
+        "urls": {},
         "expected_url": expected_url,
         "port_source": port_source,
         "url_matches_daemon_port": False,
@@ -4451,20 +4564,22 @@ def verify_mcp_registration(report: Report) -> None:
         result["read_error"] = f"{type(e).__name__}: {e}"
         report.mcp_registration = result
         return
-    entry = data.get("mcpServers", {}).get(RETRIEVAL_REPO_SLUG)
-    if isinstance(entry, dict):
+    servers = data.get("mcpServers", {})
+    entries = {name: servers[name] for name in RETRIEVAL_MCP_SERVERS if isinstance(servers.get(name), dict)}
+    result["urls"] = {name: entry.get("url") for name, entry in entries.items()}
+    if len(entries) == len(RETRIEVAL_MCP_SERVERS):
         result["registered"] = True
-        result["type"] = entry.get("type")
-        result["url"] = entry.get("url")
-        result["url_matches_daemon_port"] = bool(expected_url) and entry.get("url") == expected_url
+        result["url_matches_daemon_port"] = bool(expected_url) and result["urls"] == {
+            name: f"{expected_url}/{name}" for name in entries}
         # Without it a cold session's one connect races a daemon nothing started.
-        result["headers_helper_present"] = entry.get("headersHelper") == _connect_helper_command()
+        result["headers_helper_present"] = all(
+            entry.get("headersHelper") == _connect_helper_command() for entry in entries.values())
     report.mcp_registration = result
     ok = result["url_matches_daemon_port"] and result["headers_helper_present"]
     verdict = "OK" if ok else "NOT REGISTERED as expected"
     _safe_print(
         f"[cloud_setup] MCP registration: {verdict} "
-        f"(entry={result['url']!r}, expected={expected_url!r}, port source: {port_source}, "
+        f"(entries={result['urls']!r}, expected={expected_url!r}/<name>, port source: {port_source}, "
         f"headersHelper present: {result['headers_helper_present']})"
     )
 
@@ -4768,9 +4883,10 @@ def _readiness_section(script: Path | None) -> str:
         )
     return (
         "## Retrieval readiness\n\n"
-        f"At session start run `python3 {script.as_posix()} --status` (exit 0 = ready). Not ready and nothing "
-        "indexing: run the same script with the work-target keys, comma-separated; never fall back "
-        "to grep without saying so.\n\n"
+        f"At session start run `python3 {script.as_posix()} --status` (exit 0 = ready). A SessionStart hook "
+        "has already tried to download every published index. Verdict `not_ready`: run the same script with no "
+        "arguments before any code question; it tries again, in about a minute. Never fall back to grep "
+        "without saying so.\n\n"
     )
 
 
@@ -4814,6 +4930,18 @@ def ue_readiness_text(
         "and nothing installing: run the same script with `--run` (`--plan` prints what it would "
         "do); never answer an Unreal question from memory without saying so.\n\n"
         + degraded
+    )
+
+
+def _no_retrieval_section(report: Report) -> str:
+    """What a session without example-retrieval-repo's checkout is told; empty when the checkout is there."""
+    if not retrieval_half_skipped(report):
+        return ""
+    return (
+        "## No code index in this session\n\n"
+        f"`{RETRIEVAL_REPO_SLUG}` is not one of this session's repositories, so its tools do not answer here. "
+        "Say so once, before you rely on grep for a question about the code. To have it, select "
+        f"`{RETRIEVAL_REPO_SLUG}` as a further repository of this environment and start a new session.\n\n"
     )
 
 
@@ -4872,10 +5000,12 @@ def _orientation_body(report: Report) -> str | None:
     system to run at all — so a session whose working directory sits above them
     all is the normal case, not a degraded one. What follows from it is that no
     single work target is implied, which is a fact to state plainly and once.
-    One mounted repo leaves only what Unreal retrieval needs or lacks to state.
+    One mounted repo leaves only what retrieval needs or lacks to state.
     """
     if not report.rag_project_root_ambiguity:
-        retrieval = _ue_readiness_section(report) + _prerequisites_section(report)
+        retrieval = (
+            _no_retrieval_section(report) + _ue_readiness_section(report) + _prerequisites_section(report)
+        )
         if not retrieval:
             return None
         return (
@@ -4902,7 +5032,7 @@ def _orientation_body(report: Report) -> str | None:
         "as it names the repo it means.\n\n"
         f"Addressable keys: {known}. Pass one as `repo=\"repos.<key>\"` on a call, or set "
         f"`{SESSION_FOCUS_ENV}` (e.g. `repos.a,repos.b`) for the whole session.\n\n"
-        + _readiness_section(work_target_script(report))
+        + (_no_retrieval_section(report) or _readiness_section(work_target_script(report)))
         + _ue_readiness_section(report)
         + _prerequisites_section(report)
         + "## Working in the shared tree\n\n"
@@ -5274,6 +5404,47 @@ def pin_hook_interpreter(report: Report) -> None:
         verdict["rewritten"][str(path)] = count
 
 
+def _add_session_start_hook(marker: str, hook: dict, matcher: str | None = None) -> bool:
+    """Merge one SessionStart hook into `settings.json`; False when `marker` already names one."""
+    settings_path = _claude_home() / "settings.json"
+    settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+    groups = settings.setdefault("hooks", {}).setdefault("SessionStart", [])
+    if any(
+        marker in str(h.get("command", ""))
+        for g in groups
+        if isinstance(g, dict)
+        for h in g.get("hooks", [])
+        if isinstance(h, dict)
+    ):
+        return False
+    groups.append({**({"matcher": matcher} if matcher else {}), "hooks": [hook]})
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(settings_path, settings)
+    return True
+
+
+#: Above the worker's own SESSION_START_LIMIT_S, so the worker ends itself and records why.
+INDEX_HOOK_TIMEOUT_S = 120
+
+
+def register_index_hook(report: Report) -> None:
+    """Have the session land, before its first turn, every published index setup could not.
+
+    external-constraint: a setup script has no GitHub credentials; a running session has.
+    """
+    script = None if retrieval_half_skipped(report) else work_target_script(report)
+    if script is None:
+        report.index_hook = {"skipped": "no retrieval half, or no worker on disk"}
+        return
+    command = f"{shlex.quote(_absolute_python3())} {shlex.quote(str(script))} --session-start"
+    added = _add_session_start_hook(
+        WORK_TARGET_SCRIPT,
+        {"type": "command", "command": command, "timeout": INDEX_HOOK_TIMEOUT_S},
+        matcher="startup|resume",
+    )
+    report.index_hook = {"command": command, "already_registered": not added}
+
+
 def register_path_probe_hook(report: Report) -> None:
     """Add the SessionStart PATH-placeholder probe to `settings.json` hooks.
 
@@ -5282,21 +5453,8 @@ def register_path_probe_hook(report: Report) -> None:
     """
     probe = ENGINE_CURRENT_LINK.joinpath(*PATH_PROBE_REL)
     command = f"{shlex.quote(_absolute_python3())} {shlex.quote(str(probe))}"
-    settings_path = _claude_home() / "settings.json"
-    settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
-    groups = settings.setdefault("hooks", {}).setdefault("SessionStart", [])
-    already = any(
-        PATH_PROBE_REL[-1] in str(h.get("command", ""))
-        for g in groups
-        if isinstance(g, dict)
-        for h in g.get("hooks", [])
-        if isinstance(h, dict)
-    )
-    if not already:
-        groups.append({"hooks": [{"type": "command", "command": command, "timeout": 10}]})
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(settings_path, settings)
-    report.path_probe = {"command": command, "already_registered": already}
+    added = _add_session_start_hook(PATH_PROBE_REL[-1], {"type": "command", "command": command, "timeout": 10})
+    report.path_probe = {"command": command, "already_registered": not added}
 
 
 STOP_HOOK_SCRIPT = "stop-hook-git-check.sh"
@@ -5444,8 +5602,8 @@ def _write_report_best_effort(report: Report) -> None:
 
 #: Test runner deps the repos' test commands need — mirrors agent-klabauter's
 #: `[project.optional-dependencies] test` (parity pinned by test_cloud_setup_test_deps.py).
-TEST_DEPS = ("pytest>=9.1", "pytest-xdist>=3.8", "pytest-timeout>=2.3")
-_TEST_DEP_MODULES = "import pytest, xdist, pytest_timeout"
+TEST_DEPS = ("pytest>=9.1", "pytest-xdist>=3.8", "pytest-timeout>=2.3", "bcrypt>=3.1.5")
+_TEST_DEP_MODULES = "import pytest, xdist, pytest_timeout, bcrypt"
 
 
 def install_test_deps(report: Report) -> None:
@@ -5561,7 +5719,6 @@ def main(argv: "list[str] | None" = None) -> int:
     # registered `repos.*` keys, so running it earlier heals nothing.
     run_step("install git hooks fleet", lambda: install_hooks_fleet(report), report)
     run_step("install test deps", lambda: install_test_deps(report), report)
-    run_step("deepen shallow checkouts", lambda: deepen_shallow_checkouts(report), report)
     run_step("start http hook forwarder", lambda: start_hook_forwarder(report), report)
     run_step(
         "register publish mirror keys",
@@ -5584,6 +5741,9 @@ def main(argv: "list[str] | None" = None) -> int:
         lambda: land_example_retrieval_repo_repo_bundle(report),
         report,
     )
+    # AFTER the bundle pull: both take a shallow clone's `shallow.lock`, and this one holds it
+    # for minutes on a large history.
+    run_step("deepen shallow checkouts", lambda: deepen_shallow_checkouts(report), report)
     # invariant: BEFORE both background workers start, since they install through the cache.
     run_step("reclaim uv cache", lambda: reclaim_uv_cache(report), report)
     # AFTER the bundle pull: it reads the focus key that step writes.
@@ -5592,6 +5752,7 @@ def main(argv: "list[str] | None" = None) -> int:
         lambda: start_work_target_indexing(report),
         report,
     )
+    run_step("register index session-start hook", lambda: register_index_hook(report), report)
     run_step("start UE retrieval install", lambda: start_ue_retrieval_install(report), report)
     run_step("arm retrieval connect helper", lambda: arm_retrieval_connect_helper(report), report)
     run_step("verify MCP registration", lambda: verify_mcp_registration(report), report)

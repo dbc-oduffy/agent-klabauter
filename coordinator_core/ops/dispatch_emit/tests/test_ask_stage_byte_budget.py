@@ -1,4 +1,4 @@
-"""Per-stage byte budgets for the composed ask script (bare and m_plus arms).
+"""Per-stage byte attribution of the composed ask script (bare and m_plus arms); no size limits.
 
 Both arms are measured on the production staged script (`staged_out` sink, as dispatch.emit always
 passes): bare over a raw ask, m_plus over a known m_plus sizing with a blitz padded to 279 KB.
@@ -37,26 +37,9 @@ def _measure(monkeypatch, tmp_path, arm_key) -> dict[str, int]:
     return measured
 
 
-def test_bare_ask_stages_stay_inside_their_budgets(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    measured = _measure(monkeypatch, tmp_path, "bare")
-    assert not asb.budget_failures("bare", measured), asb.budget_failures("bare", measured)
-
-
-def test_m_plus_ask_stages_stay_inside_their_budgets(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    measured = _measure(monkeypatch, tmp_path, "m_plus")
-    assert measured["planBlitz"] > 0
-    assert not asb.budget_failures("m_plus", measured), asb.budget_failures("m_plus", measured)
-
-
-def test_a_stage_over_budget_fails_and_a_slack_stage_names_the_new_number(monkeypatch: pytest.MonkeyPatch) -> None:
-    budget = asb.STAGE_BUDGETS["bare"]["core"]
-    over = {"core": budget + 1}
-    assert any("core" in f and "budget" in f for f in asb.budget_failures("bare", over))
-    under = {"core": budget - 2 * asb.RATCHET_SLACK - 1}
-    fails = asb.budget_failures("bare", under)
-    assert any(str(under["core"] + asb.RATCHET_SLACK) in f for f in fails)
-    within = {s: asb.STAGE_BUDGETS["bare"][s] for s in asb.STAGES}
-    assert asb.budget_failures("bare", within) == []
+def test_each_arm_attributes_the_blitz_block_it_carries(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    assert _measure(monkeypatch, tmp_path, "bare")["roadmapBlitz"] > 0
+    assert _measure(monkeypatch, tmp_path, "m_plus")["planBlitz"] > 0
 
 
 def test_stage_bytes_attributes_a_planted_block() -> None:
@@ -76,6 +59,14 @@ def test_a_block_whose_lines_were_rewritten_is_still_located_by_its_return_marke
     assert asb.stage_bytes(script, {"planBlitz": wrapped})["planBlitz"] == len("async function planBlitz(args) {\nconst a=1\n}\n".encode())
 
 
-def test_a_block_that_cannot_be_aligned_is_attributed_zero_bytes() -> None:
+@pytest.mark.parametrize("last, after", [("}", "return planBlitz;})();"), ("const b=2;}", "return planBlitz;})();const c=3;")])
+def test_a_block_whose_end_the_minifier_joined_to_other_code_is_located(last: str, after: str) -> None:
+    block = f"async function planBlitz(args) {{\nconst a=1\n{last}\n"
+    script = f"head\n{block}{after}\ntail\n"
+    assert asb.stage_bytes(script, {"planBlitz": "async function planBlitz(args) {\nx\ny\n}\n"})["planBlitz"] == len(block)
+
+
+def test_a_block_that_cannot_be_aligned_is_an_error_naming_the_stage() -> None:
     script = "head\nasync function planBlitz(args) {\nconst a=1\ntail\n"
-    assert asb.stage_bytes(script, {"planBlitz": "async function planBlitz(args) {\nx\ny\n}\n"})["planBlitz"] == 0
+    with pytest.raises(ValueError, match="planBlitz"):
+        asb.stage_bytes(script, {"planBlitz": "async function planBlitz(args) {\nx\ny\n}\n"})

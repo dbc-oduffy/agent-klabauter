@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core import machine_resolver
+from coordinator_core import host_facts, machine_resolver
 from coordinator_core._settings_home import settings_home
 from coordinator_core.group_em import box_registry, gpu_sample
 from coordinator_core.telemetry import host_sampler
@@ -62,8 +62,8 @@ def probe() -> dict:
     ``{"devices": [{name, vram_total_mib, unified}]}`` or ``{"unavailable": <reason>}``.
     """
     return {
-        "os": platform.system(),
-        "arch": platform.machine(),
+        "os": host_facts.system(),
+        "arch": host_facts.machine(),
         "cpu_count": os.cpu_count(),
         "ram_mb": _ram_mb(),
         "python": platform.python_version(),

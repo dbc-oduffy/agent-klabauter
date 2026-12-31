@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core import push_hold
 from pathlib import Path
 
@@ -16,7 +17,7 @@ T = "a" * 40
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "-b", "work/x"], cwd=str(tmp_path), check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # popup-intentional-last-resort
     )

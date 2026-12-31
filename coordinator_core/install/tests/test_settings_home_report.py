@@ -179,6 +179,42 @@ def test_publish_excluded_name_is_never_missing(
     assert any(excluded_name in line and "excluded" in line for line in lines)
 
 
+@pytest.mark.parametrize("is_windows", [False, True])
+def test_renamed_name_is_expected_under_the_published_target_off_windows(
+    tmp_path: Path, agent_klabauter_root: Path, monkeypatch: pytest.MonkeyPatch, is_windows: bool
+) -> None:
+    from coordinator_core.install import door_install
+    from coordinator_core.install.engine_root_for_install import InstallEngineRoot
+
+    sh = _populate_full_settings_home(tmp_path)
+    expected = expected_forwarders(agent_klabauter_root)
+    renamed = next(
+        n for n in sorted(expected) if n not in (_BYTE_COPIED_NAME, "coordinator-invoke")
+    )
+    engine = tmp_path / "fake-engine-root"
+    (engine / "coordinator" / "bin").mkdir(parents=True)
+    for name in expected:
+        if name != renamed:
+            (engine / "coordinator" / "bin" / f"{name}.py").write_text("x")
+    (engine / "coordinator" / "bin" / "published-spelling.py").write_text("x")
+    monkeypatch.setattr(
+        door_install, "publish_rename_table", lambda: {f"{renamed}.py": "published-spelling.py"}
+    )
+    monkeypatch.setattr(
+        "coordinator_core.install.settings_home_report.resolve_engine_root_for_install",
+        lambda: InstallEngineRoot(kind="published", root=engine, remediation=None),
+    )
+    (sh / "bin" / renamed).write_text(
+        f'{_AGENT_FORWARDER_MARKER}\n\nexec_cli("published-spelling.py")\n'
+    )
+
+    report = check_settings_home(sh, agent_klabauter_root, is_windows=is_windows)
+
+    assert (renamed in report.forwarder_excluded) is is_windows
+    assert renamed not in report.forwarder_missing
+    assert renamed not in report.forwarder_unverified
+
+
 def test_format_report_lines_flags_incomplete(tmp_path: Path, agent_klabauter_root: Path) -> None:
     sh = _populate_full_settings_home(tmp_path)
     (sh / "settings-manifest.md").unlink()

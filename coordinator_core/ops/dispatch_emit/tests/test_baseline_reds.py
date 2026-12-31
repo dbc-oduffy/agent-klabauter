@@ -56,3 +56,9 @@ def test_manifest_js_empty_when_missing(tmp_path: Path) -> None:
     js = br.manifest_js(tmp_path)
     assert 'const _baselineReds = {"errors": [], "test_ids": []};' in js
     assert "_isBaselineRed" in js
+
+
+def test_a_vitest_id_as_the_runner_prints_it_reads_as_the_recorded_node_id(tmp_path):
+    ids = ["src/a.test.ts > math > adds", "pkg/test_x.py::test_a[a.ts > b]"]
+    (tmp_path / ".baseline-reds.json").write_text(json.dumps({"test_ids": ids}), encoding="utf-8")
+    assert br.load_manifest(tmp_path)["test_ids"] == ["src/a.test.ts::math > adds", ids[1]]

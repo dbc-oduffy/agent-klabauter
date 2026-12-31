@@ -265,10 +265,15 @@ def evaluate(
         return no_advisory()
 
 
+def _sibling_key(envelope: object, key: str) -> object:
+    """`envelope[key]` read beside `payload`, not inside it."""
+    return envelope.get(key) if isinstance(envelope, Mapping) else None
+
+
 @register_op("hooks.nudge_em_agent_dispatch")
 def _handler(params: dict, repo_root=None) -> dict:
     payload = payload_of(params)
     env = payload.get("env") if isinstance(payload, Mapping) else None
-    if not isinstance(env, Mapping) and isinstance(params, Mapping):
-        env = params.get("env")
+    if not isinstance(env, Mapping):
+        env = _sibling_key(params, "env")
     return evaluate(payload, env if isinstance(env, Mapping) else {}, repo_root)

@@ -1850,3 +1850,58 @@ class TestPluginBuildIsRefusedToEveryDispatchedAgent:
         assert not _is_deny(out) or "identity" not in _reason(out)
         logs = list(hub_for_common(tmp_path / ".git").rglob("overrides.log"))
         assert key in "".join(p.read_text(encoding="utf-8") for p in logs)
+
+
+_REAL_READ_CONFIG = guard._read_config
+
+
+@pytest.mark.parametrize("value", [None, '""', '"bad"', "false", "0", "{}", "[]"])
+def test_first_heavy_launch_derives_only_missing_keys_in_memory(host, tmp_path, monkeypatch, value):
+    from coordinator_core.bash_guards import _heavy_admission_seed as seed
+
+    monkeypatch.setattr(guard, "_read_config", _REAL_READ_CONFIG)
+    monkeypatch.setattr(seed, "_host_total_mb", lambda: 32 * 1024)
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
+    local = tmp_path / "registry.local.toml"
+    if value is not None:
+        local.write_text(f"[heavy_admission]\nfree_ram_floor_mb = {value}\n")
+    host.avail = 64000
+    out = _enveloped(guard.check)(_payload("pnpm build"))
+    if value is None:
+        assert out is None
+        assert dict(guard._read_config()) == seed.derive_defaults(32 * 1024)
+        host.avail = 1000
+        assert _enveloped(guard.check)(_payload("pnpm build")) is not None
+        assert not local.exists()
+    else:
+        assert "unconfigured" in _reason(out)
+        assert local.read_text() == f"[heavy_admission]\nfree_ram_floor_mb = {value}\n"
+
+
+@pytest.mark.parametrize("corrupt", [True, False])
+def test_no_guessed_defaults_when_registry_or_total_is_unreadable(host, tmp_path, monkeypatch, corrupt):
+    from coordinator_core.bash_guards import _heavy_admission_seed as seed
+
+    monkeypatch.setattr(guard, "_read_config", _REAL_READ_CONFIG)
+    monkeypatch.setattr(seed, "_host_total_mb", lambda: 64 * 1024 if corrupt else None)
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
+    if corrupt:
+        (tmp_path / "registry.local.toml").write_text("not = [")
+    out = _enveloped(guard.check)(_payload("pnpm build"))
+    assert "unconfigured" in _reason(out)
+
+
+def test_missing_defaults_preserve_the_readers_table_precedence(host, tmp_path, monkeypatch):
+    from coordinator_core import machine_resolver
+    from coordinator_core.bash_guards import _heavy_admission_seed as seed
+
+    monkeypatch.setattr(guard, "_read_config", _REAL_READ_CONFIG)
+    monkeypatch.setattr(seed, "_host_total_mb", lambda: 32 * 1024)
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
+    data = '"heavy_admission.free_ram_floor_mb" = 1024\n[heavy_admission]\nfree_ram_floor_mb = "bad"\n'
+    path = tmp_path / "registry.local.toml"
+    path.write_text(data)
+    key = "heavy_admission.free_ram_floor_mb"
+    assert guard._read_config()[key] == machine_resolver.merged_flat_registry()[key] == "bad"
+    assert "unconfigured" in _reason(_enveloped(guard.check)(_payload("pnpm build")))
+    assert path.read_text() == data

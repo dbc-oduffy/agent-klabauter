@@ -28,6 +28,15 @@ def test_no_write(ledger, mode, state) -> None:
     assert ledger.read_bytes() == before
 
 
+def test_unmeasured_index_is_never_stamped_and_states_reason(ledger) -> None:
+    before = ledger.read_bytes()
+    d = health_ledger.stamp_last_full_audit(
+        ledger.parent, mode="refresh", index_state="unmeasured", index_reason="door-pending", today=TODAY)
+    assert d.chosen == "index-unmeasured"
+    assert "door-pending" in d.evidence
+    assert ledger.read_bytes() == before
+
+
 def test_full_pass_changes_one_line_and_keeps_crlf(ledger) -> None:
     d = health_ledger.stamp_last_full_audit(ledger.parent, mode="refresh", index_state="current", today=TODAY)
     assert d.chosen == "stamped"

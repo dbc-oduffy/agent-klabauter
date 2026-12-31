@@ -205,6 +205,7 @@ def engineless(door, tmp_path_factory):
         COORDINATOR_WARM_RUNTIME_BASE=str(short_runtime),
         COORDINATOR_SETTINGS_HOME=str(base / "settings-home"),
         COORDINATOR_DOOR_STDIN_MODE="hook",
+        COORDINATOR_ALLOW_UNJUDGED="1",  # without it a push that no judge saw is refused for that
     )
     env.pop("COORDINATOR_OVERRIDE_PUSH_DELETE", None)
 
@@ -214,9 +215,9 @@ def engineless(door, tmp_path_factory):
             cwd=str(root), timeout=60, **no_console_creationflags(),
         )
         assert proc.returncode == 0, proc.stderr
-        body = json.loads(proc.stdout.decode("utf-8", "replace"))
-        decision = body.get("hookSpecificOutput", {}).get("permissionDecision", "")
-        return decision == "deny", proc.stdout.decode("utf-8", "replace")
+        text = proc.stdout.decode("utf-8", "replace")
+        decision = json.loads(text).get("hookSpecificOutput", {}).get("permissionDecision", "")
+        return decision == "deny", text
 
     try:
         yield run
@@ -280,7 +281,7 @@ def test_differential_has_full_agreement_over_all_cases(engineless):
 
 @pytest.mark.parametrize("command", _DENY[_EMPTY_SOURCE][:1])
 def test_the_push_override_in_the_payload_env_allows_natively_as_in_python(engineless, command):
-    env = {"COORDINATOR_OVERRIDE_PUSH_DELETE": "1"}
+    env = {"COORDINATOR_OVERRIDE_PUSH_DELETE": "1", "COORDINATOR_ALLOW_UNJUDGED": "1"}
     assert not _python_denies("Bash", command, env)
     denied, out = engineless(_payload("Bash", command, env))
     assert not denied, out

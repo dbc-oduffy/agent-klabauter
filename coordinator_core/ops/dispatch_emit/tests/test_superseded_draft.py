@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import superseded_draft
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 
 pytestmark = pytest.mark.spawns_process
@@ -23,7 +24,7 @@ OTHER = b"y = 9\n"
 
 
 def _git(root: Path, *args: str, stdin: bytes | None = None) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *args], cwd=root, input=stdin, capture_output=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

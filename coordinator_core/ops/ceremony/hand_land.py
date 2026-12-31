@@ -217,18 +217,22 @@ def _uncommitted_attr_names(root: Path, paths: list) -> Optional[list]:
                 continue
             for node in ast.walk(tree):
                 mods = []
-                if isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                    mods = [(node.module, [a.name for a in node.names])]
+                if isinstance(node, ast.ImportFrom):
+                    pkg = p.split("/")[:-1]
+                    keep = len(pkg) - (node.level - 1)
+                    if node.level and keep < 0:
+                        continue
+                    base_parts = pkg[:keep] if node.level else []
+                    mods = [(base_parts + (node.module.split(".") if node.module else []), [a.name for a in node.names])]
                 elif isinstance(node, ast.Import):
-                    mods = [(a.name, []) for a in node.names]
-                for mod, names in mods:
-                    parts = mod.split(".")
+                    mods = [(a.name.split("."), []) for a in node.names]
+                for parts, names in mods:
                     for i in range(1, len(parts) + 1):
                         base = "/".join(parts[:i])
                         candidates.update((f"{base}.py", f"{base}/__init__.py"))
-                    base = "/".join(parts)
                     for n in names:
-                        candidates.update((f"{base}/{n}.py", f"{base}/{n}/__init__.py"))
+                        base = "/".join([*parts, n])
+                        candidates.update((f"{base}.py", f"{base}/__init__.py"))
         head = HeadView(root, candidates)
         landing_set = set(landing)
 

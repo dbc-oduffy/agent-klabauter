@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import os
 import queue
 import threading
 import time
@@ -46,11 +47,19 @@ MISSING = _Sentinel("MISSING")
 STALLED = _Sentinel("STALLED")
 
 _inflight: dict[str, threading.Event] = {}
+#: Those of `_inflight` that outlived the deadline of the call that began them.
+_given_up: set[threading.Event] = set()
 _inflight_lock = threading.Lock()
 
 
 OVERSIZE = _Sentinel("OVERSIZE")
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+
+
+#: An OSError that says the file is not there; any other one (Windows: the file is being replaced) is read again
+#: after each `DENIED_RETRY_S` pause before it counts as unreadable.
+NOT_THERE = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
+DENIED_RETRY_S = (0.005, 0.01, 0.02)
 
 
 def _read_file(path: Path) -> bytes:
@@ -69,6 +78,20 @@ def _worker_loop(jobs: "queue.SimpleQueue") -> None:
         finally:
             with _idle_lock:
                 _idle_workers.append(jobs)
+
+
+def _forget_workers_after_fork() -> None:
+    """Trap: a forked child inherits the idle list but none of its threads, so a read handed to one stalls until
+    its deadline and a live record reads as absent."""
+    global _inflight_lock, _idle_lock
+    _inflight_lock, _idle_lock = threading.Lock(), threading.Lock()
+    _idle_workers.clear()
+    _inflight.clear()
+    _given_up.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_workers_after_fork)
 
 
 def _run_on_worker(job) -> None:
@@ -91,9 +114,12 @@ def bounded_read(
     """Bytes of `path`, `MISSING` when absent or unreadable, `OVERSIZE` when the file exceeds
     `max_bytes`, `STALLED` when the read outlives `deadline_ms`. The size check runs before the
     read, on the worker thread. The read runs on a daemon thread left to finish after a stall; at
-    most one read per path is in flight, so a second call while one is outstanding returns
-    `STALLED` at once. With `await_inflight` it instead waits, within `deadline_ms`, for that
-    outstanding read to finish and then reads with whatever deadline remains."""
+    most one read per path is in flight. A second call while one is outstanding waits, within
+    `deadline_ms`, for that read to finish and then reads with whatever deadline remains; once a
+    caller gave that read up as stalled it returns `STALLED` at once, unless `await_inflight`.
+
+    Trap: two threads that read one healthy file at the same moment are no stall; `STALLED` for the
+    second one made a live record read as absent."""
     key = str(path)
     started = time.monotonic()
     done = threading.Event()
@@ -101,20 +127,30 @@ def bounded_read(
         pending = _inflight.get(key)
         if pending is None:
             _inflight[key] = done
+        given_up = pending is not None and pending in _given_up
     if pending is not None:
-        if not await_inflight or not pending.wait(max(deadline_ms, 0) / 1000.0):
+        if (given_up and not await_inflight) or not pending.wait(max(deadline_ms, 0) / 1000.0):
             return STALLED
         remaining_ms = deadline_ms - (time.monotonic() - started) * 1000.0
-        return bounded_read(path, remaining_ms, max_bytes)
+        return bounded_read(path, remaining_ms, max_bytes, await_inflight)
     box: list = []
 
     def work() -> None:
         try:
-            if Path(key).stat().st_size > max_bytes:
-                box.append(OVERSIZE)
-            else:
-                data = _read_file(Path(key))
-                box.append(OVERSIZE if len(data) > max_bytes else data)
+            for pause_s in (*DENIED_RETRY_S, None):
+                try:
+                    if Path(key).stat().st_size > max_bytes:
+                        box.append(OVERSIZE)
+                    else:
+                        data = _read_file(Path(key))
+                        box.append(OVERSIZE if len(data) > max_bytes else data)
+                    break
+                except NOT_THERE:
+                    raise
+                except OSError:
+                    if pause_s is None:
+                        raise
+                    time.sleep(pause_s)
         except OSError:
             box.append(MISSING)
         except BaseException:
@@ -122,6 +158,7 @@ def bounded_read(
         finally:
             with _inflight_lock:
                 _inflight.pop(key, None)
+                _given_up.discard(done)
             done.set()
 
     try:
@@ -132,6 +169,9 @@ def bounded_read(
         done.set()
         return STALLED
     if not done.wait(max(deadline_ms, 0) / 1000.0):
+        with _inflight_lock:
+            if _inflight.get(key) is done:
+                _given_up.add(done)
         return STALLED
     return box[0]
 
@@ -874,7 +914,7 @@ def write(record_dir: Union[str, Path], record: dict) -> Path:
     record_dir.mkdir(parents=True, exist_ok=True)
     record = dict(record)
     _stamp_launch_identity(target, record)
-    atomic_write_bytes(target, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
+    atomic_write_bytes(target, (json.dumps(record) + "\n").encode("utf-8"))
     return target
 
 
@@ -1117,3 +1157,54 @@ def bounded_json_state(
     except (UnicodeDecodeError, ValueError):
         return MALFORMED
     return got if isinstance(got, dict) else MALFORMED
+
+
+HANDOUT_DIR = ".coordinator-local/start-handouts"
+# trap: a shorter window re-offers a start still on its way; over state/warp (2026-12-23) hand-out to first stamp took 2-62 s at the median and 398-713 s at the 90th percentile.
+HANDOUT_WINDOW_S = 900.0
+
+
+def handout_path(rd: Path) -> Path:
+    """Where the last hand-out of the run's start call is recorded: outside its record dir, where a start writes nothing."""
+    rd = Path(rd)
+    return rd.parents[2] / HANDOUT_DIR / f"{rd.name}.json"
+
+
+def open_handout(rd: Path) -> Optional[dict]:
+    """`{at, session}` of a hand-out made within the last `HANDOUT_WINDOW_S`, else None; anything unreadable, or dated
+    in the future, is no hand-out."""
+    try:
+        data = json.loads(handout_path(rd).read_text(encoding="utf-8"))
+        at, session = float(data["at"]), str(data.get("session") or "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return {"at": at, "session": session} if 0 <= time.time() - at < HANDOUT_WINDOW_S else None
+
+
+def handout_utc(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def hand_out(reply: dict, rd: Path, session: str) -> dict:
+    """`reply`, which carries the run's start call, with this hand-out recorded for `session`. An earlier open one is
+    named in `earlier_handout` and the note. The start goes out whether or not the record can be written."""
+    earlier = open_handout(rd)
+    if earlier is not None:
+        at, who = handout_utc(earlier["at"]), earlier["session"] or "an unnamed session"
+        reply["earlier_handout"] = {"at": at, "session": earlier["session"], "age_s": round(time.time() - earlier["at"])}
+        note = f"this run was already handed out at {at} to {who}; if that start is alive, don't launch a second"
+        reply["note"] = "; ".join(filter(None, (reply.get("note"), note)))
+    path = handout_path(rd)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(path, json.dumps({"at": time.time(), "session": session}).encode("utf-8"))
+    except OSError:
+        pass
+    return reply
+
+
+def drop_handout(rd: Path) -> None:
+    try:
+        handout_path(rd).unlink()
+    except OSError:
+        pass

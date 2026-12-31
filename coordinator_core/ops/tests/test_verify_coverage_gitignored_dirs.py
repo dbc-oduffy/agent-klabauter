@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.verify_coverage import gitignored_dirs, walk_markdown
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from pathlib import Path
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_ignored_directory_is_skipped_and_tracked_one_is_walked(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     (tmp_path / ".gitignore").write_text("data-hold/\n", encoding="utf-8")
     for d in ("data-hold/deep", "docs"):
         (tmp_path / d).mkdir(parents=True)

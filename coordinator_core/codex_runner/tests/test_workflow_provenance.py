@@ -1,4 +1,5 @@
 """Accounting uses actual exec event fields, keeping broker lineage separate."""
+import subprocess
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.codex_runner import workflow
+from coordinator_core.testing import git_setup
 
 
 
@@ -187,6 +189,101 @@ def test_canonical_usage_subtracts_cached_and_does_not_double_reasoning(tmp_path
     assert payload['request_id'] == 'fire-a:1'
     assert payload['model'] is None and payload['effort'] is None and payload['service_tier'] is None
     assert 'native_turn_id' not in payload and 'native_total_usage' not in payload
+
+
+def _ledger_payloads(tmp_path: Path) -> list[dict]:
+    return [json.loads(line)['payload']
+            for path in (tmp_path / 'settings' / 'state' / 'codex-usage').glob('*.jsonl')
+            for line in path.read_text(encoding='utf-8').splitlines()
+            if json.loads(line).get('type') == 'coordinator_usage']
+
+
+@pytest.mark.parametrize(('given', 'stored'), [
+    ('ask-x', 'ask-x'), ('ask-x.workflow', 'ask-x'), (None, None), ('', None)])
+def test_worker_usage_record_carries_the_bare_run_id_only_when_launched_with_one(tmp_path, monkeypatch, given, stored):
+    usage = complete_receipt()
+    events = [{'type': 'thread.started', 'thread_id': usage['native_thread_id'], 'model': 'gpt-6.1-sol'},
+              {'type': 'turn.completed', 'usage': usage['usage_events'][0]}]
+
+    def execute(argv, prompt, *, stdout, **kwargs):
+        stdout.write(('\n'.join(map(json.dumps, events)) + '\n').encode())
+        Path(argv[argv.index('-o') + 1]).write_text('done')
+        return SimpleNamespace(pid=12, returncode=0)
+
+    monkeypatch.setattr(workflow, '_run_admitted', execute)
+    monkeypatch.setattr(workflow, 'resolve_codex', lambda **kw: ['/bin/codex-fixture'])
+    monkeypatch.setattr(workflow, 'preflight_auth', lambda **kw: None)
+    monkeypatch.setattr(workflow, 'shape_codex_child', lambda *a, **kw: None)
+    from coordinator_core.warm import sandboxed_spawn
+    monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: False)
+    workflow.run_agent('work', {'codexModel': 'gpt-6.1-sol'}, repo_root=tmp_path, artifact_dir=tmp_path / 'art',
+                       parent_session_id=usage['broker_root_session_id'], fire_id='fire-a', request_id=1,
+                       **({} if given is None else {'run_id': given}))
+    [payload] = _ledger_payloads(tmp_path)
+    assert payload.get('run_id') == stored
+    assert ('run_id' in payload) is (stored is not None)
+
+
+@pytest.mark.parametrize(('given', 'stored'), [('ask-x', 'ask-x'), (None, None)])
+def test_admitted_spawn_publishes_the_run_id_on_the_first_ledger_record(tmp_path, monkeypatch, given, stored):
+    """`_run_admitted` publishes the record itself; a later publish of the same request is dropped as a duplicate."""
+    usage = complete_receipt()
+    events = [{'type': 'thread.started', 'thread_id': usage['native_thread_id'], 'model': 'gpt-6.1-sol'},
+              {'type': 'turn.completed', 'usage': usage['usage_events'][0]}]
+
+    def popen(argv, *, stdout, **kwargs):
+        stdout.write(('\n'.join(map(json.dumps, events)) + '\n').encode())
+        stdout.flush()
+        Path(argv[argv.index('-o') + 1]).write_text('done')
+        return SimpleNamespace(pid=12, returncode=0, communicate=lambda *a, **kw: None, kill=lambda: None)
+
+    host = SimpleNamespace(admission_file=lambda: None, read_recorded_peak=lambda *_: None)
+    monkeypatch.setattr(workflow.capacity, '_load_box_memory_host', lambda: host)
+    monkeypatch.setattr(workflow.capacity, 'admit_before_spawn',
+                        lambda *a, **kw: SimpleNamespace(admitted=True, peak_gib=0.125))
+    monkeypatch.setattr(workflow.capacity, 'release_spawn', lambda *a, **kw: None)
+    monkeypatch.setattr(workflow.admission_post, 'post', lambda *a, **kw: {})
+    monkeypatch.setattr(workflow, '_native_child_facts', lambda *a: {})
+    monkeypatch.setattr(workflow, '_child_birth', lambda _: None)
+    monkeypatch.setattr(workflow, '_record_worker_attribution', lambda *a, **kw: None)
+    monkeypatch.setattr(workflow, 'resolve_codex', lambda **kw: ['/bin/codex-fixture'])
+    monkeypatch.setattr(workflow, 'preflight_auth', lambda **kw: None)
+    monkeypatch.setattr(workflow, 'shape_codex_child', lambda *a, **kw: None)
+    from coordinator_core.warm import sandboxed_spawn
+    monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: False)
+    monkeypatch.setattr(workflow.subprocess, 'Popen', popen)
+    (tmp_path / '.git').mkdir()
+    workflow.run_agent('work', {'codexModel': 'gpt-6.1-sol'}, repo_root=tmp_path, artifact_dir=tmp_path / 'art',
+                       parent_session_id=usage['broker_root_session_id'], fire_id='fire-a', request_id=1,
+                       **({} if given is None else {'run_id': given}))
+    [payload] = _ledger_payloads(tmp_path)
+    assert payload.get('run_id') == stored
+    assert ('run_id' in payload) is (stored is not None)
+
+
+def test_reply_reask_usage_record_keeps_the_launching_run_id(tmp_path, monkeypatch):
+    usage = complete_receipt()
+    replies = iter(['', '{"a": 1}'])
+    threads = iter([usage['native_thread_id'], '01a1b826-0012-72a0-a4d0-eae0ae828f4d'])
+
+    def execute(argv, prompt, *, stdout, **kwargs):
+        events = [{'type': 'thread.started', 'thread_id': next(threads), 'model': 'gpt-6.1-sol'},
+                  {'type': 'turn.completed', 'usage': usage['usage_events'][0]}]
+        stdout.write(('\n'.join(map(json.dumps, events)) + '\n').encode())
+        Path(argv[argv.index('-o') + 1]).write_text(next(replies))
+        return SimpleNamespace(pid=12, returncode=0)
+
+    monkeypatch.setattr(workflow, '_run_admitted', execute)
+    monkeypatch.setattr(workflow, 'resolve_codex', lambda **kw: ['/bin/codex-fixture'])
+    monkeypatch.setattr(workflow, 'preflight_auth', lambda **kw: None)
+    monkeypatch.setattr(workflow, 'shape_codex_child', lambda *a, **kw: None)
+    from coordinator_core.warm import sandboxed_spawn
+    monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: False)
+    schema = {'type': 'object', 'properties': {'a': {'type': 'integer'}}, 'required': ['a']}
+    assert workflow.run_agent('work', {'codexModel': 'gpt-6.1-sol', 'schema': schema}, repo_root=tmp_path,
+                              artifact_dir=tmp_path / 'art', parent_session_id=usage['broker_root_session_id'],
+                              fire_id='fire-a', request_id=1, run_id='ask-x') == {'a': 1}
+    assert [p.get('run_id') for p in _ledger_payloads(tmp_path)] == ['ask-x', 'ask-x']
 
 
 def test_exec_thread_totals_resume_replay_and_fresh_child(tmp_path):
@@ -1337,7 +1434,7 @@ def test_only_commit_worker_receives_provisioned_repository_lock(tmp_path, monke
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     monkeypatch.setenv("COORDINATOR_LOCK_ROOT", str(tmp_path / "machine"))
     policy = tmp_path / "workers.json"
     policy.write_text(json.dumps({":root": "deny", str(repo): "write"}))
@@ -1416,14 +1513,14 @@ def test_native_identity_uses_child_descriptor_when_workspace_archive_disagrees(
 ])
 def test_worker_inherits_verifier_priority(monkeypatch, backend, role, restricted, expected):
     import subprocess
-    monkeypatch.setattr(workflow.tenant_priority, "popen_kwargs", lambda _: {
-        "preexec_fn": lambda: os.setpriority(os.PRIO_PROCESS, 0, 10)})
+    monkeypatch.setattr(workflow.tenant_priority, "is_prime_tenant", lambda: True)
+    monkeypatch.setattr(workflow.tenant_priority, "_lower_child", lambda: os.setpriority(os.PRIO_PROCESS, 0, 10))
     if restricted:
         monkeypatch.setenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", "selected")
     else:
         monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
     argv = [workflow.sys.executable, "-c", "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"]
-    result = subprocess.check_output(argv, **workflow._worker_priority(argv, backend, "coordinator:" + role))
+    result = subprocess.check_output(argv, **workflow.tenant_priority.popen_kwargs(argv, then=workflow._verifier_setup(backend, "coordinator:" + role)))
     assert int(result) == expected
 
 
@@ -2134,6 +2231,33 @@ def test_vibe_without_export_stays_unknown(tmp_path: Path) -> None:
     assert result["usage"] == "unknown"
 
 
+@pytest.mark.parametrize(("named", "stored"), [
+    ("01A1B826-0012-72A0-A4D0-EAE0AE828F4C", "01a1b826-0012-72a0-a4d0-eae0ae828f4c"),
+    ("not-a-uuid", "unknown")])
+def test_vibe_export_names_the_native_session_the_ledger_keys_on(tmp_path: Path, named, stored) -> None:
+    stdout = _vibe_stage(tmp_path, export=True)
+    export = tmp_path / workflow._VIBE_EXPORT_DIR / "export.json"
+    doc = json.loads(export.read_text(encoding="utf-8"))
+    doc["session_id"] = named
+    export.write_text(json.dumps(doc), encoding="utf-8")
+    assert workflow._event_provenance(stdout, "mistral")["native_thread_id"] == stored
+
+
+def test_a_mistral_worker_reaches_the_usage_ledger_with_cache_reads_split_out(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    receipt = {
+        "backend": "mistral", "native_thread_id": "01a1b826-0012-72a0-a4d0-eae0ae828f4c",
+        "broker_root_session_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "broker_fire_id": "fire-a", "broker_request_id": 1, "model": "zai-glm-5-3",
+        "usage_events": [{"input_tokens": 120, "output_tokens": 7,
+                          "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0}],
+    }
+    assert workflow._publish_canonical_usage(receipt)["status"] == "appended"
+    [payload] = _ledger_payloads(tmp_path)
+    assert (payload["provider"], payload["usage"]["input_tokens"], payload["usage"]["cache_read_input_tokens"]) == (
+        "mistral", 20, 100)
+
+
 def test_vibe_export_counts_are_mapped_not_fabricated(tmp_path: Path) -> None:
     stdout = _vibe_stage(tmp_path, export=True)
     export = tmp_path / workflow._VIBE_EXPORT_DIR / "export.json"
@@ -2154,3 +2278,22 @@ def test_vibe_family_argv_passes_the_stage_export_dir(tmp_path: Path, monkeypatc
     monkeypatch.setattr(workflow, "_resolve_family_cli", lambda name: ["/bin/vibe"])
     argv = workflow._family_argv("mistral", tmp_path, None, tier=1)
     assert argv[argv.index("--output-dir") + 1] == str(tmp_path / "vibe-export")
+
+
+@pytest.mark.parametrize('hour_writes,carried', [(30, {'ephemeral_1h_input_tokens': 30}), (0, None)])
+def test_claude_one_hour_cache_write_detail_reaches_the_usage_ledger(tmp_path: Path, hour_writes, carried) -> None:
+    receipt = complete_receipt()
+    receipt.update(backend='claude', usage_events=[{
+        'input_tokens': 10, 'output_tokens': 4, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 50,
+        'cache_creation': {'ephemeral_1h_input_tokens': hour_writes, 'ephemeral_5m_input_tokens': 50 - hour_writes}}])
+    first = workflow._append_canonical_usage(receipt)
+    assert first['status'] == 'appended' and workflow._append_canonical_usage(receipt)['status'] == 'duplicate'
+    assert _ledger_payloads(tmp_path)[0]['usage'].get('cache_creation') == carried
+
+
+def test_an_impossible_one_hour_cache_write_count_is_incomplete_not_underpriced(tmp_path: Path) -> None:
+    receipt = complete_receipt()
+    receipt.update(backend='claude', usage_events=[{
+        'input_tokens': 10, 'output_tokens': 4, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 5,
+        'cache_creation': {'ephemeral_1h_input_tokens': 6}}])
+    assert workflow._append_canonical_usage(receipt)['status'] == 'incomplete'

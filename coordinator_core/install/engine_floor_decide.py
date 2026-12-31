@@ -6,6 +6,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
+
 SCRIPT_NAME = "engine-floor-decide.py"
 #: invariant: longer than the decider's own 30 second git limit.
 TIMEOUT_SECS = 45.0
@@ -73,3 +75,23 @@ def decide_engine_floor(
         return FloorDecision(WARNING, f"engine floor not decided: {SCRIPT_NAME} printed nothing (exit {proc.returncode})")
     line = lines[-1]
     return FloorDecision(CLEAN if line.split()[0].rstrip(":") == CLEAN else WARNING, line)
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="engine-floor-decide",
+    source_module="coordinator_core.install.engine_floor_decide",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/engine-floor-ancestry.json",
+                    reason=(
+                        "decide_engine_floor(): written by the plugin's engine-floor-decide.py, which this spawns: "
+                        "one ancestry verdict per engine sha and floor."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

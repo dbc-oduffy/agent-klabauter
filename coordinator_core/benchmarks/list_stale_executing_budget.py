@@ -30,15 +30,15 @@ _MODULE = "coordinator_core.benchmarks.list_stale_executing_budget"
 
 
 def _one_call(repo: Path) -> int:
-    """Child mode: call the registered handler once and print the reply's paging fields."""
-    from coordinator_core import ipc
+    """Child mode: run the op once and print the reply's paging fields."""
     from coordinator_core.lifecycle import git_common_dir
+    from coordinator_core.warm.entry_seam import OpUnavailableError, reentrant_dispatch
 
-    handler = ipc.get_op_handler(OP)
-    if handler is None:
-        print(f"{OP} is not registered", file=sys.stderr)
+    try:
+        reply = reentrant_dispatch(OP, {"threshold_days": THRESHOLD_DAYS}, repo_root=git_common_dir(repo))
+    except OpUnavailableError as exc:
+        print(exc, file=sys.stderr)
         return 1
-    reply = handler({"threshold_days": THRESHOLD_DAYS}, repo_root=git_common_dir(repo))
     print(json.dumps({"total_executing": reply.get("total_executing"), "limit": reply.get("limit")}))
     return 0
 

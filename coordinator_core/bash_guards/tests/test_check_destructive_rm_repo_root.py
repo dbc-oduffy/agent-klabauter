@@ -47,6 +47,7 @@ from coordinator_core.bash_guards.dispatch_checks import (
     _is_same_dir,
     check_destructive_rm,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
@@ -62,7 +63,7 @@ pytestmark = [
 
 
 def _git(*args: str, cwd: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=cwd,
         check=True,
@@ -302,12 +303,13 @@ class TestTildeAndHomeVarTargets:
         _redirect_home(monkeypatch, str(home))
         assert _denied("rm -rf ${HOME}/checkout")
 
-    def test_unresolvable_var_target_still_skipped(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_unresolvable_var_target_needs_a_written_path(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         home = tmp_path / "home"
         home.mkdir()
         _make_repo(str(home / "checkout"))
         _redirect_home(monkeypatch, str(home))
-        assert not _denied("rm -rf $FOO/checkout")
+        monkeypatch.delenv("FOO", raising=False)
+        assert "write the path out" in _reason("rm -rf $FOO/checkout")
 
     @pytest.mark.parametrize("scratch", [True, False])
     def test_a_glob_over_a_repository_with_its_only_copy(

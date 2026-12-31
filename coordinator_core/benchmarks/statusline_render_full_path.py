@@ -210,6 +210,10 @@ def _render(workdir: Path, transcript_path: str | None, session_id: str, *, live
     sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode("utf-8")), encoding="utf-8")
     sys.stdout = captured = io.StringIO()
     try:
+        # A script launch puts its own folder first on sys.path and has no engine module loaded.
+        sys.path.insert(0, str(Path(_STATUSLINE).parent))
+        for name in [m for m in sys.modules if m.partition(".")[0] == "coordinator_core"]:
+            del sys.modules[name]
         namespace = runpy.run_path(str(_STATUSLINE), run_name="statusline_under_measurement")
         _bind_engine_modules(namespace["main"].__globals__)
         rc = namespace["main"]([])
@@ -230,6 +234,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     declare_benchmark_origin()
     workdir = Path(args.workdir)
+    from coordinator_core.warm.engine_root import current_engine_clone
+
+    # The fixture's settings home registers no engine, so the installed one is pinned before the swap.
+    os.environ.setdefault("COORDINATOR_ENGINE_ROOT", str(current_engine_clone()))
     os.environ["COORDINATOR_SETTINGS_HOME"] = str(workdir / "settings")
     if args.prepare:
         _prepare(workdir, Path(args.transcript) if args.transcript else None)

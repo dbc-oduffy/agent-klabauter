@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.sizing_assemble as sa
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_root
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -26,7 +27,7 @@ _FIVE = ("head_at_start", "meta.json", "started_at", "touch-record.jsonl", "xs-l
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

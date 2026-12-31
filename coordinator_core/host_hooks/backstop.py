@@ -11,6 +11,7 @@ import importlib
 import os
 import re
 import shlex
+import threading
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
@@ -24,6 +25,7 @@ GUARD_MODULES = {
     "block-held-push": "coordinator_core.bash_guards.block_held_push",
     "block-perforce-submit": "coordinator_core.bash_guards.block_perforce_submit",
     "p4-verb-fence": "coordinator_core.bash_guards.p4_verb_fence",
+    "deploy-dirty-tree": "coordinator_core.bash_guards.guard_deploy_dirty_tree",
 }
 
 _COMMAND_KEYS = ("command", "CommandLine", "cmd")
@@ -119,13 +121,37 @@ def _push_segment(tokens: list) -> Optional[tuple]:
     return None
 
 
-def _force_push_to_main(command: str, cwd: str) -> bool:
-    """True when a segment of `command` is a forcing `git push` whose target is main or master."""
+_GIT_JOINERS = str.maketrans("", "", "'\"\\`")
+
+
+def possible_split_git_word(command: str, *words: str) -> bool:
+    if not any(c in command for c in "'\"\\`"):
+        return False
+    joined = command.translate(_GIT_JOINERS)
+    return "git" in joined.lower() and any(word in joined for word in words)
+
+
+def _push_commands(command: str, powershell: bool) -> Iterator[list]:
+    from coordinator_core.host_hooks.host_commands import calls
+
+    parsed = calls(command, powershell)
+    if parsed is not None:
+        for verb, args in parsed:
+            if verb == "git":
+                yield [verb, *args]
+        return
     for segment in _SEGMENT_SPLIT.split(command):
         try:
-            tokens = shlex.split(segment)
+            yield shlex.split(segment)
         except ValueError:
-            tokens = segment.split()
+            yield segment.split()
+
+
+def _force_push_to_main(command: str, cwd: str, powershell: bool = False) -> bool:
+    """True when a segment of `command` is a forcing `git push` whose target is main or master."""
+    if "push" not in command and not possible_split_git_word(command, "push"):
+        return False
+    for tokens in _push_commands(command, powershell):
         found = _push_segment(tokens)
         if found is None:
             continue
@@ -797,22 +823,13 @@ def _recursive_rm(command: str, cwd: str) -> bool:
     return False
 
 
-def _stash_destruction(command: str) -> bool:
+def _stash_destruction(command: str, powershell: bool = False) -> bool:
     """True when a segment is `git ... stash drop|clear`."""
-    for tokens in _segment_tokens(command):
-        if os.path.basename(tokens[0]).lower() not in ("git", "git.exe"):
-            continue
-        i = 1
-        while i < len(tokens):
-            if tokens[i] in _GIT_VALUE_FLAGS:
-                i += 2
-            elif tokens[i].startswith("-"):
-                i += 1
-            else:
-                break
-        if i + 1 < len(tokens) and tokens[i] == "stash" and tokens[i + 1] in ("drop", "clear"):
-            return True
-    return False
+    if "stash" not in command and not possible_split_git_word(command, "stash"):
+        return False
+    from coordinator_core.host_hooks.host_commands import forms
+
+    return any(form.startswith("git stash ") for form in forms(command, powershell))
 
 
 def _size(raw: str) -> Optional[int]:
@@ -872,7 +889,7 @@ def _disk_fill(command: str, cwd: str) -> Optional[str]:
     return None
 
 
-def degrade_match(host_event: HostEvent) -> Optional[Dict[str, str]]:
+def degrade_match(host_event: HostEvent, *, env: Optional[dict] = None) -> Optional[Dict[str, str]]:
     """The deny verdict for an irreversible-class command when the host guard could not evaluate, else None.
 
     `match` plus spawn-free, import-free classifiers (recursive `rm` outside scratch/tmp, `git stash
@@ -888,7 +905,7 @@ def degrade_match(host_event: HostEvent) -> Optional[Dict[str, str]]:
         command, cwd = payload["tool_input"]["command"], payload.get("cwd") or ""
         if _recursive_rm(command, cwd):
             return {"decision": "deny", "reason": RM_DENY_REASON}
-        if _stash_destruction(command):
+        if _stash_destruction(command, payload["tool_name"] == "PowerShell"):
             return {"decision": "deny", "reason": "BLOCKED: git stash drop/clear destroys data that cannot be recovered."}
         fill = _disk_fill(command, cwd)
         if fill:
@@ -902,6 +919,8 @@ def degrade_match(host_event: HostEvent) -> Optional[Dict[str, str]]:
         label = _destructive_git(command)
         if clean is False and label and label.startswith("git clean"):
             label = None
+        if label and label.startswith("git branch -D") and isinstance(env, dict) and env.get("COORDINATOR_ALLOW_ORPHAN") == "1":
+            label = None
     except Exception:  # noqa: BLE001 -- the backstop never breaks the hook
         return None
     if label:
@@ -910,26 +929,34 @@ def degrade_match(host_event: HostEvent) -> Optional[Dict[str, str]]:
 
 
 #: Guard names `match` ran for the last event, in run order, as (guard, "allow"|"deny"|"raised"); read once through `take_trace`.
-_trace: list = []
+# Trap: the timed-out shim and the fallback can be judging different commands.
+_trace = threading.local()
+_PUSH_CHECKS = frozenset({"block-push-pr-non-owned-remote", "block-empty-source-push",
+                          "block-held-push", "force-push-main"})
+
+
+def push_judged(trace: list) -> bool:
+    """An ordinary push can pass only after all four checks answered on this event."""
+    return _PUSH_CHECKS.issubset({name for name, result in trace if result == "allow"}) and not any(
+        name in _PUSH_CHECKS and result != "allow" for name, result in trace
+    )
 
 
 def take_trace() -> list:
     """The (guard, verdict) pairs the last `match` ran, cleared."""
-    taken = list(_trace)
-    del _trace[:]
-    return taken
+    return _trace.__dict__.pop("rows", [])
 
 
 def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
     """The deny verdict `{"decision": "deny", "reason": ...}` for an irreversible command, else None."""
-    del _trace[:]
+    rows = _trace.rows = []
     if host_event.tool_name.startswith("mcp__"):
         try:
             with step_trace.step("backstop:block-perforce-submit"):
                 module = importlib.import_module(GUARD_MODULES["block-perforce-submit"])
                 record = module.check_mcp({"tool_name": host_event.tool_name,
                                            "tool_input": dict(host_event.tool_input or {})})
-            _trace.append(("block-perforce-submit", "deny" if record else "allow"))
+            rows.append(("block-perforce-submit", "deny" if record else "allow"))
             if record:
                 return {"decision": "deny", "reason": _reason(record, "block-perforce-submit")}
         except Exception:  # noqa: BLE001 -- same fail-open hook boundary as shell checks
@@ -946,17 +973,18 @@ def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
             with step_trace.step("backstop:%s" % guard):
                 record = importlib.import_module(module_name).check(dict(payload))
         except Exception:  # noqa: BLE001 -- a raising guard is skipped
-            _trace.append((guard, "raised"))
+            rows.append((guard, "raised"))
             continue
-        _trace.append((guard, "deny" if record else "allow"))
+        rows.append((guard, "deny" if record else "allow"))
         if record:
             return {"decision": "deny", "reason": _reason(record, guard)}
     try:
         with step_trace.step("backstop:force-push-main"):
-            forced = _force_push_to_main(payload["tool_input"]["command"], payload.get("cwd") or "")
-        _trace.append(("force-push-main", "deny" if forced else "allow"))
+            forced = _force_push_to_main(payload["tool_input"]["command"], payload.get("cwd") or "",
+                                         payload["tool_name"] == "PowerShell")
+        rows.append(("force-push-main", "deny" if forced else "allow"))
         if forced:
             return {"decision": "deny", "reason": _FORCE_MAIN_REASON}
     except Exception:  # noqa: BLE001 -- the backstop never breaks the hook
-        pass
+        rows.append(("force-push-main", "raised"))
     return None

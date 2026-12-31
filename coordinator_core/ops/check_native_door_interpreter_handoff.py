@@ -1047,7 +1047,10 @@ def resolve_roots(
         else:
             skips.append(f"--root {path!r}: not a directory")
 
-    if not any(label == "DoE-claude" for label, _ in roots):
+    from coordinator_core._fleet_names import doctrine_repo_name
+
+    doctrine = doctrine_repo_name() or "coordinator-content-repo"
+    if not any(label == doctrine for label, _ in roots):
         try:
             from coordinator_core.content_root import read_content_root
 
@@ -1065,7 +1068,7 @@ def resolve_roots(
             elif not os.path.isdir(doe):
                 skips.append(f"coordinator-content-repo: resolved to {doe}, which is not a directory")
             else:
-                roots.append(("DoE-claude", doe))
+                roots.append((doctrine, doe))
 
     return roots, skips
 

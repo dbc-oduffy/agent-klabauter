@@ -229,6 +229,59 @@ void door_format_token_skew_detail(char *dst, size_t cap, const buf_t *message);
 
 int door_env_value_is_falsy(const char *value);
 
+/* The folder of `coordinator_core/native/` built for this system; empty when none is. */
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+#define DOOR_NATIVE_TARGET "windows-x64"
+#elif defined(__APPLE__) && defined(__aarch64__)
+#define DOOR_NATIVE_TARGET "macos-arm64"
+#elif defined(__linux__) && defined(__x86_64__)
+#define DOOR_NATIVE_TARGET "linux-x64"
+#else
+#define DOOR_NATIVE_TARGET ""
+#endif
+#define DOOR_NATIVE_ROUTES_MAX 65536
+
+/* 1 when this call goes to the native engine, by the release's routes.txt (`sha256 <hex>`, `route <op>`
+ * and `command <name>` lines). `name` is this image's own name. Under the default name argv[1] must be
+ * a routed op and every other argument one the native engine takes. Under any other name that name must
+ * be a routed command; the engine finds it in argv[0], so that must say the same. Fills `digest`, the
+ * installed copy's name. Anything unsure is 0, and the Python engine answers. */
+int door_native_takes(const char *name, int argc, const char *const *argv, const char *routes, char digest[65]);
+
+/* The native program answers a hook call that the server did not, before cold Python is asked: `hooks.dispatch_event`
+ * only. JUDGED may be judged twice, so Python is asked when the program fails. ONCE has effects, a Workflow call that
+ * submits a run among them, and the server never got it: when the program has started, nobody is asked after it. A `delivered` call, which the server may
+ * have done, is only ever JUDGED, and only when door_hook_call_is_only_judged allows it. */
+#define DOOR_NATIVE_HOOK_COMMAND "hook-run"
+#define DOOR_NATIVE_HOOK_OP "hooks.dispatch_event"
+/* The first only while Python can be asked next; else a slow first start gets the second. */
+#define DOOR_NATIVE_HOOK_MS 1500
+/* How a native program ended that gave no answer: by a signal or an unknown status, or with status 2, its refusal in
+ * plain words on stderr, which stands only where Python cannot be asked. */
+#define DOOR_NATIVE_LOST 1
+#define DOOR_NATIVE_REFUSED 2
+#define DOOR_NATIVE_HOOK_ONCE_MS 8000
+#define DOOR_NATIVE_HOOK_NOT_ASKED 0
+#define DOOR_NATIVE_HOOK_JUDGED 1
+#define DOOR_NATIVE_HOOK_ONCE 2
+int door_native_answers_hook(const char *op, const char *payload, size_t plen, int delivered);
+
+/* Whether this call is the one that brings a new session the role text of an EM; a worker has another. */
+int door_hook_brings_role(const char *op, const char *payload, size_t plen);
+
+/* Python never brings the role text of the plugin, only a line that points to a page. Writes `answer` with a word
+ * about it into `out`, for the session and the person, and returns 1. 0 and nothing written when the text is there,
+ * when the plugin has none, or when it was not Python that answered. */
+int door_add_role_notice(buf_t *out, const char *op, const char *payload, size_t plen, const char *answer, size_t len,
+                         int is_python);
+
+/* 0 for an answer that begins as a JSON object and is none: the program broke off. */
+int door_native_answer_is_whole(const char *answer, size_t len);
+
+/* 0 when the program itself says that it checked nothing and refuses nothing, or hands on such a notice of Python's:
+ * Python is asked then. */
+int door_native_hook_judged(const char *answer, size_t len);
+
 
 #define DOOR_STDIN_MAX_BYTES (1024u * 1024u)
 
@@ -435,6 +488,13 @@ int door_hook_op_reverdicts_cold(const char *op);
  * tool is 0: PostToolUse and Stop record, and a second Workflow question could mint a second run. */
 int door_hook_call_reverdicts_cold(const char *op, const char *payload, size_t plen);
 
+/* 1 for a hook whose loss is told even on an `--advisory` line: a tool call, and what brings the role text. */
+int door_hook_loss_is_told(const char *op, const char *payload, size_t plen);
+
+/* The native program may judge a call that a server may have judged too, whatever the tool: with
+ * COORDINATOR_GUARD_VERDICT_ONLY it does nothing else. All but a Workflow call, which submits a run. */
+int door_hook_call_is_only_judged(const char *op, const char *payload, size_t plen);
+
 
 int door_hook_event_name(const char *json, size_t len, buf_t *out);
 
@@ -490,11 +550,13 @@ enum {
 
 /* Caller-supplied facts for a failure envelope; every member optional. `repeat`: the same cause
  * already showed this session, so the message is one short line. `where`: the engine root the door
- * looked in. `log_path`: the door-fail-open.log that holds the raw detail. */
+ * looked in. `log_path`: the door-fail-open.log that holds the raw detail. `no_role`: this was the call that brings
+ * a session its role text. */
 typedef struct {
     int repeat;
     const char *where;
     const char *log_path;
+    int no_role;
 } door_fail_note_t;
 
 /* 1 for the events whose additionalContext starts a new model turn (Stop, SubagentStop). The
@@ -567,7 +629,7 @@ int door_protected_delete_verdict(const char *payload, size_t plen, char *reason
 
 /* For a call the engine took and gave no verdict on in time: 1 when a PreToolUse Bash or PowerShell command runs
  * one of the git forms that destroy uncommitted work (`wl_git`) or recursively deletes something in a git repository or a bare one,
- * 2 when an override allows it and it is only counted, else 0. `why` is DOOR_NO_VERDICT_LATE or _WORKER_LOST; `form`
+ * 2 when it passes and is only counted, by an override or, for the git forms, as _PROGRAM_LOST, else 0. `why` is a DOOR_NO_VERDICT_*. `form`
  * receives the command's name, `text` the refusal. For a delete it looks at file attributes and the machine registry;
  * no spawn. */
 #define DOOR_WORK_LOSS_REFUSAL "The guard gave no verdict in time; this can destroy uncommitted work. Run it again."
@@ -585,20 +647,35 @@ int door_protected_delete_verdict(const char *payload, size_t plen, char *reason
     "The guard's worker stopped before it gave a verdict on '%.300s', which holds the history of a git repository; it cannot " \
     "be restored. Run it again."
 #define DOOR_WORK_LOSS_TEXT 640
+#define DOOR_DELETE_TOO_LONG "No guard is running, and a command this long cannot be checked. Please run its delete on its own."
+#define DOOR_DELETE_UNVERIFIED "No guard is running, and the target of this recursive delete cannot be verified. Please write the path out."
+/* For a call no judge can answer: 1 when a recursive delete names its target through a variable, a substitution or a pipe and
+ * the target is protected or cannot be told from the command alone, 2 when COORDINATOR_ALLOW_RM allows it, else 0. */
+int door_unverified_delete(const char *payload, size_t plen, char *text, size_t tcap);
 int door_work_loss_without_verdict(const char *payload, size_t plen, int why, char *form, size_t cap,
                                    char *text, size_t tcap);
 
-/* 1 when a guard's reply says its own time ran out before a verdict (`preuse_bash_dispatch.NO_VERDICT_NOTICE`). */
-int door_reply_ran_out_of_time(const char *out, size_t len);
-
-/* Why a delivered question has no verdict, where asking again can get one: its budget ran out or every worker was
- * busy, or its worker died. 0 for any other engine error: that is a break, and a retry would meet it again. */
-enum { DOOR_NO_VERDICT_LATE = 1, DOOR_NO_VERDICT_WORKER_LOST = 2 };
+/* Why a question has no verdict: its budget ran out or every worker was busy, its worker died, or neither a server, the
+ * native program nor Python could judge it. `door_error_no_verdict` answers for a delivered one where asking again can
+ * get a verdict, and 0 for any other engine error: that is a break, and a retry would meet it again. */
+enum { DOOR_NO_VERDICT_LATE = 1, DOOR_NO_VERDICT_WORKER_LOST = 2, DOOR_NO_VERDICT_PROGRAM_LOST = 3 };
+/* Only the start of the cold helper's systemMessage counts. A real denial always stands. */
+int door_cold_reply_unjudged(const buf_t *out);
+/* 1 for an answer to a call that needs a verdict when it is no whole JSON object of a form the host knows: the host
+ * ignores such a text, a refusal in it too. */
+int door_reply_refuses(const char *answer, size_t len);
+int door_reply_is_unreadable(const char *op, const char *payload, size_t plen, const char *answer, size_t len);
+enum { DOOR_COLD_OTHER, DOOR_COLD_LATE, DOOR_COLD_WARN, DOOR_COLD_DENY };
+int door_cold_guard_action(const char *op, const char *payload, size_t len, int named, int late, int reached,
+                           const char *cause, char *message, size_t cap);
+/* In a refusal by `door_cold_guard_action`: the command that puts the native program back, in place of "Reinstall the engine". */
+void door_name_repair(char *message, size_t cap, const char *engine, const char *program);
 int door_error_no_verdict(long code, const char *detail);
 
 /* 1 when a hook reply's stdout carries the "coordinator: guard did not run" note of hook-run.py or
  * hook_http.py. A caller only judges the delete natively on it, so a false match never loosens a verdict. */
 int door_reply_says_guard_did_not_run(const char *out, size_t len);
+
 
 /* 0 when no leg named in `legs` (a comma list of production-only leg names) could act on `payload`
  * (rows: `door_leg_rules` in door_core.c); 1 otherwise, and on any doubt: an empty, truncated or
@@ -866,6 +943,25 @@ int door_hook_first_read_ms(const char *op);
  * no read error) AND the engine pid answers; a dead or hung-closed engine returns 0. The submit
  * op returns 0: its first read is already LIVE. Pure; the twins supply the two platform probes. */
 int door_hook_read_plan(const char *op, int peer_open, int engine_alive);
+
+/* A server that puts `"signs": true` beside its pid in `<svc_dir>/warm.json` answers a request that carries
+ * `_sign` with one space as soon as it has read it, before the work and before the line. No such byte in time
+ * means that the server stands still, however alive its process looks.
+ * DROP: the call may be judged twice (door_hook_call_is_only_judged), so somebody else is asked early, and a
+ *       server that cannot deliver its sign any more does nothing.
+ * KEEP: nobody else is asked. A server that wakes later still does the work. */
+#define DOOR_CRUMB_NAME "warm.json"
+#define DOOR_HOOK_SIGN_DROP_MS 300
+#define DOOR_HOOK_SIGN_KEEP_MS 1500
+
+/* 1 when `crumb` was written by the server with this pid and says that it signs. */
+int door_server_signs(const char *crumb, size_t len, unsigned long pid);
+
+/* How long to wait for the sign, or 0 for a call that asks for none: a submission waits as ever. */
+int door_hook_sign_ms(const char *op, const char *payload, size_t plen, int submission_kind);
+
+/* The member of the request that asks for it, for what door_hook_sign_ms gave. */
+const char *door_hook_sign_member(int sign_ms);
 
 /* `coordinator-invoke --wait CONDITION... [--for SECONDS]`: one process for a whole wait, in place of a shell
  * loop that starts a `sleep` and a test program every round. It dials no engine. Ends with the first condition

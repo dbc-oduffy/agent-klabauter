@@ -296,6 +296,7 @@ def process_lane_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         initargs=(str(ctx._worker_stderr_dir),),
     )
     ctx._long_op_pool = long_pool
+    long_pool.submit(os.getpid).result(60)  # trap: a cold worker can take longer to start than the 3 s deadline.
     heals: list = []
     ctx._heal_lost_pool = lambda broken, lane: heals.append((broken, lane))
     try:

@@ -1,19 +1,11 @@
 """coordinator_core.benchmarks.isolated_clone -- where a benchmark fixture's
 throwaway warm-engine clone is PUT, and how it is taken back down.
 
-WHERE -- `mkdtemp_for_clone`, and the two constraints that pin it. These
-clones are built by `os.link` (see `_hardlink_coordinator_core`), so the
-destination must sit on the SAME VOLUME as the engine root: the platform temp
-directory is routinely a different drive here and is simply not available.
-The original sites answered that with `dir=source_root.parent`, which for a
-repo checked out at a volume's top level is the BARE DRIVE ROOT -- same
-volume, and outside every git repo,
-so `bash_guards.bump_outside_repo_write` (whose whole predicate is "target
-resolves under NO git root") could never see it even in principle, and neither
-could anything else. `mkdtemp_for_clone` keeps the volume and drops the
-rootlessness by landing under `<engine_root>/scratch/`, which is gitignored at
-any depth, outside `pyproject.toml`'s `testpaths`, and -- the point -- under a
-git root, where write confinement can reason about it.
+WHERE -- `temp_layout.throwaway_dir`: every tree this module mints sits in
+`throwaway.noindex/<repo>/`. Hardlinked clones (`mkdtemp_for_clone`) take the
+same-volume form, because `os.link` cannot cross volumes. A destination must
+resolve under a git root or inside the configured throwaway folder, never a bare
+rootless parent that write confinement and sweeps cannot see.
 
 WHY THIS EXISTS -- THE OBSERVED LEAK. A fixture that boots
 `python -m coordinator_core.warm.server` inside an isolated clone does NOT own
@@ -64,6 +56,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +67,7 @@ from typing import TYPE_CHECKING, Iterator, List, NamedTuple, Optional, Tuple
 if TYPE_CHECKING:
     from coordinator_core.git.run import GitResult
 
+from coordinator_core import run_scratch, temp_layout
 from coordinator_core.owner_safe_rmtree import make_removable
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -113,9 +107,15 @@ def _assert_under_git_root(destination: Path) -> None:
 
 _STALE_CLONE_AGE_SECS = 3600.0
 
+# `<prefix><pid>-<6 hex>`, the name `temp_layout.mkdtemp_in` mints.
+_MAKER_PID_RE = re.compile(r"(?<!\d)(\d+)-[0-9a-f]{6}$")
 
-def _reap_stale_clones(scratch: Path) -> None:
-    """Remove clone directories left behind by earlier runs.
+
+def _reap_stale_clones(scratch: Path, *, keep_unnamed: bool = False) -> None:
+    """Remove stale clone directories whose maker is dead.
+
+    A live maker pid in the name keeps a directory whatever its age. A name with no pid goes by age alone, or
+    is kept when `keep_unnamed` (the throwaway folder, which holds other writers' trees).
 
     SELF-LIMITING BY CONSTRUCTION, and that is the point. `scratch/` is
     gitignored at any depth, so nothing accumulating here shows up in
@@ -146,7 +146,14 @@ def _reap_stale_clones(scratch: Path) -> None:
                 continue
         except OSError:
             continue
-        reap_processes_under(entry)
+        maker = _MAKER_PID_RE.search(entry.name)
+        if maker is None:
+            if keep_unnamed:
+                continue
+        elif run_scratch.pid_alive(int(maker.group(1))):
+            continue
+        if reap_processes_under(entry).foreign:
+            continue  # trap: POSIX deletes a folder out from under a live process; Windows refuses.
         _rmtree_clearing_readonly(entry)
 
 
@@ -173,16 +180,24 @@ def _rmtree_clearing_readonly(root: Path) -> None:
         shutil.rmtree(root, onerror=_retry)
 
 
+def _mint(source_root: Path, prefix: str, *, same_volume: bool) -> Path:
+    source_root = Path(source_root)
+    folder = temp_layout.throwaway_dir(source_root, same_volume=same_volume)
+    # The repo-local fallback needs a git root; a folder under a configured scratch root need not have one.
+    if source_root / "scratch" in folder.parents:
+        _assert_under_git_root(folder)
+    temp_layout.ensure_throwaway_dir(source_root, same_volume=same_volume)
+    _reap_stale_clones(folder, keep_unnamed=True)
+    _reap_stale_clones(source_root.joinpath(*_SCRATCH_RELPATH))
+    return temp_layout.mkdtemp_in(prefix, folder)
+
+
 def mkdtemp_for_clone(source_root: Path, *, prefix: str) -> Path:
-    scratch = source_root.joinpath(*_SCRATCH_RELPATH)
-    _assert_under_git_root(scratch)
-    scratch.mkdir(parents=True, exist_ok=True)
-    _reap_stale_clones(scratch)
-    from coordinator_core.temp_layout import mkdtemp_in
-    return mkdtemp_in(prefix, scratch)
+    """Mint a directory in the throwaway folder on `source_root`'s volume, so a caller can hardlink into it."""
+    return _mint(source_root, prefix, same_volume=True)
 
 
-_SHORT_PREFIX_MAX = 6
+_SHORT_PREFIX_MAX = 4
 
 
 def _short_clone_prefix(prefix: str) -> str:
@@ -200,7 +215,7 @@ def fresh_git_clone(source_root: Path, *, prefix: str, label: str) -> Iterator[P
     """
     from coordinator_core.git.run import run_git
 
-    tmp = mkdtemp_for_clone(source_root, prefix=_short_clone_prefix(prefix))
+    tmp = _mint(source_root, _short_clone_prefix(prefix), same_volume=False)
     try:
         dest = tmp / "c"
         result = run_git(
@@ -344,10 +359,10 @@ def _acquire_slot(stack: contextlib.ExitStack, source_root: Path, sha: str, labe
 def verified_reuse_checkout(source_root: Path, sha: str, *, label: str, prefix: str = "ccp-") -> Iterator[VerifiedCheckout]:
     """Yield a verified checkout of `source_root` at `sha`, reusing one persistent `--shared` slot when it can.
 
-    The slot is `<source_root>/scratch/checkout-reuse/ccp` (outside `scratch/benchmark-clones`, whose stale
-    reaper would delete it), taken under a non-blocking lock and verified by `_verify_slot`; an absent slot is
+    The slot sits under `checkout_inventory_contract.REUSE_SLOT_RELPATH` (outside every folder the stale
+    reaper sweeps), taken under a non-blocking lock and verified by `_verify_slot`; an absent slot is
     cloned and verified (reused=False), a verified existing one is reused (reused=True). A held lock or a failed
-    verification falls back to a fresh `mkdtemp_for_clone` clone torn down on exit (reused=False). The slot is
+    verification falls back to a fresh clone in the throwaway folder, torn down on exit (reused=False). The slot is
     kept after use; processes rooted under either checkout are reaped. `note` records why the mirror pool and,
     on a fallback, the slot did not serve."""
     source_root = Path(source_root)
@@ -362,7 +377,7 @@ def verified_reuse_checkout(source_root: Path, sha: str, *, label: str, prefix: 
             return
     finally:
         stack.close()
-    tmp = mkdtemp_for_clone(source_root, prefix=prefix)
+    tmp = _mint(source_root, prefix, same_volume=False)
     try:
         dest = tmp / "c"
         _clone_shared(source_root, dest, label)
@@ -377,19 +392,15 @@ def verified_reuse_checkout(source_root: Path, sha: str, *, label: str, prefix: 
 
 @contextlib.contextmanager
 def record_fixture_repo(source_root: Path, paths, *, prefix: str, label: str) -> Iterator[Path]:
-    """Yield a fresh repo in the OS temp dir holding only `paths` (copied from `source_root`,
+    """Yield a fresh repo in the throwaway folder holding only `paths` (copied from `source_root`,
     skipping any that is not a file) in one commit; take it back down on exit.
 
-    No clone, no alternates, no scratch/benchmark-clones: the write is the size of `paths`, not of
-    the source tree. Teardown reaps processes rooted in the repo and raises `CloneTeardownLeak`
-    if anything survives.
+    No clone, no alternates: the write is the size of `paths`, not of the source tree. Teardown
+    reaps processes rooted in the repo and raises `CloneTeardownLeak` if anything survives.
     """
     from coordinator_core.git.run import run_git
 
-    from coordinator_core.temp_layout import make_managed_temp_dir
-
-    # Trap: the managed path is ~45 chars deeper than a bare Temp child, eating the MAX_PATH headroom the short prefix buys.
-    tmp = make_managed_temp_dir(prefix=_short_clone_prefix(prefix))
+    tmp = _mint(source_root, _short_clone_prefix(prefix), same_volume=False)
     try:
         dest = tmp / "c"
         dest.mkdir()
@@ -563,12 +574,20 @@ def clone_engine(source_root: Path, root: Path, *, entrypoint: str) -> None:
     bin_dst.mkdir(parents=True)
     os.link(bin_src / f"{entrypoint}.py", bin_dst / f"{entrypoint}.py")
     _link_tree(bin_src / "lib", bin_dst / "lib")
+    identity = f"sha:isolated-clone-{time.time_ns()}\n"
     with (package / stamp_name).open("x", encoding="utf-8") as stamp:
-        stamp.write(f"sha:isolated-clone-{time.time_ns()}\n")
+        stamp.write(identity)
+    head = package / "_engine_source_head"
+    # `warm.skew` refuses a stamped root that has no head record.
+    # A linked record is the source tree's own inode, so it is never rewritten.
+    if not head.exists():
+        head.write_text(identity, encoding="utf-8")
 
 
 def engine_env(engine_root: Path) -> dict:
-    env = dict(os.environ)
+    from coordinator_core.warm.starter_watch import starter_env
+
+    env = {**os.environ, **starter_env()}
     env["COORDINATOR_WARM"] = "1"
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(engine_root)
     env["COORDINATOR_WARM_LISTENER_AUTOSTART"] = "0"

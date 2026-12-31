@@ -6,11 +6,12 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 
 def git(root: Path, *args: str) -> None:
     """Run `git <args>` in `root` with a fixed identity and no signing; raises on a non-zero exit."""
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )

@@ -539,6 +539,7 @@ def journal_rows(session_id, settings_home=None) -> list[dict]:
 
 RECEIPT_DB = "drained-receipts.sqlite"
 _TAIL_BYTES = 64
+_SYNC_LOCK_TIMEOUT_MS = 50
 
 
 def _receipt_conn(settings_home=None) -> "sqlite3.Connection":
@@ -595,12 +596,26 @@ def _set_watermark(conn, sid, st, off, tail, gen) -> None:
                  (sid, _store_file_id(st.st_dev), _store_file_id(st.st_ino), off, tail, gen))
 
 
-def _journal_sync(conn, sid, marks, settings_home=None) -> None:
+def _watermark_holds(sid, row, settings_home=None) -> bool:
+    """True when the journal still holds the prefix `row` checkpointed; reads only the checkpoint tail."""
+    if not row:
+        return False
+    try:
+        with open(journal_path(sid, settings_home), "rb") as handle:
+            st = os.fstat(handle.fileno())
+            return ((row[0], row[1]) == (st.st_dev, st.st_ino) and row[2] <= st.st_size
+                    and _tail_matches(handle, row[2], row[3]))
+    except FileNotFoundError:
+        return False
+
+
+def _journal_sync(conn, sid, marks, settings_home=None) -> "tuple | None":
     """Index the session journal's complete lines appended since its watermark; rebuild when the file was replaced.
 
     invariant: receipts and the watermark commit in one transaction, and a reader publishes only a checkpoint
     newer than the stored one, so an interrupted or slower reader never moves the watermark backward. Bytes after
-    the last newline are left for the next read.
+    the last newline are left for the next read. Returns None, or `(replaced, receipts)` when the store refused
+    the write: the receipts just parsed, with the watermark left alone; `replaced` marks the stored rows stale.
     """
     path = journal_path(sid, settings_home)
     for _ in range(4):
@@ -630,8 +645,9 @@ def _journal_sync(conn, sid, marks, settings_home=None) -> None:
                 handle.seek(new_off - size)
                 tail = handle.read(size)
         receipts = _journal_receipts(complete)
-        conn.execute("BEGIN IMMEDIATE")
         try:
+            conn.execute(f"PRAGMA busy_timeout = {_SYNC_LOCK_TIMEOUT_MS}")
+            conn.execute("BEGIN IMMEDIATE")
             cur = conn.execute("SELECT gen, off FROM watermark WHERE sid = ?", (sid,)).fetchone()
             if (cur[0] if cur else None) != seen_gen:
                 conn.execute("ROLLBACK")
@@ -648,11 +664,14 @@ def _journal_sync(conn, sid, marks, settings_home=None) -> None:
                              [(rid, sid, stamp) for rid, stamp in receipts])
             _set_watermark(conn, sid, st, new_off, tail, gen)
             conn.execute("COMMIT")
-        except BaseException:
+        except BaseException as exc:
             try:
                 conn.execute("ROLLBACK")
             except Exception:
                 pass
+            import sqlite3
+            if isinstance(exc, sqlite3.OperationalError):
+                return not resumed, receipts
             raise
         marks[sid] = (st.st_dev, st.st_ino, new_off, tail, gen)
         return
@@ -673,14 +692,27 @@ def _journal_status(msg_id, journals, settings_home=None) -> "dict | None":
             try:
                 marks = _read_marks(conn)
                 sids = [path.name.removesuffix(".drained.jsonl") for path in journals]
-                for sid in sids:
-                    _journal_sync(conn, sid, marks, settings_home)
                 live = set(sids)
-                for sid, stamp in conn.execute("SELECT sid, drained_at FROM receipts WHERE id = ? ORDER BY sid",
-                                               (msg_id,)):
-                    if sid in live:
+                by_id = "SELECT sid, drained_at FROM receipts WHERE id = ? ORDER BY sid"
+                for sid, stamp in conn.execute(by_id, (msg_id,)).fetchall():
+                    if sid in live and _watermark_holds(sid, marks.get(sid), settings_home):
                         return {"state": "drained", "session": sid, "drained_at": stamp}
-                return {}
+                unstored = {}
+                for sid in sids:
+                    refused = _journal_sync(conn, sid, marks, settings_home)
+                    if refused:
+                        unstored[sid] = refused
+                found = {sid: stamp for sid, stamp in conn.execute(by_id, (msg_id,))
+                         if sid in live and not unstored.get(sid, (False,))[0]}
+                for sid, (_, receipts) in unstored.items():
+                    for rid, stamp in receipts:
+                        if rid == msg_id:
+                            found.setdefault(sid, stamp)
+                            break
+                if not found:
+                    return {}
+                sid = min(found)
+                return {"state": "drained", "session": sid, "drained_at": found[sid]}
             finally:
                 conn.close()
         except sqlite3.DatabaseError as exc:

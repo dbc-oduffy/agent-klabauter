@@ -68,6 +68,7 @@ def _two_boxes(tmp_path: Path) -> tuple[Path, Path, Path]:
     """Receiver clone B and a sibling clone A of one bare origin, both on the migrated inbox layout."""
     sender = _make_sender_git_repo(tmp_path)
     box_b = _make_receiver_git_repo(tmp_path, name="box-b")
+    _git(box_b, "checkout", "-q", "main")
     inbox = box_b / "state" / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
     (inbox / ".gitkeep").write_text("", encoding="utf-8")
@@ -75,7 +76,7 @@ def _two_boxes(tmp_path: Path) -> tuple[Path, Path, Path]:
     _git(box_b, "commit", "-q", "-m", "migrated inbox")
     bare = tmp_path / "origin.git"
     _git(tmp_path, "init", "--bare", "-b", "main", str(bare))
-    _git(box_b, "remote", "add", "origin", str(bare))
+    _git(box_b, "remote", "set-url", "origin", str(bare))
     _git(box_b, "push", "origin", "main")
     box_a = tmp_path / "box-a"
     _git(tmp_path, "clone", "-q", str(bare), str(box_a))
@@ -85,9 +86,10 @@ def _two_boxes(tmp_path: Path) -> tuple[Path, Path, Path]:
 def _send_from_box_b(monkeypatch, sender: Path, box_b: Path, topic: str) -> str:
     monkeypatch.setattr(machine_resolver, "compute_machine", lambda: "boxb")
     _write_draft(sender, topic)
+    day = f"work/boxb/{daily_day.local_day(str(box_b))}"
+    _git(box_b, "checkout", "-q", "-b", day)
     result = _memo_send({"dry_run": False, "topic": topic}, repo_root=sender)
     assert result["exit_code"] == 0, result
-    day = f"work/boxb/{daily_day.local_day(str(box_b))}"
     assert _git(box_b, "rev-parse", "--abbrev-ref", "HEAD") == day
     assert _tick()
     return day

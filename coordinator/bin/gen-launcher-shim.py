@@ -1341,6 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
     # calls into a recorded session touch claim instead of a no-op -- deferred
     # import (cli_entry pulls in ipc, which the --stdout preview branch above
     # should not pay for).
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
     from coordinator_core.cli_entry import recording_declared_writes  # noqa: E402,PLC0415
 
     # `cwd` here is the process cwd the recorder resolves declared paths

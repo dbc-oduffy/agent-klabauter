@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, peer_hunk_gate, run_token
 from pathlib import Path
 
@@ -137,7 +138,7 @@ def test_superseded_scan_hands_only_earlier_same_sizing_records_to_the_parser(tm
 
     class Tokens:
         @staticmethod
-        def held_records(_root):
+        def held_records_for(_root, *, run_ids):
             return []
 
     assert land_run._superseded(tmp_path, MINE, SIZING, None, Tokens) == ((), set())
@@ -152,7 +153,7 @@ def _handed_to_parser(tmp_path, monkeypatch, sizing: str) -> list:
 
     class Tokens:
         @staticmethod
-        def held_records(_root):
+        def held_records_for(_root, *, run_ids):
             return []
 
     land_run._superseded(tmp_path, MINE, sizing, None, Tokens)
@@ -250,7 +251,7 @@ def _twelve_halted_runs(root) -> tuple:
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args, stdin: str = ""):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, input=stdin,
             capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout.strip()

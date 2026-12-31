@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 
@@ -87,7 +88,7 @@ def test_the_divergence_warning_names_the_shared_branch_remedy(tmp_path: Path) -
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args) -> None:
-        subprocess.run(["git", *args], cwd=str(repo), check=True,
+        git_setup.run(["git", *args], cwd=str(repo), check=True,
                        capture_output=True, **no_console_creationflags())
 
     repo = tmp_path / "repo"

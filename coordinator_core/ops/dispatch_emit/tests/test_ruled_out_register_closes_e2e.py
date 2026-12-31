@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import copy
 import json
 import sys
@@ -11,13 +12,24 @@ import pytest
 import yaml
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.ceremony import close_background
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import (
+    declare_spine_write,
+    finished_falsifier_jobs,
+)
 from coordinator_core.ops.dispatch_emit.tests.test_met_judge_reaches_close_legs_e2e import _run_close_job
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished_falsifier_jobs(monkeypatch)
+
 
 OTHER_RUN = "ask-20990101T000000-aaaaaa"
 OPEN_TRAILER = "Requirement-Open: R1 withheld by out-of-scope ruling"
@@ -68,9 +80,10 @@ def _closing_fixture(tmp_path, monkeypatch, ruling_run) -> tuple[Path, str]:
     driver._git(repo, "commit", "-q", "-m", "claimed baton delivers this run", "--", driver.BATON_REL)
     record = repo / "state" / "warp" / driver.ASK_RUN
     record.mkdir(parents=True, exist_ok=True)
+    declare_spine_write(repo / driver.ASK_PLAN_REL)
     (record / "falsifier.json").write_text(json.dumps({
         "run_id": driver.ASK_RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
-        "how": f"`{Path(sys.executable).as_posix()} -c pass`",
+        "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
     }), encoding="utf-8")
     return repo, script
 
@@ -126,13 +139,13 @@ def test_pm_row_still_owed_after_unverified_disposition(tmp_path, monkeypatch, r
     row[rr.ROW_CLAIMED_BY] = []
     row[rr.ROW_RULING][rr.RULING_QUOTE] = reason
     sizing.write_text(yaml.safe_dump(data), encoding="utf-8")
-    before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo)
+    before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     result = _drive(repo, script, {"items": [{"id": "R1", "status": "met", "observed": reason}]})
     assert result["refused"] == "ledger-unmet"
     assert result["ledger_failures"] == [{"id": "R1", "reason": rr.PM_DISPOSITION_REASON}]
     assert result["accountable_run"] == driver.ASK_RUN
     assert result["sha"] is None
-    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo) == before
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) == before
 
 
 def test_external_original_stays_blocked_at_landing(tmp_path, monkeypatch):
@@ -179,7 +192,7 @@ def test_permitted_sparse_alignment_lands_without_waiving_a_row(tmp_path, monkey
     row.update(status="open", source_text="Use the sparse alignment caller on the retained sample.")
     sizing.write_text(yaml.safe_dump(data), encoding="utf-8")
     (repo / "a.py").write_text('print("Sparse alignment passed on the retained sample.")\n', encoding="utf-8")
-    observed = subprocess.check_output([sys.executable, "a.py"], cwd=repo, text=True).strip()
+    observed = subprocess.check_output([sys.executable, "a.py"], cwd=repo, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
     result = _drive(
         repo,
         script,
@@ -198,10 +211,11 @@ def test_permitted_sparse_alignment_lands_without_waiving_a_row(tmp_path, monkey
     )
     assert result["committed"] and result["sha"]
     product = subprocess.check_output(
-        ["git", "show", result["sha"] + ":a.py"], cwd=repo
+        ["git", "show", result["sha"] + ":a.py"], cwd=repo,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert (
-        subprocess.check_output([sys.executable, "-"], input=product).decode().strip()
+        subprocess.check_output([sys.executable, "-"], input=product, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).decode().strip()
         == observed
     )
 
@@ -274,7 +288,8 @@ def test_registered_revision_and_landing_compare_public_caller(
 
     def grade(directory):
         return subprocess.check_output(
-            [sys.executable, "a.py"], cwd=directory, input=sample, text=True
+            [sys.executable, "a.py"], cwd=directory, input=sample, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).strip()
 
     product("sparse")
@@ -288,7 +303,7 @@ def test_registered_revision_and_landing_compare_public_caller(
         "print(json.dumps({'summary':True,'pass':ok,'failing':[] if ok else ['R1']}))\n"
         "sys.exit(0 if ok else 1)\n"
     )
-    subprocess.run(["git", "add", "--", "grade_check.py"], cwd=repo, check=True)
+    git_setup.run(["git", "add", "--", "grade_check.py"], cwd=repo, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     claim = (
         "Sparse alignment must return 15."
         if field == "wrong-claim"
@@ -319,7 +334,7 @@ def test_registered_revision_and_landing_compare_public_caller(
     if field == "stale":
         product("sparse")
     observed = "15" if field in ("stale", "claimed-only", "typed-sparse") else grade(repo)
-    before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo)
+    before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     result = invoke(
         "dispatch.land_run",
         {
@@ -356,12 +371,14 @@ def test_registered_revision_and_landing_compare_public_caller(
     if expected_land:
         checkout = tmp_path / "detached"
         subprocess.run(
-            ["git", "clone", "-q", "--no-local", str(repo), str(checkout)], check=True
+            ["git", "clone", "-q", "--no-local", str(repo), str(checkout)], check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "checkout", "-q", "--detach", result["sha"]],
             cwd=checkout,
             check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert grade(checkout) == "15"
     else:
@@ -370,5 +387,6 @@ def test_registered_revision_and_landing_compare_public_caller(
             and result["accountable_run"] == driver.ASK_RUN
         )
         assert not result["sha"] and before == subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=repo
+            ["git", "rev-parse", "HEAD"], cwd=repo,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

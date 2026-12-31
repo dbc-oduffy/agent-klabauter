@@ -121,6 +121,18 @@ _BIN_RECONCILE = os.path.join(PLUGIN_ROOT, "bin", "workday-start-step0-reconcile
 _BOOTSTRAP_DONE = False
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _bootstrap_engine() -> None:
     global _BOOTSTRAP_DONE
     if _BOOTSTRAP_DONE:
@@ -185,7 +197,7 @@ def _slug_self_heal(key: str, live_func, drift_label: str, machine_rename_option
     if not ok:
         return
     if value is None:
-        machine_local_spawn.run_bounded([sys.executable, impl, "set", key, live_func()])
+        machine_local_spawn.run_bounded([_python(), impl, "set", key, live_func()])
         return
     persisted = value.strip()
     live = live_func()
@@ -472,7 +484,7 @@ def main(argv: list[str]) -> int:
     from coordinator_core.win_portability import no_console_creationflags, run_forwarding
 
     sm = run_forwarding(
-        [sys.executable, _BIN_SYNC_MAIN], stdout=sys.stderr, stderr=sys.stderr,
+        [_python(), _BIN_SYNC_MAIN], stdout=sys.stderr, stderr=sys.stderr,
         env=child_env(),
         **no_console_creationflags(),
     )

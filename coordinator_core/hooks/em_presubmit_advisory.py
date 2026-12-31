@@ -46,7 +46,7 @@ def _mark_submitted(sdir: Path) -> None:
     state = _read_state(sdir)
     if state is None or not state.get("turn_id"):
         return
-    os.close(os.open(sdir / f"{_SUBMITTED_PREFIX}{state['turn_id']}", os.O_CREAT | os.O_WRONLY))
+    os.close(os.open(sdir / f"{_SUBMITTED_PREFIX}{state['turn_id']}", os.O_CREAT | os.O_WRONLY, 0o644))
     state["submitted"] = True
     tmp = sdir / f"{_STATE_NAME}.{os.urandom(16).hex()}.tmp"
     tmp.write_text(json.dumps(state), encoding="utf-8")
@@ -146,8 +146,9 @@ def _count(payload: dict) -> None:
 
 @register_op("hooks.em_presubmit_advisory")
 def _handler(params: dict, repo_root=None) -> dict:
+    payload = payload_of(params)
     try:
-        _count(payload_of(params))
+        _count(payload)
     except Exception:
         pass
     return no_advisory()

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -23,7 +24,7 @@ PEER_TEXT = "x = 2\npeer = 1\n"
 
 
 def _git(args, cwd: Path, stdin: str | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args], capture_output=True, check=True,
         input=None if stdin is None else stdin.encode(), **no_console_creationflags(),
     ).stdout.decode().strip()

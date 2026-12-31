@@ -67,14 +67,16 @@ def _review(monkeypatch, message: str, *, pre_existing=(), replies=None, wave=("
     }, _DISK)
 
 
-def test_js_a_peer_file_only_finding_runs_no_fix_leg_and_does_not_halt(monkeypatch):
+def test_js_a_peer_file_only_finding_gets_one_foreign_pass_and_does_not_halt(monkeypatch):
     out = _review(monkeypatch, _PEER_MSG)
 
     labels = e2e._labels(out)
-    assert HALT_FIX_LABEL not in labels and HALT_REVERIFY_LABEL not in labels and "halt-commit" not in labels, labels
+    assert labels.count(HALT_FIX_LABEL) == 1 and "halt-commit" not in labels, labels  # the one foreign-loop pass
     assert out["result"]["halted_by"] is None
     assert "commit" in labels
-    assert out["result"]["review"]["reverify"][FOREIGN_FIELD] == [_NODE]
+    reverify = out["result"]["review"]["reverify"]
+    assert reverify[FOREIGN_FIELD] == [_NODE]
+    assert [a["node_id"] for a in reverify["foreign_attributed"]] == [_NODE]
 
 
 def test_js_b_a_run_written_file_in_the_message_makes_the_red_owned_and_runs_the_fix_leg(monkeypatch):
@@ -120,7 +122,7 @@ _DE71E6_PROSE = (
 def _ledger(monkeypatch, remaining: str) -> dict:
     blocked = {"status": "BLOCKED", "paths": [], "reason": "no"}
     return loop._run(
-        loop._script(monkeypatch), items=[loop._unmet([remaining], rid="R1")], manifest=_LEDGER_DISK,
+        loop._script(monkeypatch, _LEDGER_DISK), items=[loop._unmet([remaining], rid="R1")], manifest=_LEDGER_DISK,
         replies={"ledger-fix:C1": blocked},
     )
 

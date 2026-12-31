@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import checkpoint_candidate as cc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token
 
 _ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -33,7 +34,7 @@ def _plan(c3_disposition: str = "open") -> str:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         env={**os.environ, **_ENV}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

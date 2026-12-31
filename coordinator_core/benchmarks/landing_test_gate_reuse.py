@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import subprocess
 import sys
 import time
@@ -39,7 +38,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(_root_arg).resolve()) if _root_arg else str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.benchmarks import fixture_settings_home
-from coordinator_core.temp_layout import mkdtemp_in
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.win_portability import no_console_creationflags
 
 
@@ -147,7 +146,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--keep", action="store_true", help="leave the fixture directory in place")
     args = parser.parse_args(argv)
 
-    work = mkdtemp_in("landing-gate-reuse-", None)
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="landing-gate-reuse-")
     root = work / "repo"
     root.mkdir()
     try:
@@ -156,7 +155,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             result = measure(root, landed)
     finally:
         if not args.keep:
-            shutil.rmtree(work, ignore_errors=True)
+            rmtree_or_raise(work, label="landing-gate-reuse")
     print(
         f"process_time_s={result['process_time_s']:.4f} pytest_spawns={result['pytest_spawns']} "
         f"child_spawns={result['child_spawns']} check={result['check']}"
@@ -167,4 +166,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

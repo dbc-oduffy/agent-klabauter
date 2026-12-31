@@ -23,13 +23,16 @@ Port of: install-health-run.sh (DoE 290997c7, 2026-07-22)
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import psutil
 import pytest
 
 import coordinator_core.ops.install_health_run as install_health_run_module
+from coordinator_core.warm import breadcrumb as warm_breadcrumb
 from coordinator_core.install.shell_rc_guard import write_path_entry_guard_blocks
 from coordinator_core.install.door_install import DoorInstallError, ImageCurrencyAudit, ProvenanceVerdict
 from coordinator_core.install.door_route_signal import DoorRouteResult
@@ -862,6 +865,21 @@ def _patch_verdict(monkeypatch, status, detail="detail"):
     )
 
 
+@pytest.mark.parametrize(
+    "pin, alive, expected_rc",
+    [(sys.executable, True, 0), ("/opt/other/python9", True, 1), ("/opt/other/python9", False, 0)],
+)
+def test_check_door_provenance_reports_a_live_engine_off_the_pin(monkeypatch, capsys, pin, alive, expected_rc):
+    _patch_verdict(monkeypatch, "ok")
+    monkeypatch.setenv("COORDINATOR_PYTHON", pin)
+    pid = os.getpid() if alive else 2**30
+    warm_breadcrumb.write_breadcrumb(
+        pipe="x", pid=pid, stable_pid_start_epoch=int(psutil.Process().create_time()), engine_sha=None
+    )
+    assert check_door_provenance("", "") == expected_rc
+    assert ("warm engine" in capsys.readouterr().err) is (expected_rc == 1)
+
+
 def test_check_door_provenance_ok_exits_zero(monkeypatch, capsys):
     _patch_verdict(monkeypatch, "ok")
     rc = check_door_provenance("", "")
@@ -902,6 +920,31 @@ def test_check_door_provenance_no_door_exits_zero_with_note(monkeypatch, capsys)
     captured = capsys.readouterr()
     assert rc == 0
     assert "NOTE" in captured.out
+
+
+def test_check_door_provenance_fails_a_real_door_that_misses_the_pin(monkeypatch, tmp_path, capsys):
+    from coordinator_core import pyresolve
+    from coordinator_core.install import door_install
+    from coordinator_core.warm.door import build as door_build
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.delenv("COORDINATOR_PYTHON", raising=False)
+    monkeypatch.setattr(door_install, "committed_prebuilt_source_drift", lambda **_kw: [])
+    engine = tmp_path / "engine"
+    (engine / "coordinator_core").mkdir(parents=True)
+    (engine / "coordinator_core" / "_engine_stamp").write_text("sha:deadbeef\n", encoding="utf-8")
+    bin_dst = tmp_path / "settings" / "bin"
+    pyresolve.clear_resolution_cache()
+    if sys.platform != "win32" and not any(shutil.which(c) for c in ("clang", "cc", "gcc")):
+        pytest.skip("no C compiler")
+    door_install.install_door(bin_dst, engine)
+    pinned = tmp_path / "pinned-python"
+    door_build.write_python_sidecar(bin_dst / door_install.DOOR_INSTALLED_NAME, tmp_path / "other-python")
+    monkeypatch.setenv("COORDINATOR_PYTHON", str(pinned))
+    capsys.readouterr()
+
+    assert check_door_provenance("", "") == 1
+    assert str(pinned) in capsys.readouterr().err
 
 
 def test_prebuilt_behind_its_sources_fails_with_a_rebuild_remediation(monkeypatch, capsys):

@@ -45,8 +45,14 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> list:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
+    def mint(params, root):
+        seen.append(params)
+        return {"ok": True, "run_id": params.get("preminted_run_id")}
+
     monkeypatch.setattr(hook, "_default_emit", emit)
-    monkeypatch.setattr(fire_op, "_workflow_fire", lambda params, cwd: {"fire_id": "f1"})
+    monkeypatch.setattr(hook, "_mint_run", mint)
+    monkeypatch.setattr(hook, "_EMIT_HAND_OFF", lambda root, params, run_id: True)
+    monkeypatch.setattr(fire_op,"_workflow_fire", lambda params, cwd: {"fire_id": "f1"})
     return seen
 
 

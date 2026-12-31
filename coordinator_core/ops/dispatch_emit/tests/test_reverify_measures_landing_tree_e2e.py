@@ -103,5 +103,5 @@ def test_a_process_artifact_landing_alongside_does_not_trip_the_product_compare(
     landed = set(_git(halted, "diff", "--name-only", parent, out["sha"]).split())
     artifacts = {p for p in landed if p not in record["paths"]}
     assert artifacts, "the staged run lands no process artifact; the case would pin nothing"
-    assert f"state/warp/{RUN2}/measured-rev.json" in artifacts
+    assert f"state/warp/{RUN2}/measured-rev.json" not in landed  # a box-local record, never committed
     assert set(record["paths"]) <= landed

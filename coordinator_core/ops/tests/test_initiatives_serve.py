@@ -8,6 +8,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.initiatives_serve import _handler
@@ -62,19 +63,19 @@ def _seed_initiative(
 
 def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(root),
         capture_output=True,
         check=True, **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "serve-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True, **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Serve Test"],
         cwd=str(root),
         capture_output=True,

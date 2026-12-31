@@ -10,7 +10,7 @@ cache.
 
 Negative-spec:
   - Never writes into example-retrieval-repo's store and never runs SCIP: ``symbol_key`` is whatever the
-    resolver (``anchors.resolve``, through example-retrieval-repo symbol tools) returns, else null.
+    resolver (``anchors.resolve``, through project-rag symbol tools) returns, else null.
   - A path cited by a record counts only when it is a tracked file; a symbol only when it resolves
     to a named def/class/constant of a tracked ``.py`` file (``cartography.symbols.build_symbols``)
     or a ``definitions.json`` key. Citations of record homes themselves (docs/plans, docs/decisions,

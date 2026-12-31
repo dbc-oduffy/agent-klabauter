@@ -200,7 +200,7 @@ def _run_close_confirm(commit_reply: dict):
 
 
 def test_close_batch_queues_the_archive_move_and_lands_it_with_the_terminal_commit():
-    result = _run_close_confirm({"committed": True, "sha": "c0ffee"})
+    result = _run_close_confirm({"committed": True, "sha": "c0ffee", "rows": [{"row_id": "r0", "sha": "c0ffee", "outcome": "closed"}]})
     types_by_row = {(h["row"], h["type"]) for h in result["handed_back"]}
     assert ("r0", "solo-baton") in types_by_row
     assert ("r0", "commit-failed") not in types_by_row
@@ -253,7 +253,7 @@ def _run_generic_commit(commit_reply):
 
 
 def test_commit_node_queues_the_row_and_one_terminal_commit_lands_it():
-    result = _run_generic_commit({"committed": True, "sha": "abc123"})
+    result = _run_generic_commit({"committed": True, "sha": "abc123", "rows": [{"row_id": "r0", "sha": "abc123", "outcome": "closed"}]})
     assert [c for c in result["call_log"] if c[0] == "commit"] == [("commit", "run")]
     assert {"row": "r0", "outcome": "committed", "sha": "abc123"} in result["settled"]
     assert not result["handed_back"]

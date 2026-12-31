@@ -20,6 +20,7 @@ if _BIN_DIR not in sys.path:
 
 import publish  # noqa: E402
 from coordinator_core.percolate import shadow_store as ss  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.percolate.shadow_store import ShadowStore  # noqa: E402
 
 # Spawns real git and a child interpreter; runs at cadence gates, not per-commit.
@@ -29,7 +30,7 @@ _SCOPE = ("a.txt",)
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

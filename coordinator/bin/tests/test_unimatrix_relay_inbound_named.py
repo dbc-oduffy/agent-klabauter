@@ -76,12 +76,12 @@ def test_named_send_reaches_the_named_session_and_the_receipt_names_it(box, monk
 
 
 def test_send_naming_example_game_repo_66_never_lands_on_agent_klabauter_a1_when_the_pid_is_the_other_session(box, monkeypatch):
+    """The addressed session is still live under another pid, so the send follows it there."""
     sent, deliveries = box
-    with pytest.raises(SystemExit) as refused:
-        _send(monkeypatch, 22, PIPE_66, "example-game-workbench-repo-66", SID_66)
-    assert str(refused.value).startswith("target mismatch") and sent == []
+    _send(monkeypatch, 22, PIPE_66, "example-game-workbench-repo-66", SID_66)
+    assert sent == [PIPE_66]
     [row] = _records(deliveries)
-    assert row["ok"] is False and row["pid"] == 22 and row["session"] == SID_66
+    assert row["ok"] is True and row["name"] == "example-game-workbench-repo-66" and row["session"] == SID_66
 
 
 def test_unknown_target_is_refused_and_recorded_not_delivered_elsewhere(box, monkeypatch):
@@ -110,7 +110,7 @@ def test_mux_pid_with_no_unique_match_is_refused(box, monkeypatch):
     monkeypatch.setattr(R, "entries", lambda: iter(mux))
     with pytest.raises(SystemExit) as refused:
         _send(monkeypatch, 5, "\\\\.\\pipe\\LOCAL\\cc-gamma", "gamma", "s3")
-    assert str(refused.value).startswith("target mismatch") and sent == []
+    assert str(refused.value).startswith("name gone") and sent == []
 
 
 def test_router_refusal_stops_the_delivery_and_records_it(box, monkeypatch):

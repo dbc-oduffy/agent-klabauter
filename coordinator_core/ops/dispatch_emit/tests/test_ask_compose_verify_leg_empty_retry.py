@@ -18,11 +18,20 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     VERIFY_OWED_IDS_JS,
     compose_ask_script,
 )
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, needed_decls
 from coordinator_core.win_portability import no_console_creationflags
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _SIZING = "state/sizings/x.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _readable_composed_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The assertions read the composed script's formatted text, which the composer minifies past its byte ceiling."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 def _script(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -49,19 +58,21 @@ def _halt_region(script: str) -> str:
 
 def _drive(
     monkeypatch: pytest.MonkeyPatch, verdicts: list, ledger_ids: list, withheld_ids: list | None = None,
-    gate: dict | None = None,
+    gate: dict | None = None, followups: list | None = None,
 ) -> dict:
     """Runs the composed retry and halt JS under node with a stub verify leg answering `verdicts` in order."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    region = _halt_region(_script(monkeypatch))
+    script = _script(monkeypatch)
+    region = _halt_region(script)
     source = (
         "let _halted = null; let _ledger = null; let _verify = null; let _calls = 0; const _logs = [];\n"
         f"const log = (m) => _logs.push(m); const _runId = 'r1'; const _sizingRel = {_SIZING!r}; const _planRel = 'docs/plans/p.md';\n"
         f"const _manifest = {json.dumps({'ledger_item_ids': ledger_ids, 'withheld_ids': withheld_ids if withheld_ids is not None else []})};\n"
         f"const _gate = {json.dumps(gate or {})}; const _verifyLateIds = []; const _lateIds = []; const _recoveryWithheld = [];\n"
         "const _blockedChunks = []; const _incompleteChunks = []; const _lateUnplanned = []; const _ledgerSc = null;\n"
+        f"const _sandboxDischarge = {{}}; let _emFollowups = {json.dumps(followups or [])};\n"
         "const _ledgerBlocking = (l) => (l?.items ?? []).filter((i) => i && i.status === 'not_met');\n"
         f"const _verdicts = {json.dumps(verdicts)};\n"
         "let _vMissing = ''; const _asks = [];\n"
@@ -74,9 +85,10 @@ def _drive(
         + VERIFY_EMPTY_RETRY_JS
         + "\n_ledger = (_verify && Array.isArray(_verify.items)) ? { all_of_pm_ask: false, items: _verify.items, conflicts: [] } : null;\n"
         + region
-        + "\nconsole.log(JSON.stringify({ halted: _halted, calls: _calls, ledger: _ledger, asks: _asks }));\n"
+        + "\nconsole.log(JSON.stringify({ halted: _halted, calls: _calls, ledger: _ledger, asks: _asks, em_followups: _emFollowups }));\n"
         "})();\n"
     )
+    source = needed_decls(script, region, source) + "\n" + source
     proc = subprocess.run(
         [node, "-"], input=source, capture_output=True, text=True, timeout=30, **no_console_creationflags()
     )
@@ -386,3 +398,13 @@ def test_the_remnant_reverify_schema_requires_an_item_per_owed_row_with_the_help
     assert VERIFY_OWED_IDS_JS in remnant and VERIFY_ITEMS_SCHEMA_JS in remnant
     assert remnant.count("_verifyItemsSchema({") == 1
     assert remnant.index(VERIFY_ITEMS_SCHEMA_JS) < remnant.index("_verifyItemsSchema({")
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_workers_blocked_reason_from_the_review_outlives_the_ledger_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    note = {"id": "review-fix", "kind": "worker-blocked", "line": "the fixture needs the other box"}
+    out = _drive(monkeypatch, [{"items": [{"id": "R1", "status": "met"}]}], ["R1"], followups=[note])
+
+    assert out["halted"] is None
+    assert out["em_followups"] == [note]

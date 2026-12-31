@@ -134,7 +134,7 @@ def _code_references(path: Path) -> list[int]:
     return sorted(set(hits))
 
 
-#: The ONE function in the repo allowed to name `DETACHED_PROCESS`, keyed by
+#: The only functions in the repo allowed to name `DETACHED_PROCESS`, keyed by
 #: repo-relative module path -> enclosing function name. Scoped to the function
 #: rather than the file so a second, unreviewed reference elsewhere in
 #: `win_portability.py` still reds.
@@ -158,7 +158,13 @@ def _code_references(path: Path) -> list[int]:
 #: name and never needs to be here. An entry that stops matching must be
 #: deleted -- `test_allowlist_has_no_stale_entry` enforces that.
 _ALLOWED_SITES: dict[str, frozenset[str]] = {
-    "coordinator_core/win_portability.py": frozenset({"leaf_spawn_creationflags"}),
+    # `init` adds the flag only for `_is_leaf_git_spawn` (closed verb list, output captured);
+    # pinned by `coordinator_core/tests/test_hide_child_consoles.py`.
+    "coordinator_core/__init__.py": frozenset({"_hide_child_consoles", "init"}),
+    # The last two only test whether a caller chose the flag; neither sets it.
+    "coordinator_core/win_portability.py": frozenset(
+        {"leaf_spawn_creationflags", "install_console_less_spawn_default", "CreateProcess"}
+    ),
 }
 
 

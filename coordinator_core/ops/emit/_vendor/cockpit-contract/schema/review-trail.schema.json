@@ -42,7 +42,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Workstream slug, the same value HandoffSummary.workstream carries; not a handoff id. It joins a review to every handoff of that workstream, and a review of one handoff cannot be told from it. Null when the review named no workstream."
     },
     "provenance": {
       "type": "object",
@@ -317,5 +318,5 @@
     "provenance"
   ],
   "additionalProperties": false,
-  "version": "4.17.0"
+  "version": "4.18.0"
 }

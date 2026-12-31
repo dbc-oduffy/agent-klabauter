@@ -822,23 +822,38 @@ class TestPublishMirrorReroute:
         assert mirror_source_owner("gadget-em", tmp_path / "gadget") is None
         assert mirror_source_owner("gadget-em") is None
 
-    def test_depersonalized_module_still_derives_the_source_not_the_mirror(self):
-        # external-constraint: the codename seed is source-only and never published; the mirror skips.
-        CODENAME_TO_PLACEHOLDER = pytest.importorskip(
-            "coordinator_core.percolate.codename_provenance_seed"
-        ).CODENAME_TO_PLACEHOLDER
+    def test_published_text_has_no_source_name_and_never_reroutes_to_a_mirror(self, tmp_path):
+        # external-constraint: the publish engine and store are source-only; the mirror skips.
+        engine = pytest.importorskip("coordinator_core.percolate.engine")
+        store = pytest.importorskip("coordinator_core.percolate.store")
         import coordinator_core.ops.fleet._memo_resolver as module
 
-        src = Path(module.__file__).read_text(encoding="utf-8")
-        for key in sorted(CODENAME_TO_PLACEHOLDER, key=len, reverse=True):
-            src = src.replace(key, CODENAME_TO_PLACEHOLDER[key])
-        namespace = {"__name__": "coordinator_core.ops.fleet._memo_resolver_depersonalized"}
-        exec(compile(src, "_memo_resolver_depersonalized.py", "exec"), namespace)
-
-        assert namespace["mirror_source_owner"]("agent-klabauter-em") == mirror_source_owner(
-            "agent-klabauter-em"
+        source_path = Path(module.__file__)
+        repo_root = source_path.parents[3]
+        store_path = repo_root / "setup" / "percolate-hooks" / "percolate-store.yaml"
+        if not store_path.is_file():
+            pytest.skip("publish store is source-only")
+        params = engine._resolve_transform_params(
+            store.resolve_target(store.load_store(store_path), "agent-klabauter")
         )
-        assert namespace["mirror_source_owner"]("agent-klabauter-em") != "agent-klabauter-em"
+        source = source_path.read_text(encoding="utf-8")
+        published = engine._apply_content_transforms(
+            source, params, source_path.relative_to(repo_root).as_posix()
+        )
+        namespace = {
+            "__name__": "coordinator_core.ops.fleet._memo_resolver_published",
+            "__file__": str(source_path),
+        }
+        exec(compile(published, "_memo_resolver_published.py", "exec"), namespace)
+
+        assert mirror_source_owner("agent-klabauter-em") == "agent-klabauter-em"
+        assert "agent-klabauter" not in published.lower()
+        for receiver, path in (
+            ("agent-klabauter-em", None),
+            ("klabauter-em", None),
+            ("anything-em", tmp_path / "agent-klabauter"),
+        ):
+            assert namespace["mirror_source_owner"](receiver, path) is None
 
     def test_owned_klabauter_mirror_and_its_owner_both_resolve_to_agent_klabauter(self, tmp_path, monkeypatch):
         mirror = tmp_path / "agent-klabauter"

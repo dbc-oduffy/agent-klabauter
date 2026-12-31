@@ -214,6 +214,7 @@ def test_successful_resolve_of_unregistered_receiver_row_is_silent(monkeypatch: 
     from coordinator_core.ops.fleet import memo_draft
 
     monkeypatch.undo()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))  # a legacy home prints its own notice
     warm: list = []
     monkeypatch.setattr("coordinator_core.warm.entry_seam.emit_diagnostic", warm.append)
     row = {**_memo_row(), "memo_to": "zz-no-such-receiver-quiet-probe"}

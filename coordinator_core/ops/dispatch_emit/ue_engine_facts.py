@@ -19,18 +19,18 @@ _ADDON_MODULE = "project_rag_ue_addon"
 
 CLAUSE_STALE_LINE = (
     "UE project: your training data on UE5 APIs is stale. Before writing or asserting UE API, "
-    "call project_engine_session_primer once, then project_cpp_symbol / project_semantic_search; "
+    "call project_engine_session_primer once, then the code index's symbol lookup / semantic search; "
     "validate with validate_ue_api."
 )
 CLAUSE_ENUMERATION_LINE = (
     'For "what exists" use project_engine_list_modules or the listing tools, not semantic search; '
-    "project_rag_instructions() maps the rest."
+    "the code-index server instructions map the rest."
 )
 # A failed search bootstrap is a degraded leg, never a halted one: the stale line above makes the
 # search a first call, and an agent reading it as mandatory aborts the review when the index is
 # warming (run aa8623, 47 bands wall_cut). Names the reply key so the degrade is recorded.
 CLAUSE_DEGRADE_LINE = (
-    "If project_semantic_search or another index call returns warming, partial_coverage, a timeout "
+    "If semantic search or another index call returns warming, partial_coverage, a timeout "
     "or is unavailable, never stop or abort the review: retry once, else use structural tools or "
     "scoped grep, continue, and record `search_degraded: <reason>` in your reply."
 )
@@ -43,7 +43,7 @@ EXAMPLE_GAME_REPO_FIRST_LINE = (
 
 CITATION_MARK = "cite every UE fact"
 CITATION_CLAUSE = (
-    f"UE project with example-game-repo: {EXAMPLE_GAME_REPO_FIRST_LINE} Query project-rag before writing or asserting any UE fact, and "
+    f"UE project with holodeck: {EXAMPLE_GAME_REPO_FIRST_LINE} Query project-rag before writing or asserting any UE fact, and "
     f"{CITATION_MARK} as `[rag: <tool> <subject>]`, <tool> the bare tool name you called and "
     "<subject> a string from its input. For each UE file you edit, your final report carries one "
     "line `<repo-relative path>: [rag: ...]`. Citations go in the report, never in source "

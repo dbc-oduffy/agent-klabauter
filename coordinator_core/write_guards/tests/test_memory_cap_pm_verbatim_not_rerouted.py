@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from coordinator_core.ops import queue_append
 from coordinator_core.write_guards import guard_memory_store_cap as guard
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
     lessons = tmp_path / "lessons-root"
     lessons.mkdir()
     monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(lessons))
+    monkeypatch.setattr(queue_append, "_lesson_temp_roots", lambda: [str(tmp_path)])
     return mem, lessons
 
 

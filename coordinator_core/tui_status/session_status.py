@@ -101,6 +101,48 @@ def registered_session_owner(session_id: str) -> SessionOwner | None:
     return SessionOwner(session_id, generation, alias, repo_root, observed_at)
 
 
+def current_pm_turn(repo_root: Path, session_id: str) -> str | None:
+    """Digest the newest genuine recorded prompt using a bounded tail read."""
+    from coordinator_core.git.repo_root import git_common_dir
+    from coordinator_core.session_hub_path import session_dir_for
+
+    common = git_common_dir(str(repo_root))
+    if not common or not _is_native_uuid(session_id):
+        return None
+    try:
+        path = session_dir_for(Path(common), session_id) / "pm_turns.jsonl"
+        with path.open("rb") as stream:
+            size = stream.seek(0, 2)
+            start = max(0, size - 65536)
+            stream.seek(start)
+            raw = stream.read(65536)
+        if not raw.endswith(b"\n"):
+            return None
+        lines = raw.splitlines()
+        for line in reversed(lines[1:] if start else lines):
+            row = json.loads(line)
+            if not isinstance(row, dict) or type(row.get("turn")) is not int or not isinstance(row.get("prompt"), str):
+                return None
+            if not row.get("injected"):
+                return sha256(line).hexdigest()
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def admit_authenticated_request(repo_root: Path | None, session_id: str) -> str | None:
+    """Issue an admission only after the submit door authenticated the native session."""
+    try:
+        owner = registered_session_owner(session_id)
+        if owner is not None:
+            root = repo_root if repo_root is not None else owner.repo_root
+            if root is not None:
+                return SessionStatusStore().admit_request(owner, Path(root))
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+        pass
+    return None
+
+
 def _with_run_view(root: Path, run: SessionRun | None) -> SessionRun | None:
     """`run` with `next_action` and `freshness` filled from its fire's `run_view`; unchanged when no fire record reads.
 
@@ -127,15 +169,85 @@ class SessionStatusStore:
         self,
         directory: Path | None = None,
         *,
-        resolve_owner: Callable[[str], SessionOwner | None] = registered_session_owner,
+        resolve_owner: Callable[[str], SessionOwner | None] | None = None,
     ) -> None:
         self._directory = Path(directory) if directory is not None else settings_home() / "session-status"
-        self._resolve_owner = resolve_owner
+        self._resolve_owner = resolve_owner or registered_session_owner
 
     def _path(self, owner: SessionOwner) -> Path:
         # A late writer from a prior registration can only replace its own file.
         generation = sha256(owner.generation.encode("utf-8")).hexdigest()
         return self._directory / owner.session_id / f"{generation}.json"
+
+    def _request_path(self, owner: SessionOwner) -> Path:
+        return self._path(owner).with_suffix(".request.json")
+
+    def admit_request(self, owner: SessionOwner, repo_root: Path) -> str | None:
+        """Publish a pending admission before emission or queueing, for an authenticated owner."""
+        path = self._request_path(owner)
+        try:
+            turn = current_pm_turn(repo_root, owner.session_id)
+            with held_lock(path, timeout=0.05):
+                if self._resolve_owner(owner.session_id) != owner or current_pm_turn(repo_root, owner.session_id) != turn:
+                    return None
+                token = uuid4().hex
+                row = {"request_generation": token, "pm_turn": turn,
+                       "repo_root": str(repo_root.resolve()), "session_id": owner.session_id,
+                       "registration_generation": owner.generation, "run_id": None, "fire_id": None}
+                atomic_write_bytes(path, json.dumps(row).encode())
+                return token
+        except (OSError, ValueError, LockTimeout):
+            return None
+
+    def bind_request_run(self, owner: SessionOwner, repo_root: Path, request_generation: str,
+                         run_id: str, *, fire_id: str | None = None,
+                         predecessors: tuple[str, ...] = (), reserved_at: float | None = None,
+                         stamp_fire: Callable[[], object] | None = None) -> bool:
+        """Advance only the currently admitted request, including its own continuation."""
+        path = self._request_path(owner)
+        try:
+            with held_lock(path, timeout=0.05):
+                row = self.request_binding(owner.session_id, repo_root)
+                if not row or row.get("request_generation") != request_generation:
+                    return False
+                if row.get("registration_generation") != owner.generation:
+                    return False
+                if row.get("run_id") not in (None, run_id, *predecessors):
+                    return False
+                if fire_id is None and row.get("run_id") == run_id:
+                    return True  # replay of mint must never erase an already bound fire
+                if fire_id is not None and row.get("fire_id") not in (None, fire_id):
+                    previous = row.get("reserved_at")
+                    if (type(reserved_at) not in (int, float) or type(previous) not in (int, float)
+                            or reserved_at <= previous):
+                        return False
+                row.update(run_id=run_id, fire_id=fire_id, reserved_at=reserved_at)
+                atomic_write_bytes(path, json.dumps(row).encode())
+                if stamp_fire is not None:
+                    stamp_fire()
+                return True
+        except (OSError, ValueError, LockTimeout):
+            return False
+
+    def request_binding(self, session_id: str, repo_root: Path) -> dict | None:
+        """Read the admission for exactly the current registration, independently of TUI clears."""
+        try:
+            owner = self._resolve_owner(session_id) if _is_native_uuid(session_id) else None
+            if owner is None or owner.session_id != session_id:
+                return None
+            with self._request_path(owner).open("rb") as stream:
+                raw = stream.read(16385)
+            if len(raw) > 16384:
+                return None
+            row = json.loads(raw)
+            if (row.get("session_id") == session_id and row.get("registration_generation") == owner.generation
+                    and Path(row["repo_root"]).resolve() == repo_root.resolve()
+                    and UUID(row["request_generation"]).hex == row["request_generation"]
+                    and self._resolve_owner(session_id) == owner):
+                return row
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            pass
+        return None
 
     def publish(
         self, owner: SessionOwner, *, run: SessionRun | None = None, usage: tuple[ModelUsage, ...] | None = None,

@@ -5,7 +5,6 @@ import asyncio
 
 import pytest
 
-from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
 
 
@@ -133,46 +132,6 @@ def test_preuse_bash_dispatch_still_reads_a_flat_payload(tmp_path: Path) -> None
 
     flat = _wire_params(tmp_path, _banned_command(tmp_path))["payload"]
     assert _decision(_handler(flat)) == "deny"
-
-
-def test_bash_ban_op_registers_and_reaches_check() -> None:
-    from coordinator_core.ipc import _REGISTRY
-    from coordinator_core.hooks.guard_host_subagent_bash_ban import _handler
-
-    assert "hooks.guard_host_subagent_bash_ban" in _REGISTRY
-    assert _handler({"tool_name": "Bash", "cwd": "/tmp"}) == {}
-
-
-def test_bash_ban_op_fails_open_on_non_dict() -> None:
-    from coordinator_core.hooks.guard_host_subagent_bash_ban import _handler
-
-    assert _handler(None) == {}
-
-
-def test_bash_ban_op_denies_under_deny_policy(tmp_path: Path) -> None:
-    from coordinator_core.hooks.guard_host_subagent_bash_ban import _handler
-
-    (tmp_path / "coordinator.local.md").write_text(
-        "---\nsubagent_bash_policy: deny\n---\nbody\n", encoding="utf-8"
-    )
-    out = envelope_of(_handler(
-        {
-            "tool_name": "Bash",
-            "cwd": str(tmp_path),
-            "agent_id": "some-agent",
-        }
-    ), "em")
-    hso = out.get("hookSpecificOutput")
-    assert hso is not None
-    assert hso.get("permissionDecision") == "deny"
-
-
-def test_bash_spawn_shapes_op_registers_and_fails_open_on_non_dict() -> None:
-    from coordinator_core.ipc import _REGISTRY
-    from coordinator_core.hooks.guard_host_subagent_bash_spawn_shapes import _handler
-
-    assert "hooks.guard_host_subagent_bash_spawn_shapes" in _REGISTRY
-    assert _handler(None) == {}
 
 
 def test_block_unenumerated_agent_type_op_registers() -> None:

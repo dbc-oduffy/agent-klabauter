@@ -249,6 +249,7 @@ def test_new_bridge_new_server_succeeds(engine, tmp_path):
     assert proc.returncode == 0 and json.loads(proc.stdout) == output
 
 
+@pytest.mark.deliberate_wall_clock(reason="the server answers with a refusal; that answer, not the deadline, must end the call")
 def test_old_derivation_bridge_gets_typed_token_skew_under_deadline(engine, tmp_path):
     from coordinator_core.warm import skew
     root, new_token = engine

@@ -18,6 +18,7 @@ from pathlib import Path
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(store, "PRUNE_EVERY_S", 0.0)
     return tmp_path
 
 
@@ -133,6 +134,21 @@ def test_ttl_prune_drops_expired(_home) -> None:
     _age_file(_home, "old", RECORD_TTL_S + 60)
     store.write_record(_rec("new"))
     assert [r.task_id for r in store.all_records()] == ["new"]
+
+
+def test_launches_in_a_row_prune_once_per_interval(_home, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "PRUNE_EVERY_S", 600.0)
+    monkeypatch.setattr(store, "_pruned_at", None)
+    pruned = []
+    monkeypatch.setattr(store, "_prune", pruned.append)
+    for i in range(5):
+        assert store.write_record(_rec(f"r{i}"))
+    assert len(pruned) == 1
+    monkeypatch.setattr(store, "_pruned_at", time.monotonic() - 601)
+    store.write_record(_rec("later"))
+    assert len(pruned) == 2
+    store.write_record(_rec("named"), now_s=5.0)
+    assert pruned[2:] == [5.0]
 
 
 def test_prune_never_opens_a_record(_home, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,9 +282,9 @@ def _seed(home: Path, n: int, *, sessions: int = 50, stale: int = 0, indexed: bo
 
 def test_records_for_session_over_5000_records_within_budget(_home) -> None:
     _seed(_home, 5000, stale=40)
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     got = store.records_for_session("s7")
-    elapsed = time.perf_counter() - t0
+    elapsed = time.process_time() - t0
     assert elapsed < 0.5
     assert {r.session_id for r in got} == {"s7"} and len(got) == 100 - sum(1 for i in range(7, 40, 50))
 

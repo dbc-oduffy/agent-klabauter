@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill import manifest_schema as _schema
+from coordinator_core.testing import git_setup
 from coordinator_core.distill.run_shell import SHELL_MARK
 from coordinator_core.ops.distill_scope import compute_scope
 from coordinator_core.ops.distill_stamp_disposal import manifest_path_for_run
@@ -32,7 +33,7 @@ _WIKI_PAGE = "docs/wiki/landed-run.md"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

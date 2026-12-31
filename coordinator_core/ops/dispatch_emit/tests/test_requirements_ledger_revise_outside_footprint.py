@@ -79,11 +79,16 @@ def bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+#: An edit-guarded surface, the only kind a verbatim can still be refused for.
+GUARDED = "CLAUDE.md"
+
+
 @pytest.fixture
 def unbound(tmp_path: Path) -> Path:
     """A staged run with no sizing, hence no plan a W row could land in."""
     (tmp_path / ".git").mkdir()
     _files(tmp_path)
+    (tmp_path / GUARDED).write_text("x\n", encoding="utf-8")
     rl.start(tmp_path, RUN)
     _stage(tmp_path)
     return tmp_path

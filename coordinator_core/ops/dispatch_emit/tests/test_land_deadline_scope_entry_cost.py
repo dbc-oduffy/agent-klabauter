@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 
 from coordinator_core.ops.dispatch_emit import land_deadline
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 SCOPE_ENTRY_ALLOTMENT_MS = 40.0
 
@@ -86,6 +87,10 @@ def test_a_landing_attributes_its_prefix_to_named_legs_not_scope_entry(tmp_path,
     monkeypatch.setattr(process_artifact_policy, "hosts_coordinator_state", lambda root: True)
     monkeypatch.setattr(terminal_commit, "_launch_close_job", lambda *a, **k: True)
     repo, params = shape.build_fixture(tmp_path, wf_dirs=3, landing_paths=40)
+    for path in sorted((repo / "pkg").glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        path.unlink()
+        journaled_write(repo, shape.base.ASK_RUN, path.relative_to(repo).as_posix(), text)
 
     at_first_check: list = []
     real_check = land_deadline.check

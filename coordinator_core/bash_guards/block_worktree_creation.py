@@ -12,9 +12,7 @@ OPEN -- allows -- when no subagent identity resolves). The main-loop EM is
 explicitly exempt there: an EM-typed `git worktree add ...` sails through
 untouched. Worktrees on this fleet degrade badly on Windows and do not scale
 to concurrent agents sharing one tree, so the ban needs a SECOND guard with
-no identity gate at all -- this module. It fires on every caller, EM
-included, exactly like the sibling `check_raw_pid_liveness.py`'s posture
-("the raw-pid anti-pattern is wrong regardless of who types it").
+no identity gate at all. This check covers every caller, including the EM.
 
 DELIBERATE ALLOW-LIST -- do NOT "tighten" `remove`/`prune` to deny, ever.
 Under a worktree-creation ban, removal is CLEANUP and must stay reachable:

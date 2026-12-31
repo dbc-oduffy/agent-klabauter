@@ -301,6 +301,21 @@ def delete_record(task_id: str) -> None:
             pass
 
 
+PRUNE_EVERY_S = 600.0
+_pruned_at: Optional[float] = None
+
+
+def _prune_when_due(now_s: Optional[float]) -> None:
+    """Prune at most once per `PRUNE_EVERY_S` in this process: the walk stats every marker, up to 2 s in the busy
+    server, and every launch waited for it. A caller that names its own time prunes at once."""
+    global _pruned_at
+    if now_s is None:
+        if _pruned_at is not None and time.monotonic() - _pruned_at < PRUNE_EVERY_S:
+            return
+        _pruned_at = time.monotonic()
+    _prune(time.time() if now_s is None else now_s)
+
+
 def _prune(now_s: float) -> None:
     # Trap: this runs on every launch hook. Opening each record to read its mark stalled the warm
     # engine past 10s at ~900 records (2026-11-03 stall dumps); scandir's stat carries the write
@@ -365,7 +380,7 @@ def write_record(rec: LaunchRecord, *, now_s: Optional[float] = None) -> bool:
             mdir = _marker_dir(rec.session_id, rec.agent_id)
             mdir.mkdir(parents=True, exist_ok=True)
             (mdir / rec.task_id).touch()
-        _prune(time.time() if now_s is None else now_s)
+        _prune_when_due(now_s)
     except OSError:
         return False
     return True

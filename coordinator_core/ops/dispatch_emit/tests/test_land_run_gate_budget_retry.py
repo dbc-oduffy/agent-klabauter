@@ -146,6 +146,7 @@ def test_a_gate_that_overruns_again_on_the_retry_halts_with_the_defect_after_one
 
 def test_a_halt_after_the_commit_began_is_never_retried(run, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(land_intent, "_held", ("journal", "key", {"phase": land_intent.PHASE_COMMITTING}))
+    monkeypatch.setattr("coordinator_core.warm.dispatch_fence.current_dispatch", lambda: ("claim", "key"))
     reply = run(_gate_step_breach())
     assert reply["refused"] == land_deadline.REFUSED
     assert len(run.calls) == 1

@@ -155,9 +155,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     owned = args.workdir is None
     if owned:
-        from coordinator_core.temp_layout import make_managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        workdir = str(make_managed_temp_dir(prefix="prefire-lookup-"))
+        workdir = str(mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="prefire-lookup-"))
     else:
         workdir = args.workdir
     try:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, kept_work
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_superseded as op
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ HALT_AT = "2026-01-10T00:00:00Z"
 
 def _git(repo: Path, *args: str, stdin: str | None = None, date: str | None = None) -> str:
     env = {**os.environ, "GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date} if date else None
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args], cwd=str(repo),
         check=True, capture_output=True, text=True, input=stdin, env=env, **no_console_creationflags(),
     )

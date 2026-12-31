@@ -31,7 +31,10 @@ def test_product_landed_before_the_halt_answers_already_landed(halted):  # noqa:
     refire = _refire(halted, edit=False)
     head = _git(halted, "rev-parse", "HEAD")
 
-    out = _terminal(halted, refire["token"], resume, _verdict([]))
+    verdict = _verdict([])
+    verdict["items"][0]["evidence"] = "a.py is in HEAD, carried by the pre-halt checkpoint"
+
+    out = _terminal(halted, refire["token"], resume, verdict)
 
     assert out["committed"] is True and out[land_run.ALREADY_LANDED_KEY] is True, out
     assert out["sha"] == _carrier(halted) and out.get("refused") is None and out.get("error") is None, out

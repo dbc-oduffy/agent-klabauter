@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_refire_inherits_with
     _sessions_live,
     _stage,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -45,6 +46,8 @@ def _stage_held(root):
     prod._write(root, OWN, "# seed\n")
     prod._git(["add", OWN], root)
     prod._git(["commit", "-q", "-m", "seed own"], root)
+    journaled_write(root, RUN, OWN, "# own\n")
+    journaled_write(root, RUN, INHERITED, "# carried\n")
     _stage(root)
     held = {INHERITED: HALT_REASON, OWN: HALT_REASON}
     _predecessor_halt(root, PRED, held)
@@ -60,7 +63,7 @@ def test_kept_paths_a_halted_run_holds_land_when_the_record_carries_their_blobs(
     out = prod._land(repo, resume_ledger=_resume())
 
     assert out["committed"] is True and out.get("refused") is None, out
-    assert {OWN, INHERITED} <= set(prod._tree(repo))
+    assert {OWN, INHERITED} <= set(prod._tree(repo, head_before_record_commits(repo)))
 
 
 def test_a_held_path_whose_bytes_differ_from_the_record_still_refuses(repo):  # noqa: F811
@@ -72,7 +75,7 @@ def test_a_held_path_whose_bytes_differ_from_the_record_still_refuses(repo):  # 
 
     assert out["committed"] is False and out["refused"] == land_run.LANDING_TREE_DIFFERS, out
     assert out["paths"] == [INHERITED]
-    assert prod._git(["rev-parse", "HEAD"], repo) == head
+    assert head_before_record_commits(repo) == head.strip()
 
 
 def test_no_record_keeps_the_halted_hold(repo):  # noqa: F811
@@ -80,5 +83,7 @@ def test_no_record_keeps_the_halted_hold(repo):  # noqa: F811
 
     out = prod._land(repo, resume_ledger=_resume())
 
-    assert out["committed"] is True and out.get("refused") is None, out
-    assert INHERITED not in prod._tree(repo) and OWN not in prod._tree(repo)
+    assert out["committed"] is False and out["refused"] == land_run.NOT_LANDED_REFUSED, out
+    assert out["unlanded_paths"] == [OWN], out
+    tree = prod._tree(repo, out["halt_commit"]["sha"])
+    assert INHERITED not in tree and OWN not in tree

@@ -25,6 +25,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_landing_remedies imp
 from coordinator_core.ops.tests.test_review_prep import _call as prep_call, _write as prep_write  # noqa: F401
 from coordinator_core.ops.tests.test_review_prep import repo as prep_repo  # noqa: F401  (fixture)
 from coordinator_core.session.touch_record import compute_content_hash
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -136,7 +137,7 @@ def test_land_refuses_a_stale_blob_verdict_and_names_only_the_changed_file(repo)
 
     assert out["committed"] is False and out["refused"] == land_run.VERDICT_PIN_STALE, out
     assert out["paths"] == ["src/b.py"] and "src/a.py" not in out["error"]
-    assert prod._git(["rev-parse", "HEAD"], repo).strip() == head
+    assert head_before_record_commits(repo) == head
 
 
 def test_land_commits_a_verdict_whose_pins_match_the_blobs(repo) -> None:  # noqa: F811
@@ -487,9 +488,9 @@ def _fix_leg_wrote(
 
 
 def _agent_events(repo, review, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
+    from coordinator_core.ops.dispatch_emit import terminal_commit, terminal_commit_review as tcr
 
-    monkeypatch.setattr(tcr, "_review_since", lambda root, run_id, inline: 0.0)
+    monkeypatch.setattr(terminal_commit, "_review_since", lambda root, run_id, inline: 0.0)
     return tcr.run_agent_pin_events(repo, _SESSION, "run-1", review)
 
 
@@ -615,4 +616,20 @@ def test_wake_digest_sidecarless_reverify_uses_halt_reverify_stamp_and_own_edits
     assert verdict_pin_mismatches(prep_repo, review, None, events) == ["b.py"]
 
 
+def test_the_reverify_finish_is_read_from_the_scratch_run_dir_beside_a_state_record(tmp_path) -> None:
+    import os
 
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.terminal_commit_review import _reverify_finished_at
+
+    state = tmp_path / RECORD_DIR_ROOT / "run-1" / "run.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("{}", encoding="utf-8")
+    review = {"reverify": dict(_PASS)}
+    assert _reverify_finished_at(tmp_path, review, run_id="run-1") is None
+
+    record = tmp_path / RUN_DIR_ROOT / "run-1" / "halt-reverify-tests.json"
+    record.parent.mkdir(parents=True)
+    record.write_text("{}", encoding="utf-8")
+    os.utime(record, (_REVERIFY_FINISHED, _REVERIFY_FINISHED))
+    assert _reverify_finished_at(tmp_path, review, run_id="run-1") == _REVERIFY_FINISHED

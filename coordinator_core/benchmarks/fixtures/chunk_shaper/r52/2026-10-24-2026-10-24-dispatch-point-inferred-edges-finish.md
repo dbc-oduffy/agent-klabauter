@@ -269,7 +269,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     "simplify" it back. Import the id rather than re-spelling the string — and note the id
     currently exists as TWO literals, `dispatch_trace.DISPATCH_PRODUCER_ID` (public, what
     `live.py:65` imports) and `symbol_references._DISPATCH_PRODUCER_ID` (`:595`). Import the
-    public `example_retrieval_repo_mcp.tools.dispatch_trace.DISPATCH_PRODUCER_ID`, since that is the one the
+    public `project_rag_mcp.tools.dispatch_trace.DISPATCH_PRODUCER_ID`, since that is the one the
     runtime lane reads, and record the duplicate-literal drift risk in close-out as a knowingly
     left defect — collapsing it is a shared-file change this plan has no mandate for.
 
@@ -372,7 +372,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     result obtained that way cannot distinguish pre-existing from regression at all. Run from
     INSIDE `scratch/baseline-check` (its own `pyproject.toml` is then rootdir), and record, as part
     of the verbatim evidence, the resolved module paths:
-    `python -c "import example_retrieval_repo_mcp, example_retrieval_repo_core; print(example_retrieval_repo_mcp.__file__, project_rag_core.__file__)"`.
+    `python -c "import example_retrieval_repo_mcp, example_retrieval_repo_core; print(project_rag_mcp.__file__, project_rag_core.__file__)"`.
     If either resolves outside `scratch/baseline-check` (an editable install of the live tree will
     do exactly that), the run is not evidence — say so and report the measurement as
     UNSETTLED rather than reading its colour. The variable under test is the landed diff and

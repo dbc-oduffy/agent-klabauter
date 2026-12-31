@@ -29,7 +29,8 @@ CRASH_TRIGGERS: Dict[str, Tuple[str, ...]] = {
     "block-worktree-creation": ("worktree",),
     "p4-verb-fence": ("p4", "git", "attrib", "chmod", "encodedcommand"),
     "block-approval-sentinel-creation": ("doctrine-edit-approved", "doctrine_edit_gate", "guard_level", "machine_local_coordinator_", "xargs", "sh", "python"),
-    "block-worktree-sentinel-creation": ("override-worktree-guard", "xargs", "sh", "python"),
+    "block-doctrine-guard-lowering": ("doctrine",),
+    "refuse-unrecordable-detached-spawn": ("&", "nohup", "setsid", "disown", "start-process", "saps", "start", "sajb", "-asjob"),
     "block-stash-destruction": ("stash",),
     "block-perforce-submit": ("p4", "submit", "shelve"),
     "block-external-workspace-vcs-write": ("git",),
@@ -40,7 +41,6 @@ CRASH_TRIGGERS: Dict[str, Tuple[str, ...]] = {
     "guard-uncapped-pytest-plugin": ("pytest", "py.test"),
     "block-editor-kill-by-name": ("taskkill", "stop-process", "spps", "pkill", "killall", "kill"),
     "deny-kill-by-port-or-tree": ("kill", "stop-process", "spps", "fuser", ".sh", ".bash", ".ps1", ".py"),
-    "guard-repo-setup-claude-home-refusal": ("repo-setup-args-and-register", "scaffold_structure"),
     "guard-ue-automation-nullrhi": ("unrealeditor",),
 }
 
@@ -56,6 +56,11 @@ ADVISORY_TRIGGERS: Dict[str, Tuple[str, ...]] = {
         "watch", " -w", "recursive", " -r", "workspaces", " -ws",
         "unrealbuildtool", "build.bat", "build-plugin", "unrealeditor", "bfm_operator", "overlay",
     ),
+    "check-raw-pid-liveness": ("ps", "kill"),
+    "piped-pytest-exit-advisory": ("pytest",),
+    "trailing-background-ampersand": ("&",),
+    "grep-via-bash-guard": ("grep", "rg"),
+    "powershell-via-bash-guard": ("powershell", "pwsh"),
 }
 
 
@@ -72,22 +77,15 @@ _CMD = ("Bash", "PowerShell")
 #: Every guard module `dispatch._any_declared_matchers` reads, plus the pruned `guard-uncapped-pytest-plugin`.
 #: The 16 `_CRASH_DENY_EXEMPT` guards and every caller-identity guard are ALWAYS.
 ROWS: Dict[str, GuardRow] = {
-    "block-subagent-plan-body-bash-write": GuardRow("block_subagent_plan_body_bash_write", _CMD, ALWAYS),
     "block-reviewer-bash-outside-allowlist": GuardRow("block_reviewer_bash_outside_allowlist", _CMD, ALWAYS),
-    "guard-host-subagent-bash-ban": GuardRow("guard_host_subagent_bash_ban", ("Bash",), ALWAYS),
-    "guard-host-subagent-bash-spawn-shapes": GuardRow("guard_host_subagent_bash_spawn_shapes", _CMD, ALWAYS),
     "guard-subagent-heavy-ue-launch": GuardRow("guard_subagent_heavy_ue_launch", _CMD, ALWAYS),
     "guard-ue-automation-nullrhi": GuardRow("guard_ue_automation_nullrhi", _CMD, CRASH_TRIGGERS["guard-ue-automation-nullrhi"]),
     "block-subagent-destructive-action": GuardRow("block_subagent_destructive_action", _CMD, ALWAYS),
-    "block-illegal-filename": GuardRow("block_illegal_filename", _CMD, ALWAYS),
     "check-test-suite-invocation": GuardRow("check_test_suite_invocation", _CMD, ALWAYS),
     "block-subagent-commit": GuardRow("block_subagent_commit", _CMD, ALWAYS),
-    "check-raw-pid-liveness": GuardRow("check_raw_pid_liveness", _CMD, ALWAYS),
     "block-worktree-creation": GuardRow("block_worktree_creation", _CMD, CRASH_TRIGGERS["block-worktree-creation"]),
     "p4-verb-fence": GuardRow("p4_verb_fence", _CMD, CRASH_TRIGGERS["p4-verb-fence"]),
     "block-approval-sentinel-creation": GuardRow("block_approval_sentinel_creation", _CMD, CRASH_TRIGGERS["block-approval-sentinel-creation"]),
-    "block-worktree-sentinel-creation": GuardRow("block_worktree_sentinel_creation", _CMD, CRASH_TRIGGERS["block-worktree-sentinel-creation"]),
-    "block-topic-branch": GuardRow("block_topic_branch", _CMD, ALWAYS),
     "block-perforce-submit": GuardRow("block_perforce_submit", _CMD, CRASH_TRIGGERS["block-perforce-submit"]),
     "block-external-workspace-vcs-write": GuardRow("block_external_workspace_vcs_write", _CMD, CRASH_TRIGGERS["block-external-workspace-vcs-write"]),
     "block-push-pr-non-owned-remote": GuardRow("block_push_pr_non_owned_remote", _CMD, CRASH_TRIGGERS["block-push-pr-non-owned-remote"]),
@@ -105,10 +103,11 @@ ROWS: Dict[str, GuardRow] = {
     "offer-invoke-params-stdin": GuardRow("guard_offer_invoke_params_stdin", ("Bash",), ADVISORY_TRIGGERS["offer-invoke-params-stdin"]),
     "background-publish": GuardRow("guard_background_publish", _CMD, ADVISORY_TRIGGERS["background-publish"]),
     "background-suite-mutex": GuardRow("guard_background_suite_mutex", _CMD, ADVISORY_TRIGGERS["background-suite-mutex"]),
-    "grep-via-bash-guard": GuardRow("guard_grep_via_bash", _CMD, ALWAYS),
-    "multiprobe-banner": GuardRow("guard_multiprobe_banner", _CMD, ALWAYS),
-    "plumbing-and-loops": GuardRow("guard_plumbing_and_loops", _CMD, ALWAYS),
-    "guard-repo-setup-claude-home-refusal": GuardRow("guard_repo_setup_claude_home_refusal", _CMD, CRASH_TRIGGERS["guard-repo-setup-claude-home-refusal"]),
+    "check-raw-pid-liveness": GuardRow("check_raw_pid_liveness", _CMD, ADVISORY_TRIGGERS["check-raw-pid-liveness"]),
+    "piped-pytest-exit-advisory": GuardRow("guard_piped_pytest_exit", _CMD, ADVISORY_TRIGGERS["piped-pytest-exit-advisory"]),
+    "trailing-background-ampersand": GuardRow("guard_trailing_background_ampersand", ("Bash",), ADVISORY_TRIGGERS["trailing-background-ampersand"]),
+    "grep-via-bash-guard": GuardRow("guard_grep_via_bash", _CMD, ADVISORY_TRIGGERS["grep-via-bash-guard"]),
+    "powershell-via-bash-guard": GuardRow("guard_powershell_via_bash", ("Bash",), ADVISORY_TRIGGERS["powershell-via-bash-guard"]),
 }
 
 #: Master-gate set of `dispatch._any_declared_matchers`: "Bash" plus every row's own declared tool names.

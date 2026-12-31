@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_artifact_ownership as own
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -26,7 +27,7 @@ OTHER_EVIDENCE = "docs/plans/2026-11/2026-11-12-other-plan.evidence.yaml"
 
 
 def _git(args, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, check=True, **no_console_creationflags())
 
 
 def _build(tmp_path: Path) -> Path:

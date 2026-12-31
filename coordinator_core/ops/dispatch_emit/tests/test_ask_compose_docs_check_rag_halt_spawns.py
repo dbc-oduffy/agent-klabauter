@@ -52,7 +52,7 @@ def test_the_composed_diff_guard_skips_python_docs_and_runs_ue_paths(tmp_path):
     )
     path = tmp_path / "guard.js"
     path.write_text(harness, encoding="utf-8")
-    out = subprocess.run(["node", str(path)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["node", str(path)], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     assert json.loads(out) == [False, True, True, True]
 
 
@@ -105,7 +105,7 @@ def test_each_leg_retries_a_corpus_down_once_then_degrades_and_halts_only_on_cit
     )
     script_path = tmp_path / "halt_harness.js"
     script_path.write_text(harness, encoding="utf-8")
-    out = subprocess.run(["node", str(script_path)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["node", str(script_path)], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     (degraded, ok, down, rag_down, unbacked, no_verdict, checker_down_gate_degraded, checker_degraded_na,
      checker_down_na, checker_degraded_ok, not_used, unreadable, recovered, cite_after_retry, degraded_gateless,
      degraded_gate_returns) = json.loads(out)
@@ -156,5 +156,5 @@ def test_headless_docs_gate_reads_the_checker_after_completion(tmp_path):
         "  return { verdict: p.label === 'docs' ? 'rag_corpus_down' : 'ok' }; };",
         "(async () => {", *body, "console.log(JSON.stringify(events)); })();",
     ]), encoding="utf-8")
-    proc = subprocess.run(["node", str(path)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", str(path)], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert json.loads(proc.stdout) == ["docs", [GATE_OP, "docs", True], "docs-retry", [GATE_OP, "docs-retry", True]]

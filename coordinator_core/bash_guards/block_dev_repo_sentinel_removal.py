@@ -10,32 +10,26 @@ apart from an OSS install, and is written at install time by
 the repo root destroys that discriminant fleet-wide -- with NO error at the
 moment of the move; the breakage surfaces later, silently, in an unrelated
 session that resolves the wrong dev/OSS branch of logic. This is the
-opposite failure shape from the existing sentinel-creation guards in this
-package (`block_approval_sentinel_creation.py`,
-`block_worktree_sentinel_creation.py`,
-`block_disarm_marker_sentinel_creation.py`), each of which protects a
-sentinel whose ABSENCE gates a capability, so THEY block creation and
+opposite failure shape from the creation guard in this package,
+`block_approval_sentinel_creation.py`, which protects a sentinel
+whose ABSENCE gates a capability. It blocks creation and
 explicitly leave removal out of scope. This guard is that family's mirror
 image, built on the mirror-image detector, `_sentinel_removal_guard.
 SentinelRemovalDetector` (see that module's own docstring for the full rule
 set and, importantly, its POSTURE section).
 
-LEGS. `check` (CONFINEMENT_DENY, `fail_closed=True`) denies on the detector's
-`VERDICT_DENY`, a direct match; the policy point downgrades that deny to an
-advisory on a consumer box. `check_advisory` (ADVISORY_REWRITE) advises on
-`VERDICT_ADVISORY`: unexaminable indirection, or an unparseable command that
-only textually mentions the sentinel.
+CHECK. `check` (CONFINEMENT_DENY, `fail_closed=True`) reports the detector's
+`VERDICT_DENY` to the policy layer. A direct match or the detector's size
+limit reaches that check. Indirect mentions produce no advisory.
 
-OVERRIDE. `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL=1` allows unconditionally
-(both `check` and `check_advisory`) -- advertised in the advisory text
-itself.
+OVERRIDE. `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL=1` allows unconditionally.
 
 NOT IDENTITY-GATED -- fires for every caller, EM included, same posture as
 the sibling sentinel guards in this package: the anti-pattern (an agent
 quietly destroying the dev/OSS discriminant) is wrong regardless of who
 types it.
 
-REGISTRATION ORDERING. Both legs sit ahead of `offer-git-c`, same
+REGISTRATION ORDERING. This check sits ahead of `offer-git-c`, same
 reasoning as every sibling sentinel guard: that check rewrites `cd <dir> && git <sub>` into
 `git -C <dir> <sub>` and returns allow+updatedInput, which SHORT-CIRCUITS
 every later guard in the chain, so an entry surfacing `cd <dir> && rm
@@ -59,7 +53,6 @@ from coordinator_core.bash_guards._sentinel_creation_guard import (
 )
 from coordinator_core.bash_guards._sentinel_removal_guard import (
     REASON_INDIRECTION,
-    VERDICT_ADVISORY,
     VERDICT_DENY,
     SentinelRemovalDetector,
 )
@@ -69,8 +62,8 @@ from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 CLASS = "hard-deny"
 #: Widened 2026-08-07 (C4f, `docs/plans/2026-08-07-guards-reach-a-verdict-
 #: on-powershell-or-stay-silent.md`) -- this guard's own dialect-carry
-#: (`dialect_from_tool_name(payload["tool_name"])` in `check`/
-#: `check_advisory` below) now handles a PowerShell command correctly for
+#: (`dialect_from_tool_name(payload["tool_name"])` in `check` below)
+#: now handles a PowerShell command correctly for
 #: its converted legs and declines to rule (records SILENT) rather than
 #: guessing where it cannot -- see `_sentinel_removal_guard.evaluate`'s own
 #: docstring. Same precedent as `block_reviewer_bash_outside_allowlist.py`'s
@@ -87,11 +80,11 @@ _detector = SentinelRemovalDetector(_TARGET_BASENAME)
 
 #: Guard identity threaded into `_verdict.record_silent` for the
 #: absent/unrecognized-dialect leg below -- matches this guard's own
-#: registered name (`check_advisory`'s dispatch entry) and
+#: registered name and
 #: `_sentinel_removal_guard._GUARD_NAME`, so a SILENT declaration recorded
 #: from either this module or the shared engine reads as the same guard to
 #: a caller collecting declarations (`_verdict.collecting`).
-_GUARD_NAME = "block-dev-repo-sentinel-removal-advisory"
+_GUARD_NAME = "block-dev-repo-sentinel-removal"
 
 
 def _evaluate(cmd: str, dialect: Optional[Dialect]) -> tuple[str, str, str]:
@@ -114,18 +107,6 @@ def _deny_reason(
         "[dev-repo guard] BLOCKED: instead, ask the EM/PM to run this if "
         "intended -- removing or moving the dev-vs-OSS discriminant file "
         "silently breaks tooling fleet-wide."
-    ) + ("\n\n%s" % _note if _note else "")
-
-
-def _advisory_reason(
-    payload: Optional[Dict[str, Any]] = None,
-    git_root: Optional[str] = None,
-) -> str:
-    _note = operator_override_note(_OVERRIDE_ENV_VAR, payload=payload, git_root=git_root)
-    return (
-        "[dev-repo guard] ADVISORY: not blocked. This command may remove "
-        "or relocate the dev/OSS discriminant sentinel; recoverable by "
-        "hand -- if unintended, restore or recreate it."
     ) + ("\n\n%s" % _note if _note else "")
 
 
@@ -173,43 +154,4 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         ),
         report_what="why the discriminant file must change",
         authorize_what="the removal",
-    )
-
-
-def check_advisory(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Advisory leg: advisory on `VERDICT_ADVISORY`, `None` otherwise (the
-    deny leg, `check`, owns `VERDICT_DENY`). Never identity-gated.
-    """
-    cmd = _cmd_from_payload(payload)
-    if not cmd:
-        return None
-
-    if os.environ.get(_OVERRIDE_ENV_VAR) == "1":
-        return None
-
-    dialect = dialect_from_tool_name(payload.get("tool_name"))
-    if dialect is None:
-        record_silent(
-            _GUARD_NAME,
-            "no recognized dialect (tool_name=%r) -- declined to rule"
-            % (payload.get("tool_name"),),
-        )
-        return None
-
-    verdict, _reason_kind, _reason_class = _evaluate(cmd, dialect)
-    if verdict != VERDICT_ADVISORY:
-        return None
-
-    from coordinator_core.guard_messages.alternative_record import AdaptableOffer
-
-    return sentinel_record(
-        _GUARD_NAME,
-        "advisory",
-        _advisory_reason(payload=payload),
-        AdaptableOffer(
-            template="recreate the discriminant file",
-            what_to_adapt="nothing (only if the removal was unintended)",
-        ),
-        report_what="an unintended removal of the discriminant file",
-        authorize_what="its restoration",
     )

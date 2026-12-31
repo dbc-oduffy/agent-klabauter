@@ -60,7 +60,7 @@ def spawn_counter(monkeypatch):
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, klabauter_mirror_registry):
     root, _rung = publish._resolve_percolate_root_and_rung(override=None)
     setup_dir = root / "setup"
     store_path = publish.locate_percolate_store(setup_dir)

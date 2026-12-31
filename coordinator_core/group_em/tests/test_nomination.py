@@ -1459,3 +1459,10 @@ def test_who_fleet_never_records_a_third_boxs_holder_as_the_asked_boxs(
     relayed = _identity(source="fleet", entry_status=entry_status)
     relayed["holder"]["box_id"] = "box-third"
     assert nomination.who_fleet(repo_root, record_dir, _far_runner({"far-host": relayed}, [])) is None
+
+
+def test_a_cloud_session_cannot_claim(repo_root, record_dir, monkeypatch) -> None:
+    monkeypatch.setenv("UNIMATRIX_CLOUD_DOOR_URL", "https://door.example")
+    with pytest.raises(nomination.NotHumanEnteredError):
+        nomination.claim(repo_root, "sid-cloud", directory=record_dir)
+    assert nomination.read_record(repo_root, record_dir) is None

@@ -42,10 +42,13 @@ def test_active_names_legs_over_floor_sorted_and_capped():
 def test_blocked_leg_ranks_by_wall_with_near_zero_cpu():
     token = la.begin()
     try:
+        started = time.perf_counter()
         with la.leg("busy"):
             _burn(60)
+        busy_s = time.perf_counter() - started
         with la.leg("blocked"):
-            time.sleep(0.2)
+            # outlasts however long the busy leg was held off the cpu
+            time.sleep(max(0.2, busy_s + 0.1))
         s = la.summary(top=3, floor_ms=50.0)
     finally:
         la.end(token)

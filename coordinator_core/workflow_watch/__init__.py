@@ -304,18 +304,27 @@ def _write_usage_limit_halt(journal_path: str, script_path: str | None, root=Non
 
 
 def _write_returned_halt(result_text: str | None, script_path: str | None, root=None) -> None:
-    """Land `halted.json` when the finished run's script returned `halted_by` unrecorded; never raises."""
+    """Land `halted.json` when the finished run's script returned `halted_by` or a research stage halt unrecorded;
+    never raises."""
     if not script_path or not result_text:
         return
     try:
         from pathlib import Path
 
         from coordinator_core.ops.dispatch_emit import ask_contract
-        from coordinator_core.ops.dispatch_emit.returned_halt import land_returned_halt
+        from coordinator_core.ops.dispatch_emit.research_close_halt import record_returned_refusal
+        from coordinator_core.ops.dispatch_emit.returned_halt import (
+            land_returned_halt,
+            research_run_id,
+            write_research_stage_halt,
+        )
         from coordinator_core.workflow_watch.stamp import _parse_result_payload
 
         result = _parse_result_payload(result_text)
-        if result is None or not isinstance(result.get("halted_by"), dict):
+        if result is None:
+            return
+        halted_by = isinstance(result.get("halted_by"), dict)
+        if not halted_by and "halted" not in result and "segment_halts" not in result:
             return
         base = Path(root) if root is not None else next(
             (p for p in (Path.cwd(), *Path.cwd().parents) if (p / ask_contract.RUN_DIR_ROOT).is_dir()), None
@@ -327,7 +336,16 @@ def _write_returned_halt(result_text: str | None, script_path: str | None, root=
             if script_dir.is_absolute() and script_dir.name == "warp" and script_dir.parent.name == "scratch":
                 base = script_dir.parents[1]
                 found = _submitted_launch(base, script_path)
-        if base is None or found is None:
+        if base is None:
+            return
+        run_id = research_run_id(found[0] if found else None, script_path)
+        if run_id and record_returned_refusal(base, run_id, result):
+            return
+        if not halted_by:
+            if run_id:
+                _park_halt_writes(base, run_id, write_research_stage_halt(base, run_id, result), script_path)
+            return
+        if found is None:
             return
         run_id, _sizing_rel, launched_at = found
         marker = land_returned_halt(ask_contract.record_dir(base, run_id), result, launched_at=launched_at)

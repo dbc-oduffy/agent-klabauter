@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill import warp_consumed as wc
+from coordinator_core.testing import git_setup
 from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, SHARD_DIR_RELPATH
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -15,7 +16,7 @@ pytestmark = pytest.mark.spawns_process
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True,
         **no_console_creationflags(),
     )

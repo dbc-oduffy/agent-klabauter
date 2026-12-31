@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.memo_transition import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -40,10 +41,10 @@ def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     flags = no_console_creationflags()
-    subprocess.run(["git", "init", "-b", "work/test", str(repo)], check=True, capture_output=True, **flags)
+    git_setup.run(["git", "init", "-b", "work/test", str(repo)], check=True, capture_output=True, **flags)
     (repo / ".gitkeep").touch()
-    subprocess.run(["git", "-C", str(repo), "add", ".gitkeep"], check=True, capture_output=True, **flags)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=_ENV, **flags)
+    git_setup.run(["git", "-C", str(repo), "add", ".gitkeep"], check=True, capture_output=True, **flags)
+    git_setup.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=_ENV, **flags)
     (repo / "cross-repo" / "inbox").mkdir(parents=True)
     return repo
 
@@ -77,8 +78,8 @@ def test_tracked_memo_still_resolves(tmp_path: Path) -> None:
     memo.write_text(_OPEN_MEMO, encoding="utf-8")
     flags = no_console_creationflags()
     rel = "cross-repo/inbox/memo.md"
-    subprocess.run(["git", "-C", str(repo), "add", "--", rel], check=True, capture_output=True, **flags)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "memo", "--", rel],
+    git_setup.run(["git", "-C", str(repo), "add", "--", rel], check=True, capture_output=True, **flags)
+    git_setup.run(["git", "-C", str(repo), "commit", "-m", "memo", "--", rel],
                    check=True, capture_output=True, env=_ENV, **flags)
 
     result = _resolve(memo)

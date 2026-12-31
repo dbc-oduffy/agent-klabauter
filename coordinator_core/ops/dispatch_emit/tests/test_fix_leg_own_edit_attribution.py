@@ -29,6 +29,7 @@ from coordinator_core.ops.dispatch_emit import (
     run_token,
     run_write_prints,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import joint_leg_verdict as jlv
 from coordinator_core.ops.dispatch_emit import land_run_joint as joint
 from coordinator_core.win_portability import no_console_creationflags
@@ -64,18 +65,19 @@ def live(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return repo
 
 
-def _hook(root: Path, agent: str, tool: str, tool_input: dict, session: str = SESSION) -> None:
-    """One subagent tool call as the hooks see it: PreToolUse journal, then PostToolUse print."""
+def _hook(root: Path, agent: str, tool: str, tool_input: dict, session: str = SESSION, data: bytes | None = None) -> None:
+    """One subagent tool call as the hooks see it: PreToolUse journal, the tool's own write of `data`, PostToolUse print."""
     payload = {"tool_name": tool, "tool_input": tool_input, "session_id": session, "agent_id": agent, "cwd": str(root)}
     record_run_own_edit.check(payload)
+    if data is not None:
+        Path(tool_input["file_path"]).write_bytes(data)
     run_write_prints.record_write(
         root, session, agent, tool_input["file_path"], tool_input if tool == "Edit" else None
     )
 
 
 def _executor_writes(root: Path, text: bytes) -> None:
-    (root / SHARED).write_bytes(text)
-    _hook(root, EXECUTOR, "Write", {"file_path": str(root / SHARED), "content": text.decode("utf-8")})
+    _hook(root, EXECUTOR, "Write", {"file_path": str(root / SHARED), "content": text.decode("utf-8")}, data=text)
 
 
 def _fix_leg_edits(root: Path, old: str, new: str, session: str = SESSION) -> None:
@@ -123,8 +125,7 @@ def test_a_file_the_executor_created_and_the_fix_leg_edited_is_the_runs_own_with
     carries the post-fix blob (never `unlandable`)."""
     path = live / NEW_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("alpha\nOWN\nomega\n", encoding="utf-8")
-    _hook(live, EXECUTOR, "Write", {"file_path": str(path), "content": "alpha\nOWN\nomega\n"})
+    _hook(live, EXECUTOR, "Write", {"file_path": str(path), "content": "alpha\nOWN\nomega\n"}, data=b"alpha\nOWN\nomega\n")
     path.write_text("alpha\nFIXED\nomega\n", encoding="utf-8")
     _hook(live, FIX_LEG, "Edit", {"file_path": str(path), "old_string": "OWN", "new_string": "FIXED"})
 
@@ -142,7 +143,7 @@ OTHER_FILE = "src/other_run.py"
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags(),
     )
     return done.stdout.decode("utf-8")

@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import CommitRefused
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -187,3 +188,59 @@ def test_retry_of_a_mixed_call_reports_both_landed(tmp_path):
     assert again["sha"] == first["sha"]
     assert again["process_sha"] == first["process_sha"]
     assert _head(repo) == first["process_sha"]
+
+
+def _mixed_with_deletion(repo: Path, gone: str, message: str) -> dict:
+    _write(repo, gone)
+    _git(["add", "--", gone], repo)
+    _git(["commit", "-q", "-m", "add the file"], repo)
+    (repo / gone).unlink()
+    kept = "state/notes/n.md" if gone.startswith("src/") else "src/app.py"
+    _write(repo, kept)
+    return {"paths": [kept], "deleted_paths": [gone], "message": message}
+
+
+@pytest.mark.parametrize("gone", ["state/notes/old.md", "src/old.py"])
+def test_mixed_call_with_undeclared_deletion_lands_nothing(tmp_path, gone):
+    repo = _repo(tmp_path)
+    params = _mixed_with_deletion(repo, gone, "ship feature\n")
+    base = _head(repo)
+
+    result = _call(repo, params)
+
+    assert result["committed"] is False, result
+    assert "UNDECLARED STAGED DELETION" in result["error"]
+    assert gone in result["error"]
+    assert _head(repo) == base
+
+
+@pytest.mark.parametrize("gone", ["state/notes/old.md", "src/old.py"])
+def test_mixed_call_with_declared_removal_lands_both(tmp_path, gone):
+    repo = _repo(tmp_path)
+    params = _mixed_with_deletion(repo, gone, "ship feature, remove the old file\n")
+
+    result = _call(repo, params)
+
+    assert result["committed"] is True, result
+    landed = _files(repo, result["sha"]) + _files(repo, result["process_sha"])
+    assert gone in landed
+
+
+def test_mixed_call_with_undeclared_untrack_lands_nothing(tmp_path):
+    repo = _repo(tmp_path)
+    params = _mixed_with_deletion(repo, "state/notes/old.md", "ship feature\n")
+    _write(repo, "state/notes/old.md")
+    params["untracked_paths"] = params.pop("deleted_paths")
+    base = _head(repo)
+
+    result = _call(repo, params)
+
+    assert result["committed"] is False, result
+    assert "UNDECLARED STAGED DELETION" in result["error"]
+    assert _head(repo) == base
+
+
+def test_whole_deletion_refusal_ignores_a_path_head_does_not_carry(tmp_path):
+    repo = _repo(tmp_path)
+
+    assert commit_v2._whole_deletion_refusal(repo, ["state/notes/never.md"], "ship feature\n") is None

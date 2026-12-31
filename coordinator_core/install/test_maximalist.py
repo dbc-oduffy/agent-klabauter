@@ -833,6 +833,7 @@ def test_defender_offer_batches_single_add_mppreference_call(monkeypatch):
     """
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     monkeypatch.setattr(maximalist, "_is_windows_host", lambda: True)
+    monkeypatch.setattr(maximalist, "_resolve_engine_root_or_none", lambda: None)
 
     def fake_which(name):
         return {
@@ -889,6 +890,7 @@ def test_defender_offer_no_targets_never_calls_add_mppreference(monkeypatch):
     regression itself is covered by the test above.
     """
     monkeypatch.setattr(maximalist, "_is_windows_host", lambda: True)
+    monkeypatch.setattr(maximalist, "_resolve_engine_root_or_none", lambda: None)
     monkeypatch.setattr(
         maximalist.shutil,
         "which",
@@ -905,6 +907,131 @@ def test_defender_offer_no_targets_never_calls_add_mppreference(monkeypatch):
 
     orch = maximalist._Orchestrator()
     maximalist._defender_offer(check_only=False, non_interactive=False, orch=orch)
+
+    assert run_calls == []
+
+
+def _fake_elevated_host(monkeypatch, tmp_path, *, binaries=True, answers=None):
+    """A faked elevated Windows host: only the host checks and the PowerShell process are fake.
+
+    ``answers`` maps "binaries"/"folder" to the typed reply; a missing key answers empty,
+    and an exception instance is raised from the prompt.
+    """
+    answers = answers or {}
+    engine_root = tmp_path / "engine-repo"
+    scratch_root = tmp_path / "scratch-root"
+    engine_root.mkdir()
+    scratch_root.mkdir()
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("COORDINATOR_SCRATCH_ROOT_PIN", str(scratch_root))
+    monkeypatch.setattr(maximalist, "_is_windows_host", lambda: True)
+    monkeypatch.setattr(maximalist, "_resolve_engine_root_or_none", lambda: engine_root)
+    known = {"powershell.exe": "fake-powershell-path"}
+    if binaries:
+        known["git"] = "fake-git-path"
+    monkeypatch.setattr(maximalist.shutil, "which", known.get)
+    monkeypatch.setattr(
+        maximalist.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="True\n"),
+    )
+    monkeypatch.setattr(maximalist.sys.stdin, "isatty", lambda: True)
+
+    def fake_input(prompt=""):
+        reply = answers.get("folder" if "path exclusion" in prompt else "binaries", "")
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    run_calls = []
+    monkeypatch.setattr(maximalist, "_run", lambda cmd, env=None: run_calls.append((list(cmd), env)) or 0)
+    return engine_root, scratch_root, run_calls
+
+
+def _path_calls(run_calls):
+    return [(cmd, env) for cmd, env in run_calls if "-ExclusionPath" in cmd[-1]]
+
+
+def _offer(check_only=False, non_interactive=False):
+    orch = maximalist._Orchestrator()
+    maximalist._defender_offer(check_only=check_only, non_interactive=non_interactive, orch=orch)
+    return orch
+
+
+@pytest.mark.parametrize("binaries", [True, False])
+@pytest.mark.parametrize("first", ["", "n"])
+def test_defender_offer_folder_yes_excludes_exactly_the_throwaway_folder(
+    monkeypatch, tmp_path, capsys, binaries, first
+):
+    engine_root, scratch_root, run_calls = _fake_elevated_host(
+        monkeypatch, tmp_path, binaries=binaries, answers={"binaries": first, "folder": "y"}
+    )
+
+    orch = _offer()
+
+    assert len(run_calls) == 1
+    cmd, env = run_calls[0]
+    assert cmd[-1] == 'Add-MpPreference -ExclusionPath ($env:EXCL_PATHS -split "`n")'
+    folder = str(scratch_root / "throwaway.noindex")
+    assert env["EXCL_PATHS"].split("\n") == [folder]
+    assert f"Remove-MpPreference -ExclusionPath '{folder}'" in capsys.readouterr().out
+    assert orch.failed is False
+
+
+def test_defender_offer_folder_covers_both_volumes(monkeypatch, tmp_path):
+    engine_root, scratch_root, run_calls = _fake_elevated_host(monkeypatch, tmp_path, answers={"folder": "y"})
+    monkeypatch.setattr(maximalist.temp_layout, "_device", lambda p: 1 if p == engine_root else 2)
+
+    _offer()
+
+    [(_cmd, env)] = _path_calls(run_calls)
+    paths = env["EXCL_PATHS"].split("\n")
+    assert paths == [
+        str(scratch_root / "throwaway.noindex"),
+        str(engine_root / "scratch" / "throwaway.noindex"),
+    ]
+    refused = {str(engine_root), str(scratch_root), str(Path.home()), tmp_path.anchor}
+    assert not refused.intersection(paths)
+
+
+@pytest.mark.parametrize("reply", ["", EOFError()])
+def test_defender_offer_folder_defaults_to_declined(monkeypatch, tmp_path, reply):
+    _root, _scratch, run_calls = _fake_elevated_host(monkeypatch, tmp_path, answers={"folder": reply})
+
+    _offer()
+
+    assert run_calls == []
+
+
+@pytest.mark.parametrize("flags", [{"non_interactive": True}, {"check_only": True}])
+def test_defender_offer_folder_unattended_applies_nothing(monkeypatch, tmp_path, flags):
+    _root, _scratch, run_calls = _fake_elevated_host(
+        monkeypatch, tmp_path, answers={"binaries": "y", "folder": "y"}
+    )
+
+    _offer(**flags)
+
+    assert run_calls == []
+
+
+def test_defender_offer_binaries_consent_never_adds_a_path(monkeypatch, tmp_path):
+    _root, _scratch, run_calls = _fake_elevated_host(monkeypatch, tmp_path, answers={"binaries": "y"})
+
+    _offer()
+
+    assert len(run_calls) == 1
+    assert _path_calls(run_calls) == []
+
+
+@pytest.mark.parametrize("name", ["", "not-throwaway"])
+def test_defender_offer_folder_never_offers_a_differently_named_path(monkeypatch, tmp_path, name):
+    engine_root, _scratch, run_calls = _fake_elevated_host(monkeypatch, tmp_path, answers={"folder": "y"})
+    monkeypatch.setattr(
+        maximalist.temp_layout, "throwaway_dir", lambda root, same_volume=False: engine_root / name / "repo"
+    )
+
+    _offer()
 
     assert run_calls == []
 

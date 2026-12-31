@@ -8,7 +8,9 @@ import pytest
 
 from coordinator_core.git.run import run_git as real_run_git
 from coordinator_core.ops.dispatch_emit import land_stamp_ancestry
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import (  # noqa: F401  (repo is a fixture)
+    RUN,
     _author,
     _declare,
     _git,
@@ -58,6 +60,7 @@ def _pin_stamp(monkeypatch: pytest.MonkeyPatch, sha) -> None:
 
 
 def _ready(root: Path) -> None:
+    journaled_write(root, RUN, "src/a.py", "a = 1\n")
     _author(root, "src/a.py", "a = 1\n")
     _declare(root, "src/a.py")
     _record_dir(root)

@@ -40,10 +40,23 @@ _TARGET_CALL_NAMES = {
 }
 
 
-def _bound_local_names(tree: ast.Module) -> set[str]:
+def _nodes(tree: ast.AST) -> list[ast.AST]:
+    """The nodes of `ast.walk` in its order, without the `ctx` markers; a third of its time, and the live sweep is timed."""
+    nodes = [tree]
+    for node in nodes:
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if isinstance(value, list):
+                nodes.extend(v for v in value if isinstance(v, ast.AST))
+            elif isinstance(value, ast.AST) and name != "ctx":
+                nodes.append(value)
+    return nodes
+
+
+def _bound_local_names(nodes: list[ast.AST]) -> set[str]:
     """Local names in this module that are (possibly aliased) imports of settings_home."""
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name in _TARGET_CALL_NAMES:
@@ -112,14 +125,15 @@ def _violations_in_tree(
 ) -> list[str]:
     """`module_scope_names=None` treats every name as module-scope: a superset, so
     it can only over-flag shape 5 -- the chunked sweep re-verifies any hit."""
-    bound_names = _bound_local_names(tree)
+    nodes = _nodes(tree)
+    bound_names = _bound_local_names(nodes)
     violations: list[str] = []
 
     # A single pass over every node. Shapes that would otherwise need a
     # nested `ast.walk` per function (and so cost O(functions * body size)
     # on a file with many small functions) are resolved directly against
     # the node the outer walk is already visiting.
-    for node in ast.walk(tree):
+    for node in nodes:
         # Shape 1: @lru_cache / @cache on a function whose body calls settings_home().
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if any(_decorator_is_cache(d) for d in node.decorator_list):
@@ -241,6 +255,22 @@ def _name_hits(source: str, names: set[str]) -> list[int]:
     return hits
 
 
+_FUNCTION = re.compile(r"(?:async )?def ")
+_BINDS_A_TARGET = re.compile(rf"=[\s(]*[\w.]*\b(?:{'|'.join(sorted(_TARGET_CALL_NAMES))})\b")
+
+
+def _is_plain_function(chunk: str) -> bool:
+    """True for an undecorated top-level function whose text rules out every shape: no nested cache
+    decorator, no None check, no `=` before a target and no import alias another chunk may use."""
+    return (
+        _FUNCTION.match(chunk) is not None
+        and "cache" not in chunk
+        and " is None" not in chunk
+        and " as " not in chunk
+        and _BINDS_A_TARGET.search(chunk) is None
+    )
+
+
 def _keep_only_chunks_naming_targets(source: str) -> str:
     hits = _name_hits(source, _TARGET_CALL_NAMES)
     aliases = {
@@ -297,11 +327,13 @@ def _keep_only_chunks_naming_targets(source: str) -> str:
             head, hi = hi, next_start(hi)
         return lo, hi
 
-    spans = sorted({chunk_around(i) for i in hits})
     out: list[str] = []
     done = 0
-    for lo, hi in spans:
-        if lo < done:
+    for hit in sorted(hits):
+        if hit < done:
+            continue
+        lo, hi = chunk_around(hit)
+        if _is_plain_function(source[lo:hi]):
             continue
         out.append("\n" * source.count("\n", done, lo))
         out.append(source[lo:hi])

@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_rows, grind_undo
+from coordinator_core.testing import git_setup
 from coordinator_core.contract.grind_vocab import encode_undo_paths
 from coordinator_core.session import scope
 from coordinator_core.win_portability import no_console_creationflags
@@ -24,7 +25,7 @@ SID = "undo-test-session"
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
@@ -116,14 +117,14 @@ def test_restores_modified_deleted_and_removes_created(repo, capsys: pytest.Capt
     assert (repo / "gone.txt").read_text() == "gone\n"
     assert not (repo / "new.txt").exists()
     assert len(calls) == 2
-    staged = subprocess.run(
+    staged = git_setup.run(
         ["git", "-C", str(repo), "ls-files", "--stage", "tool.sh"],
         capture_output=True,
         text=True,
         **no_console_creationflags(),
     ).stdout
     assert staged.startswith("100755 ")
-    status = subprocess.run(
+    status = git_setup.run(
         ["git", "-C", str(repo), "status", "--porcelain"],
         capture_output=True,
         text=True,
@@ -182,7 +183,7 @@ def test_staged_created_file_keeps_its_index_entry(repo) -> None:
     _git(repo, "add", "new.txt")
     _claim(repo, "new.txt")
     assert _undo(repo, ["new.txt"]) == 0
-    ls = subprocess.run(
+    ls = git_setup.run(
         ["git", "-C", str(repo), "ls-files", "new.txt"],
         capture_output=True,
         text=True,
@@ -335,7 +336,7 @@ def test_tree_at_head_refused(repo, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_submodule_commit_at_head_refused(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    sha = subprocess.run(
+    sha = git_setup.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,

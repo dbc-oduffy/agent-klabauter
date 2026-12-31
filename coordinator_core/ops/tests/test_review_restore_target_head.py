@@ -15,9 +15,10 @@ from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import review_edits
 from coordinator_core.ops.review_mint import execute_review as er
 from coordinator_core.session.machinery_paths import share_dir
+from coordinator_core.testing import git_setup
 import pytest
 
-_REAL_RUN = subprocess.run
+_REAL_RUN = git_setup.run
 SESSION = "sess-own"
 PREFIX = "prep-rt"
 BASE_OP = b"def run():\n    return 1\n"

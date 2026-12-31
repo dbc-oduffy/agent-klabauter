@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import run_token, sibling_claims
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, stamp_run_stage
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_live_siblings_one_path import (
     BASE,
     BOTH_HUNKS,
@@ -61,6 +62,7 @@ def _landing_run(root) -> str:
     time.sleep(0.05)
     token = _declare_run(root, LANDING, (F,), session=SELF)
     stamp_run_stage(root, LANDING, "minted", session_id=SELF)
+    journaled_write(root, LANDING, F, BOTH_HUNKS)
     _author(root, F, BOTH_HUNKS)
     return token
 

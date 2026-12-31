@@ -2448,7 +2448,9 @@ def archive_and_commit_sync(
                         continue
                     mode, dst_sha = head_entry[0], head_entry[1]
                 assembled[dst_rel] = (mode, dst_sha)
-                if src_rel != dst_rel:
+                # A src whose directory HEAD lacks has nothing to delete, and the
+                # spine rewrite declines a deletion under a missing directory.
+                if src_rel != dst_rel and parent in head_spine:
                     assembled[src_rel] = _ABSENT
 
         # A restage_src=False move whose src carries no HEAD tree entry never

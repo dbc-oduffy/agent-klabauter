@@ -59,9 +59,7 @@ from coordinator_core.install import derive_worker_cap as dwc
 from coordinator_core.bash_guards import guard_reap_stale_git_lock as grsg
 from coordinator_core.bash_guards import guard_no_optional_locks as gnol
 from coordinator_core.bash_guards import guard_offer_git_c as gogc
-from coordinator_core.bash_guards import block_worktree_sentinel_creation as bwsc
 from coordinator_core.bash_guards import block_noncanonical_branch_creation as bncbc
-from coordinator_core.write_guards import block_worktree_sentinel_write as bwsw
 from coordinator_core.write_guards import nudge_peer_notice_unread as npnu
 from coordinator_core.conservatism import (
     SafeDirection,
@@ -225,33 +223,6 @@ def test_offer_git_c_falls_back_as_declared() -> None:
     )
 
 
-def test_block_worktree_sentinel_creation_raises_as_declared() -> None:
-    payload = {"tool_name": "Bash", "tool_input": {"command": "ls -la"}}
-
-    def _invoke():
-        return bwsc.check(payload)
-
-    original_evaluate = bwsc._detector.evaluate
-
-    @contextlib.contextmanager
-    def _undeterminable():
-        def _boom(cmd):
-            raise RuntimeError("detector broken")
-
-        bwsc._detector.evaluate = _boom
-        try:
-            yield
-        finally:
-            bwsc._detector.evaluate = original_evaluate
-
-    assert_safe_direction_holds(
-        bwsc.check,
-        invoke=_invoke,
-        undeterminable=_undeterminable,
-        expect_raises=RuntimeError,
-    )
-
-
 def test_block_noncanonical_branch_creation_falls_back_as_declared(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bncbc, "resolve_git_root", lambda cwd: "/repo")
     monkeypatch.setattr(bncbc, "_is_hazard_repo", lambda root: True)
@@ -281,33 +252,6 @@ def test_block_noncanonical_branch_creation_falls_back_as_declared(monkeypatch: 
     )
 
 
-def test_block_worktree_sentinel_write_raises_as_declared() -> None:
-    payload = {"tool_name": "Write", "tool_input": {"file_path": "foo.txt"}}
-
-    def _invoke():
-        return bwsw.check(payload)
-
-    original = bwsw.extract_target_path
-
-    @contextlib.contextmanager
-    def _undeterminable():
-        def _boom(tool_input):
-            raise RuntimeError("path resolution broken")
-
-        bwsw.extract_target_path = _boom
-        try:
-            yield
-        finally:
-            bwsw.extract_target_path = original
-
-    assert_safe_direction_holds(
-        bwsw.check,
-        invoke=_invoke,
-        undeterminable=_undeterminable,
-        expect_raises=RuntimeError,
-    )
-
-
 # The per-site tests above assert each site's
 # CURRENT `declaration.direction`, whatever it is; they do not pin what that
 # direction should be. A decorator edit flipping e.g. `default_usable_ram_gb`
@@ -322,9 +266,7 @@ _ASSERTED_SITES = {
     "coordinator_core.bash_guards.guard_reap_stale_git_lock.check_reap_stale_git_lock",
     "coordinator_core.bash_guards.guard_no_optional_locks.check_git_no_optional_locks",
     "coordinator_core.bash_guards.guard_offer_git_c.check_offer_git_c",
-    "coordinator_core.bash_guards.block_worktree_sentinel_creation.check",
     "coordinator_core.bash_guards.block_noncanonical_branch_creation.check",
-    "coordinator_core.write_guards.block_worktree_sentinel_write.check",
     "coordinator_core.write_guards.nudge_peer_notice_unread.check",
 }
 
@@ -339,7 +281,7 @@ for _site, (_sibling_module, _sibling_attr) in _ASSERTED_IN_SIBLING_TESTS.items(
     getattr(importlib.import_module(_sibling_module), _sibling_attr)
 del _site, _sibling_module, _sibling_attr
 
-_DECLARING_MODULES = (cp, dwc, grsg, gnol, gogc, bwsc, bncbc, bwsw, npnu)
+_DECLARING_MODULES = (cp, dwc, grsg, gnol, gogc, bncbc, npnu)
 
 
 def test_nudge_peer_notice_unread_falls_back_as_declared() -> None:

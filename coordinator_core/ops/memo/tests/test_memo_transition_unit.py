@@ -29,6 +29,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.memo_transition as _memo_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.schema_validate import validate_memo_cross_fields
 from coordinator_core.locked_write import LockTimeout
 
@@ -71,11 +72,11 @@ def _fm_dict(memo_path) -> dict:
 def _git_init(path: Path) -> None:
     """Initialise a bare-minimum git repo so git rev-parse --show-toplevel works."""
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", str(path)], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", str(path)], check=True, capture_output=True, **no_console_creationflags())
     # Commit something so the repo is valid (not strictly required for rev-parse but safer).
     (path / ".gitkeep").touch()
-    subprocess.run(["git", "-C", str(path), "add", ".gitkeep"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "-C", str(path), "add", ".gitkeep"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "-C", str(path), "commit", "-m", "init", "--allow-empty-message"],
         check=True, capture_output=True,
         env={**__import__("os").environ, "GIT_AUTHOR_NAME": "test",
@@ -91,9 +92,9 @@ def _git_track(repo: Path, target: Path) -> None:
     env = {**__import__("os").environ, "GIT_AUTHOR_NAME": "test",
            "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "test",
            "GIT_COMMITTER_EMAIL": "t@t"}
-    subprocess.run(["git", "-C", str(repo), "add", "--", rel],
+    git_setup.run(["git", "-C", str(repo), "add", "--", rel],
                    check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "deliver memo", "--", rel],
+    git_setup.run(["git", "-C", str(repo), "commit", "-m", "deliver memo", "--", rel],
                    check=True, capture_output=True, env=env, **no_console_creationflags())
 
 
@@ -2233,7 +2234,7 @@ class TestFleetClaimGate:
     _REL = "cross-repo/inbox/memo.md"
 
     def _run(self, cwd: Path, *args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(cwd), *args], check=True, capture_output=True,
             env={**__import__("os").environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                  "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},

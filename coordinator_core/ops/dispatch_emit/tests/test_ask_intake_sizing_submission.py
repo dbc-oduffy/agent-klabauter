@@ -11,9 +11,10 @@ import pytest
 import yaml
 
 from coordinator_core.ops import sizing_intake_contract as contract
-from coordinator_core.ops.dispatch_emit import ask_compose, cli
+from coordinator_core.ops.dispatch_emit import ask_compose, cli, emit
 from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.tests.conftest import unshare_consts
 from pathlib import Path
 
 REL = "state/sizings/2026-10-14-intake.yaml"
@@ -29,6 +30,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
     monkeypatch.delenv("DELIVERABLE_ID", raising=False)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
+    # These tests read the composed script's literal text; an over-cap script would be minified and renamed.
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
     return tmp_path
 
 
@@ -44,7 +48,9 @@ def _put(repo, *, text: str = "ship it", brief=None, route=None) -> None:
 def _script(repo, *extra):
     assert cli.main(["--ask", "--sizing", REL, "--repo-root", str(repo), *extra]) == 0
     (path,) = sorted((repo / RUN_DIR_ROOT).glob("*.workflow.mjs"))
-    return path.read_text(encoding="utf-8")
+    staged = [f.read_text(encoding="utf-8") for f in sorted((repo / "state" / "warp").glob("*/prompts/*.md"))]
+    # A prompt body staged out of the script (`_readStagedPrompt`) is part of what the run reads.
+    return "\n".join([path.read_text(encoding="utf-8"), *staged])
 
 
 def _reshape(repo, *, status, intake_mark) -> None:
@@ -56,13 +62,14 @@ def _reshape(repo, *, status, intake_mark) -> None:
     (repo / REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_intake_sizing_with_brief_emits_the_brief_clause_and_sizes_in_run(repo, capsys: pytest.CaptureFixture[str]) -> None:
     _put(repo, brief=BRIEF)
     script = _script(repo)
     assert EM_BRIEF_VAR in script and BRIEF in script
     assert "phase('size')" in script
     # `_sizingPath` derives from `_sizingPathFor`, which for an intake sizing is the submitted path verbatim.
-    assert re.search(rf"const _sizingPathFor = \(r\) => REPO_ROOT \+ '/' \+ ['\"]{re.escape(REL)}['\"];", script)
+    assert re.search(rf"const _sizingPathFor = \(r\) => REPO_ROOT \+ '/' \+ ['\"]{re.escape(REL)}['\"];", unshare_consts(script, script))
     assert (
         "const _sizingPath = _boundRelOf(_scouted.sizing_path) ? REPO_ROOT + '/' + _scouted.sizing_path"
         " : _sizingPathFor(_scouted);"

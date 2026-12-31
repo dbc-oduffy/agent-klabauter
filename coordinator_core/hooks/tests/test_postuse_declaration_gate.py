@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from coordinator_core._hook_envelope import COORDINATOR_PROVENANCE_MARKER
@@ -14,12 +15,6 @@ STAMP = {COORDINATOR_PROVENANCE_MARKER + " ": ""}
 STUB_GATE = '''
 from pathlib import Path
 from types import SimpleNamespace
-
-def _repo_root(anchor):
-    for d in (Path(anchor), *Path(anchor).parents):
-        if (d / "REPO").is_file():
-            return d
-    return None
 
 def _relative(repo_root, abs_path):
     return Path(abs_path).relative_to(repo_root).as_posix()
@@ -52,7 +47,7 @@ def _plugin(tmp_path: Path, gate: str = STUB_GATE) -> Path:
     scripts.mkdir(parents=True)
     (scripts / "declaration_gate.py").write_text(gate, encoding="utf-8")
     (scripts / "hook_door_lint.py").write_text(STUB_LINT, encoding="utf-8")
-    (tmp_path / "REPO").write_text("", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
     return tmp_path / "plugin"
 
 
@@ -80,6 +75,24 @@ def test_python_edit_with_findings_returns_advisory_context(tmp_path):
     text = _context(parity.run_op(OP, _event(f, _plugin(tmp_path))))
     assert "DECLARATION-GATE (A-NEW-PYTHON-FUNCTION-DECLARES-ITS-RETURN):" in text
     assert "src/mod.py: f declares no return" in text
+
+
+def test_an_edit_asks_the_gate_for_its_after_edit_view_and_starts_no_program(tmp_path, monkeypatch):
+    gate = STUB_GATE + '''
+def after_edit(repo_root, path):
+    rel = _relative(repo_root, path)
+    return [] if rel == "src/plain.py" else [{"path": rel, "name": "after_edit"}]
+'''
+    root = _plugin(tmp_path, gate)
+    plain, told = tmp_path / "src" / "plain.py", tmp_path / "src" / "told.py"
+    plain.parent.mkdir()
+    for f in (plain, told):
+        f.write_text("def f(x):\n    return x\n", encoding="utf-8")
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, *a, **k: started.append(argv))
+    assert parity.run_op(OP, _event(plain, root)) == {}
+    assert "src/told.py: f declares no return" in _context(parity.run_op(OP, _event(told, root)))
+    assert started == []
 
 
 def test_mirror_prefix_finding_carries_the_mirror_note(tmp_path):

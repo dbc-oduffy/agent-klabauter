@@ -76,6 +76,7 @@ def repo(tmp_path: Path) -> str:
     "python3 -m pytest tests/test_a.py",
     "python3 -m pytest tests/test_a.py::test_case",
     "pytest tests/test_a.py",
+    "pytest tests/test_a.py -k some_expression",
 ])
 def test_subagent_scoped_run_is_routed_through_the_slot_wrapper(command, repo) -> None:
     assert _slotted(command, cwd=repo)
@@ -87,7 +88,8 @@ def test_this_leg_never_denies(repo) -> None:
     If this ever fails, the leg has become a refusal and DR-088's Tier-T
     carve-out has moved -- which is not this repo's call to make.
     """
-    for command in ("pytest tests/test_a.py", "cd sub && pytest tests/test_a.py"):
+    for command in ("pytest tests/test_a.py", "pytest tests/test_a.py -k expr",
+                    "cd sub && pytest tests/test_a.py"):
         assert _decision(_verdict(command, cwd=repo)) != "deny"
 
 

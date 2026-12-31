@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit.shipped_claims import (
     refused_code,
     shipped_gate,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def repo(tmp_path: Path) -> Path:
     root.mkdir()
 
     def git(*args) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags()
         )
 

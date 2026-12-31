@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.push_outstanding as po
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.push_outstanding import push_outstanding
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,7 +17,7 @@ BRANCH = "work/narrow"
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

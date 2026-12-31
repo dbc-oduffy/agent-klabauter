@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def _cache(home, *versions):
-    base = home / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    base = home / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     for v in versions:
         (base / v).mkdir(parents=True)
     return base

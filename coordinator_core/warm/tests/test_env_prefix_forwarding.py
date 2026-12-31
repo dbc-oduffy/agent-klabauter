@@ -136,6 +136,8 @@ def test_the_posix_door_carries_prefixed_names_and_nothing_else(tmp_path, runtim
         COORDINATOR_SCOPE_EMPTY="",
         COORDINATOR_OVERRIDE_="bare-prefix",
         UNRELATED_SECRET="never",  # noqa: secrets
+        GIT_AUTHOR_NAME="caller",
+        GIT_INDEX_FILE="never",
     )
     server = _ReplyingServer(sock_path, reply)
     try:
@@ -147,6 +149,8 @@ def test_the_posix_door_carries_prefixed_names_and_nothing_else(tmp_path, runtim
     prefixed = {k: v for k, v in carried.items() if is_caller_prefixed(k)}
     assert prefixed == {"COORDINATOR_OVERRIDE_BLANKET_ADD": "1", "COORDINATOR_ALLOW_QUOTED": 'a "b"'}
     assert "UNRELATED_SECRET" not in carried
+    assert carried["GIT_AUTHOR_NAME"] == "caller"
+    assert "GIT_INDEX_FILE" not in carried
 
 
 # --- the Python warm client (the `cc_invoke` leg) ---

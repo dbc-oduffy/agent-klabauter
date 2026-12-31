@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as tcl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -57,7 +58,7 @@ def test_an_attributed_row_does_not_serve_an_unrelated_item():
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -140,8 +141,10 @@ def _land(root: Path, *, peer_holds_code: bool) -> dict:
 def test_a_peer_held_code_write_is_named_withheld_and_the_item_reads_partial(repo):
     out = _land(repo, peer_holds_code=True)
 
-    assert out["committed"] is True, out
-    landed = set(_git(repo, "show", "--name-only", "--format=", "HEAD").split())
+    # A commit of the tests alone is not the run's product.
+    assert out["committed"] is False and out["refused"] == land_run.NOT_LANDED_REFUSED, out
+    assert out["unlanded_paths"] == [CODE], out
+    landed = set(_git(repo, "show", "--name-only", "--format=", out["halt_commit"]["sha"]).split())
     assert TEST in landed and CODE not in landed
     assert out["stranded"] == {"X1": [CODE]}, out
     assert [h["path"] for h in out["peer_held_left"]] == [CODE], out

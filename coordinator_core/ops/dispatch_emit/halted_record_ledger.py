@@ -5,7 +5,7 @@ Imports ``halted_record_request`` only."""
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Optional, Union
+from typing import Iterable, Mapping, Optional, Union
 
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit import halt_product_gates, halted_run, review_edits
@@ -294,6 +294,41 @@ def _sibling_held(root: Path, run_id: str, paths: Iterable[str]) -> set:
     return out
 
 
+def _unvouched_rows(record_dir: Path, manifest_doc: Optional[dict], returns: dict) -> set:
+    """The rows of ``returns`` whose reply alone is no ground to keep them: no other row waits on them and no
+    earlier run kept their reply. Landing takes every DONE reply as that row's report; a refire that skips a
+    row needs its files. Empty when the run has no readable manifest."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit import row_returns
+
+    if not returns:
+        return set()
+    doc = manifest_doc
+    if not isinstance(doc, dict):
+        try:
+            doc = json.loads((record_dir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+    rows = doc.get("rows") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return set()
+    waited = {d for r in rows if isinstance(r, dict) for d in (r.get("deps") or ()) if d != r.get("id")}
+    carried = {
+        row for row, prior in _manifest_kept_from(record_dir).items()
+        if row in returns and safe_id(prior) and row in row_returns.read(record_dir.parent / prior)
+    }
+    return set(returns) - waited - carried
+
+
+def _writes_recorded(record_dir: Path, row: str, paths: Mapping) -> bool:
+    """True when ``paths`` holds every file the manifest row declares, and one under each folder it declares."""
+    from coordinator_core.ops.dispatch_emit import kept_work
+
+    writes, under = kept_work.manifest_write_scope(record_dir, row) or ((), ())
+    return set(writes) <= set(paths) and all(any(p.startswith(u.rstrip("/") + "/") for p in paths) for u in under)
+
+
 def _record_kept(
     root: Path, record_dir_rel: str, owner: dict, withheld: dict, halted: dict, paths: list,
     consumed_returns: Optional[dict] = None, post_candidates: Iterable[str] = (), landed: Iterable[str] = (),
@@ -306,7 +341,8 @@ def _record_kept(
     owned by no kept chunk are fingerprinted under ``post_checkpoint`` when their blob was persisted;
     the rest are named under ``post_checkpoint_unpersisted``. Every kept chunk path's blob is
     persisted too; a chunk with a path that could not be is left out of ``kept.json`` and its
-    unpersisted paths are named under ``kept_unpersisted``.
+    unpersisted paths are named under ``kept_unpersisted``. A row in ``_unvouched_rows`` is kept on its
+    recorded files, never on its DONE reply alone.
     Returns ``{"kept": {...}}`` (plus ``"returns": [ids]``) when anything was recorded, else ``{}``."""
     from coordinator_core.git import call_io_scope, kept_pin
     from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -320,6 +356,11 @@ def _record_kept(
     returns = {
         k: v for k, v in (consumed_returns.items() if isinstance(consumed_returns, dict) else ())
         if isinstance(k, str) and isinstance(v, str)
+    }
+    unvouched = _unvouched_rows(record_dir, manifest_doc, returns)
+    returns = {
+        k: v for k, v in returns.items()
+        if k not in unvouched or not row_returns.is_done(v) or row_returns._TOKEN_RE.search(v)
     }
     persisted: dict = {}
     if returns:
@@ -340,7 +381,12 @@ def _record_kept(
         finished=[r for r in persisted if r not in (halted.get("stopped_rows") or ())],
     )
     # A row whose own return is not DONE never finished: its bytes ride post_checkpoint, not a kept chunk.
-    chunks = {c: e for c, e in chunks.items() if c not in returns or row_returns.is_done(returns[c])}
+    chunks = {
+        c: e for c, e in chunks.items()
+        if c not in returns or (
+            row_returns.is_done(returns[c]) and (c not in unvouched or _writes_recorded(record_dir, c, e["paths"]))
+        )
+    }
     gate = kept_work.plan_gate(halted, root)
     # A path owned by a chunk that was not kept (a peer co-declares it) is still recorded under
     # post_checkpoint, so the terminal landing has this run's own blob for it.

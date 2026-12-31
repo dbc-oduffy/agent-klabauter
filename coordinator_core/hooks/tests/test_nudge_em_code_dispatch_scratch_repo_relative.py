@@ -25,9 +25,12 @@ def test_repo_scratch_py_is_denied_shape(tmp_path: Path) -> None:
     assert hook._is_scratch_py(str(repo / "src" / "scratch" / "probe.py"))
 
 
-def test_no_repo_falls_back_to_absolute_path(tmp_path: Path) -> None:
-    assert hook._is_scratch_py(str(tmp_path / "scratch" / "probe.py"))
-    assert not hook._is_scratch_py(str(tmp_path / "other" / "probe.py"))
+def test_no_repo_falls_back_to_absolute_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    # tmp_path may itself sit under a repo or a `scratch/` dir (--basetemp), so the paths are fixed ones.
+    monkeypatch.setattr(hook, "_enclosing_repo_root", lambda abs_path: None)
+    base = Path(Path.cwd().anchor) / "no-repo"
+    assert hook._is_scratch_py(str(base / "scratch" / "probe.py"))
+    assert not hook._is_scratch_py(str(base / "other" / "probe.py"))
 
 
 def test_non_py_is_not_scratch_py(tmp_path: Path) -> None:

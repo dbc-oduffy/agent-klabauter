@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -60,7 +61,7 @@ publish._bootstrap_engine()
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW,
         env={**os.environ, "GIT_AUTHOR_DATE": _EPOCH, "GIT_COMMITTER_DATE": _EPOCH},
     ).stdout
@@ -198,6 +199,8 @@ class Side:
         real_emit = rewrite_basename.emit_published_at
         mp.setattr(rewrite_basename, "emit_published_at", lambda root, **kw: real_emit(root, when=_EPOCH))
         mp.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
+        (tmp / "store.yaml").write_text("{}\n", encoding="utf-8")
+        mp.chdir(tmp)
         mp.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         mp.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         mp.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")
@@ -216,6 +219,9 @@ class Side:
         mp.setattr(publish, "assert_dest_engine_root_viable", lambda *a, **k: True)
         mp.setattr(publish, "dispatch_standalone_guards", lambda *a, **k: None)
         mp.setattr(publish, "assert_authored_parity", lambda *a, **k: None)
+        # The fixture package has no coordinator_core importers, which these gates refuse as vacuous.
+        mp.setattr(publish, "_commit_import_name_gate", lambda *a, **k: True)
+        mp.setattr(publish, "_commit_module_attr_gate", lambda *a, **k: True)
         mp.setattr(publish, "_door_emission_is_reportable", lambda *a, **k: False)
         mp.setattr(publish, "emit_door_name_map_for_publish_row", lambda *a, **k: None)
         mp.setattr(publish, "dispatch_percolate_inject", lambda *a, **k: ())

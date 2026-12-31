@@ -1,7 +1,9 @@
-"""Ratchet: every engine module that builds a pytest argv imports coordinator_core.testing.spawn_depth.
+"""Ratchet: every engine module that builds a pytest argv imports coordinator_core.testing.spawn_depth, or its
+wrapper coordinator_core.testing.nested_session_guard (`guarded_child_env` stamps the depth and refuses past the limit).
 
 A list/tuple literal carrying adjacent "-m","pytest" (or leading with a pytest executable name) in a
-non-test coordinator_core module marks a pytest spawn site; the module must import spawn_depth so the
+non-test coordinator_core module marks a pytest spawn site (one a comparison reads is none); the module must
+import one of the two so the
 depth refusal, self-inclusion refusal and child_env stamp are reachable. Test modules are out of the
 walk: a raw test-side spawn is bounded by the root conftest's depth stamp, not by this ratchet.
 """
@@ -13,7 +15,8 @@ from pathlib import Path
 CORE = Path(__file__).resolve().parents[1]
 
 _PYTEST_NAMES = frozenset({"pytest", "py.test", "pytest.exe", "py.test.exe"})
-_SPAWN_DEPTH = "coordinator_core.testing.spawn_depth"
+_ROUTES = frozenset({"spawn_depth", "nested_session_guard"})
+_ROUTE_MODULES = frozenset(f"coordinator_core.testing.{name}" for name in _ROUTES)
 
 # path (relative to coordinator_core, posix) -> reason the argv is never executed.
 ALLOWLIST: dict[str, str] = {
@@ -21,6 +24,11 @@ ALLOWLIST: dict[str, str] = {
         "_CLASS_TOKENS is a tuple of executable-name stems matched against a foreign process's command "
         "line; it is never executed as an argv"
     ),
+    "ops/dispatch_emit/land_run_joint.py": (
+        "names the command for `clean_export`'s record; `clean_overlay_verify` builds and routes the run"
+    ),
+    "ops/dispatch_emit/ledger_stale_rerun.py": "a list of failing ids whose fallback is the word pytest",
+    "ops/dispatch_emit/overlay_verify_measure.py": "LEGS names a measured leg",
 }
 
 
@@ -33,8 +41,9 @@ def _is_str(node: ast.AST, values: frozenset[str] | str) -> bool:
 def pytest_argv_sites(tree: ast.AST) -> list[int]:
     """Line numbers of list/tuple literals that spell a pytest argv."""
     lines: list[int] = []
+    compared = {id(side) for node in ast.walk(tree) if isinstance(node, ast.Compare) for side in (node.left, *node.comparators)}
     for node in ast.walk(tree):
-        if not isinstance(node, (ast.List, ast.Tuple)):
+        if not isinstance(node, (ast.List, ast.Tuple)) or id(node) in compared:
             continue
         elts = node.elts
         adjacent = any(_is_str(a, "-m") and _is_str(b, "pytest") for a, b in zip(elts, elts[1:]))
@@ -47,12 +56,12 @@ def pytest_argv_sites(tree: ast.AST) -> list[int]:
 def imports_spawn_depth(tree: ast.AST) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            if any(a.name == _SPAWN_DEPTH for a in node.names):
+            if any(a.name in _ROUTE_MODULES for a in node.names):
                 return True
         elif isinstance(node, ast.ImportFrom):
-            if node.module == _SPAWN_DEPTH:
+            if node.module in _ROUTE_MODULES:
                 return True
-            if node.module == "coordinator_core.testing" and any(a.name == "spawn_depth" for a in node.names):
+            if node.module == "coordinator_core.testing" and any(a.name in _ROUTES for a in node.names):
                 return True
     return False
 
@@ -97,12 +106,14 @@ def test_routed_pytest_argv_is_accepted():
         "from coordinator_core.testing import spawn_depth",
         "import coordinator_core.testing.spawn_depth",
         "from coordinator_core.testing.spawn_depth import child_env",
+        "from coordinator_core.testing.nested_session_guard import guarded_child_env",
     ):
         src = f"import subprocess, sys\n{imp}\nsubprocess.run([sys.executable, '-m', 'pytest'])\n"
         assert unrouted_sites(src) == [], imp
 
 
 def test_non_pytest_argv_is_not_a_site():
+    assert unrouted_sites("import subprocess\nif argv[1:3] == ['-m', 'pytest'] or argv[0] in ('pytest', 'py.test'):\n    pass\n") == []
     assert unrouted_sites("import sys\nx = [sys.executable, '-m', 'pip']\ny = ['git', 'status']\n") == []
 
 

@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, ask_stage
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import read_stage_reply
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
@@ -20,7 +21,7 @@ RUN_ID = "warp-2026-10-17-refire-added-rows-20261017T050000-a1b2c3"
 
 
 def _git(repo, *args):
-    subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _row(rid, disposition="open", deps=(), slot=False):

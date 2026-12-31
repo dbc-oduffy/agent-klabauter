@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Launch muse as a coordinator EM via a fail-closed rung ladder; bare `muse` is unchanged."""
+"""Launch muse as a coordinator EM via a fail-closed rung ladder; bare `muse` is unchanged.
+
+A session starts with `--yolo` when the handbrake is off (`_launch_defaults.handbrake_off`) and `--approval-mode never`
+(no prompts, sandbox kept) otherwise, at medium effort; a flag of the caller's or an effort in Muse's settings wins.
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,18 @@ import time
 from pathlib import Path
 from typing import Mapping, NamedTuple, Optional
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def _bind_unimatrix() -> None:
     """Import the sibling `_unimatrix` package on first use (not at import); absent binds None and disables the bar."""
     g = globals()
@@ -24,6 +40,7 @@ def _bind_unimatrix() -> None:
     bin_dir = str(Path(__file__).resolve().parent)
     if bin_dir not in sys.path:
         sys.path.insert(0, bin_dir)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
     try:
         from _unimatrix import pty_bar as _pb, status_bar_line as _sbl
         from _unimatrix.pty_bar import clear_row as _cr, paint_row as _pr
@@ -163,6 +180,50 @@ def untrusted_workspace_line(cwd: str, environ: Mapping[str, str], platform: str
 def strip_coordinator(argv: list[str]) -> list[str]:
     """Drop `--coordinator`. The real muse binary does not know that flag."""
     return [arg for arg in argv if arg != "--coordinator"]
+
+
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
+# external-constraint: muse 1.4.25 commands that start no agent session (`muse --help`)
+_PLAIN_COMMANDS = frozenset({
+    "config", "export", "trace", "model-profile", "skills", "voice", "plugins", "sandbox", "schema", "attach",
+    "session-message", "sessions", "mcp", "auth", "login", "logout", "usage", "init",
+})
+_ANSWER_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
+
+
+def _launch_flags(extra: list[str]) -> list[str]:
+    """The permission and effort flags this launch adds; [] for a command that starts no session."""
+    options = extra[:extra.index("--")] if "--" in extra else extra
+    names = {a.split("=", 1)[0] for a in options if a.startswith("-")}
+    if extra[:1] and extra[0] in _PLAIN_COMMANDS or names & _ANSWER_FLAGS:
+        return []
+    flags: list[str] = []
+    if not any(n in ("--approval-mode", "--disable-approval", "--yolo", "--permission-profile") or n.startswith("--sandbox")
+               for n in names):
+        flags += ["--yolo"] if _handbrake_off() else ["--approval-mode", "never"]
+    if extra[:1] not in (["resume"], ["exec"]) and names.isdisjoint({"--reasoning-effort", "--effort"}):
+        settings = _muse_settings()
+        if not settings.get("reasoning_effort") and not settings.get("model_reasoning_efforts"):
+            flags += ["--reasoning-effort", "medium"]
+    return flags
+
+
+def launch_argv(binary: str, extra: list[str]) -> list[str]:
+    """`interactive_argv` with the launch's default permission and effort flags behind the contributor flag."""
+    base = interactive_argv(binary, extra)
+    at = base.index(CONTRIBUTOR_FLAG) + 2
+    return [*base[:at], *_launch_flags([*base[1:at - 2], *base[at:]]), *base[at:]]
 
 
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
@@ -399,6 +460,7 @@ def _status_row(session_id: str, store=None, facts=None, *, compact: bool = Fals
 
 def render_line(status: object, columns: int | None = None, reserve: int = 0) -> str:
     """The shared styled status line for conformance and single-line renders."""
+    _engine_root()
     from coordinator_core.tui_status.model import render
 
     return render(status, family="muse", columns=columns, reserve=reserve, styled=True)
@@ -406,6 +468,7 @@ def render_line(status: object, columns: int | None = None, reserve: int = 0) ->
 
 def reference_model() -> object:
     """The conformance reference status, built the way `_status_row` builds a session's model."""
+    _engine_root()
     from coordinator_core.tui_status.model import REFERENCE, StatusModel
 
     return StatusModel(**{field: getattr(REFERENCE, field) for field in REFERENCE.__dataclass_fields__})
@@ -437,6 +500,7 @@ def _register_launched(session_id: str, pid: int) -> None:
 def enroll_at_start(pid: int, *, enroll=None, register=None, sleep=time.sleep, attempts: int = ENROLL_ATTEMPTS) -> Optional[str]:
     """Enroll and register the root spawned as `pid` once its native record exists; the session id, or None."""
     if enroll is None:
+        _bind_unimatrix()
         from _unimatrix.adapters import muse
 
         enroll = muse.enroll_launched
@@ -860,6 +924,7 @@ def _host_alive(pid: int) -> bool:
 def _spawn_follower(session_id: str) -> None:
     """Start the follower. posix: no console of its own, it opens /dev/tty. win32: it must inherit the hook's
     console (CREATE_NO_WINDOW would give it a hidden one), so nothing is spawned when the hook has none."""
+    _bind_unimatrix()
     flags = 0 if sys.platform == "win32" else getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if sys.platform == "win32" and not _has_console():
         return
@@ -873,7 +938,7 @@ def _spawn_follower(session_id: str) -> None:
     if not admission.admitted:
         print(f"muse-coordinator: row follower not admitted: {admission.reason}", file=sys.stderr)
         return
-    follower = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
+    follower = subprocess.Popen([_python(), str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
                       *([str(host)] if host is not None else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      close_fds=True, creationflags=flags)  # popup-intentional-last-resort: win32 follower must share the muse console
@@ -982,7 +1047,7 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
     if found.binary is None:
         print("muse-coordinator: no muse binary; rungs tried:\n  " + "\n  ".join(found.tried), file=sys.stderr)
         return 2
-    command = interactive_argv(found.binary, args)
+    command = launch_argv(found.binary, args)
     delta = env_delta(env)
     if dry:
         print(json.dumps({"binary": found.binary, "rung": found.rung, "argv": command, "env_delta": delta}, indent=2))
@@ -1012,7 +1077,7 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
         if proxied is not None:
             return proxied
     if plat == "win32":
-        return subprocess.call(command)  # popup-intentional-last-resort: Muse shares the invoking console
+        return subprocess.call(command, creationflags=0)  # popup-intentional-last-resort: Muse shares the invoking console
     os.execv(command[0], command)
     return 0
 

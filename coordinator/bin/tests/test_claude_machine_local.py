@@ -1,4 +1,4 @@
-"""test_claude_machine_local — pytest coverage for the shell-out ergonomic wrapper.
+"""test_claude_machine_local — pytest coverage for the in-process path reader.
 
 Spec backlink: docs/plans/2026-05-20-portable-code-substrate.md §5.1 (Chunk 1 tests)
 
@@ -11,8 +11,7 @@ Coverage (per plan AC7):
      (mock subprocess.run; assert it was NOT called).
   4. Re-import idempotency: from claude_machine_local import repos twice yields a repos
      that resolves correctly (Python caches modules; smoke test).
-  5. Memoization: call repos.project_rag twice; verify subprocess.run called
-     only once (via mock cache-dict inspection).
+  5. Memoization: call repos.project_rag twice; the registry is asked once.
   6. Empty-value case: monkeypatch reader via MACHINE_LOCAL_REGISTRY_DIR to a tmp
      directory whose registry.local.toml declares "repos.empty_test" = "" (the
      user-explicit layer that round-trips empty values with rc=0 — see
@@ -21,9 +20,8 @@ Coverage (per plan AC7):
   7. Settings-home resolution ladder (DR-072): COORDINATOR_SETTINGS_HOME override
      wins; CLAUDE_HOME is honored when unset; default falls back to
      ~/.agent-coordinator-settings (the legacy directory while only it exists).
-     Also asserts _reader_invocation composes
-     <settings-home>/bin/_machine_local.py under sys.executable — never the
-     bare-name `machine-local` wrapper.
+     Also asserts _reader_path composes <settings-home>/bin/_machine_local.py.
+  8. No read starts a process, a second key sees a changed registry, a stalled read and a malformed file raise.
 
 All tests that require a live registry key skip gracefully (pytest.skip) when the key
 is absent — operator config is not guaranteed in CI or on fresh setups.
@@ -33,11 +31,13 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -171,26 +171,96 @@ def test_reimport_idempotency():
     )
 
 
-def test_memoization_subprocess_called_once():
-    cli_val = _cli_get("repos.project_rag")
-    if cli_val is None:
-        pytest.skip("repos.project_rag not set on this machine")
+def _registry(tmp_path, monkeypatch, text: str):
+    """The template under test over its own reader and a made-up registry."""
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    shutil.copy(os.path.join(_TEMPLATES_BIN_DIR, "_machine_local.py"), home / "bin" / "_machine_local.py")
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    (registry / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
+    (registry / "registry.local.toml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    monkeypatch.delenv("MACHINE_LOCAL_DEPTH", raising=False)
+    return _fresh_template_module(), registry / "registry.local.toml"
 
-    mod = _fresh_module()
 
-    with patch.object(mod, "subprocess") as mock_subprocess_mod:
-        fake_result = MagicMock()
-        fake_result.returncode = 0
-        fake_result.stdout = cli_val
-        fake_result.stderr = ""
-        mock_subprocess_mod.run.return_value = fake_result
+def test_a_name_is_read_once(tmp_path, monkeypatch):
+    mod, _ = _registry(tmp_path, monkeypatch, f'"repos.alpha" = "{tmp_path.as_posix()}"\n')
+    asked = []
+    real = mod.get
+    monkeypatch.setattr(mod, "get", lambda key: asked.append(key) or real(key))
+    assert mod.repos.alpha == mod.repos.alpha == Path(tmp_path.as_posix())
+    assert asked == ["repos.alpha"]
 
-        _ = mod.repos.project_rag
-        _ = mod.repos.project_rag
 
-        assert mock_subprocess_mod.run.call_count == 1, (
-            f"Expected subprocess.run called once, got {mock_subprocess_mod.run.call_count}"
+def test_reads_start_no_process_and_answer_as_the_cli(tmp_path, monkeypatch, capsys):
+    mod, local = _registry(
+        tmp_path, monkeypatch, f'"repos.alpha" = "{tmp_path.as_posix()}"\n"paths.root" = "x"\n"paths.below" = "${{paths.root}}/y"\n"paths.empty" = ""\n'
+    )
+    monkeypatch.setenv("REPO_BETA", tmp_path.as_posix())
+    keys = ("repos.alpha", "repos.beta", "paths.root", "paths.below", "paths.empty", "paths.nope")
+    cli = []
+    for key in keys:
+        done = subprocess.run(
+            [sys.executable, mod._reader_path(), "get", key], capture_output=True, text=True, **no_console_creationflags()
         )
+        cli.append(done.stdout.strip() if done.returncode == 0 else None)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError(f"a read started a process: {args}")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    assert [mod.get(key) for key in keys] == cli == [tmp_path.as_posix(), tmp_path.as_posix(), "x", "x/y", "", None]
+    local.write_text('"paths.root" = "z"\n', encoding="utf-8")
+    assert mod.get("paths.root") == "z"
+    assert capsys.readouterr().out == ""
+
+
+def test_a_registered_folder_that_is_gone_raises(tmp_path, monkeypatch):
+    mod, _ = _registry(tmp_path, monkeypatch, f'"repos.gone" = "{(tmp_path / "gone").as_posix()}"\n')
+    with pytest.raises(RuntimeError, match="not a directory"):
+        _ = mod.repos.gone
+
+
+def test_a_malformed_registry_raises_and_does_not_end_the_caller(tmp_path, monkeypatch, capsys):
+    mod, _ = _registry(tmp_path, monkeypatch, "not toml = = \n")
+    with pytest.raises(RuntimeError, match=r"failed \(2\)"):
+        mod.get("paths.root")
+    assert "registry.local.toml" in capsys.readouterr().err
+
+
+def test_a_stalled_read_times_out_and_the_next_one_answers(tmp_path, monkeypatch):
+    mod, _ = _registry(tmp_path, monkeypatch, '"paths.root" = "x"\n')
+    assert mod.get("paths.root") == "x"
+    release = threading.Event()
+    monkeypatch.setattr(mod._READER[1], "resolve_one", lambda key: (0, str(release.wait(30))))
+    monkeypatch.setattr(mod, "_READ_TIMEOUT_S", 0.05)
+    try:
+        with pytest.raises(RuntimeError, match="timed out"):
+            mod.get("paths.root")
+        monkeypatch.setattr(mod, "_READ_TIMEOUT_S", 20.0)
+        assert mod.get("paths.root") == "x"
+    finally:
+        release.set()
+
+
+def test_an_updated_reader_is_loaded_again(tmp_path, monkeypatch):
+    mod, _ = _registry(tmp_path, monkeypatch, '"paths.root" = "x"\n')
+    assert mod.get("paths.root") == "x"
+    reader = Path(mod._reader_path())
+    before = reader.stat().st_mtime_ns
+    reader.write_text(reader.read_text(encoding="utf-8") + "\n\ndef resolve_one(key):\n    return 0, 'new'\n", encoding="utf-8")
+    os.utime(reader, ns=(before + 10**9, before + 10**9))
+    assert mod.get("paths.root") == "new"
+
+
+def test_a_nested_read_is_refused(tmp_path, monkeypatch):
+    mod, _ = _registry(tmp_path, monkeypatch, '"paths.root" = "x"\n')
+    monkeypatch.setenv("MACHINE_LOCAL_DEPTH", "1")
+    with pytest.raises(RuntimeError, match="nested"):
+        mod.get("paths.root")
 
 
 def test_empty_value_raises_attribute_error(tmp_path, monkeypatch):
@@ -255,14 +325,10 @@ def test_settings_home_default_falls_back_to_home(monkeypatch, tmp_path):
     assert mod._settings_home() == os.path.join(str(tmp_path), ".agent-coordinator-settings")
 
 
-def test_reader_invocation_composes_settings_home_impl_path(monkeypatch):
+def test_reader_path_composes_settings_home_impl_path(monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", "/tmp/probe-settings-home")
-    mod = _fresh_module()
-    invocation = mod._reader_invocation()
-    assert invocation[0] == sys.executable
-    assert invocation[1] == str(
-        Path("/tmp/probe-settings-home") / "bin" / "_machine_local.py"
-    )
+    mod = _fresh_template_module()
+    assert mod._reader_path() == str(Path("/tmp/probe-settings-home") / "bin" / "_machine_local.py")
 
 
 def test_help_survives_a_cp1252_default_stdout():

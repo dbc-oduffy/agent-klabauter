@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -47,7 +48,7 @@ def _dest(tmp_path: Path) -> Path:
 
 def _git(cwd: Path, *args: str) -> None:
     # popup-safe-env-suppressed
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
         cwd=str(cwd),
         check=True,

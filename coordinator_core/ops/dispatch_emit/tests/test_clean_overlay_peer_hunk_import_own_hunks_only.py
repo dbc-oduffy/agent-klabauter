@@ -1,7 +1,6 @@
 """A run-touched file that also carries a halted peer's hunk importing a symbol only an uncommitted peer file defines reaches the clean mirror at HEAD plus the run's own hunks; a block the run's and the peer's lines share halts by name (`overlay_inseparable`), never as a zero-run `test_infra_failure`."""
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, run_token, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -34,25 +34,8 @@ TEST_OWN = "from A import base, own\n\n\ndef test_base():\n    assert base() == 
 PEER_SRC = "def helper():\n    return 7\n"
 OTHER_HEAD = "C = 1\n"
 OTHER_PEER = "C = 1\nfrom b_new import helper\n"
-PROBE = (
-    "import hashlib, os, sys\n"
-    "def held(a):\n"
-    "    path, want = a.lstrip('?').split('=')\n"
-    "    if a.startswith('?') and not os.path.exists(path):\n"
-    "        return want\n"
-    "    return hashlib.sha1(open(path, 'rb').read()).hexdigest()\n"
-    "bad = [a for a in sys.argv[1:] if held(a) != a.split('=')[1]]\n"
-    "print('NOT-AT-EXPECTED-BYTES', bad, file=sys.stderr)\n"
-    "sys.exit(3 if bad else 0)\n"
-)
-
-
-def _sha1(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()
-
-
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -148,10 +131,10 @@ def test_the_own_delta_export_is_green_though_a_peer_hunk_imports_a_symbol_only_
     assert code == 0
 
 
-def test_the_mirror_holds_the_run_touched_file_at_head_plus_the_run_s_hunk_only(separable):
-    code = _export(separable, sys.executable, "-c", PROBE, f"{MOD}={_sha1(MOD_OWN)}")
+def test_the_overlay_holds_the_run_touched_file_at_head_plus_the_run_s_hunk_only(separable):
+    _paths, overrides = cov.own_delta(separable, RUN, [MOD, TEST])
 
-    assert code == 0
+    assert overrides[MOD] == MOD_OWN.encode("utf-8")
 
 
 def test_a_block_the_run_and_the_peer_share_halts_as_overlay_inseparable_naming_file_peer_lines_owner_and_next_action(merged, capfd):
@@ -163,13 +146,7 @@ def test_a_block_the_run_and_the_peer_share_halts_as_overlay_inseparable_naming_
     assert "ran zero tests" not in err and "test_infra_failure" not in err, err
 
 
-def test_a_peer_only_file_the_run_never_touched_stays_at_head_in_the_mirror(separable):
-    code = _export(separable, sys.executable, "-c", PROBE, f"?{OTHER}={_sha1(OTHER_HEAD)}")
+def test_a_peer_only_file_the_run_never_touched_stays_at_head_in_the_overlay(separable):
+    paths, overrides = cov.own_delta(separable, RUN, [MOD, TEST])
 
-    assert code == 0
-
-
-
-
-
-
+    assert OTHER not in paths or overrides[OTHER] == OTHER_HEAD.encode("utf-8")

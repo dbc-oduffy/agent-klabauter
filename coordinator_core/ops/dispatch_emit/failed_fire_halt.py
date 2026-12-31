@@ -4,7 +4,7 @@ Without this a Workflow that dies mid-run (a worker reply that never parses, an 
 1 with no ``halted.json``: nothing counts it and a resumed run's prior record stays ``resumed``.
 ``halt_failed_fire`` is the one writer, through ``halted_run.write_halt_marker`` (what a first-time halt
 uses): a ``resumed`` marker is replaced by a ``halted`` one naming the new failure; a ``halted`` marker
-is left as is; a run with no record dir is not invented. The new record is then committed by
+is left as is; a run with no record dir is not invented, except an emitted research run. The new record is then committed by
 ``dispatch.terminal_commit`` given ``halted_by``, the call a first halt's next_action makes, so it lands
 as the same named-path halt commit and counts in the committed halt tally. Never raises.
 """
@@ -72,27 +72,84 @@ def stage_pending_cause(result: object) -> Optional[str]:
     return f"stage {stage} was still pending when the script returned; next action: {nxt}"
 
 
+def landed_whole(record: object, result: object = None) -> Optional[str]:
+    """The landed sha when fire *record*'s own landing committed and left no row, path or halt of its run over, else None.
+
+    invariant: the exit criterion's verdict is not asked: landed work is never halted for it nor started again."""
+    record = record if isinstance(record, dict) else {}
+    landing = record.get("landing")
+    result = result if isinstance(result, dict) else record.get("result")
+    if not isinstance(landing, dict) or not isinstance(result, dict):
+        return None
+    if landing.get("committed") is not True or not _str(landing.get("sha")):
+        return None
+    if any(landing.get(key) for key in ("refused", "halted", "error", "withheld", "ledger_partial")):
+        return None
+    if any(result.get(key) for key in ("refused", "halted", "halted_by", "error", "withheld", "blocked", "stage_pending", "runs")):
+        return None
+    owed = {o.get("id") for o in result.get("owed") or () if isinstance(o, dict)}
+    if any(row not in owed for row in result.get("incomplete") or ()):
+        return None
+    return landing["sha"]
+
+
+def _older_halt(marker: dict, started_at: object) -> bool:
+    """True when `marker` is a halt written before the fire that began at `started_at`: it says nothing of how that fire ended.
+
+    trap: a fire of a halted run need not turn the marker to `resumed` first (a run found never dispatched, then started)."""
+    from coordinator_core.ops.dispatch_emit.auto_resume_gate import _epoch
+
+    if marker.get("status") != halted_run.STATUS_HALTED or type(started_at) not in (int, float):
+        return False
+    written = _epoch(marker.get(halted_run.HALTED_AT_FIELD))
+    return written is not None and written < started_at
+
+
 def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Optional[dict] = None,
                      *, halted: str = HALT_RUN_FAILED, marker_only: bool = False,
-                     fire_record: Optional[dict] = None, owner_lost: bool = False) -> list:
+                     fire_record: Optional[dict] = None, result: object = None, started_at: Optional[float] = None) -> list:
     """Write and commit the halt record for each run; return the ids written. *commits* receives each commit reply.
 
     A named *halted* cause other than `run_failed` replaces a prior halt that names a different cause: that stale record
     (an adopted `orphaned` halt a refire re-armed) says nothing of why this fire failed, and leaving it commits no halt.
+    So is a halt older than the fire (*started_at*, else that of *fire_record*).
     *marker_only* writes the marker and spawns nothing; `commit_written_halt` commits it later.
     A `driver_exited_unstaged` halt takes *fire_record* (the fire that exited) for its receipt, fire id, owner and sizing.
-    *owner_lost* (a dead headless owner) makes a run with no resolvable sizing carry the abandon `next_action` instead of none.
+    A run with no resolvable sizing carries the abandon `next_action`; a research run's names the rerun.
+    A research run whose *result* is a stage halt or a refused `research.close` gets that halt instead, with or
+    without a record dir; the refused-close marker is not committed, as `research.close` leaves its own.
+    Any other failure of an undelivered research run is recorded in its `state/warp` dir, created when absent,
+    unless *result* is a refused close, whose record is `research.close`'s own.
     """
+    from coordinator_core.ops.dispatch_emit import research_close_halt, returned_halt
+    from coordinator_core.ops.workflow_fire import fire
+
+    refused_close = isinstance(result, dict) and fire._close_refusal_reason(result) is not None
     written: list = []
     reason = f"fire failed: {error}"[:_REASON_MAX]
     for run_id in run_ids:
         try:
-            rd = record_dir(Path(repo_root), run_id)
-            if not rd.is_dir():
+            if research_close_halt.record_returned_refusal(Path(repo_root), run_id, result):
+                written.append(run_id)
+                continue
+            if (returned_halt.research_stage_halt(result, run_id)
+                    and returned_halt.origin_research_run(Path(repo_root), run_id)):
+                if returned_halt.write_research_stage_halt(Path(repo_root), run_id, result) is None:
+                    continue
+                written.append(run_id)
+                if marker_only:
+                    continue
+                reply = commit_written_halt(Path(repo_root), run_id)
+                if commits is not None:
+                    commits[run_id] = reply
+                continue
+            research = returned_halt.research_state_dir(Path(repo_root), run_id)
+            rd = research or record_dir(Path(repo_root), run_id)
+            if not rd.is_dir() and (research is None or refused_close or run_delivered(Path(repo_root), run_id)):
                 continue
             prior = halted_run._read(rd) or {}
             stale = (halted != HALT_RUN_FAILED and prior.get("status") == halted_run.STATUS_HALTED
-                     and prior.get("halted") != halted)
+                     and prior.get("halted") != halted) or _older_halt(prior, started_at or (fire_record or {}).get("started_at"))
             if prior.get("status") in _KEEP_STATUSES and not stale:
                 continue
             unstaged = None
@@ -101,13 +158,20 @@ def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Option
             elif fire_record and halted == HALT_DRIVER_EXITED_STAGED_NOT_LANDED:
                 unstaged = staged_context(Path(repo_root), run_id, fire_record, prior)
             sizing_rel = ((unstaged or {}).get("sizing_rel") or prior.get("sizing_rel")
-                          or _token_sizing(Path(repo_root), run_id) or _submission_sizing(Path(repo_root), run_id, rd))
+                          or _str(_read_intake(rd).get("sizing_rel"))
+                          or _token_sizing(Path(repo_root), run_id) or _submission_sizing(Path(repo_root), run_id, rd)
+                          or halted_run.bound_sizing_rel(Path(repo_root), run_id))
+            origin = returned_halt.origin_research_run(Path(repo_root), run_id) if research else None
+            if not sizing_rel and origin and origin != run_id:
+                sizing_rel = _submission_sizing(Path(repo_root), origin, record_dir(Path(repo_root), origin))
             action = None
             if sizing_rel:
                 from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
 
                 action = refire_next_action_for(halted, run_id=run_id, sizing_rel=sizing_rel, detail=reason)
-            elif unstaged or owner_lost:
+            elif research:
+                action = _rerun_next_action(run_id, reason)
+            else:
                 action = _abandon_next_action(run_id, reason)
             if unstaged and not sizing_rel:
                 unstaged["extra"]["sizing_rel_absent_reason"] = _SIZING_ABSENT_REASON
@@ -172,6 +236,17 @@ def _read_intake(rd: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _rerun_next_action(run_id: str, reason: str) -> dict:
+    """The exit action of a research run with no sizing to refire: re-emit it through `research.rerun_emit`."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    return halt_refire.exit_next_action(
+        reason=reason,
+        route=halt_refire.ROUTE_RESUME,
+        call=f"coordinator-invoke research.rerun_emit '{json.dumps({'run_id': run_id})}'",
+    )
 
 
 def _abandon_next_action(run_id: str, reason: str) -> dict:
@@ -477,8 +552,10 @@ def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None, ch
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.warm.live_runs import run_stage_live
 
+    from coordinator_core.ops.dispatch_emit import returned_halt
+
     rd = record_dir(repo_root, run_id)
-    if not rd.is_dir():
+    if not rd.is_dir() and returned_halt.research_state_dir(repo_root, run_id) is None:
         return "no record dir"
     if record is not None and _source_only_drained(repo_root, run_id, record):
         return "source-only drained, landing owed"
@@ -488,15 +565,25 @@ def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None, ch
         sibling = superseding_fire(repo_root, record)
         if sibling:
             return f"{_SUPERSEDED_PREFIX}{sibling}"
-    if status in _KEEP_STATUSES:
+    if status in _KEEP_STATUSES and not _older_halt(marker, (record or {}).get("started_at")):
         return f"marker already {status}"
     if run_delivered(repo_root, run_id):
         return "research finished"
-    if (read_run_stage(repo_root, run_id) or {}).get("stage") in ("landed", "complete"):
+    stage = read_run_stage(repo_root, run_id) or {}
+    if stage.get("stage") in ("landed", "complete"):
         return "run-stage landed"
     if stage_wait.read(repo_root, run_id) is not None:
         return "recorded stage wait"
-    if check_live and run_stage_live(repo_root, run_id):
+    # A recent mint belongs to the submitter. It does not keep its exited driver alive.
+    if (check_live and record and record.get("state") == "exited" and record.get("execution_started")
+            and record.get("fire_id") and stage.get("fire_id")):
+        from coordinator_core.ops.workflow_fire import fire
+
+        if stage["fire_id"] != record["fire_id"]:
+            return "run-stage bound to another fire"
+        if halted_run.fire_live(repo_root, run_id) or fire.live_em_driver(repo_root, run_id):
+            return "another driver of the run is live"
+    elif check_live and run_stage_live(repo_root, run_id):
         return "run-stage live"
     child = minted_run.pending_chained_child(repo_root, run_id)
     if child:
@@ -518,6 +605,17 @@ def _close_research_parents(root: Path, run_id: str) -> dict:
         return {}
 
 
+def _driver_result(record: dict) -> dict:
+    """The return value a driver fire's log envelope carries, else the record's own `segment_halts`."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    text = fire._read_log_window(record.get("log_path") or "")
+    result = fire._result_object(fire._terminal_envelope(text) if text else None)
+    if result.get("segment_halts") or result.get("halted"):
+        return result
+    return {"segment_halts": record.get("segment_halts")}
+
+
 def halt_unlanded_fire(record: dict) -> dict:
     """Halt the run a fire that ended without landing was driving; return the `unlanded_halt` stamp for the fire record.
 
@@ -530,7 +628,33 @@ def halt_unlanded_fire(record: dict) -> dict:
     try:
         from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
+        from coordinator_core.ops.dispatch_emit import returned_halt
+
         root, run_id = Path(record["repo_root"]), record["run_id"]
+        if record.get("outcome") == "halted" and returned_halt.research_run_id(run_id):
+            result = _driver_result(record)
+            # Any other `halted` cause already has its own marker and is no failed-fire kind.
+            if not returned_halt.research_stage_halt(result, run_id):
+                stamp["skipped"] = "no research stage halt"
+                return stamp
+            stamp["runs"] = halt_failed_fire(root, [run_id], "halted", marker_only=True, result=result)
+            if stamp["runs"]:
+                marker = halted_run._read(record_dir(root, run_id)) or {}
+                stamp["halted"], stamp["reason"] = marker.get("halted"), marker.get(halted_run.HALT_REASON_FIELD)
+            else:
+                stamp["skipped"] = "no halt written"
+            return stamp
+        if record.get("outcome") == "failed" and returned_halt.research_run_id(run_id):
+            from coordinator_core.ops.dispatch_emit import research_close_halt
+            from coordinator_core.ops.workflow_fire import fire
+
+            text = fire._read_log_window(record.get("log_path") or "")
+            returned = fire._result_object(fire._terminal_envelope(text) if text else None)
+            if research_close_halt.record_returned_refusal(root, run_id, returned):
+                # No `runs`: a halt commit would rewrite the marker without its `failed_close` field.
+                stamp["halted"] = research_close_halt.HALT_RESEARCH_CLOSE_FAILED
+                stamp["skipped"] = "research.close halt recorded"
+                return stamp
         if run_delivered(root, run_id) and not (halted_run._read(record_dir(root, run_id)) or {}).get("status"):
             stamp["skipped"] = "research finished"
             stamp["parents_closed"] = _close_research_parents(root, run_id)
@@ -551,6 +675,10 @@ def halt_unlanded_fire(record: dict) -> dict:
                     _reconcile_superseded(rd, marker, skip[len(_SUPERSEDED_PREFIX):])
             return stamp
         halted, said = driver_cause(record)
+        if record.get("failure_subtype") == "login_required":
+            from coordinator_core.ops.dispatch_emit.auto_resume_gate import LOGIN_CAUSE
+
+            halted, said = LOGIN_CAUSE, "Claude login required"
         halted = halted or (HALT_DRIVER_EXITED_UNSTAGED if unstaged
                             else HALT_DRIVER_EXITED_STAGED_NOT_LANDED if staged else HALT_RUN_FAILED)
         error = f"the driver ended {record.get('outcome')} without landing: {said or record.get('outcome_basis')}"
@@ -558,8 +686,7 @@ def halt_unlanded_fire(record: dict) -> dict:
         owner_lost = isinstance(cause, dict) and bool(cause.get("text"))
         if owner_lost:
             error = f"{cause['text']}; {error}"
-        stamp["runs"] = halt_failed_fire(root, [run_id], error, halted=halted, marker_only=True, fire_record=record,
-                                       owner_lost=owner_lost)
+        stamp["runs"] = halt_failed_fire(root, [run_id], error, halted=halted, marker_only=True, fire_record=record)
         stamp["halted"] = halted
         if stamp["runs"]:
             stamp["reason"] = (halted_run._read(record_dir(root, run_id)) or {}).get(halted_run.HALT_REASON_FIELD)

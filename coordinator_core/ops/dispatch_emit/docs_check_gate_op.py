@@ -79,7 +79,7 @@ def _reprobe() -> tuple[bool, str]:
 def _down_message(branch: str, raw: str) -> str:
     """Halt text naming the real corpus, the probe that failed, its raw output and the restorer."""
     probe = (
-        "engine_domain_status engine_queryable=false" if branch == "engine_queryable_false"
+        "engine status engine_queryable=false" if branch == "engine_queryable_false"
         else "docs-checker project calls all refused (connection refused)"
     )
     shown = raw or "no output (probe CLI absent or silent)"

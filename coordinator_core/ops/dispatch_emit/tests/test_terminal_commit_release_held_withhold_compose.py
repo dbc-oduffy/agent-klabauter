@@ -30,8 +30,9 @@ def _sha(text: str) -> str:
 def _fire(repo, drifted: str, **params) -> dict:
     request = CommitRequest(chunks=(
         ChunkCommit(id="C1", title="t1", paths=("a.py", "shared.py")),
-        ChunkCommit(id="C2", title="t2", paths=("shared.py", "b.py")),
+        ChunkCommit(id="C2", title="t2", paths=("shared.py", "b.py"), report="c2-report.md"),
     ))
+    (repo / "c2-report.md").write_text("C2 ran\n", encoding="utf-8")
     (repo / "run.mjs").write_text("// s\n" + render_marker(request) + "\n", encoding="utf-8", newline="")
     for rel, text in _TEXT.items():
         (repo / rel).write_text("DRIFTED\n" if rel == drifted else text, encoding="utf-8", newline="")

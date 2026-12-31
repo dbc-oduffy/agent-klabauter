@@ -9,7 +9,6 @@ from coordinator_core.bash_guards import (
     block_approval_sentinel_creation as approval,
     block_dev_repo_sentinel_removal as dev_repo,
     block_worktree_creation as worktree,
-    block_worktree_sentinel_creation as worktree_sentinel,
 )
 from coordinator_core.guard_messages.alternative_record import (
     AlternativeRecord,
@@ -40,8 +39,6 @@ _CASES = [
 _ADVISORY_CASES = [
     ("approval-direct", lambda: approval.check_ungated(_payload("touch .coordinator-doctrine-edit-approved"))),
     ("approval-indirection", lambda: approval.check_ungated(_payload("xargs rm"))),
-    ("worktree-sentinel-direct", lambda: worktree_sentinel.check(_payload("touch .coordinator-override-worktree-guard"))),
-    ("worktree-sentinel-indirection", lambda: worktree_sentinel.check(_payload("xargs rm"))),
 ]
 
 
@@ -90,19 +87,11 @@ def test_gate_disable_denial_is_a_log_only_advisory(monkeypatch):
     assert record["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
-def test_dev_repo_advisory_is_an_advisory_record():
-    record = dev_repo.check_advisory(_payload("echo .coordinator-dev-repo | xargs rm"))
-    assert isinstance(record, AlternativeRecord)
-    assert record.verdict_kind == "advisory"
-    assert any(isinstance(m, EscalationRoute) for m in record.members)
-    assert render(record, Audience.EM)["hookSpecificOutput"]["permissionDecision"] == "allow"
-
-
 def test_a_non_strict_level_returns_the_leveled_envelope_not_the_record(monkeypatch):
     from coordinator_core import machine_profile
 
     monkeypatch.setattr(machine_profile, "guard_level", lambda name=None: "warn")
-    out = worktree_sentinel.check(_payload("touch .coordinator-override-worktree-guard"))
+    out = approval.check_ungated(_payload("touch .coordinator-doctrine-edit-approved"))
     assert isinstance(out, dict)
     assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
 
@@ -112,7 +101,6 @@ def test_a_non_strict_level_returns_the_leveled_envelope_not_the_record(monkeypa
     [
         lambda: approval.check_ungated(_payload("ls")),
         lambda: worktree.check(_payload("git worktree list")),
-        lambda: worktree_sentinel.check(_payload("ls")),
         lambda: dev_repo.check(_payload("ls")),
     ],
 )

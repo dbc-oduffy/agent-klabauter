@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.git import call_io_scope, checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_kept, co_tenant_owner, halted_withheld_index
 
 WAITER = "warp-waiter-20261223T000000-aaaaaa"
@@ -101,7 +102,7 @@ def _consumer_repo(root):
     import subprocess
 
     def git(*args):
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
             cwd=str(root), capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

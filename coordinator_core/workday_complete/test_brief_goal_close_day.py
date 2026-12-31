@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from coordinator_core.workday_complete import apply as wc_apply
+from coordinator_core.testing import git_setup
 from coordinator_core.workday_complete import brief as wc_brief
 
 import pytest
@@ -39,7 +40,7 @@ _EMPTY = {"today": [], "stale": [], "unreadable_error": None}
 
 
 def _run_git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, **no_console_creationflags())
 
 
 def _init_real_repo(tmp_path: Path) -> Path:

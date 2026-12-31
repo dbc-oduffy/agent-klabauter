@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
+import time
+from types import SimpleNamespace
 
-from coordinator_core.ops.dispatch_emit import unlanded_ask
+import pytest
+
+from coordinator_core.ops.dispatch_emit import falsifier_job, run_hold, unlanded_ask
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
 
 RUN = "ask-20261217T173757-10c1c8"
@@ -51,3 +56,30 @@ def test_a_recovery_chain_linked_only_by_supersedes_is_traced_to_its_imported_ro
     _record(tmp_path, b, stage=True, run={"supersedes": a})
     _record(tmp_path, c, stage=True, run={"supersedes": b})
     assert [unlanded_ask._ran_here(tmp_path, r) for r in (a, b, c)] == [False, False, False]
+
+
+@pytest.mark.parametrize("ran_here, held_by_em, picked_up", [(True, False, True), (False, False, False), (True, True, False)])
+def test_the_tick_picks_up_the_dead_falsifier_of_a_landed_run_of_this_box(tmp_path, monkeypatch, ran_here, held_by_em, picked_up):
+    launched: list = []
+    monkeypatch.setattr(falsifier_job, "_launch", lambda root, job_dir, token: launched.append(token) or True)
+    monkeypatch.setattr(falsifier_job, "binding", lambda root, paths: {"commit": "a" * 40, "blobs": {}})
+    if held_by_em:
+        monkeypatch.setattr(unlanded_ask, "_hold_state", lambda root, run_id: SimpleNamespace(kind=run_hold.ACTIVE))
+    rd = tmp_path / RECORD_DIR_ROOT / RUN
+    rd.mkdir(parents=True)
+    if ran_here:
+        (rd / RUN_STAGE_FILE).write_text(json.dumps({"stage": "landed", "session_id": "s"}), encoding="utf-8")
+    job = {"state": "running", "token": "old", "how": "`true`", "paths": [], "timeout_s": 5, "pid": os.getpid(), "birth": 1.0,
+           "then": {"module": "m", "function": "f", "run_id": RUN}}
+    (rd / falsifier_job.JOB_FILE).write_text(json.dumps(job), encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    unlanded_ask.reset()
+    now = time.time()
+    try:
+        first = unlanded_ask._tick(tmp_path, now)
+        assert (len(launched) == 1) is picked_up
+        assert ({"action": "falsifier-restarted", "run_id": RUN} in first) is picked_up
+        assert unlanded_ask._tick(tmp_path, now + unlanded_ask.TICK_INTERVAL_S + 1) == [] and len(launched) <= 1
+    finally:
+        unlanded_ask.reset()

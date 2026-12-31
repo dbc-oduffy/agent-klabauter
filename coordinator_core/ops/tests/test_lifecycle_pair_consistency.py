@@ -47,6 +47,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.ops.deliverable_cascade as cascade_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.handoff_archive_transition as hat
 import coordinator_core.ops.handoff_transition as ht
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
@@ -78,7 +79,7 @@ _TEST_SID = "22222222-2222-2222-2222-222222222222"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -113,6 +114,7 @@ def _seed_handoff(
     created: str = "2026-01-01",
     scope: Optional[list] = None,
     commit: bool = False,
+    shipped_in: Optional[str] = None,
 ) -> Path:
     # created stays pre-2026-05-29 throughout so _cf_shipped_in_required
     # never fires — this file's concern is the pickup_ready/deployment_state
@@ -133,6 +135,8 @@ def _seed_handoff(
     )
     if pickup_ready is not None:
         fm += f"pickup_ready: {'true' if pickup_ready else 'false'}\n"
+    if shipped_in is not None:
+        fm += f"shipped_in: {shipped_in}\nshipped_in_kind: ship-commit\n"
     if scope is not None:
         fm += "scope:\n" + "".join(f"  - {p}\n" for p in scope)
     path.write_text(f"---\n{fm}---\n\n# Handoff\n\nBody.\n", encoding="utf-8")
@@ -188,6 +192,7 @@ def test_ship_clears_pickup_ready_and_leaves_status_untouched(tmp_path):
         deployment_state="in_flight",
         status="claimed",
         pickup_ready=True,
+        shipped_in=_git(repo, "rev-parse", "HEAD").stdout.strip(),
     )
 
     result = _run(
@@ -218,6 +223,7 @@ def test_ship_idempotent_no_op_only_at_full_target_state(tmp_path):
         deployment_state="shipped",
         status="claimed",
         pickup_ready=True,
+        shipped_in=_git(repo, "rev-parse", "HEAD").stdout.strip(),
     )
 
     result = _run(

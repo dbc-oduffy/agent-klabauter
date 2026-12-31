@@ -23,6 +23,7 @@ Last refreshed: 2026-08-06 (spot-check only — see coverage note above).
 | `__init__.py` | Package entry — op-registry + dispatch surface exports |
 | `__main__.py` | CLI/module entrypoint |
 | `sizing_route_table.py` | Import-free leaf: `_BASE_ROUTE_BY_TSHIRT`, the size-to-route table shared by `sizing_assemble` and `ask_fanout` |
+| `rag_servers.py` | Import-free leaf: code-index MCP server names, spellings, hook matchers and tool groups, shared by guards, grants and counters |
 | `ipc.py` | JSON-RPC 2.0 in-process dispatch + op-registry seam (`register_op`, `dispatch_message`) |
 | `dag.py` | Python port of `bin/lib/walk-handoff-dag.js` — DAG-walker |
 | `coverage.py` | Review-coverage core (SAFE_RANGE/trail-parse/verdict-filter) + gate (DAG-vs-flat, fixpoint, scope-filter, verdict-line) engine |
@@ -52,7 +53,6 @@ Each sub-module self-registers its op via `register_op()` at import time.
 | `distill_launch_args.py` | `distill.launch_args` | Writes a payload-only launcher that nests the distill-harvest script (`workflow_script`) and returns `{scriptPath, sha256, launcher_bytes, args_path, args_sha256}`, no inline args, so no load agent relays shards |
 | `assert_doctrine_cross_reference_counts.py` | `doctrine.assert_cross_reference_counts` | Read-only doctrine cross-reference count assertion over the caller's skills/wiki doctrine tree |
 | `audit_two_repo_rate.py` | `goal.kr2_two_repo_rate` | COMPUTE_ONLY — KR2 engine-tool commit count over a date window (two git spawns; shallow clones refused; pairing leg `unmeasured`) |
-| `cartography_stack.py` | `cartography.stack` | Read-only project-stack fingerprint (languages, test frameworks, config files) via pathlib scan |
 | `changelog_ops.py` | — | Family-A changelog write ops (strang-10 C1) |
 | `commit_anchors.py` | `commit.anchors` | COMPUTE_ONLY — derives git-trailer block from read-model + staged diff |
 | `completion_nature.py` | — | Heuristic completion-nature classifier (replaces per-session Sonnet dispatch) |
@@ -217,6 +217,7 @@ live — imported directly by `ceremony.session_instructions`) survives as
 | `structure.py` | Model-free structure client: the atlas's needs as `structure.json` |
 | `render.py` | Renders the generated atlas tables (matrix, file index, fingerprints) from `structure.json` |
 | `mechanical_report.py` | Atlas mechanical-layer report: `pages_changed` only for genuine drift (dead path, added/removed system file, changed matrix cell) |
+| `file_index_regen.py` | Recounts `file-index.md` and each page's `files:`/`lines:` from the block's recorded counts plus git's diff to HEAD; `--check` reports staleness, `--rebaseline` recounts all |
 | `provenance_gaps.py` | Phase 11a read set (`pages_changed`) and commit dates with no daily summary |
 | `refresh_cost.py` | Estimate of one atlas refresh's agent dispatches and tokens per phase |
 | `census_shape.py`, `contract.py`, `completeness.py`, `attestation.py`, `health_ledger.py`, `receipt.py`, `commit.py` | Run contract and validation, finish-tail completeness, `last_attested` restore, health-ledger stamp, receipt, scoped commit |

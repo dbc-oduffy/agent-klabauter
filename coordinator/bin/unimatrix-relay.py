@@ -8,8 +8,9 @@ line for a box, with absolute interpreter and relay paths, is printed by `unimat
   restrict,command="/opt/homebrew/bin/python3 /Users/me/.agent-coordinator-settings/unimatrix/unimatrix-relay.py" ssh-ed25519 <key-body> unimatrix
 
 Modes, read from SSH_ORIGINAL_COMMAND:
-  roster            print one JSON line per live local session: its registry entry
-                    plus key file, so the far box can mirror it and SendMessage it.
+  roster            print one JSON line per live local session: its registry entry, so the
+                    far box can mirror it and SendMessage it. Never a key: `key` is
+                    always empty and `key_name` is only a file name.
   roster --mirrors  also print each mirror row the export skips, entry only and no key (diagnosis).
   send <pid>        read one message line on stdin and deliver it to that live
                     session's socket.
@@ -99,6 +100,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 import functools
+from collections import Counter
 from pathlib import Path
 
 SESS = "~/.claude/sessions"
@@ -612,6 +614,8 @@ def roster(mirrors=False) -> None:
             print(json.dumps(line))
 
 
+DOOR_LABEL_ENV = "UNIMATRIX_DOOR_LABEL"  # set by the HTTPS door: `<token name>-<vm>` of the cloud session it serves
+CLOUD_FIELD = "unimatrixCloud"  # the label of the cloud session a mirror stands for; set here, never from its payload
 MIRROR_NAME_FIELD = "unimatrixMirrorName"  # the unlabelled name a pushed mirror was registered under
 _BOX_FIELDS = ("unimatrixClient", "unimatrixRemote", "unimatrixBox", "box")
 
@@ -633,6 +637,29 @@ def _row_is_from(d, client):
     return client in (d.get("unimatrixRemoteIp"), remote.rpartition("@")[2])
 
 
+def door_sender(frame, address, label):
+    """The line of a cloud session's message with what the HTTPS door cannot put in, since it keeps the sender's bytes.
+
+    `address` reaches the sender's own mirror; without one the address reaches nobody, because the one given can be
+    the socket of a session on this box. A message that names no box (Claude's own) gets the sender's."""
+    given = frame.get("from")
+    if given is not None:
+        frame["from"] = address or f"uds:/nowhere/{label}"
+    msg = frame.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+        head, end, rest = msg["content"].partition(">")
+        if given is not None:
+            head = head.replace(f' from="{given}"', f' from="{frame["from"]}"', 1)
+        if "from-box" not in dict(re.findall(r' ([a-z-]+)="([^"]*)"', head)):  # a title can hold the word
+            head = re.sub(r' from-name="([^"]*)"',
+                          lambda m: f' from-name="{m[1].removesuffix("." + label).replace(".", "-")}.{label}"', head, count=1)
+            head += f' from-box="{label}"'
+        # The receiver's own harness speaks in these tags.
+        rest = re.sub(r"<(?=\s*/?\s*(?:system-reminder|task-notification)(?![\w-]))", "&lt;", rest, flags=re.I)
+        msg["content"] = head + end + rest
+    return json.dumps(frame).encode() + b"\n"
+
+
 def local_reply_address(line):
     """Swap a far sender's `from` for the local mirror socket that reaches it.
 
@@ -648,6 +675,9 @@ def local_reply_address(line):
         frame = json.loads(line)
     except ValueError:
         return line
+    label = os.environ.get(DOOR_LABEL_ENV)
+    if label and client_address() == label and isinstance(frame, dict) and not isinstance(frame.get("from"), str):
+        return door_sender(frame, None, label)
     if not isinstance(frame, dict) or not isinstance(frame.get("from"), str):
         return line
     addr = frame["from"]
@@ -679,6 +709,9 @@ def local_reply_address(line):
         if len(shared) == 1 and all(all(d.get(field) == shared[0].get(field) for field in identity)
                                     for d in candidates):
             candidates = shared
+    if label and client == label:
+        own = [d["messagingSocketPath"] for d in candidates if d.get("unimatrixClient") == client]
+        return door_sender(frame, scheme + own[0] if len(own) == 1 else None, client)
     if len(candidates) == 1:
         d = candidates[0]
         frame["from"] = scheme + d["messagingSocketPath"]
@@ -830,7 +863,8 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
 
     With both `expected_session_id` and `expected_name_digest` (`send-session`), a pid that holds no entry of the
     addressed session is re-resolved to the live session now holding that sessionId (a rename keeps it), else
-    the unique live session answering to the name; neither exits `name gone: <name-digest>`.
+    the unique live session answering to the name; neither exits `name gone: <name-digest>`. A sessionId
+    match under another name is refused (`target mismatch`) while another live session holds the addressed name.
     """
     def refuse(message):
         record_delivery({"ok": False, "pid": pid, "session": expected_session_id, "error": message})
@@ -870,19 +904,23 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
         found = target.get("sessionId")
         refuse(f"{TARGET_MISMATCH}: pid {pid} holds session {found} ({target.get('name')}), "
                f"not addressed session {expected_session_id}")
-    renamed = (expected_session_id is not None and target.get("sessionId") == expected_session_id
-               and not _name_matches(_exported_name(target), expected_name_digest or ""))
     if expected_name_digest is not None:
         name = _exported_name(target)
-        if not renamed and not _name_matches(name, expected_name_digest):
-            refuse(f"{TARGET_MISMATCH}: pid {pid} holds {name}, not the addressed session")
         same = []
         for p, d, _ in entries():
             n = _exported_name(d)
             if (not (d.get("macSocketPath") or d.get("unimatrixMirror"))
                     and _name_matches(n, expected_name_digest)):
                 same.append(p)
-        if len(same) > 1 and not renamed:
+        # A sessionId match under another name is a rename only while nothing else answers to the addressed one.
+        renamed = (expected_session_id is not None and target.get("sessionId") == expected_session_id
+                   and not _name_matches(name, expected_name_digest))
+        if renamed and same:
+            refuse(f"{TARGET_MISMATCH}: session {expected_session_id} is now {name}, and pid "
+                   f"{','.join(map(str, same))} holds the addressed name")
+        if not renamed and not _name_matches(name, expected_name_digest):
+            refuse(f"{TARGET_MISMATCH}: pid {pid} holds {name}, not the addressed session")
+        if len(same) > 1:
             refuse(f"ambiguous: {len(same)} live sessions named {name} (pids {','.join(map(str, same))})")
     if expected_name_digest is not None:
         answer = _router_resolve(name) if isinstance(name, str) else None
@@ -1589,10 +1627,16 @@ def send_mux(stdin, stdout) -> None:
 SEND_MUX_IDLE_WATCHDOG_SECONDS = 120
 
 
+def _switched_off() -> bool:
+    try:
+        from _unimatrix.off_switch import is_off
+    except ImportError:  # a lone copy of the relay runs without the package
+        return False
+    return is_off()
+
+
 def _serve_send_mux(stdin, stdout, arm, handover=None, pending=b"") -> None:
     """One SSH forced command, with the normal named send checks on every request."""
-    from _unimatrix.off_switch import is_off
-
     reader = _LineReader(stdin, pending)
     while True:
         arm(SEND_MUX_IDLE_WATCHDOG_SECONDS)
@@ -1600,7 +1644,7 @@ def _serve_send_mux(stdin, stdout, arm, handover=None, pending=b"") -> None:
             line = reader.readline(512 * 1024 + 1)
         finally:
             arm(0)
-        if not line or len(line) > 512 * 1024 or not line.endswith(b"\n") or is_off():
+        if not line or len(line) > 512 * 1024 or not line.endswith(b"\n") or _switched_off():
             return
         if handover is not None and handover.due():
             unread = base64.b64encode(line + bytes(reader.buffer)).decode()
@@ -1729,9 +1773,10 @@ def stale_holder(pid, d):
 
 
 def client_address():
-    """Source address of the ssh client driving this relay ('' when not under sshd)."""
+    """Who drives this relay: the ssh client's source address, or the label the HTTPS door gave a cloud session;
+    '' under neither."""
     parts = os.environ.get("SSH_CONNECTION", "").split()
-    return parts[0] if parts else ""
+    return parts[0] if parts else os.environ.get(DOOR_LABEL_ENV, "")
 
 
 def superseded_holder(d, client):
@@ -2162,12 +2207,15 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, 
             ps = proc_start(pid)
             if ps is None:
                 ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                                    capture_output=True, text=True, check=True).stdout.strip()
+                                    capture_output=True, text=True, check=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
             domain, key_name = pid_domain(), key_file_name(pid, path)
         entry.update(pid=pid, procStart=ps, pidDomain=domain,
                      messagingSocketPath=path, unimatrixMirror=True, unimatrixClient=client)
         if our_ino is not None:
             entry["unimatrixSocketIno"] = our_ino
+        if not os.environ.get("SSH_CONNECTION") and os.environ.get(DOOR_LABEL_ENV):
+            entry[CLOUD_FIELD] = entry["unimatrixBox"] = client
         if export_reply:
             # This field is intentionally absent from MIRROR_FIELDS: only explicit mode
             # selection can opt in, never an untrusted registration payload.
@@ -3055,6 +3103,16 @@ _PIN_UNREAD = object()
 _PIN_CACHE = {}
 
 
+def _place_engine() -> None:
+    """Put the engine on sys.path when lib/ sits beside this script; callers fall back when it does not."""
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+    except ImportError:
+        return
+    ensure_engine_on_path(__file__)
+
+
 def _pin_value():
     """The machine-local `unimatrix.python` value when it names a file, else None; one read per settings home."""
     home = str(settings_home())
@@ -3062,6 +3120,7 @@ def _pin_value():
         reader = settings_home() / "bin" / "_machine_local.py"
         val = None
         if reader.is_file():
+            _place_engine()
             try:
                 from coordinator_core import machine_local_spawn
 
@@ -3085,7 +3144,7 @@ def forced_command_interpreter(pin_value=_PIN_UNREAD):
     elif pin_value:
         found = pin_value
     elif sys.platform == "darwin":
-        found = next((p for p in HOMEBREW_PYTHONS if os.path.isfile(p) and os.access(p, os.X_OK)), None)
+        found = next((p for p in HOMEBREW_PYTHONS if os.path.isfile(p) and (os.name == "nt" or os.access(p, os.X_OK))), None)
     else:
         found = None
     return found or sys.executable
@@ -3237,20 +3296,54 @@ def reconcile_authorized_keys(members, path, membership, is_admin=windows_admin_
     is kept byte-for-byte and its key body is appended to `unenrolled` when given.
     The administrators file is rewritten in place, never replaced, so its ACL survives; a file created
     here gets `acl_lock` (SYSTEM and Administrators only) before any key lands in it.
-    Returns unchanged | updated | admin_keys_unwritable (not elevated: nothing written).
+    Returns unchanged | updated | admin_keys_unwritable (not elevated: nothing written). On updated,
+    `report["changed"]` is `key_file_changes` of the file, plus its path as `file`.
     """
     path, via_admin = effective_authorized_keys(path, is_admin, sshd_config, programdata)
     if report is not None and via_admin:
         report["keys_file"] = str(path)
     try:
-        return _reconcile_file(members, path, membership, listed, unenrolled, via_admin, acl_lock)
+        return _reconcile_file(members, path, membership, listed, unenrolled, via_admin, acl_lock, report)
     except OSError:
         if via_admin:
             return "admin_keys_unwritable"
         raise
 
 
-def _reconcile_file(members, path, membership, listed, unenrolled, via_admin, acl_lock) -> str:
+def key_file_changes(old, new) -> dict:
+    """{"boxes", "added", "removed"} from `old` to `new` of an authorized_keys file.
+
+    Lines are counted as a multiset without line ends; `boxes` are the sorted `--peer` names of the relay-managed
+    lines among those added or removed. No part of a key is returned."""
+    before, after = Counter(old.splitlines()), Counter(new.splitlines())
+    added, removed = after - before, before - after
+    boxes = set()
+    for line in (*added, *removed):
+        tail = _PEER_TAIL_RE.search(_COMMAND_RE.search(line).group(1)) if managed_key_body(line) else None
+        if tail:
+            boxes.add(tail.group(1))
+    return {"boxes": sorted(boxes), "added": sum(added.values()), "removed": sum(removed.values())}
+
+
+def key_file_detail(changes) -> str:
+    """The one sentence of an `authorized_keys` event for a reader."""
+    added = changes["added"]
+    text = f"{added} {'line' if added == 1 else 'lines'} added, {changes['removed']} removed"
+    return text + (f" for {', '.join(changes['boxes'])}" if changes["boxes"] else "")
+
+
+def _tell_key_file(home, notifier, epoch, report) -> None:
+    """One `authorized_keys` event when the reconcile that filled `report` changed the file."""
+    changed = report.get("changed")
+    if not changed:
+        return
+    try:
+        notifier(home, {"kind": "authorized_keys", "epoch": epoch, **changed, "detail": key_file_detail(changed)})
+    except OSError as ex:  # the file is written: a log that cannot be must not fail the sync
+        print(f"unimatrix-relay: authorized_keys changed and the event was not logged: {ex}", file=sys.stderr)
+
+
+def _reconcile_file(members, path, membership, listed, unenrolled, via_admin, acl_lock, report=None) -> str:
     want = {}
     for body, line in membership.member_lines(members, relay_line, load_file_relay_line()):
         want[body] = line
@@ -3277,7 +3370,7 @@ def _reconcile_file(members, path, membership, listed, unenrolled, via_admin, ac
     if via_admin:
         # os.replace would swap the protected SYSTEM+Administrators DACL for the temp file's inherited one.
         if not path.exists():
-            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
             try:
                 (acl_lock or lock_admin_keys_acl)(path)
             except OSError:
@@ -3285,16 +3378,18 @@ def _reconcile_file(members, path, membership, listed, unenrolled, via_admin, ac
                 raise
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(new)
-        return "updated"
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(new, encoding="utf-8", newline="\n")
-        if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(new, encoding="utf-8", newline="\n")
+            if os.name == "posix":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    if report is not None:
+        report["changed"] = {**key_file_changes(old, new), "file": str(path)}
     return "updated"
 
 
@@ -3358,6 +3453,7 @@ def membership_put(home, snapshot_line, sig_line, membership, authorized_keys, n
     report = {}
     result = reconcile_authorized_keys(members, authorized_keys, membership, is_admin, listed, unenrolled,
                                        sshd_config, programdata, acl_lock, report)
+    _tell_key_file(home, notifier, snap["epoch"], report)
     for body in unenrolled:
         notifier(home, {"kind": "unenrolled", "epoch": snap["epoch"], "detail": f"relay line kept, key {body[:24]} not in any snapshot"})
     return _reconcile_reply(home, notifier, snap["epoch"], result, report)
@@ -3384,6 +3480,7 @@ def reconcile_keys_cli(home, membership, authorized_keys, notifier=None, **kw):
     report = {}
     result = reconcile_authorized_keys(membership.verified_members(home), authorized_keys, membership,
                                        report=report, **kw)
+    _tell_key_file(home, notifier, snap["epoch"], report)
     return _reconcile_reply(home, notifier, snap["epoch"], result, report)
 
 
@@ -3418,10 +3515,11 @@ def _ram_linux():
     return total, fields.get("MemAvailable", fields.get("MemFree"))
 
 
-def _ram_darwin():
+def _ram_darwin() -> tuple:
     total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
-                               timeout=3).stdout.strip())
-    vm = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3).stdout
+                               timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip())
+    vm = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     page = re.search(r"page size of (\d+) bytes", vm)
     size = int(page.group(1)) if page else 4096
     pages = 0
@@ -3555,6 +3653,7 @@ def _win_load(cpu_times=None, proc_times=None, sleep=None, now=None) -> dict:
 
 
 def _read_cpu_pct() -> float | None:
+    _place_engine()
     try:
         from coordinator_core.group_em import capacity_probe
     except ImportError:
@@ -3567,6 +3666,7 @@ def _read_cpu_pct() -> float | None:
 
 
 def _read_load5() -> float | None:
+    _place_engine()
     try:
         from coordinator_core.group_em import box_load
     except ImportError:
@@ -3589,25 +3689,16 @@ def _ps_top_cpu(out: str) -> list:
 
 
 def _read_top_cpu() -> list:
+    _place_engine()
     try:
         from coordinator_core.group_em import capacity_probe
     except ImportError:
         if sys.platform == "win32":
             return _win_load()["top_cpu"]
         proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pcpu=,comm="], capture_output=True, text=True,
-                              timeout=_PS_TIMEOUT_S)
+                              timeout=_PS_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return _ps_top_cpu(proc.stdout)
     return capacity_probe._top_cpu()
-
-
-def _place_engine() -> None:
-    """Put the engine on sys.path when lib/ sits beside this script; callers fall back when it does not."""
-    try:
-        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
-        from cc_invoke import ensure_engine_on_path
-    except ImportError:
-        return
-    ensure_engine_on_path(__file__)
 
 
 def _read_engine_sample() -> dict:
@@ -3764,8 +3855,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    from _unimatrix.off_switch import is_off as _unimatrix_off
-    if _unimatrix_off() and not any(_a in ("-h", "--help") for _a in __import__("sys").argv[1:]):
+    if _switched_off() and not any(_a in ("-h", "--help") for _a in __import__("sys").argv[1:]):
         raise SystemExit(0)
     if any(_a in ("-h", "--help") for _a in sys.argv[1:]):
         print("usage: unimatrix-relay [-h]\nunimatrix relay daemon")

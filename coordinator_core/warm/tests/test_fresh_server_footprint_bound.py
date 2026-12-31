@@ -10,7 +10,7 @@ import time
 import psutil
 import pytest
 
-from coordinator_core.warm import server
+from coordinator_core.warm import idle, server
 
 _IDLE_WINDOW_SECS = 6.0
 _IDLE_CPU_S_60_BOUND = 60.0 * server.WARM_THREAD_CPU_BUDGET_RATIO * 2
@@ -53,6 +53,8 @@ def _boot_idle_server(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_create_pipe_instance", lambda name, sid: 1)
     monkeypatch.setattr(server, "_close_handle", lambda handle: None)
     monkeypatch.setattr(server, "_IDLE_WATCHDOG_POLL_SECS", 0.5)
+    # trap: idle time counts from process start; late in a long session the watchdog would end pytest itself.
+    monkeypatch.setattr(idle, "_last_invocation_monotonic", time.monotonic())
     ctx = server._ServerContext(name="pipe-footprint", sid="sid", version_state=_VersionState(), engine_root=tmp_path)
     ctx._start_worker_pool()
     ctx._start_pending_listener_pool(1)
@@ -84,9 +86,10 @@ def test_the_thread_ceiling_follows_the_sizing_constants(monkeypatch: pytest.Mon
 
 def test_a_booted_idle_server_stays_under_the_thread_ceiling_and_cpu_budgets(tmp_path, monkeypatch) -> None:
     tree0 = _tree_cpu()
+    earlier = set(threading.enumerate())  # left running by other tests in this process
     ctx, block = _boot_idle_server(tmp_path, monkeypatch)
     try:
-        threads = threading.active_count()
+        threads = 1 + len(set(threading.enumerate()) - earlier)  # the server's own, and its main thread
         assert threads <= server.fresh_server_thread_ceiling()
 
         last = _tree_cpu()
@@ -126,13 +129,17 @@ def test_the_per_thread_ratchet_flags_a_spinning_thread_and_passes_an_idle_one()
     idler = threading.Thread(target=stop.wait, daemon=True)
     spinner.start()
     idler.start()
+    budget = 1.0 * server.WARM_THREAD_CPU_BUDGET_RATIO
+    offenders: dict = {}
     try:
         before = _thread_cpu()
-        time.sleep(1.0)
-        after = _thread_cpu()
+        # A busy box gives the spinner its share late, so the window ends when it went over.
+        deadline = time.monotonic() + 60.0
+        while not offenders and time.monotonic() < deadline:
+            time.sleep(1.0)
+            offenders = _threads_over_budget(before, _thread_cpu(), budget)
     finally:
         stop.set()
-    offenders = _threads_over_budget(before, after, 1.0 * server.WARM_THREAD_CPU_BUDGET_RATIO)
     assert len(offenders) == 1
 
 

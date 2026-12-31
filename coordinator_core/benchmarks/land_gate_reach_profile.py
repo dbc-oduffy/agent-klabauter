@@ -357,9 +357,9 @@ def main(argv: list) -> int:
                     help="repo-relative file copied from the source working tree into every clone (repeatable)")
     args = ap.parse_args(argv)
     if args.dir is None:
-        from coordinator_core.temp_layout import make_managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        workdir = make_managed_temp_dir(prefix="lgrp-")
+        workdir = mkdtemp_for_clone(Path(args.source_repo).resolve(), prefix="lgr-")
     else:
         from coordinator_core.temp_layout import mkdtemp_in
         workdir = mkdtemp_in("lgrp-", args.dir)

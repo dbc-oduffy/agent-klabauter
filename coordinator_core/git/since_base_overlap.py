@@ -2,8 +2,9 @@
 
 For each landed path whose HEAD blob differs from its base blob, every HEAD line the worktree
 bytes remove is attributed by position to the first-parent commit that introduced it; a line
-introduced by a commit that is not the run's own is a finding. Zero spawns: objects are read
-through ``git_objects``. The landing commits the worktree bytes verbatim, so a landing that only inserts
+introduced by a commit that is not the run's own is a finding. Objects are read through
+``git_objects`` with no spawn; when a tree or blob cannot be read that way, one ``cat-file --batch``
+per ``check`` call fetches every one the call can need. The landing commits the worktree bytes verbatim, so a landing that only inserts
 lines over the run base still drops a sibling's since-base line and is a finding. A run's own commits are those whose message carries ``Checkpoint-Base:`` (or ``Checkpoint-Review-Base:``) equal to the run base; when the plan is known, those carrying
 ``Checkpoint-Plan:`` equal to it and either no stamped base, one on the walked chain, one among the run
 base's first-parent ancestors, or one the run's own record names (``landing_integrity.closing_bases``).
@@ -22,13 +23,13 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from coordinator_core.git.checkpoint_guard import checkpoint_plan_matches
 from coordinator_core.git.commit_walk import commit_meta
 from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
 from coordinator_core.git.git_objects import read_object, read_ref_loose_or_packed
-from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit
+from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit, batch_read_objects
 from coordinator_core.session import record_homes
 
 WALK_CAP = 1000
@@ -273,57 +274,130 @@ def _recorded_blob_ids(node: object, path: str, out: set) -> None:
                 _recorded_blob_ids(value, path, out)
 
 
-def _own_recorded_lines(
-    root: Path, common_dir: Path, run_id: Optional[str], path: str, base_blob: object
-) -> Counter:
-    """Lines this run itself recorded for ``path`` at an earlier pass (kept.json, withheld-prints.json,
-    measured-rev.json blobs), minus the lines the base already held, as a multiset keyed on the
-    newline-stripped text. A peer commit that swept the run's in-flight hunks adds lines in this set;
-    removing them is the run's own edit, not a foreign drop. Empty without a safe run id or record.
-    In-process reads only."""
+def _recorded_ids_of_run(root: Path, run_id: Optional[str], path: str) -> List[str]:
+    """Blob ids the run's records map to ``path``; empty without a safe run id or record."""
     if not run_id:
-        return Counter()
+        return []
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     try:
         directory = record_dir(root, run_id)
     except ValueError:
-        return Counter()
+        return []
     ids: set = set()
     for name in _RECORD_FILES:
         try:
             _recorded_blob_ids(json.loads((directory / name).read_text(encoding="utf-8")), path, ids)
         except (OSError, ValueError):
             continue
+    return sorted(ids)
+
+
+class _Objects:
+    """One ``check`` call's object reads: in process first, then at most one ``cat-file --batch``.
+
+    The first unreadable tree or blob fetches everything the call can still ask for, so a later miss
+    never spawns again. What git cannot name either stays None, never ``ABSENT``.
+    """
+
+    def __init__(
+        self, root: Path, common_dir: Path, paths: Sequence[str], head: str, base: str, run_id: Optional[str]
+    ) -> None:
+        self.root, self.common_dir, self.paths = root, common_dir, list(paths)
+        self.head, self.base, self.run_id = head, base, run_id
+        self._at: Optional[Dict[str, str]] = None
+        self._payloads: Dict[str, bytes] = {}
+
+    def blob(self, sha: str, path: str) -> object:
+        found = _blob_at_commit(self.common_dir, sha, path)
+        if found is not None:
+            return found
+        name = f"{sha}:{path}"
+        return self._fetched(name).get(name)
+
+    def lines(self, blob: object) -> Optional[List[bytes]]:
+        found = _lines(self.common_dir, blob)
+        if found is not None or not isinstance(blob, str):
+            return found
+        self._fetched(blob)
+        payload = self._payloads.get(blob)
+        return None if payload is None else payload.splitlines(keepends=True)
+
+    def _fetched(self, trigger: str) -> Dict[str, str]:
+        """``{<commit>:<path>: blob oid}`` from the one fetch, spawning it on first use."""
+        if self._at is not None:
+            return self._at
+        walked = _chain_to_base(self.common_dir, self.head, self.base)
+        chain = walked[0] if walked else []
+        full_base = walked[1] if walked else self.base
+        names = [trigger]
+        oids: set = set()
+        for path in self.paths:
+            for sha in dict.fromkeys((self.head, self.base, full_base, *chain)):
+                found = _blob_at_commit(self.common_dir, sha, path)
+                if found is None:
+                    names.append(f"{sha}:{path}")
+                elif found is not ABSENT:
+                    oids.add(found)
+            oids.update(_recorded_ids_of_run(self.root, self.run_id, path))
+        names.extend(o for o in sorted(oids) if read_object(self.common_dir, o) is None)
+        self._at = {}
+        for name, (oid, kind, payload) in batch_read_objects(self.common_dir, names).items():
+            if kind != "blob":
+                continue
+            self._payloads[oid] = payload
+            if ":" in name:
+                self._at[name] = oid
+        return self._at
+
+
+def _own_recorded_lines(
+    root: Path,
+    common_dir: Path,
+    run_id: Optional[str],
+    path: str,
+    base_blob: object,
+    read: Optional[Callable[[object], Optional[List[bytes]]]] = None,
+) -> Counter:
+    """Lines this run itself recorded for ``path`` at an earlier pass (kept.json, withheld-prints.json,
+    measured-rev.json blobs), minus the lines the base already held, as a multiset keyed on the
+    newline-stripped text. A peer commit that swept the run's in-flight hunks adds lines in this set;
+    removing them is the run's own edit, not a foreign drop. Empty without a safe run id or record."""
+    read = read or (lambda blob: _lines(common_dir, blob))
     own: Counter = Counter()
-    for blob in sorted(ids):
-        lines = _lines(common_dir, blob)
+    for blob in _recorded_ids_of_run(root, run_id, path):
+        lines = read(blob)
         if lines:
             own |= Counter(l.rstrip(b"\r\n") for l in lines)
-    base_lines = _lines(common_dir, base_blob) or []
+    base_lines = read(base_blob) or []
     own.subtract(Counter(l.rstrip(b"\r\n") for l in base_lines))
     return +own
 
 
 def _own_commit_lines(
-    common_dir: Path, versions: Sequence[Tuple[str, object]], own: set, base_blob: object
+    common_dir: Path,
+    versions: Sequence[Tuple[str, object]],
+    own: set,
+    base_blob: object,
+    read: Optional[Callable[[object], Optional[List[bytes]]]] = None,
 ) -> Counter:
     """Lines each run-own commit in ``versions`` (newest first) introduced to the path over the version
     below it, minus the lines the base held, as a multiset keyed on the newline-stripped text. A peer
     re-landing the run's byte-identical lines after the run's own commit dropped them adds lines in this set;
     a line an own commit merely carried over from a peer commit is not here. Unreadable blobs add nothing."""
+    read = read or (lambda b: _lines(common_dir, b))
     out: Counter = Counter()
     for k, (sha, blob) in enumerate(versions):
         if sha not in own:
             continue
         older_blob = versions[k + 1][1] if k + 1 < len(versions) else base_blob
-        lines, older = _lines(common_dir, blob), _lines(common_dir, older_blob)
+        lines, older = read(blob), read(older_blob)
         if lines is None or older is None:
             continue
         added = Counter(l.rstrip(b"\r\n") for l in lines)
         added.subtract(Counter(l.rstrip(b"\r\n") for l in older))
         out |= +added
-    base_lines = _lines(common_dir, base_blob) or []
+    base_lines = read(base_blob) or []
     out.subtract(Counter(l.rstrip(b"\r\n") for l in base_lines))
     return +out
 
@@ -413,17 +487,18 @@ def check(
         own_cache.append(own)
         return own
 
+    objects = _Objects(root, common_dir, paths, head, base_sha, run_id)
     for path in paths:
         try:
             raw = (root / path).read_bytes()
         except OSError:
             notes.append(f"{NOTE_UNREADABLE}:{path}")
             continue
-        head_blob = _blob_at_commit(common_dir, head, path)
-        base_blob = _blob_at_commit(common_dir, base_sha, path)
+        head_blob = objects.blob(head, path)
+        base_blob = objects.blob(base_sha, path)
         if head_blob == base_blob or head_blob is None or head_blob is ABSENT:
             continue
-        head_lines = _lines(common_dir, head_blob)
+        head_lines = objects.lines(head_blob)
         # Trap: under core.autocrlf the worktree holds CRLF while blobs hold LF, so a raw
         # line compare reads every line as dropped. Compare in the blob's line-ending form.
         if head_lines is not None and b"\r\n" in raw and not any(l.endswith(b"\r\n") for l in head_lines):
@@ -445,7 +520,7 @@ def check(
         tracked: List[Tuple[int, bool]] = []
         excused: set = set()
         if any(op[0] in ("delete", "replace") for op in head_ops):
-            base_lines = _lines(common_dir, base_blob) or []
+            base_lines = objects.lines(base_blob) or []
             excused = _stronger_rewrites(
                 head_ops, head_lines, new_lines, {l.rstrip(b"\r\n") for l in base_lines}
             )
@@ -474,7 +549,7 @@ def check(
         versions: List[Tuple[str, object]] = []
         prev: object = base_blob
         for sha in oldest_first:
-            blob = _blob_at_commit(common_dir, sha, path)
+            blob = objects.blob(sha, path)
             if blob is None or blob == prev:
                 continue
             versions.append((sha, blob))
@@ -491,7 +566,7 @@ def check(
         unreadable = False
         for k, (sha, _blob) in enumerate(versions):
             older_blob = versions[k + 1][1] if k + 1 < len(versions) else base_blob
-            older = _lines(common_dir, older_blob)
+            older = objects.lines(older_blob)
             if older is None:
                 unreadable = True
                 break
@@ -508,8 +583,8 @@ def check(
                         break
             if hits:
                 if own_lines is None:
-                    own_lines = _own_recorded_lines(root, common_dir, run_id, path, base_blob)
-                    own_lines |= _own_commit_lines(common_dir, versions, own, base_blob)
+                    own_lines = _own_recorded_lines(root, common_dir, run_id, path, base_blob, objects.lines)
+                    own_lines |= _own_commit_lines(common_dir, versions, own, base_blob, objects.lines)
                 foreign = []
                 for i in hits:
                     text = cur[i].rstrip(b"\r\n")

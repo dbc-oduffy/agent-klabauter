@@ -12,6 +12,7 @@ from coordinator_core.ops import research_close
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit import research_groups as rg
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
+from coordinator_core.ops.dispatch_emit.script_minify import unquote_keys
 from coordinator_core.session import record_homes
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "pipeline_research"
@@ -87,7 +88,8 @@ def test_three_notebooks_yield_three_independent_runs(repo):
         assert params["run_id"] == g["run_id"]
         assert params["topic_slug"] == f"r-{g['group']}"
         assert params[rg.GROUP_RUNS_CLOSE_PARAM] == run_ids
-        assert f"const NEXT_ACTION = {json.dumps(g['next_action'], sort_keys=True)};" in script
+        bound = f"const NEXT_ACTION = {json.dumps(g['next_action'], sort_keys=True)};"
+        assert unquote_keys(bound, lambda _line: False) in script
         assert Path(g["receipt"]).is_file()
         assert "1-entry notebooks roster" in script
 

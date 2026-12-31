@@ -34,8 +34,8 @@ decision (as `guard-doctrine-surface-edits.py` does) MUST call
 approval state first and only then checking the target path would let a
 currently-valid approval authorize an edit that EXTENDS or RENEWS itself.
 A caller that has no such approval lookup at all (e.g. a guard whose only
-job is protecting one sentinel, like the worktree-sentinel guard built
-against this module) has no ordering hazard to worry about -- there is
+job is protecting one sentinel, like `block_disarm_marker_sentinel_write.py`)
+has no ordering hazard to worry about -- there is
 nothing else in that script to order against.
 
 Removal is intentionally out of scope here -- this module only knows how
@@ -204,13 +204,8 @@ def sentinel_write_denial(
 
     This function does not itself rewrite ``reason`` -- each caller is
     responsible for composing an audience-safe ``reason`` BEFORE calling
-    here (see `block_disarm_marker_sentinel_write.py` and
-    `block_worktree_sentinel_write.py`, both of which dropped their one
-    mechanism-naming clause unconditionally, for both audiences, once this
-    dispatch's callers were audited; `block_dev_repo_sentinel_write.py`'s
-    advisory sibling already builds its reason via
-    `bash_guards._helpers.operator_override_note(payload=payload)`, which is
-    itself audience-gated). ``payload`` is threaded through and accepted
+    here. See `block_disarm_marker_sentinel_write.py` for an example.
+    ``payload`` is threaded through and accepted
     here so this seam has payload access at all -- the structural
     precondition census B's fix depends on -- and so a future caller/lint
     (the plan's AC-5 register rule) can rely on every sentinel-write-deny

@@ -251,6 +251,36 @@ def _blob_at_commit(common_dir: Path, commit_sha: str, path: str):
     return entry[1]
 
 
+def batch_read_objects(common_dir: Path, names: "List[str]") -> "Dict[str, Tuple[str, str, bytes]]":
+    """Objects git can name, from one ``cat-file --batch``: ``{name: (oid, type, payload)}``.
+
+    A name is an oid or ``<commit>:<path>``. A name git answers ``missing`` (or a failed spawn)
+    is left out, so the caller cannot tell it from unreadable and must treat it as such.
+    """
+    wanted = [n for n in dict.fromkeys(names) if "\n" not in n]
+    if not wanted:
+        return {}
+    r = run_git(
+        ["--git-dir", str(common_dir), "cat-file", "--batch"],
+        input="".join(f"{n}\n" for n in wanted).encode("utf-8", "surrogateescape"),
+    )
+    if not r.ok:
+        return {}
+    data, pos, out = r.stdout_bytes, 0, {}
+    for name in wanted:
+        eol = data.find(b"\n", pos)
+        if eol < 0:
+            break
+        header = data[pos:eol].split()
+        pos = eol + 1
+        if len(header) != 3 or not header[2].isdigit():
+            continue
+        size = int(header[2])
+        out[name] = (header[0].decode("ascii"), header[1].decode("ascii"), data[pos : pos + size])
+        pos += size + 1
+    return out
+
+
 def _first_parent_ancestors(
     common_dir: Path, head_sha: str, window: int
 ) -> List[Tuple[int, str]]:

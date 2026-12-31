@@ -103,7 +103,7 @@ def test_briefing_a_live_baton_twice_mints_nothing_and_enrols_it(
 
     assert held.read_bytes() == held_before
     assert target.read_bytes() == target_before
-    assert sorted(p.name for p in Path(record_homes.home_dir(str(repo), "handoffs")).iterdir()) == [
+    assert sorted(p.name for p in Path(record_homes.home_dir(str(repo), "handoffs")).rglob("*") if p.is_file()) == [
         "held.md",
         "target.md",
     ]

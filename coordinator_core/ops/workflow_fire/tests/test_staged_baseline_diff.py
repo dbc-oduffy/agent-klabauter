@@ -9,12 +9,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.workflow_fire import headless, staged_baseline_diff as sbd
+from coordinator_core.testing import git_setup
 
 LOST = ["REQ-132", "REQ-193", "REQ-205", "REQ-206", "REQ-208", "REQ-211", "REQ-218"]
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> str:
-    done = subprocess.run(["git", *args], cwd=root, input=data, capture_output=True, check=True)
+    done = git_setup.run(["git", *args], cwd=root, input=data, capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout.decode().strip()
 
 

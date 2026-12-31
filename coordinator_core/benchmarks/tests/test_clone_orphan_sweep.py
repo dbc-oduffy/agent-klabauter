@@ -1,4 +1,4 @@
-"""clone_orphan_sweep signals only orphaned processes rooted under scratch/benchmark-clones."""
+"""clone_orphan_sweep signals only orphaned processes rooted in a repo's clone folders."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 import psutil
 import pytest
 
+from coordinator_core import temp_layout
 from coordinator_core.benchmarks import clone_orphan_sweep as cos
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -43,6 +44,20 @@ def _clone(tmp_path, name: str = "c1"):
 
 def _alive(p) -> bool:
     return p.poll() is None
+
+
+@pytest.mark.parametrize("same_volume", [False, True])
+def test_orphan_in_a_throwaway_folder_is_terminated_and_pytest_trees_are_not(tmp_path: Path, procs, same_volume) -> None:
+    folder = temp_layout.throwaway_dir(tmp_path, same_volume=same_volume)
+    clone, basetemp = folder / "c1-1-abcdef" / "c", folder / "pytest" / "run"
+    clone.mkdir(parents=True)
+    basetemp.mkdir(parents=True)
+    orphan, kept = _spawn(clone), _spawn(basetemp)
+    procs.extend([orphan, kept])
+    reaped = cos.sweep(str(tmp_path), parent_dead=lambda proc: True)
+    orphan.wait(timeout=10)
+    assert reaped == [orphan.pid]
+    assert _alive(kept)
 
 
 def test_dead_parent_orphan_is_terminated(tmp_path: Path, procs) -> None:

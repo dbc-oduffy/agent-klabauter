@@ -12,10 +12,10 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import _LEDGER_CHECK_SCHEMA, compose_ask_script
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, ledger_halt_start, needed_decls
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process, pytest.mark.usefixtures("readable_compose")]
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _OWED = [
@@ -44,18 +44,18 @@ def _script(monkeypatch) -> str:
 def _next_action(monkeypatch, items, *, blocked=(), incomplete=("C9", "C10", "C11")) -> str:
     script = _script(monkeypatch)
     start = script.index("const _owedById")
-    end = script.index("}; }", script.index("halted: 'ledger-check'", start)) + len("}; }")
-    fragments = "\n".join(re.findall(r"^\s*(const _PFC?\d+ = [^\n]*;)$", script, flags=re.MULTILINE))
-    program = (
-        "const _owedIds = []; const _ledgerSc = null; const _lateUnplanned = []; const _addTaskRemedy = '';\n"
-        + fragments + "\n"
+    end = script.index("}; }", ledger_halt_start(script)) + len("}; }")
+    preamble = (
+        "const _owedIds = []; const _missingIds = []; const _ledgerSc = null; const _lateUnplanned = []; const _addTaskRemedy = '';\n"
         "const _manifest = {owed: %s}; const _ledger = {items: %s}; const _ledgerBlocking = (l) => l.items;\n"
         "const _emptyVerdict = false; const _blockedChunks = %s; const _incompleteChunks = %s;\n"
         "let _halted = null; const _runId = 'run-1'; const _planRel = 'p.md'; const _sizingRel = 's.yaml';\n"
-        "const _blkIds = _ledger.items.map((i) => i.id); const _blkRulable = []; const _blkForeign = [];\n"
-        "%s\nprocess.stdout.write(_halted.next_action);"
-        % (json.dumps(_OWED), json.dumps(items), json.dumps(list(blocked)), json.dumps(list(incomplete)), script[start:end])
+        "const _blkIds = _ledger.items.map((i) => i.id); const _blkRulable = []; const _blkRulableOk = []; const _blkForeign = [];\n"
+        "const _blkNotes = []; const _pmRemedy = ''; const log = () => {}; const _reqText = {};\n"
+        % (json.dumps(_OWED), json.dumps(items), json.dumps(list(blocked)), json.dumps(list(incomplete)))
     )
+    fragment = script[start:end]
+    program = preamble + needed_decls(script, fragment, preamble) + "\n" + fragment + "\nprocess.stdout.write(_halted.next_action);"
     return subprocess.run(
         [_NODE, "-"], input=program, capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
@@ -71,12 +71,12 @@ def _item(id_, owed_by=None):
 @pytest.mark.skipif(_NODE is None, reason="node is not installed")
 def test_every_blocking_item_owed_names_the_rows_and_advises_no_refire(monkeypatch):
     text = _next_action(monkeypatch, [_item("R1", ["C9", "C10", "C11"])])
-    assert text.startswith("Everything left is EM or operator work:")
+    assert text.startswith("Everything left is owed work no engine leg can run:")
     for fragment in ("C9 (operator): run the migration", "C10 (operator): rotate the key", "C11 (em-performed): send the memo"):
         assert fragment in text
     assert "Resume the same sizing" not in text
     assert "The resume continues at the ledger check" not in text
-    assert "then resume to re-judge R1." in text
+    assert "The engine resumes this paused run itself" in text and "and re-judges R1." in text
 
 
 @pytest.mark.skipif(_NODE is None, reason="node is not installed")

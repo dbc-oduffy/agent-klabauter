@@ -113,7 +113,7 @@ def test_slot_poll_ungranted_or_unscoped_mints_nothing() -> None:
 
 
 def test_slot_poll_carries_into_a_real_session_and_leaves_a_pm_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import core, grant as grant_mod, grant_scope
+    from coordinator_core.session import core, grant as grant_mod, grant_scope, suite_authority
 
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -121,6 +121,7 @@ def test_slot_poll_carries_into_a_real_session_and_leaves_a_pm_grant(tmp_path: P
     sdir = repo / ".coordinator-local" / "coordinator-sessions" / sid
     sdir.mkdir(parents=True)
     monkeypatch.chdir(repo)
+    monkeypatch.setattr(suite_authority, "cloud_box_basis", lambda env=None: None)  # a cloud box mints no scope
     monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: sid)
     monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(sdir))
     monkeypatch.setattr(core, "ensure_session", lambda s, cwd=None: str(sdir))
@@ -366,7 +367,7 @@ def test_compose_stage_is_valid_javascript(tmp_path: Path) -> None:
     ask_compose._append_live_measure_stage(lines, head="h", anchor="a", repo_root="/r", run_id="run-1")
     script = tmp_path / "stage.js"
     script.write_text("async function f() {\n" + "\n".join(lines) + "\n}\n", encoding="utf-8")
-    done = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True)
+    done = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
 
 

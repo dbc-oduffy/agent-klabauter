@@ -1,4 +1,4 @@
-"""A clean export whose declared paths name a directory holds every worktree file under it, untracked included."""
+"""A declared directory expands to every worktree file under it, untracked included; the export itself is the live tree."""
 from __future__ import annotations
 
 import subprocess
@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process]
@@ -22,7 +23,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -51,11 +52,11 @@ def test_a_directory_entry_exports_its_untracked_files(tmp_path):
     _write(root, f"{FIXTURE_DIR}/sub/deep.json", "[]\n")
     _write(root, f"{FIXTURE_DIR}/__pycache__/junk.pyc", "x")
 
+    assert set(cov._expand_dirs(root, (FIXTURE_DIR,))) == {
+        f"{FIXTURE_DIR}/{name}" for name in ("old_output.json", "sub/deep.json", "tracked.json")
+    }
     with cov.clean_export(root, "run1", [FIXTURE_DIR]) as dest:
-        assert (dest / FIXTURE_DIR / "old_output.json").read_text(encoding="utf-8") == '{"new": true}\n'
-        assert (dest / FIXTURE_DIR / "sub" / "deep.json").is_file()
-        assert (dest / FIXTURE_DIR / "tracked.json").is_file()
-        assert not (dest / FIXTURE_DIR / "__pycache__").exists()
+        assert dest == root
 
 
 def test_a_file_entry_still_exports_only_that_file(tmp_path):
@@ -63,9 +64,8 @@ def test_a_file_entry_still_exports_only_that_file(tmp_path):
     _write(root, f"{FIXTURE_DIR}/old_output.json", "{}\n")
     _write(root, f"{FIXTURE_DIR}/other.json", "{}\n")
 
-    with cov.clean_export(root, "run1", [f"{FIXTURE_DIR}/old_output.json"]) as dest:
-        assert (dest / FIXTURE_DIR / "old_output.json").is_file()
-        assert not (dest / FIXTURE_DIR / "other.json").exists()
+    entry = f"{FIXTURE_DIR}/old_output.json"
+    assert cov._expand_dirs(root, (entry,)) == (entry,)
 
 
 def test_an_untracked_new_file_entry_exports_its_bytes(tmp_path):

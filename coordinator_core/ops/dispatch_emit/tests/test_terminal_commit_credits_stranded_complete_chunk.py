@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_credit, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -28,7 +29,7 @@ RUN = "run1"
 SIZING = "state/sizings/20260101-a.yaml"
 REPORT = "reports/C1.md"
 _SID = "11111111-2222-3333-4444-555555555555"
-_VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+_VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "the landed diff"}]}
 _PARTIAL_REPORT = (
     "status: PARTIAL (C1 in-footprint delivered; 5 tests outside the footprint pin the old emitted text)\n\n"
     "Examined 2 paths, changed 2.\n"
@@ -36,7 +37,7 @@ _PARTIAL_REPORT = (
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -82,8 +83,8 @@ def repo(tmp_path, monkeypatch):
         run_dir=f"{RUN_DIR_ROOT}/{RUN}", rows=(), review_declared_paths=(),
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt",
     )
-    _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
-    _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
+    _write(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
+    _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RECORD_DIR_ROOT}/{RUN}/manifest.json\n")
     _write(root, "a.py", "a\n")
     rl.start(root, RUN, all_of_pm_ask=False)
     rl.bind(root, RUN, SIZING)

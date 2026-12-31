@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.hooks import _engine_ask_gates as gates
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import deny, rewrite_input
 from coordinator_core.ipc import dispatch_message
@@ -40,6 +41,18 @@ def verified_caller(monkeypatch: pytest.MonkeyPatch, session_family) -> None:
     monkeypatch.setattr(
         authority, "caller_principal",
         lambda *_: authority.Principal("sess-1", "em", {"COORDINATOR_AGENT_VENDOR": session_family["family"]}),
+    )
+
+
+@pytest.fixture(autouse=True)
+def refused_asks_stay_out_of_the_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_dispatch` names the real checkout as worktree; a refused ask would be left in its spool."""
+    from coordinator_core.ops import engine_ask_submit
+
+    real = engine_ask_submit._spool_unresolved
+    monkeypatch.setattr(
+        engine_ask_submit, "_spool_unresolved",
+        lambda params, root, missing: real(params, tmp_path if root is not None else None, missing),
     )
 
 
@@ -518,7 +531,7 @@ def vibe_submit(tmp_path, monkeypatch):
     submitter, foreign = (tmp_path / name for name in ("submitter checkout", "foreign checkout"))
     for root, ask in ((submitter, "Update the submitter's changelog."), (foreign, "Foreign staging sentinel.")):
         root.mkdir()
-        subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+        git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
         staged = root / op.CANONICAL_PARAMS_PATH
         staged.parent.mkdir()
         staged.write_text(json.dumps({"ask": ask, "ask_source": "pm", "backend": "mistral"}), encoding="utf-8")
@@ -1224,7 +1237,7 @@ def test_claude_em_naming_another_session_or_not_an_em_stays_unresolved(tmp_path
 def _git(root: Path, *args: str) -> None:
     import subprocess
 
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                    check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

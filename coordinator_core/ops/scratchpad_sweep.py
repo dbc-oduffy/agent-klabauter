@@ -160,6 +160,10 @@ sweep stopped short, and rerunning the op later picks up where it left off
 (idempotent — a bailed directory is simply re-evaluated next call). A named
 stderr line is printed exactly once at the moment the ceiling trips.
 
+Kept runs: before either gate deletes (or previews deleting) a directory, the
+box-wide keep lists and the owning repo's list (``ops.kept_runs``) are asked; a
+held one gets verdict ``"kept"``.
+
 Negative-spec:
     - NEVER descend into a non-``claude`` child of the temp root (pytest-of-*,
       tmp.*, repro, W, and any other OS/tool scratch sibling are out of scope
@@ -433,6 +437,43 @@ def _enumerate_project_slug_dirs(
     return sorted(Path(e.path) for e in entries if e.is_dir(follow_symlinks=False))
 
 
+class _Keeper:
+    """This pass's keep lists, opened at the first candidate; `holds` is True for keep.
+
+    invariant: a repo found by discovery alone has its list asked too, not only registered ones."""
+
+    def __init__(self) -> None:
+        self._passes: dict = {}
+        self._failed = False
+
+    def holds(self, path: str, owner_root: Optional[str]) -> bool:
+        if self._failed:
+            return True
+        try:
+            from coordinator_core.ops import kept_runs
+
+            if None not in self._passes:
+                self._passes[None] = kept_runs.open_pass(os.getcwd(), "scratchpad_sweep", box_wide=True)
+            if owner_root is not None and owner_root not in self._passes:
+                self._passes[owner_root] = kept_runs.open_pass(owner_root, "scratchpad_sweep")
+            if self._passes[None].holds(path):
+                return True
+            return owner_root is not None and self._passes[owner_root].holds(path)
+        except Exception as exc:  # noqa: BLE001 -- invariant: an unreadable keep list keeps everything
+            self._failed = True
+            print(f"scratchpad_sweep: keep list reader failed, keeping everything: {exc}", file=sys.stderr)
+            return True
+
+    def report(self) -> List[str]:
+        rows: List[str] = []
+        for opened in self._passes.values():
+            try:
+                rows.extend([r for r in opened.report() if r not in rows])
+            except Exception as exc:  # noqa: BLE001 -- a report fault never fails the sweep
+                print(f"scratchpad_sweep: keep list report failed: {exc}", file=sys.stderr)
+        return rows
+
+
 def _apply_size_cut(
     entries: List[dict],
     *,
@@ -444,6 +485,8 @@ def _apply_size_cut(
     large_file_floor_days: float = _DEFAULT_SIZE_CUT_LARGE_FILE_FLOOR_DAYS,
     live_pymp: Optional[frozenset] = None,
     journal: Optional[DeletionJournal] = None,
+    kept: Optional[_Keeper] = None,
+    slug_to_root_map: Optional[dict] = None,
 ) -> dict:
     import math
 
@@ -534,6 +577,10 @@ def _apply_size_cut(
 
         cohort_bytes_settled = 0
         for e in eligible_entries:
+            if kept is not None and kept.holds(e["path"], (slug_to_root_map or {}).get(e.get("project_slug"))):
+                e["verdict"] = "kept"
+                e["action"] = "kept"
+                continue
             if reclaim:
                 if holds_live_pymp(e["path"], live_pymp):
                     e["verdict"] = "kept-live-pymp"
@@ -692,6 +739,7 @@ def sweep_scratchpads(
                              ``size_cut_target_bytes``; dry-run action only.
         "size-cut-reclaimed"   — as above, deleted this call
                              (``reclaim=True`` only).
+        "kept"            — dead + eligible by age or size, but a keep list holds it.
         "kept-live-pymp"  — dead + aged, but it is or holds a ``pymp-*`` dir a live
                              process has a socket in; never deleted.
         "watchdog-bail"   — the wall-clock ceiling tripped before this
@@ -722,6 +770,7 @@ def sweep_scratchpads(
     bytes_reclaimed = 0
     watchdog = _Watchdog(watchdog_ceiling_secs)
     watchdog_bailed = False
+    kept = _Keeper()
 
     def _bump(verdict: str) -> None:
         counts[verdict] = counts.get(verdict, 0) + 1
@@ -844,6 +893,13 @@ def sweep_scratchpads(
                     _bump("kept-live-pymp")
                     continue
 
+                if kept.holds(str(scratchpad_path), repo_root_for_slug):
+                    entry["verdict"] = "kept"
+                    entry["action"] = "kept"
+                    entries.append(entry)
+                    _bump("kept")
+                    continue
+
                 if not reclaim:
                     entry["verdict"] = "reclaimable"
                     entry["action"] = "preview"
@@ -889,7 +945,10 @@ def sweep_scratchpads(
         large_file_floor_days=size_cut_large_file_floor_days,
         live_pymp=live_pymp,
         journal=journal,
+        kept=kept,
+        slug_to_root_map=slug_to_root_map,
     )
+    kept_unmatched = kept.report()
     log_unwritable = journal.finish()["log_unwritable"] if owns_journal else []
     if log_unwritable:
         print(f"scratchpad_sweep: deletion log unwritable for: {', '.join(log_unwritable)}", file=sys.stderr)
@@ -927,6 +986,7 @@ def sweep_scratchpads(
         "archives_seen": archives_seen,
         "watchdog_bailed": watchdog_bailed,
         **({"log_unwritable": log_unwritable} if log_unwritable else {}),
+        **({"kept_runs_unmatched": kept_unmatched} if kept_unmatched else {}),
     }
 
 

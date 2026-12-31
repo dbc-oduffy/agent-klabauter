@@ -41,11 +41,14 @@ def provider_identity_env(base: Mapping[str, str], source: Mapping[str, str], *,
                           provider: str = "codex", role: str = "reviewer") -> dict[str, str]:
     """Apply warm/cold caller projection, then make the independent child fresh."""
     from coordinator_core.session.core import attributable_session_id, subprocess_identity_env
+    from coordinator_core.subscriptions.login_choice import HOME_ENV
     env = dict(base)
     env.update({key: source[key] for key in IDENTITY_ENV if source.get(key)})
     projected = subprocess_identity_env(base=env)
     child = independent_child_env(projected, provider=provider, role=role,
                                   parent=attributable_session_id())
     # Caller projection also stamps caller-owned keys (CLAUDECODE, ...); only the caller's
-    # allowlisted base and the COORDINATOR_ identity namespace may reach the child.
-    return {k: v for k, v in child.items() if k in base or k.startswith("COORDINATOR_")}
+    # allowlisted base, the login home the caller chose for this provider (the warm engine's own
+    # environment has none) and the COORDINATOR_ identity namespace may reach the child.
+    return {k: v for k, v in child.items()
+            if k in base or k == HOME_ENV.get(provider) or k.startswith("COORDINATOR_")}

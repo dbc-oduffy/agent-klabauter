@@ -32,7 +32,7 @@ def _run(tshirt: str, calls: list[tuple[str, str]]) -> dict:
         "  console.log(JSON.stringify({ seen, out, legs: _xlLegs }));\n"
         "})();\n"
     )
-    done = subprocess.run([_NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([_NODE, "-e", script], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 

@@ -1,5 +1,5 @@
 """Pins that every declared SUBJECT-class site from the 2026-08-30 foreign-repo-identity
-disposition probe (`state/audits/2026-08-30-foreign-repo-identity-disposition-probe.md`) still
+disposition probe (`state/audits/2026-08/2026-08-30-foreign-repo-identity-disposition-probe.md`) still
 renders its foreign-repo token in source.
 
 Why source text, not an import-and-call: several of these sites live in scripts with
@@ -57,7 +57,7 @@ def _load_falsifier_module():
     """Import the falsifier by file path -- its filename is not a valid module
     name (dots, hyphens), so it cannot be imported normally."""
     path = _REPO_ROOT / "docs" / "plans" / (
-        "2026-08-30-the-engine-stops-naming-its-own-repo.falsifier.py"
+        "2026-08/2026-08-30-the-engine-stops-naming-its-own-repo.falsifier.py"
     )
     spec = importlib.util.spec_from_file_location("_engine_stops_naming_falsifier", path)
     assert spec is not None and spec.loader is not None
@@ -86,12 +86,6 @@ _SUBJECT_SITES = [
     ("coordinator_core/state_root.py", "engine.source_root <path-to-live-agent-klabauter>"),
     ("coordinator_core/tracker_holder.py", "/path/to/agent-klabauter"),
     ("coordinator_core/trusted_root_guard.py", "python3 <agent-klabauter>/scripts/setup.py"),
-    ("coordinator_core/resolve_coordinator_clone.py", 'os.path.join(claude_home, "plugins", "coordinator-claude")'),
-    ("coordinator_core/resolve_coordinator_clone.py", "plugin.mirrors.coordinator-claude.live_path"),
-    # abs-path-ok: literal marker copied from the cited source file's own message text, not a
-    # path this test resolves or joins.
-    ("coordinator_core/resolve_coordinator_clone.py", "flat ~/.claude/plugins/coordinator-claude"),
-    ("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py", '"agent-klabauter"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo@{sha}"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo:{pair.artifact}"'),
 ]
@@ -109,19 +103,9 @@ def test_subject_class_site_still_renders_its_foreign_token(rel_path: str, marke
 
 
 def test_probe_document_exists_and_records_the_split():
-    probe = _read("state/audits/2026-08-30-foreign-repo-identity-disposition-probe.md")
+    probe = _read("state/audits/2026-08/2026-08-30-foreign-repo-identity-disposition-probe.md")
     for expected in ("15 KEEP", "12 NOT-REACHABLE", "UNCLASSIFIABLE"):
         assert expected in probe, f"disposition probe missing expected tally text: {expected!r}"
-
-
-def test_row_14_ruling_is_recorded_and_left_alone():
-    # Row 14 (docs/plans/.../C6.md): _KNOWN_SLUGS is a symmetric 8-repo constant, not a
-    # directed foreign-identity emission -- out of scope, KEEP, ruled by the EM against the
-    # probe's own reading. Confirm it still contains agent-klabauter (untouched) and is not a
-    # single-repo-only tuple (which would mean someone narrowed it under this plan's cover).
-    text = _read("coordinator_core/write_guards/nudge_session_display_name_as_identifier.py")
-    assert '"agent-klabauter"' in text
-    assert '"coordinator-content-repo"' in text
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +122,7 @@ _DECLARATION_RE = re.compile(
     r"#\s*foreign-identity:\s*(SUBJECT|NOT-REACHABLE|OUT-OF-CLASS)\s*[—-]\s*(\S.*)$"
 )
 _KNOWN_VERDICTS = ("SUBJECT", "NOT-REACHABLE", "OUT-OF-CLASS")
-_EXPECTED_DECLARATION_COUNT = 28
+_EXPECTED_DECLARATION_COUNT = 27
 
 
 def _all_declaration_lines() -> list[tuple[str, int, str]]:

@@ -35,6 +35,8 @@ closed on any ambiguity — unknown ownership is NOT candidate):
                  (this repo treats Windows, case-insensitive, as first-class).
   R4 age       : dir mtime is older than 24h.
 
+A candidate of a kept run (``ops.kept_runs``) is reported skipped, never archived.
+
 Negative-spec:
   - Does NOT touch the existing session.reap sub-reap (ii) (_reap_stale_agents
     in coordinator_core/ops/session/reap.py) as a call site — this module
@@ -118,7 +120,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from coordinator_core.lifecycle import git_common_dir
-from coordinator_core.ops.session.reap import _today_compact
+from coordinator_core.ops.session.reap import _open_kept, _today_compact
 from coordinator_core.session import output_tree_layout
 from coordinator_core.session.liveness import session_live
 from coordinator_core.session.scope import (
@@ -375,11 +377,16 @@ def _classify_all(repo_root: Path) -> List[Verdict]:
     dirty = _dirty_paths(repo_root)
     now = time.time()
 
+    kept = _open_kept(repo_root, "reap_orphaned_agent_dirs")
     verdicts: List[Verdict] = []
     for adir in sorted(agents_base.iterdir()):
         if not adir.is_dir() or adir.name.startswith("."):
             continue
-        verdicts.append(_classify(adir, sessions_dir, dirty, now, repo_root))
+        verdict = _classify(adir, sessions_dir, dirty, now, repo_root)
+        if verdict.candidate and kept.holds(adir):
+            verdict = Verdict(adir, False, "kept run", verdict.owner_id, verdict.touched_paths)
+        verdicts.append(verdict)
+    kept.report()
     return verdicts
 
 

@@ -46,7 +46,6 @@ _FLAT_ONLY_SITES = {
     "coordinator_core/frontmatter/schema_validate.py": 2,
     # the last two are fnmatch patterns: `*` crosses a folder
     "coordinator_core/workstream_complete/directives_memo_lifecycle.py": 1,
-    "coordinator_core/write_guards/nudge_baton_body_bar.py": 1,
 }
 
 

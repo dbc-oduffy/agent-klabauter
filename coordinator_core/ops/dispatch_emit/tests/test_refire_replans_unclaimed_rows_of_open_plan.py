@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import UNCLAIMED_ROWS_HALT_KIND
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
@@ -36,7 +37,7 @@ def _claims(repo, claimed):
 
 
 def _sizing(repo, rows=_ROWS, **over):
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _plan(repo)
     _claims(repo, ["R1"])
     return {"plan": PLAN_REL, "requirement_register": {"rows": rows}, **over}

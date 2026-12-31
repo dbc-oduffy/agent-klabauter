@@ -11,7 +11,7 @@ import psutil
 import pytest
 
 from coordinator_core.benchmarks import warm_pair_boot_process_time as boot
-from coordinator_core.warm import breadcrumb, skew
+from coordinator_core.warm import breadcrumb, client, skew
 
 
 def _snap(server_ms: float, pool_ms: float = 0.0, workers: int = 0) -> boot.CpuSnapshot:
@@ -60,6 +60,7 @@ def _fake_source(root: Path) -> Path:
     (pkg / "tests" / "test_x.py").write_text("x = 1\n", encoding="utf-8")
     (pkg / "__pycache__" / "mod.cpython-313.pyc").write_bytes(b"pyc")
     (pkg / "NOTES.md").write_text("notes\n", encoding="utf-8")
+    (pkg / skew.ENGINE_SOURCE_HEAD_FILENAME).write_text("sha:source\n", encoding="utf-8")
     return root
 
 
@@ -72,6 +73,17 @@ def test_build_engine_root_is_a_stamped_tree_without_tests_or_docs(tmp_path: Pat
     assert not (pkg / "tests").exists()
     assert not (pkg / "NOTES.md").exists()
     assert skew.compute_client_token(dest)
+
+
+def test_build_engine_root_never_restamps_the_source_engine(tmp_path: Path) -> None:
+    source = _fake_source(tmp_path / "src")
+    stamp = source / "coordinator_core" / skew.ENGINE_STAMP_FILENAME
+    stamp.write_text("sha:installed\n", encoding="utf-8")
+
+    dest = boot.build_engine_root(tmp_path / "engine", source)
+
+    assert stamp.read_text(encoding="utf-8") == "sha:installed\n"
+    assert (dest / "coordinator_core" / skew.ENGINE_STAMP_FILENAME).read_text(encoding="utf-8") != "sha:installed\n"
 
 
 def test_build_engine_root_cold_pyc_leaves_the_bytecode_behind(tmp_path: Path) -> None:
@@ -133,6 +145,33 @@ def test_accept_milestone_retries_a_pipe_that_refused_the_first_open(monkeypatch
 
     assert attempts.count(boot.REQUEST_STATUS_METHOD) == 2
     assert report.accept_answer_process_ms == 100.0 and report.missing == []
+
+
+@pytest.mark.parametrize(("code", "asked"), [(client.ENGINE_SKEW, 2), (-32003, 1)])
+def test_accept_milestone_asks_again_only_while_the_server_is_booting(
+    monkeypatch: pytest.MonkeyPatch, code: int, asked: int
+) -> None:
+    attempts: list = []
+
+    class _Refusing:
+        def __init__(self, endpoint: str, method: str, token: str) -> None:
+            attempts.append(method)
+            first = method == boot.REQUEST_STATUS_METHOD and attempts.count(method) == 1
+            self.error = None
+            self.response = {"error": {"code": code}} if first else {"result": {}}
+
+        def start(self) -> None: ...
+
+    monkeypatch.setattr(boot, "Probe", _Refusing)
+    monkeypatch.setattr(boot, "_answered", lambda probe, *a: None if "error" in probe.response else _snap(100.0))
+    monkeypatch.setattr(boot, "snapshot", lambda proc, t0: _snap(10.0))
+    monkeypatch.setattr(boot, "_settle", lambda proc, t0: _snap(200.0, 0.0, 1))
+    report = boot.BootReport()
+
+    boot._sample_milestones(object(), "pipe", "tok", time.monotonic(), report)
+
+    assert attempts.count(boot.REQUEST_STATUS_METHOD) == asked
+    assert (report.accept_answer_process_ms == 100.0) is (asked == 2)
 
 
 def test_main_rejects_old_pair_without_handover() -> None:
@@ -343,3 +382,40 @@ def test_run_measures_a_real_boot_to_first_answer_and_pool_ready(tmp_path: Path)
         "pool_build_worker_init",
         "emit_prewarm_settle",
     }
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="orphans are adopted on Linux only")
+def test_stop_engine_root_ends_the_workers_of_a_server_that_is_already_gone(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    import psutil
+
+    from coordinator_core.warm import pair_stop
+
+    code = (
+        "import subprocess, sys, time;"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        "print(c.pid, flush=True); time.sleep(60)"
+    )
+    server = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=tmp_path)
+    worker = psutil.Process(int(server.stdout.readline()))
+
+    def stop(_root):
+        server.kill()
+        server.wait(10)
+
+    monkeypatch.setattr(pair_stop, "stop_warm_pair", stop)
+    monkeypatch.setattr(
+        pair_stop, "find_pair_processes",
+        lambda _root: [SimpleNamespace(pid=server.pid)] if server.poll() is None else [],
+    )
+    try:
+        boot.stop_engine_root(tmp_path)
+        assert not worker.is_running() or worker.status() == psutil.STATUS_ZOMBIE
+    finally:
+        server.kill()
+        server.stdout.close()
+        if worker.is_running():
+            worker.kill()

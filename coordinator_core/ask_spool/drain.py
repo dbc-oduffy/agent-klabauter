@@ -37,9 +37,15 @@ import re
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
+
+if TYPE_CHECKING:
+    from coordinator_core.warp_live import WorkflowRetry
 
 from coordinator_core.ask_spool import notice, record
+from coordinator_core.atomic_append import append_line
+from coordinator_core.ops.dispatch_emit import auto_resume_gate, handoff_start
+from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
 from coordinator_core.ops.workflow_fire import native_route
 
 STALE_CLAIM_S = 300.0
@@ -73,7 +79,7 @@ NEVER_LAUNCHED_BACKLOG_BATCH = 20
 #: Refires one drain makes for never-launched asks; the rest wait for the next drain.
 NEVER_LAUNCHED_FIRES_PER_DRAIN = 5
 MINTED_NEVER_LAUNCHED = "minted_never_launched"
-_NEVER_LAUNCHED_FILE = "never-launched.json"
+_NEVER_LAUNCHED_FILE = handoff_start.RECOVERY
 _NEVER_LAUNCHED_PREFIXES = ("ask-", "warp-")
 #: Not `.json`: the spool lists that suffix as pending entries.
 _BACKLOG_CURSOR_FILE = "never-launched-backlog.cursor"
@@ -96,6 +102,9 @@ _NO_RUN_DIR = "has no run dir"
 MINTED_CHILD_NO_RUN_DIR = "minted child has no run dir"
 #: The idle tick indexes owed fires and follow deliveries without reading `.minted` history.
 FIRE_RETRY_SUFFIX = ".fireretry"
+#: Seconds `held_tick` leaves a repo's pass unread when every file it read is unchanged: it bounds the state no file shows
+#: (a run's owner process, a quiet window, a due retry the drain left alone).
+HELD_REVALIDATE_S = 300.0
 FIRE_RETRY_FIRST_S = 30.0
 FIRE_RETRY_MAX_S = 300.0
 PREDECESSOR_HOLD_CAP = 15
@@ -377,6 +386,55 @@ def _run_at_minted(root: Path, run_id: str) -> bool:
         return False
 
 
+def _emitter_died(root: Path, run_id: str) -> bool:
+    """True when the process that was to write the script of `run_id` is gone and left neither a script nor a failure.
+
+    It is the holder of the run's emit record, or, where a kill struck before there was one, the launcher its token names."""
+    from coordinator_core.group_em.session_registry import pid_alive
+    from coordinator_core.ops.dispatch_emit import emit_failure, minted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, read_run_stage
+
+    if (
+        (root / RUN_DIR_ROOT / run_id).is_dir() or (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file()
+        or read_run_stage(root, run_id) or emit_failure.read(root, run_id)
+    ):
+        return False
+    path = minted_run._emit_record_path(root, run_id)
+    held = minted_run._read_emit_record(path) if path is not None else None
+    if held is not None:
+        return not minted_run._holder_live(held)
+    token = next((rec for rec in run_token.live_records(root) if rec.get("run_id") == run_id), {})
+    pid, minted_at = token.get("launcher_pid"), token.get("minted_at")
+    return (
+        isinstance(pid, int) and isinstance(minted_at, (int, float))
+        and time.time() - minted_at > minted_run.EMIT_MINT_GRACE_SECS and not pid_alive(pid)
+    )
+
+
+def _gave_up_dead_mint(root: Path, run_id: object) -> bool:
+    """True when `run_id` was a mint whose process died before it wrote a script, or the params to emit one from later:
+    nothing could ever start it, and it is abandoned here, so that its ask is free to be minted."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    if not isinstance(run_id, str) or not run_id or not _emitter_died(root, run_id):
+        return False
+    return _deferred_params_for(root, run_id) is None and minted_run.abandon_dead_emit(root, run_id)
+
+
+def _emitted_after_all(root: Path, run_id: str, reemit: Callable[[Path, dict], dict], left: list, now: float) -> bool:
+    """True when `run_id`, whose emitter died, has its script now, made from the params that were saved for it."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if not _emitter_died(root, run_id):
+        return False
+    def accepted(at: Path, params: dict) -> dict:
+        # trap: a deferral saves `emit_kind` for the detached emitter; `dispatch.emit` refuses params that hold it.
+        return reemit(at, {key: value for key, value in params.items() if key != "emit_kind"})
+
+    rd = record_dir(root, run_id)
+    return _reemit_never_emitted(root, run_id, rd, _read_json_file(rd / _NEVER_LAUNCHED_FILE), accepted, left, now) == _REEMIT_READY
+
+
 def _is_own_run(root: Path, sid: str, header: dict, run_id: object) -> bool:
     """True when `run_id` is the run this very entry already names or stamped: a spool row never yields to its own run."""
     if not isinstance(run_id, str) or not run_id:
@@ -392,11 +450,11 @@ def _is_own_run(root: Path, sid: str, header: dict, run_id: object) -> bool:
     return isinstance(data, dict) and data.get("spool_id") == sid
 
 
-def _live_token_run(root: Path, key: Optional[str], taken: set) -> Optional[str]:
+def _live_token_run(root: Path, key: Optional[str], taken: set, resumed: Iterable[Optional[str]] = ()) -> Optional[str]:
     """The run still holding a live token for the entry's sizing or `run:` key, whatever its dir age.
 
     A token minted before its run's `halted` marker is not held (halts never consume it): the refire mints and resumes the run.
-    A run stuck at `minted` (`_stuck_at_minted`) is not held either."""
+    A run stuck at `minted` (`_stuck_at_minted`), or the unstarted restart of one of `resumed`, is not held either."""
     if not key:
         return None
     from coordinator_core.ops.dispatch_emit import run_token
@@ -408,7 +466,7 @@ def _live_token_run(root: Path, key: Optional[str], taken: set) -> Optional[str]
             rid = rec.get("run_id")
             if rid in taken or run_token._predates_halt(root, rec) or _run_not_live(root, rid):
                 continue
-            if rid and _stuck_at_minted(root, rid):
+            if rid and (_stuck_at_minted(root, rid) or (resumed and own_unstarted_restart(root, rid, resumed))):
                 continue
             if kind == "run" and rid == want:
                 return rid
@@ -596,7 +654,7 @@ def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor
         return HOLD_UNREADABLE_KIND, f"{unlanded_ask.HOLD_UNREADABLE}: run {unreadable} held.json {detail}; retried on the next sweep"
     if predecessor != successor and (held_mod.owner_outlives_marker(root, predecessor) or halted_run.fire_live(root, predecessor)):
         return "owner", predecessor
-    live = _live_token_run(root, key, {successor} if successor else set())
+    live = _live_token_run(root, key, {successor} if successor else set(), (predecessor, successor))
     if live:
         return "owner", live
     gates = unlanded_ask._gate_entries(root, info.get("plan")) if info else []
@@ -635,11 +693,164 @@ def _legacy_held_entry(root: str, sid: str, header: dict) -> bool:
         return False
 
 
+def _engine_resume(header: dict, payload: Any) -> bool:
+    """True for an entry the engine wrote to resume a run by itself; an ask an EM sent is never one."""
+    return "recovery_event" in header or (
+        isinstance(payload, dict) and str(payload.get("tool_use_id") or "").startswith(("stage-wait-", "abandon-retry-"))
+    )
+
+
+def _run_on_hold(root: Path, run_id: Optional[str], payload: bytes, header: dict) -> bool:
+    """True when the run, one it continues, or the run this recovery resumes is on an active `run.hold`, and nothing
+    was launched yet. An unreadable `held.json` launches nothing either; `_recovery_gate` bounds and reports it."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    if header.get("fire_indeterminate") or header.get("recovery_launch_claim"):
+        return False
+    event = header.get("recovery_event")
+    runs = {run_id, _recovery_predecessor(json.loads(payload or b"{}")) if "recovery_event" in header else None}
+    runs.add(event.get("research_origin") if isinstance(event, dict) else None)
+    return any(unlanded_ask._run_hold(root, run) for run in runs if isinstance(run, str))
+
+
+def _consumed_by_own_mint(root: Path, header: dict, predecessor: str, successor: Optional[str]) -> bool:
+    """True when this entry's own mint moved `predecessor`'s marker off `halted`.
+
+    A new run: the marker is superseded and names that run. The same run re-armed: the marker reads `resumed` and still
+    has the digest the mint sealed in `recovery_resumed_sha256`. Any later write by anyone else breaks the seal."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if successor and successor != predecessor:
+        return _superseded_into(halted_run.read_strict(record_dir(root, predecessor)), successor)
+    sealed = header.get("recovery_resumed_sha256")
+    return isinstance(sealed, str) and sealed == _resumed_marker_digest(root, predecessor)
+
+
+def _rearmed_by_own_mint(root: Path, header: dict, parsed: dict, run_id: str) -> bool:
+    """True when `run_id` stands re-armed by this entry's mint and nothing launched it: the seal holds, the parked
+    launch carries this entry's key, and no fire is recorded or live. Any unreadable record answers False."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+
+    try:
+        if _recovery_predecessor(parsed) != run_id or not _consumed_by_own_mint(root, header, run_id, run_id):
+            return False
+        pending = halt_resume_record._read_pending(record_dir(root, run_id)) or {}
+        if not parsed.get("tool_use_id") or pending.get("tool_use_id") != parsed["tool_use_id"] or pending.get("refused"):
+            return False
+        return not (read_run_stage(root, run_id) or {}).get("fire_id") and not halted_run.fire_live(root, run_id)
+    except (OSError, ValueError):
+        return False
+
+
+def _rehalt_unlaunched(root: Path, header: dict, parsed: dict, run_id: str) -> None:
+    """Put a run this entry re-armed but never launched back to `halted`, so it reads as paused work and not as a live
+    run. No-op for any other run. Never raises."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if _rearmed_by_own_mint(root, header, parsed, run_id):
+        halted_run.rollback_refused_refire(record_dir(root, run_id), root, parsed["tool_use_id"])
+
+
+def _is_research_rerun(payload: Any) -> bool:
+    """True for a recovery entry that re-runs a research run with no sizing."""
+    try:
+        return payload["tool_input"]["args"].get("research_rerun") is True
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def _research_rerun_gate(root: Path, header: dict, parsed: dict, successor: Optional[str]) -> Optional[tuple]:
+    from coordinator_core.ask_spool import held as held_mod
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import halted_run, research_resume, run_cancel, run_hold, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    predecessor, event = _recovery_predecessor(parsed), header.get("recovery_event")
+    origin = event.get("research_origin") if isinstance(event, dict) else None
+    if not all(isinstance(run, str) and safe_id(run) for run in (predecessor, origin)):
+        return "terminal", "malformed recovery entry"
+    bar = auto_resume_gate.barred(root, predecessor, event.get("clearing_witness"))
+    if bar:
+        return "terminal", bar
+    marker = halted_run.read_strict(record_dir(root, predecessor)) or {}
+    launched = bool(successor) and _superseded_into(marker, successor)
+    stop = unlanded_ask._fresh_stop(root, predecessor, {})
+    if stop == "superseded" and launched:
+        stop = None
+    if stop and stop not in (unlanded_ask.HELD, unlanded_ask.HOLD_UNREADABLE):
+        return "terminal", stop
+    if marker.get("halted") == run_cancel.CANCELLED:
+        return "terminal", run_cancel.CANCELLED
+    for run in (predecessor, origin):
+        kind = unlanded_ask._hold_state(root, run).kind
+        if kind == run_hold.ACTIVE:
+            return HELD_KIND, f"{unlanded_ask.HELD}: run {run} is held"
+        if kind == run_hold.UNREADABLE:
+            return HOLD_UNREADABLE_KIND, f"{unlanded_ask.HOLD_UNREADABLE}: run {run} held.json; retried on the next sweep"
+    for run in dict.fromkeys(run for run in (predecessor, successor) if run):
+        evidence = _landed_evidence(root, run)
+        if evidence:
+            return "terminal", f"landed: {evidence}"
+    later = research_resume.later_rerun(root, origin, predecessor)
+    if later and later != successor:
+        return "terminal", f"a later re-run of {origin} took over: {later}"
+    if predecessor != successor and (
+        held_mod.owner_outlives_marker(root, predecessor) or halted_run.fire_live(root, predecessor)
+    ):
+        return "owner", predecessor
+    key = research_resume.identity(root.resolve(), predecessor, event, launched=launched)
+    if key is None or key != parsed.get("tool_use_id"):
+        return WITNESS_VOID_KIND, predecessor
+    return None
+
+
+#: Tries of a research re-run whose emit or evidence copy fails in passing (about 20 minutes), then it is given up.
+RERUN_TRIES = 8
+
+
+def _mint_research_rerun(root: Path, path: str, header: dict, payload: bytes, parsed: dict) -> tuple[str, dict]:
+    """`(run id, stamped header)` of the entry's re-run: an unstarted one made for it, else a new emit.
+
+    Raises `research_resume.RerunRefused`."""
+    from coordinator_core.ops.dispatch_emit import research_resume
+
+    predecessor = _recovery_predecessor(parsed)
+    since = float(header.get("spooled_at") or 0) - STAGE_PROOF_SLACK_S  # the file clock may lag `time.time`
+    params = research_resume.recompute(root, predecessor)
+    params.pop("labels", None)  # `labels` would narrow the re-run to the agents it names
+    research_resume.keep_evidence(root, predecessor, params["scratch_dir"])
+    run_id = research_resume.unstarted_rerun(root, header["recovery_event"]["research_origin"], since)
+    if run_id is None:
+        run_id = research_resume.emit(root, params)["run_id"]
+    return run_id, _stamp_recovery_mint(path, header, payload, run_id)
+
+
+def _complete_research_mint(root: Path, parsed: dict, run_id: str) -> dict:
+    """Link the re-run to the halted run and carry its revisions (both repeatable); the header's script and digest."""
+    from coordinator_core.ops.dispatch_emit import pipeline_run, research_resume
+
+    script = pipeline_run.emitted_pipeline_run(root, run_id)
+    if script is None:
+        raise RuntimeError(f"{MINTED_CHILD_NO_RUN_DIR} ({run_id}): the re-run has no emitted script")
+    predecessor = _recovery_predecessor(parsed)
+    research_resume.link(root, predecessor, run_id)
+    research_resume.carry_revisions(root, predecessor, run_id)
+    return {
+        "script_path": script.relative_to(root).as_posix(),
+        "sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+    }
+
+
 def _recovery_gate(root: Path, header: dict, parsed: dict, *, successor: Optional[str] = None) -> Optional[tuple]:
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit import pending_oracle, stage_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
+    if _is_research_rerun(parsed):
+        return _research_rerun_gate(root, header, parsed, successor)
     try:
         args = parsed["tool_input"]["args"]
         predecessor, sizing = args[RESUME_RUN_ID_ARG], args["sizing"]
@@ -648,12 +859,16 @@ def _recovery_gate(root: Path, header: dict, parsed: dict, *, successor: Optiona
         return "terminal", "malformed recovery entry"
     if not isinstance(predecessor, str) or not safe_id(predecessor) or not isinstance(sizing, str) or not isinstance(event, dict):
         return "terminal", "malformed recovery entry"
+    bar = auto_resume_gate.barred(root, predecessor, event.get("clearing_witness"))
+    if bar:
+        return "terminal", bar
     if not (root / sizing).resolve().is_relative_to(root.resolve()):
         return "terminal", "malformed recovery entry"
     obstruction = recovery_obstruction(root, predecessor, sizing, successor=successor)
     if obstruction:
         return obstruction
-    key = pending_oracle.recovery_identity(root.resolve(), predecessor, sizing, event)
+    consumed = _consumed_by_own_mint(root, header, predecessor, successor)
+    key = pending_oracle.recovery_identity(root.resolve(), predecessor, sizing, event, consumed=consumed)
     if key is None or key != parsed.get("tool_use_id"):
         return WITNESS_VOID_KIND, predecessor
     if event["clearing_witness"]["kind"] not in ("stage_wait_cleared", "quota_clear"):
@@ -797,6 +1012,8 @@ def _as_run_owner(root: Path, header: dict, payload: dict) -> dict:
     An engine-written refire that records no cwd takes the spool's own repo: without one the cross-repo check reads the
     engine process's directory and refuses the repo against an unrelated one."""
     engine_written = header.get("session_id") in _REFIRE_SESSIONS
+    if engine_written and not payload.get("cwd"):
+        payload = {**payload, "cwd": str(root)}
     try:
         from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, read_run_stage
 
@@ -951,7 +1168,8 @@ def _resume_script_run(root: Path, hso: dict) -> Optional[str]:
 
 
 def _mint(
-    root: Path, header: dict, payload: dict, evaluate: Optional[Evaluate], taken: set, reply_out: Optional[dict] = None
+    root: Path, header: dict, payload: dict, evaluate: Optional[Evaluate], taken: set, reply_out: Optional[dict] = None,
+    *, payload_bytes: bytes | None = None,
 ) -> str:
     """Mint through the submit hook's own emit path, into the repo the ask was submitted from; the run id, or _Refused.
 
@@ -971,10 +1189,19 @@ def _mint(
     prior_run = _recovery_predecessor(payload) if "recovery_event" in header and reply_out is not None else None
     prior_halt = _recovery_halt_digest(root, prior_run) if isinstance(prior_run, str) else None
     submit = _naming_submitting_repo(root, _as_run_owner(root, header, _as_submitter(header, payload)))
-    if isinstance(spec, dict) and spec.get("verified_em_route") and spec.get("start", True):
+    submit = {key: value for key, value in submit.items() if key != "queue_fire"}
+    valid_generation = None
+    if isinstance(spec, dict) and spec.get("request_generation") and payload_bytes is not None:
+        import hashlib
+        from coordinator_core.ops.workflow_fire import queue_grant
+
+        if queue_grant.verify(spec, hashlib.sha256(payload_bytes).hexdigest(), str(root)):
+            valid_generation = spec["request_generation"]
+    if isinstance(spec, dict) and spec.get("verified_em_route") and (spec.get("start", True) or valid_generation):
         submit = {**submit, "queue_fire": {
             "em_family": spec["verified_em_route"]["provider"],
             "verified_em_route": spec["verified_em_route"],
+            "request_generation": valid_generation,
         }}
     from coordinator_core.session.core import session_identity_override
 
@@ -1035,6 +1262,8 @@ def _resumed_marker_digest(root: Path, run_id: str) -> Optional[str]:
 
 def _rewrite(path: str, header: dict, payload: bytes) -> None:
     """Replace the entry atomically, keeping mode 0600."""
+    from coordinator_core.ops.dispatch_emit import halts_index
+
     tmp = f"{path}.{os.getpid()}.tmp"
     body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, record.FILE_MODE)
@@ -1046,8 +1275,12 @@ def _rewrite(path: str, header: dict, payload: bytes) -> None:
         os.close(fd)
         os.unlink(tmp)
         raise
+    stamp = halts_index.stamp_of(fd) if path.endswith((record.MINTED_SUFFIX, record.WITHDRAWN_SUFFIX)) else None
     os.close(fd)
     os.replace(tmp, path)
+    if stamp is not None:
+        # `path` is <root>/.coordinator-local/ask-spool/<entry>.
+        halts_index.note_entry(Path(path).parents[2], path, stamp, header, payload)
 
 
 #: `owner` named by `_live_sizing_obstruction` when the run-token store cannot be read.
@@ -1107,7 +1340,7 @@ def _live_sizing_obstruction(root: Path, parsed: dict, allowed: set) -> Optional
             named = rec.get("sizing_rel")
             if rid in allowed or not isinstance(named, str) or not named:
                 continue
-            if run_token.normalize_sizing_rel(root, named) == want:
+            if run_token.normalize_sizing_rel(root, named) == want and not own_unstarted_restart(root, str(rid), allowed):
                 return "owner", str(rid)
     except Exception:  # noqa: BLE001 - an unreadable token store may hide a live run
         return "owner", TOKEN_STORE_UNREADABLE
@@ -1156,11 +1389,10 @@ def _notify(root: str, header: dict, fields: dict) -> bool:
     directory = os.path.join(record.spool_dir(root), NOTICES_DIR)
     os.makedirs(directory, mode=record.DIR_MODE, exist_ok=True)
     line = json.dumps({"spool_id": header["spool_id"], "at": time.time(), **fields}, separators=(",", ":")) + "\n"
-    fd = os.open(os.path.join(directory, session + ".jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, record.FILE_MODE)
-    try:
-        os.write(fd, line.encode("utf-8"))
-    finally:
-        os.close(fd)
+    append_line(
+        os.path.join(directory, session + ".jsonl"), line.encode("utf-8"), wait_secs=None, mode=record.FILE_MODE,
+        share_delete=False,
+    )
     return True
 
 
@@ -1435,11 +1667,14 @@ def _owed_fires(root: str) -> dict:
 
 
 def _held_waiting(root: str, sid: str, now: float) -> bool:
-    """True when pending entry `sid` must stay unclaimed: its next attempt is not due, or (queued) a blocker stands."""
+    """True when pending entry `sid` must stay unclaimed: its next attempt is not due, (queued) a blocker
+    stands, or it is the record of a submit refused for want of an identity."""
     try:
         header, payload = record.read_entry(record.entry_path(root, sid))
     except (OSError, ValueError):
         return False
+    if "identity_unresolved" in header:
+        return True  # `engine_ask_submit._spool_unresolved` kept a refused ask, no hook payload: no attempt can mint it
     if not header.get("queued"):
         return float(header.get("next_attempt_at") or 0.0) > now
     if "recovery_event" not in header and header.get("session_id") in _LEGACY_RECOVERY_SOURCES:
@@ -1665,7 +1900,7 @@ def _fire_cause(exc: BaseException) -> str:
 
 def _default_fire(
     root: Path, run_id: str, *, script: Optional[Path] = None, expected: Optional[str] = None,
-    spool_header: Optional[dict] = None,
+    spool_header: Optional[dict] = None, handoff: Optional[dict] = None,
 ) -> dict:
     """Fire the minted run's workflow script through the engine's own fire registry; returns the fire record."""
     import hashlib
@@ -1675,6 +1910,16 @@ def _default_fire(
     from coordinator_core.ops.workflow_fire import fire
 
     script = script or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+    recovered = {}
+    if handoff:
+        from coordinator_core.ops.dispatch_emit import minted_run
+
+        launch = minted_run.start_args(root, run_id, wait=False, mint=True)
+        args = launch.get("fire_args") or {}
+        if not launch.get("ok") or not args.get("runToken"):
+            raise RuntimeError(f"No start input for the original handoff of {run_id}")
+        expected = handoff["script_sha256"]
+        recovered = {"args": args, "notify_to": handoff["owner"]}
     issued = spool_header is not None and (
         spool_header.get("queued") or "recovery_event" in spool_header
     )
@@ -1696,7 +1941,7 @@ def _default_fire(
             "notify_to": verified["session_id"],
             "backend": backend,
             "executor": "headless",
-            "args": (spool_header or {}).get("fire_args"),
+            "args": recovered.get("args") or (spool_header or {}).get("fire_args"),
             **_land_authority(root, spool_header or {}, run_id),
         }, root, principal)
         if result.get("refused") == ledger.RoutingUnresolved.code:
@@ -1709,6 +1954,7 @@ def _default_fire(
             return _native_handoff(root, spool_header, run_id, notify_to)
     handle = fire.fire_workflow(
         str(script), cwd=str(root), run_id=run_id, expected=expected or hashlib.sha256(script.read_bytes()).hexdigest(),
+        **recovered,
     )
     return _annotate_route(handle, route) if route is not None else handle
 
@@ -2221,7 +2467,7 @@ def _retire_landed(root: Path, sid: str, path: str, header: dict, payload: bytes
 
 def _fire_minted(
     repo_root: str, fire: Optional[Callable[[Path, str], dict]], now: float,
-    owed: Optional[dict] = None, handled: Optional[dict] = None,
+    owed: Optional[dict] = None, handled: Optional[dict] = None, only: Optional[str] = None,
 ) -> None:
     """Fire each run this drain minted that no launcher holds: at most once per run, bounded retries on a typed failure.
 
@@ -2244,17 +2490,23 @@ def _fire_minted(
         handled = _reconcile_held_fires(root, owed, now)
     try:
         with os.scandir(record.spool_dir(repo_root)) as it:
-            names = [
-                e.name[: -len(record.MINTED_SUFFIX)] for e in it
+            recent = [
+                (e.stat().st_mtime, e.name[: -len(record.MINTED_SUFFIX)]) for e in it
                 if e.name.endswith(record.MINTED_SUFFIX) and now - e.stat().st_mtime <= MINTED_DISPATCH_DEADLINE_SECONDS
             ]
     except OSError:
         return
+    names = [sid for _mtime, sid in sorted(recent, reverse=True)]  # newest first: memory may not cover them all
     names += [sid for sid in owed if sid not in names]
+    if only is not None:
+        names = [only]
     do_fire = fire or _default_fire
     for sid in names:
+        if record.native_owner():
+            return
         if sid in handled:
             continue
+        read_header: Optional[dict] = None
         try:
             path = record.entry_path(repo_root, sid, record.MINTED_SUFFIX)
             try:
@@ -2262,6 +2514,7 @@ def _fire_minted(
             except FileNotFoundError:
                 _clear_owed_fire(repo_root, sid)
                 raise
+            read_header = header
             run_id = header.get("run_id")
             queued = bool(header.get("queued"))
             spec = header.get("fire") if isinstance(header.get("fire"), dict) else None
@@ -2269,6 +2522,11 @@ def _fire_minted(
                 continue
             if _held_headless(header) and (header.get("fire_indeterminate") or header.get("follow_notice")):
                 continue
+            stage_waiter = "recovery_event" not in header and _engine_resume(header, json.loads(payload or b"{}"))
+            if ("recovery_event" in header or stage_waiter) and (
+                auto_resume_gate.held(root) or _run_on_hold(root, run_id, payload, header)
+            ):
+                continue  # invariant: still owed; the first drain after the hold is lifted starts it
             if header.get("recovery_routing_hold"):
                 _settle_owner_resumed_hold(root, sid, path)
                 _clear_owed_fire(repo_root, sid)
@@ -2302,8 +2560,23 @@ def _fire_minted(
                 _rewrite(path, {**header, "recovery_retired": closed}, payload)
                 _clear_owed_fire(repo_root, sid)
                 continue
+            bar = auto_resume_gate.barred(root, run_id) if stage_waiter and not header.get("fire_indeterminate") else None
+            if bar:
+                _rewrite(path, {**header, "recovery_retired": bar}, payload)
+                _clear_owed_fire(repo_root, sid)
+                _notify(repo_root, header, {
+                    "status": "fire_failed", "run_id": run_id,
+                    "error": f"{auto_resume_gate.OWNER_TEXT[bar]}. Instead: resume it yourself, or close it",
+                })
+                continue
             resume = notice.resume_launcher(repo_root, run_id)
             if resume is None and not _mint_ready(root, sid, header, payload, now):
+                continue
+            short = auto_resume_gate.admit(run_id) if stage_waiter and not header.get("fire_indeterminate") else None
+            if short:
+                due = now + auto_resume_gate.MEMORY_RETRY_S
+                _rewrite(path, {**header, "next_attempt_at": due, "recovery_wait": {"owner": "box", "cause": short}}, payload)
+                _owe_fire(repo_root, sid, due)
                 continue
             attempts = int(header.get("fire_attempts") or 0) + 1
             try:
@@ -2333,6 +2606,8 @@ def _fire_minted(
                     header.pop(key, None)
             except RoutingUnresolved as exc:
                 _hold_unresolved_route(repo_root, sid, path, header, payload, run_id, exc)
+                if stage_waiter:
+                    _release_unless_launched(root, sid, run_id)
                 continue
             except Exception as exc:  # noqa: BLE001 - typed onto the entry; the next drain retries, the sweep quotes it
                 header = {**header, "fire_attempts": attempts, "fire_failed": _fire_cause(exc)}
@@ -2346,11 +2621,34 @@ def _fire_minted(
                     if queued:
                         _notify_gem(repo_root, sid, header, fields)
             _rewrite(path, header, payload)
+            if stage_waiter:
+                _release_unless_launched(root, sid, run_id)
             if header.get("fired"):
                 _clear_owed_fire(repo_root, sid)
                 _revoke_grant(header)
-        except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
+        except Exception as exc:  # noqa: BLE001 - one unreadable entry never blocks the rest
+            _stamp_fire_failed(repo_root, sid, read_header, exc, now)
             continue
+
+
+def _stamp_fire_failed(repo_root: str, sid: str, read_header: Optional[dict], exc: BaseException, now: float) -> None:
+    """Stamp a typed `fire_failed` on a minted entry `_fire_minted` could not settle, and owe its retry. Never raises.
+
+    Only an engine-fired entry (`minted_here`) with no `fired` is stamped; the entry is re-read so a header another
+    writer settled since is never overwritten."""
+    if not (isinstance(read_header, dict) and read_header.get("minted_here")) or read_header.get("fired"):
+        return
+    try:
+        path = record.entry_path(repo_root, sid, record.MINTED_SUFFIX)
+        header, payload = record.read_entry(path)
+        if header.get("fired") or header.get("recovery_retired") or header.get("fire_indeterminate"):
+            return
+        attempts = int(header.get("fire_attempts") or 0) + 1
+        due = now + _backoff(attempts)
+        _rewrite(path, {**header, "fire_attempts": attempts, "fire_failed": _fire_cause(exc), "next_attempt_at": due}, payload)
+        _owe_fire(repo_root, sid, due)
+    except Exception as stamp_exc:  # noqa: BLE001 - the entry stays owed and the next drain retries
+        logging.getLogger(__name__).warning("fire_failed stamp not written for %s (%s)", sid, stamp_exc)
 
 
 def _fire_resume_child(
@@ -2548,6 +2846,8 @@ def settle_owner_resumed_hold(root: Path, run_id: str) -> None:
     """Reconcile the resumed run's one stamped spool entry, including aged holds."""
     from coordinator_core.locked_write import LockTimeout
 
+    if record.native_owner():
+        return
     sid = (_read_submission(root, run_id) or {}).get("spool_id")
     if not isinstance(sid, str) or re.fullmatch(r"[a-f0-9]{16}", sid) is None:
         return
@@ -2670,6 +2970,8 @@ def _unclearable_remedy(root: Path, parsed: dict, run_id: str) -> str:
     """`dispatch.resume_paused` when the run the recovery resumes still has a `halted` marker, else a re-ask of the payload's sizing."""
     target = _recovery_predecessor(parsed)
     target = target if isinstance(target, str) and _SAFE_NAME.match(target) else run_id
+    if _is_research_rerun(parsed):
+        return "coordinator-invoke research.rerun_emit '" + json.dumps({"run_id": target}) + "'"
     try:
         from coordinator_core.ops.dispatch_emit import halted_run
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -2697,6 +2999,7 @@ def _retire_unclearable(
     attempts = max(int(header.get("fire_attempts") or 0), int(header.get("held_count") or 0))
     for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
         header.pop(field, None)
+    _rehalt_unlaunched(root, header, parsed, run_id)
     _rewrite(path, {**header, "recovery_retired": status}, payload)
     _clear_owed_fire(repo, sid)
     fields = {
@@ -2717,7 +3020,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
     from coordinator_core.locked_write import held_lock
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.op import FiredDriftError
-    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit import halt_resume_record, requirements_ledger as ledger
     from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
     from coordinator_core.ops.workflow_fire.fire import (
         ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError, ScriptNotFoundError,
@@ -2734,6 +3037,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
         receipt_path = record_dir(root, run_id) / "recovery-launch.jsonl"
         owner = run_id
         hold_delay = FIRE_RETRY_FIRST_S
+        booked = False
         try:
             receipt = _read_json_file(receipt_path)
             handle = receipt if receipt.get("recovery_event") == header["recovery_event"] else None
@@ -2775,6 +3079,8 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
 
                 def check_gate() -> bool:
                     nonlocal owner, hold_delay
+                    if automatic_recovery_held(root):
+                        raise _Ambiguous("automatic recovery is on hold in this checkout")
                     try:
                         predecessor_gate = _recovery_gate(root, header, parsed, successor=run_id)
                         obstruction = predecessor_gate
@@ -2783,6 +3089,8 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     disposition = notice.run_disposition(repo, run_id, sid)
                     if disposition in _RECOVERY_TERMINAL:
                         obstruction = ("terminal", disposition)
+                    elif _rearmed_by_own_mint(root, header, parsed, run_id):
+                        pass  # invariant: the mint's own re-arm is what this entry is here to launch
                     elif (
                         disposition == "halted"
                         and (not obstruction or obstruction[0] not in _STOP_KINDS)
@@ -2849,8 +3157,14 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                         header.pop("recovery_launch_claim", None)
                         header.pop("recovery_wait", None)
                         header.pop("next_attempt_at", None)
+                        _rehalt_unlaunched(root, header, parsed, run_id)
                         _rewrite(path, {**header, "recovery_retired": obstruction[1]}, payload)
                         _clear_owed_fire(repo, sid)
+                        if obstruction[1] in auto_resume_gate.OWNER_TEXT and obstruction[1] != auto_resume_gate.OLD_CAUSE:
+                            _notify(repo, _addressed_to_reader(repo, {**header, "spool_id": sid}, payload), {
+                                "status": "fire_failed", "run_id": run_id,
+                                "error": f"{auto_resume_gate.OWNER_TEXT[obstruction[1]]}. Instead: resume it yourself, or close it",
+                            })
                         return False
                     owner = obstruction[1]
                     found = _unclearable_cause(
@@ -2893,6 +3207,14 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                         _owe_fire(repo, sid, quota_until)
                         return
                     header.pop("recovery_quota_hold", None)
+                short = auto_resume_gate.admit(run_id)
+                if short:
+                    header["next_attempt_at"] = now + auto_resume_gate.MEMORY_RETRY_S
+                    header["recovery_wait"] = {"owner": "box", "cause": short}
+                    _rewrite(path, header, payload)
+                    _owe_fire(repo, sid, header["next_attempt_at"])
+                    return
+                booked = True
                 try:
                     script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
                 except FileNotFoundError as exc:
@@ -2949,7 +3271,14 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     "launched_at": handle.get("started_at") or now,
                     "execution_started": handle.get("execution_started"),
                 })
+            fired_for = json.loads(payload)
+            if _is_research_rerun(fired_for):
+                from coordinator_core.ops.dispatch_emit import research_resume
+
+                # Before `fired`: a stop between the two settles on the next pass.
+                research_resume.settle(root, _recovery_predecessor(fired_for), run_id)
             header["fired"] = fire_id
+            halt_resume_record.promote_pending_refire(record_dir(root, run_id), fire_id)
             if isinstance(handle.get("execution_started"), bool):
                 header["execution_started"] = handle["execution_started"]
             for field in ("recovery_wait", "next_attempt_at", "fire_indeterminate"):
@@ -2962,6 +3291,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
             for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
                 header.pop(field, None)
             reason = _fire_cause(exc)
+            _rehalt_unlaunched(root, header, json.loads(payload), run_id)
             _rewrite(path, {**header, "fire_failed": reason, "recovery_retired": reason}, payload)
             _clear_owed_fire(repo, sid)
             fields = {"status": "fire_failed", "run_id": run_id, "error": reason}
@@ -2978,6 +3308,9 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
             header = _held_notice(repo, sid, header, payload, header["recovery_wait"]["cause"], now)
             _rewrite(path, header, payload)
             _owe_fire(repo, sid, header["next_attempt_at"])
+        finally:
+            if booked:
+                _release_unless_launched(root, sid, run_id)
 
 
 def _revoke_grant(header: dict) -> None:
@@ -3184,7 +3517,7 @@ def _native_handoff(root: Path, header: dict, run_id: str, notify_to: Optional[s
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     script = header.get("script_path") or str(root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
-    delivery = native_route.handoff_notice(run_id, str(script), header.get("fire_args") or {}, str(notify_to))
+    delivery = native_route.handoff_ready(root, run_id, str(script), header.get("fire_args") or {}, str(notify_to))
     if delivery.status not in _HANDOFF_DELIVERED:
         raise RuntimeError(f"native handoff to {notify_to} undelivered ({delivery.status}: {delivery.reason})")
     return {
@@ -3289,7 +3622,10 @@ def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:
             age = now - float(header.get("minted_at") or 0)
             if not (isinstance(run_id, str) and _SAFE_NAME.match(run_id)) or age < MINTED_DISPATCH_DEADLINE_SECONDS:
                 continue
-            if header.get("follow_notice") or os.path.exists(_retry_path(repo_root, sid)):
+            owed_open = os.path.exists(_retry_path(repo_root, sid)) and (
+                header.get("queued") or header.get("fire_failed") or header.get("fire_attempts")
+            )
+            if header.get("follow_notice") or owed_open:
                 continue
             if notice.run_disposition(repo_root, run_id, sid) != "minted":
                 continue
@@ -3298,11 +3634,22 @@ def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:
             if _chained_child_active(root, run_id, now, MINTED_DISPATCH_DEADLINE_SECONDS):
                 continue
             failed = header.get("fire_failed")
-            cause = (
-                f"the engine fired the run {int(header.get('fire_attempts') or 0)} time(s) and it never started: {failed}. "
-                "Instead: re-fire the ask, or start the run's workflow script."
-            ) if failed else None
+            if failed:
+                cause = (
+                    f"the engine fired the run {int(header.get('fire_attempts') or 0)} time(s) and it never started: {failed}. "
+                    "Instead: re-fire the ask, or start the run's workflow script."
+                )
+            elif header.get("minted_here"):
+                cause = (
+                    f"never dispatched: minted {int(age)}s ago (bound {int(MINTED_DISPATCH_DEADLINE_SECONDS)}s) and still at "
+                    "stage minted; fire_never_attempted: the engine minted the run, owed its fire, and recorded no attempt "
+                    "(no fire_failed). The workflow script may be absent or never startable. "
+                    "Instead: re-fire the ask, or start the run's workflow script."
+                )
+            else:
+                cause = None
             _halt_minted_without_dispatch(root, run_id, header.get("session_id"), age, cause=cause)
+            _clear_owed_fire(repo_root, sid)
         except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
             continue
 
@@ -3484,6 +3831,19 @@ def _deferred_params_for(root: Path, run_id: str) -> Optional[dict]:
     return None
 
 
+def own_unstarted_restart(root: Path, run_id: str, resumed: "Iterable[Optional[str]]") -> bool:
+    """True when `run_id` was minted by the launcher of a resume of one of `resumed` and has not been launched.
+
+    A run that stopped before it had a resume record starts over: its launcher mints the new run before the launch, with
+    a live token and no `resumed_from`. Counted as somebody else's live run it blocks the very launch it waits for."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    if (read_run_stage(root, run_id) or {}).get("stage") != "minted":
+        return False
+    launcher = (_deferred_params_for(root, run_id) or {}).get("launcher_id")
+    return isinstance(launcher, str) and any(rid and launcher.startswith(f"resume-{rid}-") for rid in resumed)
+
+
 def _default_reemit(root: Path, params: dict) -> dict:
     """Re-run `dispatch.emit` on the spilled params in-process; the keyed `preminted_run_id` adopts the minted id."""
     from coordinator_core.hooks.submit_engine_ask import _default_emit
@@ -3499,14 +3859,14 @@ def _reemit_never_emitted(
     `_REEMIT_READY` once its workflow script exists, `_REEMIT_PENDING` while an emit is in flight or the per-drain
     budget is spent or a failed re-emit is inside its backoff (try again later), `_REEMIT_NONE` when nothing can
     re-emit it (no spill). Never re-runs a delivered emit: a held `emit_scope` answers pending."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, run_stage_section
 
     script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
     attempts = int(state.get("reemit_attempts") or 0)
     params = _deferred_params_for(root, run_id)
     if params is None:
         return _REEMIT_NONE
-    if float(state.get("reemit_next_at") or 0.0) > now:
+    if handoff_start.busy(state) or float(state.get("reemit_next_at") or 0.0) > now:
         return _REEMIT_PENDING
     if fires_left[0] <= 0:
         return _REEMIT_PENDING
@@ -3521,16 +3881,22 @@ def _reemit_never_emitted(
         if not script.is_file():
             raise RuntimeError("the re-emit named a script that is not on disk")
     except Exception as exc:  # noqa: BLE001 - typed onto the record; the next drain past the backoff retries
-        _write_json_file(rd / _NEVER_LAUNCHED_FILE, {
+        updated = {
             **state, "reemit_attempts": attempts + 1, "reemit_failed": f"{type(exc).__name__}: {str(exc)[:200]}",
             "reemit_next_at": now + _backoff(attempts + 1),
-        })
-        return _REEMIT_PENDING
-    state = {**state, "reemit_attempts": attempts + 1}
-    state.pop("reemit_failed", None)
-    state.pop("reemit_next_at", None)
-    _write_json_file(rd / _NEVER_LAUNCHED_FILE, state)
-    return _REEMIT_READY
+        }
+        outcome = _REEMIT_PENDING
+    else:
+        updated = {**state, "reemit_attempts": attempts + 1}
+        updated.pop("reemit_failed", None)
+        updated.pop("reemit_next_at", None)
+        outcome = _REEMIT_READY
+    # An owner can take the start while the script is being written.
+    with run_stage_section(rd):
+        if handoff_start.recovery(rd) != state:
+            return _REEMIT_PENDING
+        _write_json_file(rd / _NEVER_LAUNCHED_FILE, updated)
+    return outcome
 
 
 def _marker_is_settled(marker: dict) -> bool:
@@ -3542,22 +3908,36 @@ def _marker_is_settled(marker: dict) -> bool:
     return halted_run.payload_is_terminal(marker)
 
 
-def _close_never_launched(root: Path, run_id: str, reason: str, *, bound_sizing: bool) -> bool:
+def _close_never_launched(
+    root: Path, run_id: str, reason: str, *, bound_sizing: bool, superseded_by: str = "",
+    expected_stage: Optional[dict] = None, expected_state: Optional[dict] = None,
+) -> bool:
     """Halt `run_id` as `minted_never_launched` (terminal run-stage `halted`); False when the marker could not be written
     or the run's marker already records an accepted abandon or a terminal state (never overwritten).
 
     A backlog close passes `bound_sizing` False: a marker with no sizing starts no detached resume build."""
-    from coordinator_core.ops.dispatch_emit import halted_run
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit import halted_run, run_hold
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
 
-    if _marker_is_settled(_read_json_file(record_dir(root, run_id) / halted_run.HALTED_FILE)):
-        return False
+    rd = record_dir(root, run_id)
+
+    def still_unclaimed() -> None:
+        stage = read_run_stage(root, run_id) or {}
+        state = handoff_start.recovery(rd)
+        if (handoff_start.busy(state) or handoff_start.driver(stage) or run_hold.blocks_launch(root, run_id)
+                or stage.get("stage") not in (None, "minted", "halted") or stage.get("warp_run") or "staged_at" in stage
+                or (expected_stage is not None and stage != expected_stage)
+                or (expected_state is not None and state != expected_state)
+                or _marker_is_settled(_read_json_file(rd / halted_run.HALTED_FILE))):
+            raise RuntimeError(f"{run_id} is no longer an unclaimed mint")
+        if superseded_by:
+            _write_json_file(rd / _NEVER_LAUNCHED_FILE, {**state, "superseded_by": superseded_by})
+
     try:
         halted_run.write_halt_marker(
-            record_dir(root, run_id),
-            halted=MINTED_NEVER_LAUNCHED,
+            rd, halted=MINTED_NEVER_LAUNCHED,
             sizing_rel=halted_run.bound_sizing_rel(root, run_id) if bound_sizing else None,
-            reason=reason,
+            reason=reason, before_commit=still_unclaimed,
         )
     except Exception:  # noqa: BLE001 - the next drain retries
         return False
@@ -3694,6 +4074,126 @@ def _superseding_run(
     return None
 
 
+def _entry_header(root: Path, sid: str) -> dict:
+    """Header of the minted entry `sid`; {} when it is gone or unreadable."""
+    try:
+        return record.read_entry(record.entry_path(str(root), sid, record.MINTED_SUFFIX))[0]
+    except (OSError, ValueError):
+        return {}
+
+
+def _release_unless_launched(root: Path, sid: str, run_id: str) -> None:
+    """Give the run's booked memory back when its entry shows no launch: neither fired, nor possibly started."""
+    header = _entry_header(root, sid)
+    if not any(header.get(key) for key in ("fired", "fire_indeterminate", "recovery_launch_claim")):
+        auto_resume_gate.release(run_id)
+
+
+_HAS_WARP_RUN = "it has a warp run"
+
+
+def _never_to_start(root: Path, run_id: str, now: float, *, retry: Optional[WorkflowRetry] = None,
+                    native_handoff: bool = False) -> Optional[str]:
+    """The lasting reason why a run still at `minted` is not started by the engine, else None.
+
+    trap: a resume has pinned files in its run folder from the mint on, so a filled folder proves a start only when
+    `runner_unproven` cannot show the opposite."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, read_run_stage, record_dir
+
+    if handoff_start.busy(handoff_start.recovery(record_dir(root, run_id))):
+        return "it was started already"
+    if handoff_start.driver(read_run_stage(root, run_id) or {}):
+        return "a driver has taken the start"
+
+    if retry is not None:
+        if not warp_live.runner_unproven(root, run_id, now=now, retry=retry):
+            return "the submitted workflow may already have started"
+    elif warp_live.workflow_refused(root, run_id):
+        return auto_resume_gate.REFUSED_CAUSE
+    elif (native_handoff or _has_run_dir(root / RUN_DIR_ROOT / run_id)) and not warp_live.runner_unproven(
+        root, run_id, now=now, native_handoff=native_handoff
+    ):
+        return "its run folder holds files and nothing proves that it never ran"
+    submission = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION)
+    if submission.get("stage_only") is True:
+        return "it was made without a start"
+    stamped = submission.get("spool_id")
+    if isinstance(stamped, str) and _SAFE_NAME.match(stamped):
+        retired = _entry_header(root, stamped).get("recovery_retired")
+        if retired:  # invariant: a start the recovery gate turned down is not made by the sweep instead
+            return f"its start was turned down: {retired}"
+    return None
+
+
+def why_not_started(root: Path, run_id: str, now: float, held: Callable[[], list], *,
+                    retry: Optional[WorkflowRetry] = None, native_handoff: bool = False) -> Optional[str]:
+    """Why `_handle_never_launched` leaves this candidate alone now, else None; `OLD_CAUSE` when only its age bars it. Reads only."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_hold, staged_stall, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, ask_warp_run
+
+    lasting = _never_to_start(root, run_id, now, retry=retry, native_handoff=native_handoff)
+    if lasting:
+        return lasting
+    stamped = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION).get("spool_id")
+    if isinstance(stamped, str) and os.path.exists(_retry_path(str(root), stamped)):
+        return "its spool entry owes the start"
+    if ask_warp_run(root, run_id):
+        return _HAS_WARP_RUN
+    if retry is None and not native_handoff and _live_token_for(root, run_id, now, held()) and not warp_live.runner_unproven(root, run_id, now=now):
+        return "its run token is younger than an hour and nothing proves that it never ran"
+    if unlanded_ask._hold_state(root, run_id).kind != run_hold.ABSENT:
+        return "it is held"
+    if staged_stall.fire_progress_epoch(root, run_id) is not None or any(
+        r.get("execution_started") is True for _, r in staged_stall.fire_records_for_run(root, run_id)
+    ):
+        return "a start of it is on record"
+    if retry is not None:
+        # trap: a user's own repeat can predate the first idle sweep on a fresh installation.
+        return auto_resume_gate.held(root)
+    return auto_resume_gate.held(root) or auto_resume_gate.barred(root, run_id)
+
+
+def unstarted_due_at(repo_root: str, now: float) -> Optional[float]:
+    """The latest moment at which a run made here and never started came due for `_sweep_minted_never_launched`; None when none has.
+
+    The idle tick asks this in a repo no request reaches. It decides nothing: hold, memory and age checks stay with the sweep.
+    Stat and JSON reads only; the watch notes the record root and the next run to come due."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, read_run_stage
+    from coordinator_core.warm import idle_watch
+
+    if record.native_owner():
+        return None
+    root = Path(repo_root)
+    base = root / RECORD_DIR_ROOT
+    idle_watch.note_path(base)
+    latest: Optional[float] = None
+    for name, mtime in _dir_listing(base) or ():
+        if not (name.startswith(_NEVER_LAUNCHED_PREFIXES) and _SAFE_NAME.match(name)) or now - mtime > MINTED_SWEEP_LOOKBACK_SECONDS:
+            continue
+        due = mtime + NEVER_LAUNCHED_SECONDS
+        try:
+            stage = read_run_stage(root, name)
+            if not stage or not _never_launched_candidate(root, name, stage):
+                continue
+            grant = handoff_start.recovery(base / name)
+            reminder = handoff_start.notice_at(grant, NEVER_LAUNCHED_SECONDS)
+            if reminder is not None:
+                due = max(due, reminder)
+            elif _never_to_start(root, name, now):
+                continue
+            else:
+                due = max(due, float(grant.get("fire_next_at") or 0.0))
+        except Exception:  # noqa: BLE001 - one unreadable record never hides the rest
+            continue
+        if due > now:
+            idle_watch.note_due(due)
+        else:
+            latest = due if latest is None else max(latest, due)
+    return latest
+
+
 def _handle_never_launched(
     root: Path, run_id: str, stage: dict, now: float, age: float, held: Callable[[], list],
     do_fire: Callable[[Path, str], dict], counts: dict, fires_left: list,
@@ -3703,44 +4203,36 @@ def _handle_never_launched(
     """One in-window candidate: stamp a found warp run, else notice and refire (or close when it cannot be refired).
 
     A run held by `run.hold`, or one a fire already executed (its run-stage can still read `minted`), is left alone."""
-    from coordinator_core.ops.dispatch_emit import run_hold, staged_stall, unlanded_ask
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, ask_warp_run, record_dir, stamp_run_stage_at
 
-    if _has_run_dir(root / RUN_DIR_ROOT / run_id):
-        return
-    submission = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION)
-    if submission.get("stage_only") is True:
-        return
-    stamped = submission.get("spool_id")
-    if isinstance(stamped, str) and os.path.exists(_retry_path(str(root), stamped)):
-        return
     rd = record_dir(root, run_id)
-    warp = ask_warp_run(root, run_id)
-    if warp:
-        stamp_run_stage_at(rd, str(stage.get("stage")), warp_run=warp)
+    from coordinator_core.ask_spool import handoff_watch
+
+    proof = handoff_watch.check(root, run_id, stage, now)
+    if proof == {}:
         return
-    if _live_token_for(root, run_id, now, held()):
+    if handoff_start.remind(root, run_id, now, NEVER_LAUNCHED_SECONDS):
+        return
+    left = why_not_started(root, run_id, now, held, native_handoff=bool(proof))
+    if left:
+        if left == _HAS_WARP_RUN:
+            stamp_run_stage_at(rd, str(stage.get("stage")), warp_run=ask_warp_run(root, run_id))
         return
     owner = stage.get("session_id")
-    state = _read_json_file(rd / _NEVER_LAUNCHED_FILE)
-    if state.get("fired"):
-        return
-    if unlanded_ask._hold_state(root, run_id).kind != run_hold.ABSENT or staged_stall.fire_progress_epoch(root, run_id) is not None:
-        return
-    if any(r.get("execution_started") is True for _, r in staged_stall.fire_records_for_run(root, run_id)):
-        return
+    state = handoff_start.recovery(rd)
     superseded_by = _superseding_run(root, run_id, stage, held(), superseders() if superseders else [])
     if superseded_by:
-        counts["never_launched"] += 1
-        _write_json_file(rd / _NEVER_LAUNCHED_FILE, {**state, "superseded_by": superseded_by})
         reason = (
             f"{MINTED_NEVER_LAUNCHED}: superseded by {superseded_by}, a live or landed run writing the same files; "
             "not refired. Instead: follow that run."
         )
-        if _close_never_launched(root, run_id, reason, bound_sizing=True):
+        if _close_never_launched(root, run_id, reason, bound_sizing=True, superseded_by=superseded_by,
+                                 expected_stage=stage, expected_state=state):
+            counts["never_launched"] += 1
             counts["closed"] += 1
         return
     attempts = int(state.get("fire_attempts") or 0)
+    emitted = _REEMIT_NONE
     if not (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
         emitted = _reemit_never_emitted(root, run_id, rd, state, do_reemit, fires_left, now)
         if emitted == _REEMIT_PENDING:
@@ -3766,19 +4258,46 @@ def _handle_never_launched(
     if waits_for_quiet_window(state):
         counts["never_launched"] += 1
         return
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, run_stage_section
+
+    if auto_resume_gate.admit(run_id):
+        counts["never_launched"] += 1
+        return
+    reserved = False
+    try:
+        claim = handoff_start.recovery_claim(state, stage, now)
+        with run_stage_section(rd):
+            current = read_run_stage(root, run_id)
+            # Our successful emit refreshes the activity stamp. Keep every other comparison.
+            if emitted == _REEMIT_READY and current and "last_activity_at" in current:
+                stage = {**stage, "last_activity_at": current["last_activity_at"]}
+            if not current or current != stage or handoff_start.driver(current):
+                return
+            if handoff_start.recovery(rd) != state or handoff_start.busy(state):
+                return
+            if handoff_watch.check(root, run_id, current, now, deliver=False) != proof:
+                return
+            if not _never_launched_candidate(root, run_id, current) or why_not_started(
+                root, run_id, now, held, native_handoff=bool(proof)
+            ):
+                return
+            _write_json_file(rd / _NEVER_LAUNCHED_FILE, claim)
+            reserved = True
+    finally:
+        if not reserved:
+            auto_resume_gate.release(run_id)
     fires_left[0] -= 1
     counts["never_launched"] += 1
     try:
-        handle = do_fire(root, run_id)
+        handle = (_default_fire(root, run_id, handoff=proof)
+                  if proof and do_fire is _default_fire else do_fire(root, run_id))
         if isinstance(handle, dict) and handle.get("state") == "exited" and handle.get("execution_started") is False:
             raise RuntimeError(f"fire {handle.get('fire_id')} exited before execution: {handle.get('startup_log_tail') or ''}"[:300])
-        state = {**state, "fired": (handle or {}).get("fire_id") or True, "fire_attempts": attempts + 1}
-        state.pop("fire_failed", None)
-        state.pop("fire_next_at", None)
-        _write_json_file(rd / _NEVER_LAUNCHED_FILE, state)
-        counts["refired"] += 1
-        _notify_never_launched(root, owner, run_id, age, "refired")
     except Exception as exc:  # noqa: BLE001 - typed onto the record; the next drain past the backoff retries
+        if type(exc).__name__ != "SpawnIndeterminate":
+            auto_resume_gate.release(run_id)
+        else:
+            state = {**claim, "starting": "unknown"}
         state = {
             **state, "fire_attempts": attempts + 1, "fire_failed": _fire_cause(exc),
             "fire_next_at": now + _backoff(attempts + 1),
@@ -3786,7 +4305,37 @@ def _handle_never_launched(
         if now - float(state.get("held_noticed_at") or 0.0) >= HELD_NOTICE_PERIOD_S:
             _notify_never_launched(root, owner, run_id, age, "held")
             state["held_noticed_at"] = now
-        _write_json_file(rd / _NEVER_LAUNCHED_FILE, state)
+        _finish_recovery(rd, claim, state)
+        return
+
+    # A failed notification or ticket cleanup cannot turn a successful spawn into a failed attempt.
+    state = {**state, "fired": (handle or {}).get("fire_id") or True, "fire_attempts": attempts + 1}
+    state.pop("fire_failed", None)
+    state.pop("fire_next_at", None)
+    _finish_recovery(rd, claim, state)
+    counts["refired"] += 1
+    _notify_never_launched(root, owner, run_id, age, "refired")
+    if proof:
+        handoff_watch.check(root, run_id, stage, now)
+
+
+def _finish_recovery(rd: Path, claim: dict, result: dict) -> None:
+    from contextlib import ExitStack
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        DURABLE_STAGE_LOCK_TIMEOUT, RunStageLockTimeout, run_stage_section,
+    )
+
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(run_stage_section(rd, timeout=DURABLE_STAGE_LOCK_TIMEOUT))
+        except RunStageLockTimeout:
+            # invariant: only this live recovery can finish its reservation. Other starts, closes,
+            # reminders and re-emits all leave it alone for the lifetime of this process.
+            if claim.get("starting") != "recovery" or claim.get("pid") != os.getpid():
+                raise
+        if handoff_start.recovery(rd) == claim:
+            _write_json_file(rd / _NEVER_LAUNCHED_FILE, result)
 
 
 def _close_backlog(root: Path, spool: str, old: list, now: float, held: Callable[[], list], counts: dict) -> None:
@@ -3946,14 +4495,30 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     """One idle-tick pass over each served repo's held and fire-owed entries; True while any exists (a dead-blocker hold excepted).
 
     Spawns nothing in-thread and writes only a PM flag for a newly dead blocker set; the `commit_landed` cache is refreshed on a background thread. `kick(repo)` is called once per repo
-    holding a newly ready entry or a fire retry that is due, and drains it without a session or request. Never raises."""
+    holding a newly ready entry or a fire retry that is due, and drains it without a session or request. Never raises.
+
+    Contract: a repo whose pass read only unchanged files is not read again before `HELD_REVALIDATE_S` have passed, even
+    when its answer rests on state no file shows (a run's owner, an unjudged commit); a changed file runs it at the next
+    tick, and so does an owed fire held by a quiet window, whose lapse nothing records."""
     from coordinator_core.ask_spool import held
     from coordinator_core.warm import idle_watch
     from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
 
+    if record.native_owner():
+        return False
     moment = time.time() if now is None else now
 
     def one_repo(root: str) -> bool:
+        from coordinator_core.ops.dispatch_emit.stranded_wait import _reading
+
+        pinned: list = []
+        with _reading() as reading:
+            busy = scan_repo(root, pinned)
+        if not pinned:
+            idle_watch.bound_unknown(reading.paths, moment + HELD_REVALIDATE_S)
+        return busy
+
+    def scan_repo(root: str, pinned: list) -> bool:
         busy = False
         entries = [(sid, hd) for sid, hd in held.held_entries(root) if not _foreign_header(root, hd)]
         if held.watch_commits(root, entries):
@@ -3978,8 +4543,11 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
             if at > moment:
                 idle_watch.note_due(at)
                 continue
-            idle_watch.note_unknown()  # the quiet window is no file this leg can watch
-            due = due or not _owed_waits(root, sid)
+            if _owed_waits(root, sid):
+                idle_watch.note_unknown()  # the quiet window is no file this leg can watch
+                pinned.append(sid)
+            else:
+                due = True
         if due:
             kick(Path(root))
             idle_watch.note_unknown()  # the drain may refuse
@@ -3998,6 +4566,9 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
 
 
 _PARKED_WARNED: dict[str, int] = {}  # repo root -> parked count last warned, so a parked root logs once per change; unlocked, a race costs one duplicate or missed warning
+
+
+_NO_COUNTS = {"minted": 0, "skipped": 0, "failed": 0, "notified": 0, "coalesced": 0, "withdrawn": 0}
 
 
 def run(
@@ -4024,12 +4595,87 @@ def run(
     only the submit op that mints a pending ask reads the roots afresh."""
     from coordinator_core.ops import warp_run_deliverable as wrd
 
+    if record.native_owner():
+        return dict(_NO_COUNTS)
     with wrd.one_listing_per_sweep():
         _reconcile_once_per_drain(Path(repo_root))
         return _run(repo_root, evaluate=evaluate, stale_after_s=stale_after_s, now=now, fire=fire, reemit=reemit)
 
 
 _LEGACY_ADOPTED_MARK = ".legacy-adopted"
+
+
+def serve(
+    repo_root: str,
+    spool_id: Optional[str] = None,
+    *,
+    cleared: bool = False,
+    evaluate: Optional[Evaluate] = None,
+    now: Optional[float] = None,
+    fire: Optional[Callable[[Path, str], dict]] = None,
+    reemit: Optional[Callable[[Path, dict], dict]] = None,
+) -> dict:
+    """One piece of a drain that the native engine runs, at its order: the entry `spool_id`, pending or minted, as `run` treats
+    it, its launch included; without one, what belongs to no entry (the sweeps, remote failover, continuations).
+
+    `cleared` says that the caller judged the entry's blockers; else they are judged here, which raises the PM flag of a dead one.
+    The caller frees dead claims, chooses what is due, and runs one piece at a time per spool."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
+    with record.for_native(), wrd.one_listing_per_sweep():
+        if spool_id is None:
+            _reconcile_once_per_drain(Path(repo_root))
+        return _run(repo_root, evaluate=evaluate, now=now, fire=fire, reemit=reemit, only=spool_id or "", cleared=cleared)
+
+
+def _held_work(repo_root: str, now: float) -> tuple[dict, dict]:
+    """`(run by coalesce key, run by normalized bare-ask hash)` of the entries minted in the last `MINTED_DISPATCH_DEADLINE_SECONDS`
+    whose run has not ended: what one long pass remembers, for `serve`, which sees one entry."""
+    from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
+
+    root = Path(repo_root)
+    by_key: dict = {}
+    by_ask: dict = {}
+    try:
+        with os.scandir(record.spool_dir(repo_root)) as it:
+            names = sorted(
+                (e.stat().st_mtime, e.path) for e in it
+                if e.name.endswith(record.MINTED_SUFFIX) and now - e.stat().st_mtime <= MINTED_DISPATCH_DEADLINE_SECONDS
+            )
+    except OSError:
+        return by_key, by_ask
+    for _, path in names:
+        try:
+            header, payload = record.read_entry(path)
+            parsed = json.loads(payload)
+            spec = header.get("fire")
+            run_id = header.get("run_id")
+            if (
+                "recovery_event" in header or isinstance(spec, dict) and spec.get("issued_deadline")
+                or not isinstance(run_id, str) or _run_not_live(root, run_id)
+            ):
+                continue
+            key = record.coalesce_key(parsed)
+            if key:
+                by_key.setdefault(key, run_id)
+            elif _raw_ask_text(parsed):
+                by_ask.setdefault(normalized_ask_hash(_raw_ask_text(parsed)), run_id)
+        except Exception:  # noqa: BLE001 - an unreadable entry holds no work
+            continue
+    return by_key, by_ask
+
+
+def _unsettled_runs(repo_root: str, owed: dict) -> list:
+    """The runs `_reconcile_held_fires` would settle: no sweep may touch them."""
+    runs = []
+    for sid in owed:
+        try:
+            header, _ = record.read_entry(record.entry_path(repo_root, sid, record.MINTED_SUFFIX))
+        except (OSError, ValueError):
+            continue
+        if _held_headless(header) and (header.get("fire_indeterminate") or header.get("follow_notice")):
+            runs.append(header.get("run_id"))
+    return runs
 
 
 def _reconcile_once_per_drain(root: Path) -> None:
@@ -4068,13 +4714,15 @@ def _run(
     now: Optional[float] = None,
     fire: Optional[Callable[[Path, str], dict]] = None,
     reemit: Optional[Callable[[Path, dict], dict]] = None,
+    only: Optional[str] = None,
+    cleared: bool = False,
 ) -> dict:
-    """One drain pass; `run` is its public entry and opens the shared listing block around it."""
+    """One drain pass; `run` is its public entry and opens the shared listing block around it. `serve` gives `only`: one entry, or "" for none."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     repo_root = str(repo_root)
     root = Path(repo_root)
-    counts = {"minted": 0, "skipped": 0, "failed": 0, "notified": 0, "coalesced": 0, "withdrawn": 0}
+    counts = dict(_NO_COUNTS)
     from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import repo_root_is_checkout
 
     if not repo_root_is_checkout(root):
@@ -4088,7 +4736,8 @@ def _run(
                 "y" if len(parked) == 1 else "ies", repo_root,
             )
         return counts
-    _reclaim_stale(repo_root, stale_after_s, time.time() if now is None else now)
+    if only is None:
+        _reclaim_stale(repo_root, stale_after_s, time.time() if now is None else now)
     taken: set = set()
     by_key: dict = {}
     by_ask: dict = {}  # normalized bare-ask hash -> the run this drain holds, so an identical entry joins it
@@ -4096,8 +4745,14 @@ def _run(
     attempted: set = set()
     recovery_reemits_left = [NEVER_LAUNCHED_FIRES_PER_DRAIN]
     clock = time.time() if now is None else now
-    for sid in itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key)):
-        if _held_waiting(repo_root, sid, clock) or _foreign_entry(repo_root, sid):
+    if only:
+        by_key, by_ask = _held_work(repo_root, clock)
+    if only is None:
+        due: Iterable[str] = itertools.chain(_pending_passes(repo_root, seen), _late_duplicates(repo_root, seen, by_key))
+    else:
+        due = [only] if only else []
+    for sid in due:
+        if (not cleared and _held_waiting(repo_root, sid, clock)) or _foreign_entry(repo_root, sid):
             continue
         path = record.claim(repo_root, sid)
         if path is None:
@@ -4124,6 +4779,11 @@ def _run(
             parsed: Any = json.loads(payload)
             if not isinstance(parsed, dict):
                 raise ValueError("the spooled payload is not a JSON object")
+            if _engine_resume(header, parsed) and (
+                automatic_recovery_held(root) or _run_on_hold(root, _recovery_predecessor(parsed), payload, header)
+            ):
+                record.release(repo_root, sid)
+                continue
             if isinstance(parsed.get("continuation"), dict):
                 _fire_continuation(repo_root, sid, path, header, payload, parsed["continuation"], counts, attempted, clock)
                 continue
@@ -4160,13 +4820,20 @@ def _run(
             if why is not None:
                 pass
             elif "recovery_event" in header:
-                recovered = _reusable_minted_run(root, header.get("recovery_minted_run"), taken)
-                if recovered is None:
+                research = _is_research_rerun(parsed)
+                if research:
+                    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+                    stamped_run = header.get("recovery_minted_run")
+                    recovered = stamped_run if pipeline_run.emitted_pipeline_run(root, stamped_run) else None
+                else:
+                    recovered = _reusable_minted_run(root, header.get("recovery_minted_run"), taken)
+                if recovered is None and not research:
                     recovered, _ = _find_run(root, header, parsed.get("tool_use_id"), taken)
                     recovered = recovered or _minted_child_with_own_dir(root, sid, parsed, taken)
                 dirless_child = recovered or header.get("run_id")
                 if (
-                    isinstance(dirless_child, str) and _SAFE_NAME.match(dirless_child)
+                    not research and isinstance(dirless_child, str) and _SAFE_NAME.match(dirless_child)
                     and not os.path.isdir(root / RUN_DIR_ROOT / dirless_child) and not _carries_sizing(parsed)
                 ):
                     raise RuntimeError(
@@ -4239,6 +4906,8 @@ def _run(
                             root, header, parsed.get("tool_use_id"), taken, key, None if key else _raw_ask_text(parsed),
                             exact_spool=scope is not None,
                         )
+                        if only and _gave_up_dead_mint(root, run_id):
+                            run_id, coalesced = None, False
                 if scope is None and key and coalesced and key not in by_key:
                     superseded = _live_token_run(root, key, set())
                 elif scope is None and run_id is None and not key and _raw_ask_text(parsed):
@@ -4261,6 +4930,19 @@ def _run(
                 if run_id is None and superseded is None and record.apply_withdraw_request(repo_root, sid):
                     why = "withdrawn on request"
                     entry_withdrawn = True
+                if run_id is None and superseded is None and why is None and "recovery_event" in header and _is_research_rerun(parsed):
+                    from coordinator_core.ops.dispatch_emit import research_resume
+
+                    try:
+                        run_id, header = _mint_research_rerun(root, path, header, payload, parsed)
+                    except research_resume.RerunRefused as exc:
+                        if exc.transient and int(header.get("attempts") or 0) + 1 < RERUN_TRIES:
+                            raise
+                        # No notice here: the sweep reads the withdraw reason and tells the owner.
+                        if not record.withdraw(repo_root, sid, exc.reason, by="drain")["withdrawn"]:
+                            raise RuntimeError("the refused re-run entry could not be withdrawn") from exc
+                        counts["withdrawn"] += 1
+                        continue
                 if run_id is None and superseded is None and why is None:
                     from coordinator_core.ask_spool import held
                     from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused
@@ -4268,7 +4950,8 @@ def _run(
                     try:
                         with held.releasing(repo_root, sid) as release:
                             try:
-                                run_id = _mint(root, header, parsed, evaluate, taken, reply if header.get("queued") else None)
+                                run_id = _mint(root, header, parsed, evaluate, taken, reply if header.get("queued") else None,
+                                               payload_bytes=payload)
                                 header = _stamp_recovery_mint(path, header, payload, run_id)
                             except _Refused as refused_exc:
                                 if "issued-deadline-" in str(refused_exc):
@@ -4289,7 +4972,10 @@ def _run(
                         entry_withdrawn = True
                         _revoke_grant(header)
                         _notify(repo_root, header, {"status": "withdrawn", "reason": "stale: " + why})
-                if reheld is None and why is None and superseded is None and not os.path.isdir(root / RUN_DIR_ROOT / run_id):
+                if why is None and superseded is None and "recovery_event" in header and _is_research_rerun(parsed):
+                    # A re-run emits into the origin's scratch folder, so it may have no run dir of its own.
+                    reply.update(_complete_research_mint(root, parsed, run_id))
+                elif reheld is None and why is None and superseded is None and not os.path.isdir(root / RUN_DIR_ROOT / run_id):
                     if "recovery_event" in header:
                         if run_id == _reusable_minted_run(root, header.get("recovery_minted_run"), taken):
                             rd = record_dir(root, run_id)
@@ -4300,13 +4986,16 @@ def _run(
                             if emitted == _REEMIT_PENDING:
                                 raise RuntimeError(f"recovery re-emit pending for {run_id}")
                         else:
-                            run_id = _mint(root, header, parsed, evaluate, taken, reply if header.get("queued") else None)
+                            run_id = _mint(root, header, parsed, evaluate, taken, reply if header.get("queued") else None,
+                                           payload_bytes=payload)
                             header = _stamp_recovery_mint(path, header, payload, run_id)
                         if not os.path.isdir(root / RUN_DIR_ROOT / run_id):
                             raise RuntimeError(
                                 f"{MINTED_CHILD_NO_RUN_DIR} ({run_id}): recomposing it left no run dir; a launcher or "
                                 "deferred submission starts only inside a session"
                             )
+                    elif only and _emitted_after_all(root, run_id, reemit or _default_reemit, recovery_reemits_left, clock):
+                        header = {**header, "minted_here": True}  # its dead emitter was to launch it: the engine fires it
                     else:
                         raise RuntimeError(
                             f"run {run_id} {_NO_RUN_DIR}: a launcher or deferred submission starts only inside a session; "
@@ -4355,13 +5044,13 @@ def _run(
                 launcher = None if minted_now or "recovery_event" in header else _parent_launcher(root, header, run_id)
                 if launcher:
                     stamped["script_path"] = launcher
-                if header.get("queued"):
+                if stamped.get("queued") or _minted_script(root, stamped, run_id).is_file():
                     _owe_fire(repo_root, sid, 0.0)
         if coalesced:
             stamped["coalesced_into"] = run_id
             if _orphaned_door_run(root, sid, header, run_id):
                 stamped["minted_here"] = True  # the spooler holds no launcher for its own coalesced run: the engine fires it
-                if header.get("queued"):
+                if stamped.get("queued") or _minted_script(root, stamped, run_id).is_file():
                     _owe_fire(repo_root, sid, 0.0)
         else:
             taken.add(run_id)
@@ -4387,9 +5076,19 @@ def _run(
             counts["notified"] += 1
         record.mark_minted(repo_root, sid)
         counts["coalesced" if coalesced else "minted" if minted_now else "skipped"] += 1
+    if record.native_owner():  # it took over during this pass
+        return counts
     sweep_now = time.time() if now is None else now
     owed = _owed_fires(repo_root)
-    handled = _reconcile_held_fires(root, owed, sweep_now)
+    if only:
+        owed = {sid: at for sid, at in owed.items() if sid == only}
+        _fire_minted(repo_root, fire, sweep_now, owed, _reconcile_held_fires(root, owed, sweep_now), only)
+        return counts
+    if only == "":
+        _drain_remote_failover(root)
+        handled = dict(enumerate(_unsettled_runs(repo_root, owed)))
+    else:
+        handled = _reconcile_held_fires(root, owed, sweep_now)
     from coordinator_core.ops import warp_run_deliverable as wrd
 
     with wrd.one_listing_per_sweep():
@@ -4398,7 +5097,8 @@ def _run(
         swept = _sweep_minted_never_launched(repo_root, sweep_now, fire, reemit, protected_runs=handled.values())
     if swept["never_launched"] or swept["closed"]:
         counts.update(swept)
-    _fire_minted(repo_root, fire, sweep_now, owed, handled)
+    if only is None:
+        _fire_minted(repo_root, fire, sweep_now, owed, handled)
     _sweep_continuations(repo_root, sweep_now, counts, attempted)
     return counts
 

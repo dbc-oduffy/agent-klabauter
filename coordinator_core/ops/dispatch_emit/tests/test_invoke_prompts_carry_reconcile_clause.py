@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 
+import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import ASK_GATE_RECONCILE_CLAUSE, ASK_STAGE_RECONCILE_CLAUSE
 from coordinator_core.ops.dispatch_emit.ask_contract import OP_ASK_GATE, OP_ASK_STAGE
 from coordinator_core.ops.dispatch_emit.ask_stage_receipt import ALREADY_STAGED_KEY, STAGE_IN_FLIGHT_KEY
@@ -24,6 +26,18 @@ _TERMINAL_OP = OP_NAME
 _REVIEW_SIDECAR = "workflow-sidecars/review/"
 _STALE = "reconcile it against `git log`"
 _SESSION = "9d860631-c114-462a-a6ee-f685cc671ced"
+#: The sidecar tail every writing agent gets: an idempotent file write with its own heredoc fallback.
+_SIDECAR_WRITE = re.compile(r"""coordinator-invoke\\?["']{0,2} sidecar\.write""")
+#: The roadmap arm embeds DoE's roadmap-blitz.mjs; its prompts are not composed here.
+_ROADMAP_STUB = "export const meta = { phases: [{ title: 'x' }] };\n"
+
+
+@pytest.fixture(autouse=True)
+def _clause_text_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep each prompt's text in its own call rather than shared into `_BBn` blocks."""
+    for share in ("_share_body_blocks", "_share_arrow_clones"):
+        monkeypatch.setattr(ask_compose, share, lambda script: script)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 def _prompts(script: str) -> list[str]:
@@ -37,7 +51,7 @@ def _prompts(script: str) -> list[str]:
 
 
 def _assert_clause_everywhere(script: str, *, marker: str = _INVOKE_PATH) -> int:
-    named = [p for p in _prompts(script) if marker in p and _REVIEW_SIDECAR not in p]
+    named = [p for p in _prompts(_SIDECAR_WRITE.sub("sidecar-write", script)) if marker in p and _REVIEW_SIDECAR not in p]
     for prompt in named:
         if _TERMINAL_OP in prompt:
             want = RECONCILE_CLAUSE
@@ -58,7 +72,7 @@ def test_clause_text_names_the_engine_contract_fields() -> None:
 
 
 def test_ask_script_raw_prompt_arm() -> None:
-    assert _assert_clause_everywhere(_compose_ask(in_run_commit=True), marker=_INVOKE_ANY) >= 3
+    assert _assert_clause_everywhere(_compose_ask(in_run_commit=True, roadmap_blitz_text=_ROADMAP_STUB), marker=_INVOKE_ANY) >= 3
 
 
 def test_ask_stage_prompts_carry_the_stage_clause_marker() -> None:
@@ -76,7 +90,7 @@ def test_ask_script_sizing_arm(tmp_path: Path) -> None:
     (tmp_path / rel).write_text(
         yaml.safe_dump({"estimate": {"tshirt": "S"}, "route": "plan", "intent": "x"}), encoding="utf-8"
     )
-    script = _compose_ask(repo_root=str(tmp_path), prompt=None, sizing_rel=rel)
+    script = _compose_ask(repo_root=str(tmp_path), prompt=None, sizing_rel=rel, roadmap_blitz_text=_ROADMAP_STUB)
     assert _assert_clause_everywhere(script, marker=_INVOKE_ANY) >= 1
 
 

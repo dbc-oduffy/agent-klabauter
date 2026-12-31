@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, peer_hunk_gate, run_token
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_peer_hunk_gate_sibling_spine_budget import PATH, _plan, _row, _sibling
 from coordinator_core.session import core as session_core
 
@@ -28,7 +29,7 @@ def _live_siblings(root: Path, count: int) -> None:
 def _stage_reads(tmp_path: Path, monkeypatch, count: int) -> int:
     root = tmp_path / f"repo{count}"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _live_siblings(root, count)
     reads: list = []
     real = ask_contract.read_run_stage
@@ -53,7 +54,7 @@ def _opens_and_tails(tmp_path: Path, monkeypatch, count: int) -> tuple:
 
     root = tmp_path / f"opens{count}"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _live_siblings(root, count)
     opens: dict = {"run.json": 0, "manifest.json": 0}
     real_open = io.open
@@ -95,7 +96,7 @@ def _bump(path: Path) -> None:
 def _fresh_root(tmp_path: Path, name: str, count: int) -> Path:
     root = tmp_path / name
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _live_siblings(root, count)
     return root
 
@@ -133,7 +134,7 @@ def _registry_snapshots(tmp_path: Path, monkeypatch, count: int) -> int:
 
     root = tmp_path / f"snap{count}"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _live_siblings(root, count)
     snapshots: list = []
     real = harness_registry.snapshot

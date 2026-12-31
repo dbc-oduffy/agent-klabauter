@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dag
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.win_portability import (
     no_console_creationflags,
@@ -58,10 +59,10 @@ def clear_ever_tracked_cache():
 def _init_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True, **no_console_passthrough_kwargs())
     return root
 
 
@@ -69,8 +70,8 @@ def _commit_file(root: Path, rel_path: str, content: str = "x") -> None:
     p = root / rel_path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content)
-    subprocess.run(["git", "add", "--", rel_path], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "--", rel_path], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", f"add {rel_path}"],
         cwd=root, check=True, **no_console_passthrough_kwargs(),
     )
@@ -172,18 +173,18 @@ class TestInvalidationForcesRequery:
 class TestBuildGitHistoryCacheWidening:
     def test_renamed_path_present_in_widened_cache(self, tmp_path):
         root = _init_repo(tmp_path)
-        subprocess.run(
+        git_setup.run(
             ["git", "config", "diff.renames", "true"], cwd=root, check=True,
             **no_console_passthrough_kwargs(),
         )
         _commit_file(root, "state/handoffs/old-name.md")
 
         (root / "state/handoffs/old-name.md").rename(root / "state/handoffs/new-name.md")
-        subprocess.run(
+        git_setup.run(
             ["git", "add", "-A"], cwd=root, check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "rename old to new"],
             cwd=root, check=True,
             **no_console_passthrough_kwargs(),
@@ -213,11 +214,11 @@ class TestBuildGitHistoryCacheWidening:
 
     def test_widened_cache_short_circuits_the_per_path_fallback_spawn(self, tmp_path, monkeypatch):
         root = _init_repo(tmp_path)
-        subprocess.run(["git", "config", "diff.renames", "true"], cwd=root, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "diff.renames", "true"], cwd=root, check=True, **no_console_passthrough_kwargs())
         _commit_file(root, "state/handoffs/old-name.md")
         (root / "state/handoffs/old-name.md").rename(root / "state/handoffs/new-name.md")
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "-A"], cwd=root, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "rename old to new"],
             cwd=root, check=True,
             **no_console_passthrough_kwargs(),
@@ -360,7 +361,7 @@ class TestCacheMissIsAuthoritativeWhenComplete:
             ["git", "rm", "-q", "state/handoffs/deleted-early.md"], cwd=origin, check=True,
             **no_console_passthrough_kwargs(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "remove deleted-early.md"],
             cwd=origin, check=True,
             **no_console_passthrough_kwargs(),
@@ -373,9 +374,9 @@ class TestCacheMissIsAuthoritativeWhenComplete:
             check=True, capture_output=True,
             **no_console_creationflags(),
         )
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=shallow, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "config", "user.name", "Test"], cwd=shallow, check=True, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=shallow, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=shallow, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "user.name", "Test"], cwd=shallow, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "config", "commit.gpgsign", "false"], cwd=shallow, check=True, **no_console_passthrough_kwargs())
 
         assert dag._git_history_is_complete(str(shallow)) is False, (
             "a shallow clone must never report itself as a complete history"

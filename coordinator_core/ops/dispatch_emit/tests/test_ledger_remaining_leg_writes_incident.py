@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import requirements_ledger
+from coordinator_core.ops.dispatch_emit import ask_compose, requirements_ledger
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import LEG_REFUSAL_HEAD
 from coordinator_core.ops.dispatch_emit.ask_gate import _handler
@@ -54,11 +54,14 @@ def _run(root, leg) -> dict:
     ledger["remaining"] = {"R1": {"remaining": [f"update {SIZING}"], "evidence": ""}}
     if leg is not None:
         ledger["remaining_leg"] = leg
-    script = compose_ask_script(
-        repo_root="REPO", prompt=None, sizing_rel=REL, run_id=_RUN, session_id=None,
-        wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
-        script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
-    )
+    with pytest.MonkeyPatch.context() as mp:
+        # The script embeds the gate verdict computed at compose time, so the leg verdict is supplied there.
+        mp.setattr(ask_compose, "compose_time_gate_reply", lambda *_a, **_k: agent_gate_reply(root, reply))
+        script = compose_ask_script(
+            repo_root="REPO", prompt=None, sizing_rel=REL, run_id=_RUN, session_id=None,
+            wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
+            script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
+        )
     cfg = {
         "token": _TOKEN, "verify": _MET, "commit": _LANDED, **readers_cfg(root),
         "replies": {"gate": reply, "gate-stage": reply, "ledger-remaining": {"summary": "ok"}},

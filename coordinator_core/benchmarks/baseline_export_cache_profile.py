@@ -132,9 +132,9 @@ def main(argv: list[str] | None = None) -> int:
             repo = Path(args.repo).resolve()
             sha = _git(repo, "rev-parse", args.sha)
         else:
-            from coordinator_core.temp_layout import make_managed_temp_dir
+            from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-            tmp = make_managed_temp_dir(prefix="bec-profile-")
+            tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="bec-profile-")
             repo = tmp / "repo"
             sha = build_fixture(repo)
         rows, summary = profile(repo, sha, args.calls)

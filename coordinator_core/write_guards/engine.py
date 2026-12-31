@@ -665,6 +665,7 @@ def evaluate_payload_json(
     cwd: Optional[str] = None,
     skipped_out: Optional[List[str]] = None,
     aggregate: bool = False,
+    deny_only: bool = False,
 ) -> Optional[Dict[str, Any] | List[Dict[str, Any]]]:
     """Parse a PreToolUse JSON payload string and evaluate. Unparseable → ALLOW (None).
 
@@ -712,4 +713,5 @@ def evaluate_payload_json(
             cwd=cwd,
             skipped_out=skipped_out,
             aggregate=aggregate,
+            deny_only=deny_only,
         )

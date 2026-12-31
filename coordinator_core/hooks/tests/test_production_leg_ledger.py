@@ -34,7 +34,7 @@ _EVENTS = (
 )
 
 #: The script legs of a non-tool event that stay scripts; each applies to every payload, so no door rule.
-_UNRULED_SCRIPT_LEGS = frozenset({"claude_external_registry", "hook-launch-select"})
+_UNRULED_SCRIPT_LEGS = frozenset({"claude_external_registry", "guard-home-root-write", "hook-launch-select"})
 
 #: The legs registered only on events other than PreToolUse and PostToolUse.
 _NON_TOOL_LEGS = frozenset(
@@ -149,17 +149,15 @@ def test_leg_entry_refuses_both_neither_and_a_placeholder_reason():
 def test_contract_dispositions_named_by_the_plan():
     ledger = PRODUCTION_LEG_LEDGER
     assert ledger["guard-family-stage-prompt-preamble"].native_op is None
-    assert ledger["guard-home-root-write"].native_ops == (
-        "bash_guards.block_home_root_bash_write",
-        "write_guards.block_home_root_write",
-    )
+    assert not ledger["guard-home-root-write"].native_ops
+    assert "plugin" in ledger["guard-home-root-write"].reason
     assert ledger["block-worktree-tool"].native_op == "hooks.block_worktree_tool"
     assert ledger["guard-runaway-spawn"].native_op is None
     assert ledger["preuse-write-dispatch"].native_op is None and ledger["preuse-write-dispatch"].reason
     assert ledger["em-presubmit-advisory"].native_op == "hooks.em_presubmit_advisory"
     assert ledger["guard-git-merge-dirty-tree"].native_op == "hooks.guard_git_merge_dirty_tree"
     assert ledger["guard-corpus-first"].native_op == "hooks.guard_corpus_first"
-    assert ledger["example_retrieval_repo_abort_banner"].native_op == "hooks.example_retrieval_repo_abort_banner"
+    assert ledger["example_retrieval_repo_abort_banner"].native_op == "hooks.project_rag_abort_banner"
     assert ledger["guard-msys-ps-wait"].platform == "win32"
     assert ledger["guard-codex-exec-windows-sandbox"].platform == "win32"
 
@@ -183,16 +181,16 @@ def test_grep_scope_and_bulk_priority_dispositions():
 def test_recorded_divergences_name_a_ledger_leg_a_marker_and_a_reason():
     legs = {row.leg: row for row in RECORDED_DIVERGENCES}
     assert set(legs) == {
-        "guard-home-root-write", "guard-loop-arming-cadence",
+        "guard-home-root-write", "guard-loop-arming-cadence", "guard-runaway-spawn",
         "preuse-monitor-dispatch", "preuse-agent-dispatch", "preuse-workflow-dispatch",
         "preuse-bash-dispatch", "postuse-subagent-compaction-warning", "em-presubmit-advisory"}
     for row in RECORDED_DIVERGENCES:
         assert row.leg in PRODUCTION_LEG_LEDGER
         # An empty marker matches every answer, so it needs a native side to bound it.
         assert (row.marker or row.native_marker or row.native_only) and row.reason.strip()
-    assert "ADVISORY_BY_RULING" in legs["guard-home-root-write"].reason
+    assert "plugin" in legs["guard-home-root-write"].reason
     assert legs["guard-home-root-write"].marker == "AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED"
-    assert legs["guard-home-root-write"].native_marker
+    assert legs["guard-home-root-write"].native_marker is None
     assert legs["guard-loop-arming-cadence"].marker == "loop-arming-cadence:"
     assert legs["guard-loop-arming-cadence"].native_marker is None
 
@@ -209,12 +207,18 @@ _HOSTED_LEGS = frozenset(
 )
 
 
+#: A guard inside the write runner's leg, not a leg of the manifest: its op says the refusal the runner drops unsaid.
+_RUNNER_GUARD_OPS = {"hooks.plugin_leg_guard_python_syntax_on_write": "guard-python-syntax-on-write"}
+
+
 def test_the_hosted_legs_name_the_op_that_runs_their_script():
     from coordinator_core.hooks.plugin_script_legs import SCRIPT_LEGS
 
     hosted = {leg: entry.hosted_op for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.hosted_op}
     assert set(hosted) == _HOSTED_LEGS
-    assert {op: leg for leg, op in hosted.items()} == {op: row[0] for op, row in SCRIPT_LEGS.items()}
+    assert not set(_RUNNER_GUARD_OPS.values()) & (_manifest_legs() | set(PRODUCTION_LEG_LEDGER))
+    assert {op: leg for leg, op in hosted.items()} | _RUNNER_GUARD_OPS == {op: row[0] for op, row in SCRIPT_LEGS.items()}
+    assert all(map(_resolves, _RUNNER_GUARD_OPS))
     for leg, op in hosted.items():
         assert PRODUCTION_LEG_LEDGER[leg].native_op is None
         assert _resolves(op), f"{leg}: hosted op {op} does not resolve"

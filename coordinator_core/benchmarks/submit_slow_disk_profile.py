@@ -34,13 +34,13 @@ if str(_REPO) not in sys.path:
 
 from coordinator_core import locked_write  # noqa: E402
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home  # noqa: E402
-from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: E402
 from coordinator_core.git.run import run_git  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
 
 DEFAULT_DELAY_S = 2.0
 #: The hook answers on its own at this share of the caller's 12 s budget (`submit_engine_ask`).
 EMIT_BUDGET_MS = 9600.0
+EMIT_JOIN_WAIT_S = 60.0
 _SESSION_ID = "22222222-3333-4444-5555-666666666666"
 _ASK = "profile the default ask path under a slow disk"
 _RUN_ID = re.compile(r"\b(?:ask|warp|plan)-[0-9A-Za-z-]*\d{8}T\d{6}-[0-9a-f]{6}\b")
@@ -157,7 +157,7 @@ def measure(delay_s: float = DEFAULT_DELAY_S) -> dict:
     from coordinator_core.hooks import submit_engine_ask as hook
 
     mp = pytest.MonkeyPatch()
-    scratch = make_managed_temp_dir(prefix="submit-slow-disk-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-slow-disk-")
     try:
         root = scratch / "repo"
         root.mkdir()
@@ -166,17 +166,31 @@ def measure(delay_s: float = DEFAULT_DELAY_S) -> dict:
         mp.delenv("DELIVERABLE_ID", raising=False)
         mp.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")  # the measured path is the full emit, not the degraded refusal
         mp.chdir(root)
+        # trap: on a busy box the emit overruns its share, and a real hand-off child waits under `scratch` for
+        # this process to end.
+        mp.setattr(hook, "_EMIT_HAND_OFF", lambda root, params, run_id: True)
         launched: list = []
+        emitting = threading.Lock()
+        real_emit = hook._default_emit
+
+        def emit(params, root):
+            with emitting:
+                return real_emit(params, root)
+
+        mp.setattr(hook, "_default_emit", emit)
 
         def stub_launch(*a, **k):
             launched.append((a, k))
             return root / "scratch" / "bench-launcher.workflow.mjs"
 
         charger = Charger(root, delay_s)
-        with fixture_settings_home(scratch), charger.active():
-            t0 = time.process_time()
-            out = hook.evaluate(default_payload(root), launch=stub_launch)
-            process_ms = (time.process_time() - t0) * 1000.0
+        with fixture_settings_home(scratch):
+            with charger.active():
+                t0 = time.process_time()
+                out = hook.evaluate(default_payload(root), launch=stub_launch)
+                process_ms = (time.process_time() - t0) * 1000.0
+            if emitting.acquire(timeout=EMIT_JOIN_WAIT_S):  # an overrun emit still writes under `scratch`
+                emitting.release()
     finally:
         mp.undo()
         rmtree_or_raise(scratch, label="submit-slow-disk")

@@ -187,13 +187,17 @@ def test_the_chain_emit_runs_in_process_on_an_m_plus_or_roadmap_arm_with_a_null_
     assert "chain_emit" not in _closing(repo, {}, {"arm": "m_plus", "halt": None})
     assert not calls
     monkeypatch.setattr(op, "_dispatch_emit", lambda p, r=None, **_kw: {"error": "bad"})
-    assert _closing(repo, chain, {"arm": "m_plus", "halt": None})["chain_emit"] == {"error": "bad"}
+    assert _closing(repo, chain, {"arm": "m_plus", "halt": None})["chain_emit"] == {
+        "error": "bad [own-run delegation: chain emit caller is not a workflow agent with a parent session]"
+    }
 
     def boom(p, r=None, **_kw):
         raise RuntimeError("down")
 
     monkeypatch.setattr(op, "_dispatch_emit", boom)
-    assert _closing(repo, chain, {"arm": "m_plus", "halt": None})["chain_emit"] == {"error": "RuntimeError: down"}
+    assert _closing(repo, chain, {"arm": "m_plus", "halt": None})["chain_emit"] == {
+        "error": "RuntimeError: down [own-run delegation: chain emit caller is not a workflow agent with a parent session]"
+    }
 
 
 @pytest.mark.parametrize("launcher_child", [True, False])

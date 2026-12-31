@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -135,8 +136,74 @@ def test_put_adopts_rewrites_only_managed_lines_with_from_pins_and_notifies(env)
     managed = [l for l in lines if R.managed_key_body(l)]
     assert managed == ['from="192.168.1.0/24",' + R.relay_line(body(env, "a"), "alpha")]
     assert managed[0].count(" --peer alpha\"") == 1
-    assert [e["kind"] for e in env["events"]] == ["join"]
+    assert [e["kind"] for e in env["events"]] == ["join", "authorized_keys"]
     assert (env["home"] / "unimatrix" / "membership" / "events.log").read_text().count("join") == 1
+
+
+def key_file_events(env):
+    return [e for e in env["events"] if e["kind"] == "authorized_keys"]
+
+
+def assert_no_key(env, events):
+    for name in env["keys"]:
+        assert body(env, name)[:24] not in json.dumps(events)
+
+
+@pytest.mark.parametrize("case", json.loads(
+    (BIN.parents[1] / "crates" / "agent-klabauter-relays" / "cases" / "key_file_changes.json").read_text(encoding="utf-8")))
+def test_key_file_changes_are_counted_as_the_shared_cases_say(case):
+    changes = R.key_file_changes(case["old"], case["new"])
+    assert changes == {name: case[name] for name in ("boxes", "added", "removed")}
+    assert R.key_file_detail(changes) == case["detail"]
+
+
+def test_a_changed_key_file_is_told_of_once_with_its_boxes_and_no_key(env):
+    pin(env)
+    s1, g1 = sign(env, None, {"op": "join", "member": member(env, "a", "alpha")})
+    s2, g2 = sign(env, s1, {"op": "join", "member": member(env, "b", "beta")})
+    push(env, s1, g1)
+    push(env, s2, g2)
+    first, second = key_file_events(env)
+    assert first == {"kind": "authorized_keys", "epoch": 1, "boxes": ["alpha"], "added": 1, "removed": 0,
+                     "file": str(env["ak"]), "detail": "1 line added, 0 removed for alpha"}
+    assert (second["epoch"], second["boxes"], second["added"], second["removed"]) == (2, ["beta"], 1, 0)
+    again = R.reconcile_keys_cli(env["home"], M, env["ak"], notifier=env["notifier"], is_admin=lambda: False)
+    assert again["authorized_keys"] == "unchanged" and len(key_file_events(env)) == 2
+    s3, g3 = sign(env, s2, {"op": "revoke", "box": "alpha"})
+    push(env, s3, g3)
+    third = key_file_events(env)[2]
+    assert (third["epoch"], third["boxes"], third["added"], third["removed"]) == (3, ["alpha"], 0, 1)
+
+    env["ak"].write_text(env["ak"].read_text(encoding="utf-8").replace("restrict,", "restrict,port-forwarding,"), encoding="utf-8")
+    reply = R.reconcile_keys_cli(env["home"], M, env["ak"], notifier=env["notifier"], is_admin=lambda: False)
+    assert reply["authorized_keys"] == "updated"
+    rewritten = key_file_events(env)[3]
+    assert (rewritten["boxes"], rewritten["added"], rewritten["removed"]) == (["beta"], 1, 1)
+    R.reconcile_keys_cli(env["home"], M, env["ak"], notifier=env["notifier"], is_admin=lambda: False)
+    assert len(key_file_events(env)) == 4
+    assert_no_key(env, key_file_events(env))
+
+
+def test_a_refused_push_tells_of_no_key_file(env):
+    pin(env)
+    snap, sig = sign(env, None, {"op": "join", "member": member(env, "a", "alpha")}, which="other")
+    assert push(env, snap, sig)["ok"] is False
+    assert not key_file_events(env)
+
+
+def test_a_log_that_cannot_be_written_does_not_fail_the_sync(env, capsys):
+    pin(env)
+    logged = env["notifier"]
+
+    def notifier(h, ev):
+        if ev["kind"] == "authorized_keys":
+            raise OSError("read-only")
+        return logged(h, ev)
+
+    env["notifier"] = notifier
+    snap, sig = sign(env, None, {"op": "join", "member": member(env, "a", "alpha")})
+    assert push(env, snap, sig) == {"ok": True, "epoch": 1, "authorized_keys": "updated"}
+    assert "event was not logged: read-only" in capsys.readouterr().err
 
 
 def test_put_is_idempotent_and_revoke_removes_the_line(env):
@@ -153,7 +220,7 @@ def test_put_is_idempotent_and_revoke_removes_the_line(env):
     push(env, s3, g3)
     text = env["ak"].read_text()
     assert body(env, "a") not in text and body(env, "b") in text
-    assert [e["kind"] for e in env["events"]][-1] == "revoke"
+    assert [e["kind"] for e in env["events"]][-2:] == ["revoke", "authorized_keys"]
 
 
 def test_genesis_keeps_an_unlisted_relay_line_and_reports_it_unenrolled(env):
@@ -348,6 +415,19 @@ def test_main_get_and_put_through_ssh_original_command(env, monkeypatch, capsys)
         R.main()
     assert ok.value.code == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+    def told():
+        log = (env["home"] / "unimatrix" / "membership" / "events.log").read_text(encoding="utf-8")
+        return [e for e in map(json.loads, log.splitlines()) if e["kind"] == "authorized_keys"]
+
+    assert [(e["epoch"], e["boxes"], e["added"]) for e in told()] == [(1, ["alpha"], 1)]
+    monkeypatch.setattr(sys, "argv", ["unimatrix-relay.py", "reconcile-keys"])
+    monkeypatch.delenv("SSH_ORIGINAL_COMMAND")
+    with pytest.raises(SystemExit) as again:
+        R.main()
+    assert again.value.code == 0 and json.loads(capsys.readouterr().out)["authorized_keys"] == "unchanged"
+    assert len(told()) == 1
+    monkeypatch.setattr(sys, "argv", ["unimatrix-relay.py"])
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "membership get")
     R.main()
     assert json.loads(capsys.readouterr().out.splitlines()[0]) == snap
@@ -447,7 +527,7 @@ def test_a_two_line_push_behaves_as_before_and_an_empty_pin_line_is_a_two_line_p
     pin(env)
     snap, sig = sign(env, None, {"op": "join", "member": member(env, "a", "alpha")})
     assert push_pin(env, snap, sig, "")["ok"] is True
-    assert [e["kind"] for e in env["events"]] == ["join"]
+    assert [e["kind"] for e in env["events"]] == ["join", "authorized_keys"]
     env2 = {**env, "home": env["home"].parent / "home2", "events": []}
     snap2, sig2 = sign(env, None, {"op": "join", "member": member(env, "a", "alpha")})
     assert push_pin(env2, snap2, sig2, "")["ok"] is False and M.load_pin(env2["home"]) is None

@@ -181,10 +181,10 @@ def _timed(root: Path, fn: Callable[[], int]) -> dict:
 def run_benchmark(base: Optional[Path] = None, run_dirs: int = DEFAULT_RUN_DIRS) -> dict:
     """`{"run_dirs": N, "axes": {axis: {"cold": row, "warm": row}}}` under `base` (a managed temp dir when None);
     a row is `{process_ms, read_bytes_calls, read_text_calls, result}`."""
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     owned = base is None
-    base = make_managed_temp_dir(prefix="warp-rundir-scan-") if owned else Path(base)
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="warp-rundir-scan-") if owned else Path(base)
     try:
         ids = build_fixture(base, run_dirs)
         axes: dict = {}

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import _anchor_premise, anchor_lane
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import plan_readiness_verdict as op
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.run_truth_contract import (
@@ -74,7 +75,7 @@ def _plan(root: Path, anchors: list) -> Path:
     )
     # An anchor check reads its files at the base ref, so HEAD has to resolve.
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "-qm", "f", "--allow-empty"]):
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
     return root / ".git"
 
 

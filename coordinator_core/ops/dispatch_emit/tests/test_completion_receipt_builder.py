@@ -125,6 +125,7 @@ def test_handoff_claims_name_flat_and_sharded_batons(tmp_path: Path, _isolate) -
         "state/handoffs/2026-10/2026-10-06-sharded.md",
         "---\nhandoff_id: hnd-shard-222222\ndeliverable_id: dlv-alpha-aaaaaa\n---\n\nbody\n",
     )
+    _baton(tmp_path, "undated.md", DLV_A, "hnd-undated-333333")
     _isolate.extend(["2026-10-05-flat.md", "2026-10-06-sharded.md", "undated.md"])
     claims = cr._handoff_claims(tmp_path, SID)
     assert claims == [
@@ -134,6 +135,11 @@ def test_handoff_claims_name_flat_and_sharded_batons(tmp_path: Path, _isolate) -
     ]
 
 
+def test_handoff_claim_without_a_file_names_the_month_folder(tmp_path: Path, _isolate) -> None:
+    _isolate.append("2026-10-07-absent.md")
+    assert cr._handoff_claims(tmp_path, SID) == ["state/handoffs/2026-10/2026-10-07-absent.md"]
+
+
 def test_handoff_claims_unmocked_real_hub_beside_foreign_claims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,6 +147,7 @@ def test_handoff_claims_unmocked_real_hub_beside_foreign_claims(
         "coordinator_core.session.claims.list_claims_by_session_checked", _REAL_LISTER
     )
     repo = seeded_repo(tmp_path, readme="x")
+    _baton(repo, "mine.md", DLV_A, "hnd-mine-111111")
     hub = repo / ".coordinator-local" / "coordinator-sessions"
     for cls in ("memo-claims", "plan-claims", "row-claims"):
         for i in range(334):

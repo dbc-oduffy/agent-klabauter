@@ -386,6 +386,14 @@ def test_an_old_record_with_no_pointer_is_found_and_the_second_read_lists_nothin
     assert len(seen) == 1
 
 
+def test_asking_about_a_checkout_without_a_run_leaves_no_folder(tmp_path):
+    repo = _checkout(tmp_path, "repo")
+    assert pmh.has_deferral(repo) is False and pmh.pending_deferrals(repo) == []
+    assert not pmh._pointer_dir(repo).parent.parent.exists()
+    _plant_old_record(repo, RUN)
+    assert pmh.has_deferral(repo) is True
+
+
 def test_adopting_a_linked_checkout_first_does_not_hide_an_old_record_of_the_main_one(tmp_path):
     main, linked = _checkout(tmp_path, "main"), _checkout(tmp_path, "linked")
     (linked / ".git").rmdir()

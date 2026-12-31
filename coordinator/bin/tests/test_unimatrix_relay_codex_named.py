@@ -148,8 +148,11 @@ def test_relay_inventory_admits_only_attended_root_and_reply_is_separate(tmp_pat
             assert "independent response-910a" in reply["message"]["content"]
             assert NAME in reply["message"]["content"]
             tabs.pop(NAME)
-            assert not any(row["sessionId"] in (ROOT, CHILD) for row in await inventory())
-            assert not (await send())["ok"]
+            [gone] = [row for row in await inventory() if row["sessionId"] in (ROOT, CHILD)]
+            assert (gone["sessionId"], gone["canReceive"], gone["receiveReason"]) == (ROOT, False, "session_gone")
+            held = await send()
+            assert held["ok"] and held["held"] and held["hold_expires_at"] and held["msg_id"] != receipt["msg_id"]
+            assert not (await send(child_address))["ok"]
             assert queue == [submitted]
         finally:
             origin.close()

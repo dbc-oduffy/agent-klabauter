@@ -1,10 +1,10 @@
 """
 coordinator_core.ops.tests.test_op_registration
 
-Wire-registration tests for the 7 ops landed by the cartography (Strand A),
+Wire-registration tests for ops landed by the cartography (Strand A),
 distill-ceremony (memo.triage), and workflow-skeleton-stamper (workflow.validate)
-build waves: cartography.tree, cartography.file_index, cartography.churn,
-cartography.symbols, cartography.edges, memo.triage, workflow.validate.
+build waves: cartography.file_index, cartography.churn, cartography.symbols,
+memo.triage, workflow.validate.
 
 This is the ONE registration-pass test file — it asserts the 4-file shared seam
 (ops/__init__.py import, authz/classification.py COMPUTE_ONLY entry, ipc.py
@@ -42,14 +42,13 @@ Coverage:
   (e) command-type dispatch_message smoke for memo.triage with _origin_worktree
       set — validates the wire registration end-to-end (real _REGISTRY +
       real _OP_KEY_SCOPE, no temp-patching), not just the handler in isolation.
-  (f) command-type dispatch_message smoke for cartography.tree (Finding 6,
-      2026-07-12-codereview-slicecartography-substrate-b-wave) — proves the
+  (f) command-type dispatch_message smoke for cartography.file_index — proves the
       scope-"none" repo_root resolution path end-to-end for the cartography
       op family, the same way (e) proves it for memo.triage's "common_dir"
       scope.
   (g) command-type dispatch_message smoke for workflow.validate — proves the
       scope-"none" wire path end-to-end for this op the same way (f) does
-      for cartography.tree.
+      for cartography.file_index.
 
 Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
                 docs/plans/2026-07-12-distill-ceremony-mechanical-substrate-joint-design.md § C5
@@ -67,24 +66,17 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops  # noqa: F401 — triggers every op module's register_op(...) side-effect
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 import coordinator_core.ipc as ipc
 from coordinator_core.authz.classification import OpClass, classify
 from coordinator_core.benchmarks.budget import resolve_budget
 
-# The original 5 cartography.* ops carried by this file's classification (b)
-# and registered (a) checks — cartography.stack / cartography.count_references
-# are DELIBERATELY excluded here: their absence from authz/classification.py
-# is a separately tracked, deliberately-waived debt item
-# (state/debt-backlog/2026-07-23-authz-drift-guard-ops-registered-without-
-# 52137f1ff6b9.yaml, via authz/registration_quad.py's
-# _KNOWN_UNCLASSIFIED_OPS_DEBT) — folding them into _ALL_OPS here would make
-# test_op_is_classified_compute_only fail on an out-of-scope waiver.
+# The cartography.* ops carried by this file's classification (b) and
+# registered (a) checks.
 _CARTOGRAPHY_OPS = (
-    "cartography.tree",
     "cartography.file_index",
     "cartography.symbols",
-    "cartography.edges",
 )
 _CARTOGRAPHY_OPS__SUBJECT_CLASS = "op-name"
 _ALL_OPS = _CARTOGRAPHY_OPS + (
@@ -106,18 +98,14 @@ _ALL_OPS = _CARTOGRAPHY_OPS + (
 # itself sourced from op_scopes._OP_KEY_SCOPE) rather than a hardcoded tuple —
 # a new cartography.* op lands in OP_KEY_SCOPE the same commit it's wired, so
 # this set can't silently drift stale the way the hand-maintained
-# _CARTOGRAPHY_OPS literal above did (defect: cartography.stack /
-# cartography.count_references were registered and scoped but absent from
-# this file's hardcoded op tuple, leaving them with no budget-manifest gate
-# coverage at all — the fix targets the budget-manifest gate specifically;
-# see the classification note above for why they stay out of _ALL_OPS).
+# _CARTOGRAPHY_OPS literal above can.
 _CARTOGRAPHY_OPS_REGISTERED = tuple(
     sorted(op for op in ipc.OP_KEY_SCOPE if op.startswith("cartography."))
 )
 
 # The budget-manifest gate's op set: every _ALL_OPS entry, plus any
 # cartography.* op wired into OP_KEY_SCOPE that _ALL_OPS doesn't already
-# cover (currently cartography.stack / cartography.count_references) — this
+# cover (currently cartography.chunk_table) — this
 # is what makes a future cartography op's budget-manifest omission fail loud
 # without also pulling it into the classification/registered checks above.
 _BUDGET_MANIFEST_OPS = _ALL_OPS + tuple(
@@ -313,15 +301,10 @@ def test_freshness_commit_delta_has_show_top_scope():
 # benchmarks/PHASE-0-MEASUREMENTS.md § "AC8 cartography overrides").
 # ---------------------------------------------------------------------------
 
-# AC8 justified overrides (measured min exceeds the 70ms COMPUTE_ONLY default's
-# tolerance band): cartography.tree (whole-repo git ls-files walk + per-file
-# read for loc), cartography.edges (AST-heavy per-file import/call-graph
-# extraction). memo.triage and the remaining cartography ops stay on default.
+# AC8 justified override (measured min exceeds the 70ms COMPUTE_ONLY default's
+# tolerance band): cartography.chunk_table. memo.triage and the remaining
+# cartography ops stay on default.
 _BUDGET_OVERRIDES = {
-    "cartography.tree": 105,
-    "cartography.edges": 89,
-    "cartography.op_edges": 89,
-    "cartography.count_references": 106,
     "cartography.chunk_table": 74,
 }
 _BUDGET_OVERRIDES__SUBJECT_CLASS = "op-name"
@@ -369,7 +352,7 @@ def test_memo_triage_dispatch_message_smoke(tmp_path, monkeypatch):
 
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "dot-claude"))
 
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
 
     msg = {
         "jsonrpc": "2.0",
@@ -389,20 +372,20 @@ def test_memo_triage_dispatch_message_smoke(tmp_path, monkeypatch):
     assert result["promote"] == []
 
 
-def test_cartography_tree_dispatch_message_smoke(tmp_path):
+def test_cartography_file_index_dispatch_message_smoke(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "cartography-test@agent-klabauter.test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Cartography Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "cartography-test@agent-klabauter.test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Cartography Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "mod.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "add mod.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "add mod.py"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
     msg = {
         "jsonrpc": "2.0",
         "id": 1,
-        "method": "cartography.tree",
+        "method": "cartography.file_index",
         "params": {"target_root": str(repo)},
     }
     d = _run(ipc.dispatch_message(msg))
@@ -410,7 +393,7 @@ def test_cartography_tree_dispatch_message_smoke(tmp_path):
     assert "result" in d, f"dispatch_message must succeed; got error: {d.get('error')}"
     result = d["result"]
     assert result["file_count"] == 1
-    assert "mod.py" in result["files"]
+    assert "mod.py" in result["index"]
 
 
 def test_workflow_validate_dispatch_message_smoke(tmp_path):

@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter.primitives import split_frontmatter, read_fm_field
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet.memo_compose import (
     _MODE,
     _memo_compose,
@@ -46,7 +47,7 @@ def _run(result):
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check,
         **no_console_creationflags(),
     )

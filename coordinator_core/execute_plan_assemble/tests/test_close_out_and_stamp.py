@@ -59,6 +59,7 @@ from typing import Optional
 import pytest
 
 import coordinator_core.execute_plan_assemble.close_out_and_stamp as coas
+from coordinator_core.testing import git_setup
 import coordinator_core.execute_plan_assemble.goal_gate as goal_gate
 from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
 from coordinator_core.win_portability import no_console_creationflags
@@ -102,7 +103,7 @@ _DLV_DISPOSITION = "dlv-fixture-disposition-000001"
 
 
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
@@ -232,6 +233,15 @@ def _head_subject(root: Path) -> str:
 def _committed_files_at_head(root: Path) -> list[str]:
     result = _run_git(["show", "--name-only", "--pretty=format:", "HEAD"], root)
     return [line for line in result.stdout.splitlines() if line]
+
+
+def _committed_files_per_commit(root: Path, base: str) -> list[list[str]]:
+    """Files of each commit in `base..HEAD`, newest first."""
+    shas = _run_git(["log", "--format=%H", f"{base}..HEAD"], root).stdout.split()
+    return [
+        _run_git(["show", "--name-only", "--pretty=format:", sha], root).stdout.split()
+        for sha in shas
+    ]
 
 
 def _run_close_out(
@@ -466,7 +476,10 @@ class TestCloseOutAndStamp:
         assert _head_sha(root) != pre_head
         assert result["commit"]["committed_sha"] == _head_sha(root)
         assert "plan-status-transition" in _head_subject(root)
-        assert _committed_files_at_head(root) == ["plan.md"]
+        # Two commits by design (plan_status_transition._record_completion).
+        assert _committed_files_per_commit(root, pre_head) == [
+            ["state/plan-completions.jsonl"], ["plan.md"],
+        ]
 
     def test_close_out_reports_and_commits_the_row_evidence_sidecar(self, tmp_path, monkeypatch):
         root = tmp_path
@@ -1256,7 +1269,9 @@ class TestCommitLegConcurrency:
         assert exit_code == coas.EXIT_OK
         assert result["commit"]["committed_sha"] is not None
         assert _head_sha(root) != pre_head
-        assert _committed_files_at_head(root) == ["plan.md"]
+        assert _committed_files_per_commit(root, pre_head) == [
+            ["state/plan-completions.jsonl"], ["plan.md"],
+        ]
 
         # The peer's file is untouched: still present, still untracked/dirty,
         # never absorbed into the commit this op just made.

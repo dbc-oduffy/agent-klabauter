@@ -47,6 +47,7 @@ it after the unlink; `live_records`, `held_records` and `session_records` read t
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import hmac
@@ -61,6 +62,7 @@ import time
 from pathlib import Path
 from typing import Iterator, Optional
 
+from coordinator_core.ops import kept_runs
 from coordinator_core.ops.dispatch_emit import run_pointers
 from coordinator_core.ops.dispatch_emit.engine_record_home import (  # noqa: F401  re-export
     TTL_SECONDS,
@@ -109,6 +111,36 @@ class RunInFlight(RuntimeError):
         self.run_id = run_id
         self.holder_session = holder_session
         self.holder_pid = holder_pid
+
+
+class TokenUnreadable(OSError):
+    """A token record exists and two reads of it stalled, so nothing was decided on it and nothing was changed.
+    Only a `_patient` block raises it."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"the run token record of {path.stem} could not be read; nothing was changed; call again")
+
+
+#: Set on the stand-in `_read` returns for a record that exists but stalled: no digest, script or holder in it is
+#: known. It counts as live until its mint time ages out. trap: never write one back, never read a missing pid as a dead holder.
+UNREADABLE = "unreadable"
+SECOND_READ_MS = 1500.0
+_PATIENT: "contextvars.ContextVar[bool]" = contextvars.ContextVar("run_token_patient", default=False)
+
+
+@contextlib.contextmanager
+def _patient() -> Iterator[None]:
+    """Token reads in this block get one second, longer read after a stall, inside the op's remaining budget, then
+    raise `TokenUnreadable`. For a call that mints, binds, claims or settles; hooks and listings take the stand-in."""
+    token = _PATIENT.set(True)
+    try:
+        yield
+    finally:
+        _PATIENT.reset(token)
+
+
+def is_unreadable(record: Optional[dict]) -> bool:
+    return record is not None and record.get(UNREADABLE) is True
 
 
 class RecordWriteCancelled(Exception):
@@ -343,6 +375,7 @@ def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, st
         try:
             cutoff = time.time() - TTL_SECONDS
             kept: list[Path] = []
+            listed: Optional[kept_runs.KeptPass] = None
             try:
                 scan = os.scandir(directory)
             except FileNotFoundError:
@@ -355,6 +388,9 @@ def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, st
                     if entry.stat().st_mtime >= cutoff:
                         kept.append(Path(entry.path))
                     elif reap:
+                        listed = listed or kept_runs.open_pass(directory, "run_token.legacy")
+                        if listed.holds(entry.path):
+                            continue
                         try:
                             os.unlink(entry.path)
                         except OSError:
@@ -392,11 +428,42 @@ def _digest(token: str) -> str:
 
 
 def _read(path: Optional[Path]) -> Optional[dict]:
+    """The record at `path`, None when it is absent, denied or broken, an `_unread_record` when the read stalled.
+    A read of the same file already running is waited for, not taken as a stall."""
     if path is None:
         return None
-    from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_json_object
+    from coordinator_core import dispatch_abandon
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import JSON_READ_DEADLINE_MS, STALLED, bounded_json_state
 
-    return bounded_json_object(path)
+    got = bounded_json_state(path, JSON_READ_DEADLINE_MS, await_inflight=True)
+    if got is STALLED and _PATIENT.get():
+        left = dispatch_abandon.remaining()
+        again = SECOND_READ_MS if left is None else min(SECOND_READ_MS, (left - dispatch_abandon.REPLY_MARGIN_SECS) * 1000.0)
+        if again > 0:
+            got = bounded_json_state(path, again, await_inflight=True)
+    if got is STALLED:
+        stand_in = _unread_record(path)
+        if stand_in is not None and _PATIENT.get():
+            raise TokenUnreadable(path)
+        return stand_in
+    return got if isinstance(got, dict) else None
+
+
+def _unread_record(path: Path) -> Optional[dict]:
+    """The `UNREADABLE` stand-in for the record at `path`: what its pointer knows, minted at the file's own time when
+    the pointer has none. None when no file is there."""
+    path = Path(path)
+    try:
+        written = path.stat().st_mtime
+    except OSError:
+        return None
+    state = path.parent.name if path.parent.name in (_CLAIMED, _SPENT) else "live" if path.parent.name == _DIR else None
+    root = _ROOT_BY_DIR.get(str(path.parent if state == "live" else path.parent.parent))
+    known = run_pointers.known_fields(root, path.stem, state) if state is not None and root is not None else {}
+    return {
+        "run_id": path.stem, "sha256": "", "script_path": "", "minted_at": written, "session_id": None,
+        "sizing_rel": None, "kind": "ask", **known, UNREADABLE: True,
+    }
 
 
 _RECORD_CACHE: dict = {}
@@ -412,9 +479,9 @@ def _read_signed(key: str, sig: tuple, fetched: Optional[dict] = None) -> Option
     if hit is not None and hit[0] == sig:
         return hit[1]
     record = fetched[key] if fetched is not None and key in fetched else _read(Path(key))
-    if record is None:
+    if record is None or is_unreadable(record):
         _RECORD_CACHE.pop(key, None)
-        return None
+        return record
     if len(_RECORD_CACHE) >= _RECORD_CACHE_MAX:
         _RECORD_CACHE.clear()
     _RECORD_CACHE[key] = (sig, record)
@@ -485,12 +552,12 @@ def _scan_signed(directory: Path, *, strict: bool = False) -> tuple[list[tuple[s
             fetched = {**dict.fromkeys(misses), **_read_batch(misses)} if misses else {}
             for entry, sig in signed:
                 record = _read_signed(entry.path, sig, fetched)
+                if strict and (record is None or is_unreadable(record)):
+                    raise OSError(f"cannot read token record {entry.path}")
+                if record is None or is_unreadable(record):
+                    failed = True
                 if record is not None:
                     records.append((entry.name[:-5], sig, record))
-                elif strict:
-                    raise OSError(f"cannot read token record {entry.path}")
-                else:
-                    failed = True
     except OSError:
         if strict:
             raise
@@ -509,32 +576,48 @@ def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str,
 def _read_batch(keys: list) -> dict:
     """`{path: record}` for the token files at `keys`, all read on ONE bounded worker thread (a thread per
     small file is the cost of a cold token dir). The wait is `JSON_READ_DEADLINE_MS` plus 1ms per file; a
-    file the worker has not reached by then, or that is absent, oversize or not a JSON object, is absent
-    from the result. The worker is left to finish after a stall."""
-    from coordinator_core.ops.dispatch_emit.halt_resume_record import JSON_READ_DEADLINE_MS, JSON_READ_MAX_BYTES
+    file that is absent, denied, oversize or not a JSON object is absent from the result; one the worker has
+    not reached by then is its `_unread_record`. The worker is left to finish after a stall."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import (
+        DENIED_RETRY_S, JSON_READ_DEADLINE_MS, JSON_READ_MAX_BYTES, NOT_THERE,
+    )
 
     got: list = []
+    settled: set = set()
     done = threading.Event()
 
     def work() -> None:
         try:
-            for key in keys:
-                try:
-                    with open(key, "rb") as fh:
-                        # Sized from fstat: `read(JSON_READ_MAX_BYTES + 1)` allocates the whole cap per file.
-                        size = os.fstat(fh.fileno()).st_size
-                        got.append((key, fh.read(min(size, JSON_READ_MAX_BYTES) + 1)))
-                except OSError:
-                    continue
+            left = list(keys)
+            for pause_s in (*DENIED_RETRY_S, None):
+                denied = []
+                for key in left:
+                    try:
+                        with open(key, "rb") as fh:
+                            # Sized from fstat: `read(JSON_READ_MAX_BYTES + 1)` allocates the whole cap per file.
+                            size = os.fstat(fh.fileno()).st_size
+                            got.append((key, fh.read(min(size, JSON_READ_MAX_BYTES) + 1)))
+                    except NOT_THERE:
+                        pass
+                    except OSError:
+                        denied.append(key)
+                        continue
+                    settled.add(key)
+                left = denied
+                if not left or pause_s is None:
+                    break
+                time.sleep(pause_s)
+            settled.update(left)
         finally:
             done.set()
 
     try:
         threading.Thread(target=work, daemon=True).start()
     except RuntimeError:
-        return {}
-    done.wait((JSON_READ_DEADLINE_MS + len(keys)) / 1000.0)
+        return {key: rec for key in keys if (rec := _unread_record(Path(key))) is not None}
     out: dict = {}
+    if not done.wait((JSON_READ_DEADLINE_MS + len(keys)) / 1000.0):
+        out = {key: rec for key in keys if key not in settled and (rec := _unread_record(Path(key))) is not None}
     for key, raw in list(got):
         if len(raw) > JSON_READ_MAX_BYTES:
             continue
@@ -587,7 +670,7 @@ def mint(
     `bind_sizing`) let `run_owns_sizing` tell an in-flight run's sizing from an abandoned one.
     `kind` ("ask" raw-ask run, "grind" queue-grind run) is recorded as `"kind"`; a record without
     it reads as "ask". Raises `RecordWriteCancelled` when the context's `WRITE_GATE` was cancelled
-    before the record published.
+    before the record published, and `TokenUnreadable` before any write when the record it replaces stalls.
 
     `carry_prior=True` is a re-emit of a run id that may already be running (a resume or refire
     onto the same id): when the live record it replaces is fresh, its
@@ -663,7 +746,9 @@ def mint(
         return token
     # Receipt first: unlinking first would erase the remint case's receipt. The spent receipt stays:
     # it matches only the landed token's digest, so a re-mint still answers that token already_landed.
-    replaced = _read_rec(repo_root, run_id)
+    with _patient():
+        replaced = _read_rec(repo_root, run_id)
+        _read_rec(repo_root, run_id, retired=True)  # `_write_retired` folds it in below; a stall must refuse before any write
     if not ask_sha256 and replaced is not None and isinstance(replaced.get("ask_sha256"), str):
         record["ask_sha256"] = replaced["ask_sha256"]
     own_launcher_id = launcher_id if isinstance(launcher_id, str) and launcher_id else None
@@ -905,20 +990,50 @@ def escrowed(repo_root: Path, run_id: str) -> Optional[str]:
     admits (`redeem` dropped the plaintext twins; a later write must not re-create one); a
     `release` restores the live record, so the token is readable again."""
     try:
-        held = _read_rec(repo_root, run_id, escrow=True)
-        token = held.get("token") if held else None
-        if not isinstance(token, str) or not TOKEN_RE.match(token):
-            return None
-        live = _read_rec(repo_root, run_id)
-        if live is None or not _fresh(live):
-            return None
-        if not hmac.compare_digest(str(live.get("sha256") or ""), _digest(token)):
-            return None
-        return token
+        return _escrowed(repo_root, run_id)
     except Exception:  # noqa: BLE001 -- a peek never fails its caller
         return None
 
 
+def _escrowed(repo_root: Path, run_id: str) -> Optional[str]:
+    held = _read_rec(repo_root, run_id, escrow=True)
+    token = held.get("token") if held else None
+    if not isinstance(token, str) or not TOKEN_RE.match(token):
+        return None
+    live = _read_rec(repo_root, run_id)
+    if live is None or not _fresh(live):
+        return None
+    if not hmac.compare_digest(str(live.get("sha256") or ""), _digest(token)):
+        return None
+    return token
+
+
+def escrow_unknown(repo_root: Path, run_id: str) -> bool:
+    """True when `escrowed` answers None only because a record stalled: ask it before retiring a token on that None."""
+    try:
+        with _patient():
+            _escrowed(repo_root, run_id)
+    except TokenUnreadable:
+        return True
+    except Exception:  # noqa: BLE001 -- as `escrowed`
+        pass
+    return False
+
+
+def _escrow_in_claim(repo_root: Path, run_id: str, script_rel: str) -> Optional[str]:
+    """The escrowed token while a commit started since the run's last halt holds its claim, else None."""
+    # trap: `mint` deletes the claim, so a re-mint here would void a landing in progress.
+    path = _record_path(repo_root, run_id, claimed=True)
+    claim = _read_rec(repo_root, run_id, claimed=True)
+    if claim is None or path is None or _claim_expirable(claim, path):
+        return None
+    if _predates_halt(repo_root, {**claim, "minted_at": claim.get("claimed_at")}):
+        return None
+    token = (_read_rec(repo_root, run_id, escrow=True) or {}).get("token")
+    return token if _matches(claim, run_id, token, script_rel, repo_root) else None
+
+
+@_patient()
 def bind_resume_token(
     repo_root: Path,
     run_id: str,
@@ -930,12 +1045,15 @@ def bind_resume_token(
     """The token a run's resume script is to be launched with, bound to `script_rel`: the escrowed token
     while `admits` it for that script (fresh, minted after any halt marker), else a `carry_prior` re-mint
     bound to `script_rel` and escrowed. None when no record or escrow can be written, which leaves the
-    resumed run to refuse its commit stage.
+    resumed run to refuse its commit stage. Raises `TokenUnreadable`, nothing changed, when a record it must judge stalls.
 
     Trap: a re-mint bound to a new script retires the token a script already running on the old one holds
     (`mint` keeps prior digests only for the same script), so call this before the script launches and hand
     the returned token to it as `args.runToken`; the escrow alone never reaches the script."""
-    held = escrowed(repo_root, run_id)
+    landing = _escrow_in_claim(repo_root, run_id, script_rel)
+    if landing:
+        return landing
+    held = _escrowed(repo_root, run_id)
     if held and admits(repo_root, run_id, held, script_rel):
         return held
     prior = _read_rec(repo_root, run_id) or {}
@@ -950,9 +1068,65 @@ def bind_resume_token(
         except RunInFlight as holder:
             # The run's own recompose re-binding under its live launcher: the holder keeps the hold.
             token = mint(repo_root, run_id, script_rel, launcher_pid=holder.holder_pid, **fields)
+    except TokenUnreadable:
+        raise
     except (OSError, ValueError, RunInFlight):
         return None
     return token if escrow(repo_root, run_id, token) else None
+
+
+def _retry_key(session_id: str, digest: str) -> str:
+    return "workflow-retry-" + _digest(json.dumps([session_id, digest]))
+
+
+def _keep_refused(repo_root: Path, run_id: str, record: dict) -> bool:
+    """Index the original private escrow by owner and ask. The index contains no token."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    if not escrowed(repo_root, run_id):
+        return False
+    key = _retry_key(record["session_id"], record["ask_sha256"])
+    hint = _record_path(repo_root, key, escrow=True)
+    if hint is None:
+        return False
+    try:
+        atomic_write_bytes(hint, json.dumps(record, sort_keys=True).encode(), preserve_mode=False)
+        return True
+    except OSError:
+        return False
+
+
+def _retry_expired(record: dict, now: float) -> bool:
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit.abandoned_runs import TOKENLESS_QUIET_SECONDS
+
+    minted = record.get("minted_at")
+    sid = record.get("session_id")
+    if not sid or type(minted) not in (float, int) or not 0 <= now - minted < TOKENLESS_QUIET_SECONDS:
+        return True
+    exited = warp_live._codex_owner_exited(sid, minted)
+    return warp_live._owner_exited(sid, None) if exited is None else exited
+
+
+def refused_workflow(repo_root: Path, session_id: str, digest: str) -> Optional[tuple[dict, str]]:
+    """Private to an explicit retry. A hint cannot admit a stale, replaced or differently retired run."""
+    record = _read_rec(repo_root, _retry_key(session_id, digest), escrow=True)
+    if not record or record.get("session_id") != session_id or record.get("ask_sha256") != digest:
+        return None
+    rid = record.get("run_id")
+    if not is_ask_run_id(rid) or _retry_expired(record, time.time()):
+        return None
+    retired = _read_rec(repo_root, rid, retired=True) or {}
+    cause = retired.get("retired_cause") or {}
+    if (not isinstance(cause, dict) or cause.get("reason") != "workflow-refused"
+            or any(retired.get(k) != record.get(k) for k in _RECEIPT_KEYS + _RETIRED_IDENTITY_KEYS if k != _PRIOR)
+            or any(_present(repo_root, rid, **kind) for kind in ({}, {"claimed": True}, {"spent": True}, {"halted": True}))):
+        return None
+    token = (_read_rec(repo_root, rid, escrow=True) or {}).get("token")
+    if (isinstance(token, str) and TOKEN_RE.fullmatch(token)
+            and _matches(record, rid, token, record.get("script_path"), repo_root)):
+        return record, token
+    return None
 
 
 def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
@@ -968,9 +1142,25 @@ def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
         paths = list((home / _DIR / _ESCROW).glob("*.json"))
     except OSError:
         return 0
+    kept = kept_runs.open_pass(repo_root, "run_token.escrows")
     for path in paths:
+        if kept.holds(path):
+            continue
         try:
-            minted = (_read(path) or {}).get("minted_at")
+            item = _read(path) or {}
+            if (path.name.startswith("workflow-retry-") and not is_unreadable(item)
+                    and item.get("ask_sha256") and item.get("session_id")
+                    and path.stem == _retry_key(item["session_id"], item["ask_sha256"])):
+                if _retry_expired(item, time.time() if now is None else now):
+                    rid = item.get("run_id")
+                    if is_ask_run_id(rid) and not _present(repo_root, rid):
+                        token = (_read_rec(repo_root, rid, escrow=True) or {}).get("token")
+                        if isinstance(token, str) and TOKEN_RE.fullmatch(token) and _digest(token) == item.get("sha256"):
+                            _unlink_both(repo_root, rid, escrow=True)
+                    path.unlink()
+                    removed += 1
+                continue
+            minted = item.get("minted_at")
             stamp = minted if isinstance(minted, (int, float)) else path.stat().st_mtime
             if stamp < cutoff:
                 path.unlink()
@@ -991,6 +1181,7 @@ def sweep_expired_receipts(repo_root: Path, now: Optional[float] = None) -> int:
         return 0
     stamp = time.time() if now is None else now
     removed = 0
+    kept = kept_runs.open_pass(repo_root, "run_token.receipts")
     for sub, limit, state in ((_SPENT, RETENTION_SECONDS, "spent"), (_HALTED, RETENTION_SECONDS, None),
                               (_RETIRED, RETENTION_SECONDS, None), (None, TTL_SECONDS, "live")):
         cutoff = stamp - limit
@@ -1006,6 +1197,8 @@ def sweep_expired_receipts(repo_root: Path, now: Optional[float] = None) -> int:
         except OSError:
             continue
         for path, run_id in aged:
+            if kept.holds(path):
+                continue
             try:
                 os.unlink(path)
                 removed += 1
@@ -1215,6 +1408,7 @@ def _bound_script(repo_root: Path, run_id: object, token: object, script_path: o
     return script_path
 
 
+@_patient()
 def readmit_reviewed(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
     """Restore the run's retired receipt to a live record so `redeem` can claim it. True only for
     the caller that created the live record.
@@ -1258,13 +1452,15 @@ def redeem(
     return redeem_claim(repo_root, run_id, token, script_path, budget_secs=budget_secs) is not None
 
 
+@_patient()
 def redeem_claim(
     repo_root: Path, run_id: object, token: object, script_path: object, *, budget_secs: Optional[float] = None, report_denial: bool = False
 ) -> Optional[dict]:
     """`redeem`, returning the winning claim's identity `{claimed_at, pid, thread}` plus its `deadline`
     when stamped (None when this call did not win); pass it to `holds_claim` to learn whether a later
     caller adopted the claim. A positive `budget_secs` records `deadline` = claimed_at + budget_secs:
-    past it the claim is adoptable by a later call even while its holder lives."""
+    past it the claim is adoptable by a later call even while its holder lives. Raises `TokenUnreadable`, nothing
+    claimed, when a record it must judge stalls."""
     if not _well_formed(run_id, token, script_path):
         return None
     script_path = _bound_script(repo_root, run_id, token, script_path)
@@ -1312,8 +1508,12 @@ def holds_claim(repo_root: Path, run_id: object, token: object, script_path: obj
     `release` removes it. Never raises."""
     if not isinstance(identity, dict) or not _well_formed(run_id, token, script_path):
         return False
-    script_path = _bound_script(repo_root, run_id, token, script_path)
-    record = _read_rec(repo_root, run_id, claimed=True)
+    try:
+        with _patient():
+            script_path = _bound_script(repo_root, run_id, token, script_path)
+            record = _read_rec(repo_root, run_id, claimed=True)
+    except TokenUnreadable:
+        return False
     return _matches(record, run_id, token, script_path, repo_root) and all(
         record.get(k) == identity.get(k) for k in _IDENTITY_KEYS
     )
@@ -1367,7 +1567,9 @@ def _claim_expirable(record: dict, path: Path) -> bool:
     exited; or when the claim is past its recorded `deadline` (the op budget), since a warm op past
     its budget is abandoned, not stopped, and its late settle is a no-op (`holds_claim`). Age alone
     never expires a claim whose holder is recorded without a `deadline`. A legacy claim without `pid`
-    ages by `claimed_at` or the file mtime."""
+    ages by `claimed_at` or the file mtime. An `UNREADABLE` one names no holder and holds until its mint time ages out."""
+    if is_unreadable(record):
+        return not _fresh(record)
     deadline = record.get("deadline")
     if isinstance(deadline, (int, float)) and time.time() > deadline:
         return True
@@ -1387,6 +1589,20 @@ def _claim_expirable(record: dict, path: Path) -> bool:
         except OSError:
             return False
     return time.time() - stamp > CLAIM_MAX_AGE_SECONDS
+
+
+def landing_held(repo_root: Path, run_id: str) -> bool:
+    """True while the run has a claimed record whose holder is not provably gone (`_claim_expirable`
+    without the record's `deadline`: a landing past its op budget is late, not finished). False when
+    the record is absent or unreadable. Never raises."""
+    try:
+        record = _read_rec(repo_root, run_id, claimed=True)
+        path = _record_path(repo_root, run_id, claimed=True)
+        if record is None or path is None:
+            return False
+        return not _claim_expirable({k: v for k, v in record.items() if k != "deadline"}, path)
+    except Exception:  # noqa: BLE001 -- unknown reads as not held
+        return False
 
 
 def _adopt_expired_claim(
@@ -1436,12 +1652,16 @@ def release(repo_root: Path, run_id: object, token: object, script_path: object)
     already exists, so a release never revives a spent token or overwrites a fresh mint."""
     if not _well_formed(run_id, token, script_path):
         return False
-    script_path = _bound_script(repo_root, run_id, token, script_path)
     live = _record_path(repo_root, run_id)
     claimed = _record_path(repo_root, run_id, claimed=True)
     if live is None or claimed is None:
         return False
-    held = _read_rec(repo_root, run_id, claimed=True)
+    try:
+        with _patient():
+            script_path = _bound_script(repo_root, run_id, token, script_path)
+            held = _read_rec(repo_root, run_id, claimed=True)
+    except TokenUnreadable:
+        return False
     if not _matches(held, run_id, token, script_path, repo_root) or live.exists():
         return False
     _ptr_put(repo_root, run_id, "live", held)
@@ -1674,14 +1894,30 @@ def held_records(repo_root: Path, *, strict: bool = False) -> list[dict]:
                 raise OSError("invalid token record")
         return [r for r in live if _fresh(r) and not _predates_halt(repo_root, r)] + claimed
     records = [r for r in live_records(repo_root) if not _predates_halt(repo_root, r)]
-    records.extend(r for r in _listed(repo_root, claimed=True) if isinstance(r.get("run_id"), str))
+    records.extend(
+        r for r in _listed(repo_root, claimed=True) if isinstance(r.get("run_id"), str) and (not is_unreadable(r) or _fresh(r))
+    )
     return records
 
 
-def held_records_for(repo_root: Path, *, ask_sha256: Optional[str] = None, sizing_rel: Optional[str] = None) -> list[dict]:
+def held_run_ids(repo_root: Path) -> list[str]:
+    """Run ids with a live or claimed pointer, sorted; reads no token record. A superset of the run ids
+    `held_records` returns: freshness and halt filters need the record."""
+    if _record_home(repo_root) is None:
+        return []
+    return sorted({p["run_id"] for p in run_pointers.held(repo_root, ("live", "claimed"), lister=_pointer_lister)})
+
+
+def held_records_for(
+    repo_root: Path,
+    *,
+    ask_sha256: Optional[str] = None,
+    sizing_rel: Optional[str] = None,
+    run_ids: Optional[frozenset] = None,
+) -> list[dict]:
     """The rows of `held_records(repo_root)` whose pointer carries `ask_sha256` and, when given, the same normalized
-    `sizing_rel`; each is read by its exact path, so a submit reads the records of its key and no others. Same freshness
-    and halt filters, same order (live, then claimed)."""
+    `sizing_rel`, and whose run id is in `run_ids` when given; each is read by its exact path, so a caller reads the
+    records of its key and no others. Same freshness and halt filters, same order (live, then claimed)."""
     home = _record_home(repo_root)
     if home is None:
         return []
@@ -1690,6 +1926,8 @@ def held_records_for(repo_root: Path, *, ask_sha256: Optional[str] = None, sizin
     for state in ("live", "claimed"):
         claimed = state == "claimed"
         for pointer in sorted(run_pointers.held(repo_root, (state,), lister=_pointer_lister), key=lambda p: f"{p['run_id']}.json"):
+            if run_ids is not None and pointer["run_id"] not in run_ids:
+                continue
             if ask_sha256 is not None and pointer.get("ask_sha256") != ask_sha256:
                 continue
             if want is not None and not (
@@ -1703,6 +1941,8 @@ def held_records_for(repo_root: Path, *, ask_sha256: Optional[str] = None, sizin
             if record is None or not isinstance(record.get("run_id"), str):
                 continue
             if not claimed and not (_fresh(record) and not _predates_halt(repo_root, record)):
+                continue
+            if is_unreadable(record) and not _fresh(record):
                 continue
             out.append(record)
     return out
@@ -1730,6 +1970,8 @@ def claim_pending(repo_root: Path, run_id: object, token: object, script_path: o
     script_path = _bound_script(repo_root, run_id, token, script_path)
     path = _record_path(repo_root, run_id, claimed=True)
     record = _read_rec(repo_root, run_id, claimed=True)
+    if is_unreadable(record):
+        return _fresh(record)
     return _matches(record, run_id, token, script_path, repo_root) and not _claim_expirable(record, path)
 
 
@@ -1788,8 +2030,19 @@ def halt_landing(repo_root: Path, run_id: object, token: object, script_path: ob
     return landed if isinstance(landed, dict) else None
 
 
+def _settled_record(repo_root: Path, run_id: str, **kind: bool) -> Optional[dict]:
+    """The record as read by a `_patient` read, None when it is absent or stays unreadable: for a caller that writes
+    from it and must not write an `UNREADABLE` stand-in."""
+    try:
+        with _patient():
+            return _read_rec(repo_root, run_id, **kind)
+    except TokenUnreadable:
+        return None
+
+
 def consume(
-    repo_root: Path, run_id: str, *, landed: Optional[dict] = None, retired_cause: Optional[dict] = None
+    repo_root: Path, run_id: str, *, landed: Optional[dict] = None, retired_cause: Optional[dict] = None,
+    refused_workflow: bool = False,
 ) -> None:
     """Remove the run's live and claimed records (the commit landed, or the run ended); a
     missing record is already consumed, and nothing is left for `release` to restore.
@@ -1797,8 +2050,8 @@ def consume(
     `landed` (a dict: sha, rows, paths) first writes the spent receipt `spent_receipt` reads, from
     the claimed record (else the live one). No record to copy, no receipt."""
     cause_path = _frame_path(sys._getframe(1))
-    claimed = _read_rec(repo_root, run_id, claimed=True)
-    record = claimed or _read_rec(repo_root, run_id)
+    claimed = _settled_record(repo_root, run_id, claimed=True)
+    record = claimed or _settled_record(repo_root, run_id)
     if landed is None:
         cause = _cause(cause_path, retired_cause)
         if claimed is not None:
@@ -1817,9 +2070,12 @@ def consume(
                 atomic_write_bytes(spent, json.dumps(receipt, sort_keys=True).encode("utf-8"), preserve_mode=False)
             except OSError:  # the commit already landed; a missing receipt only costs the repeat-call answer
                 pass
+    keep = (refused_workflow and landed is None and not claimed and record is not None
+            and _keep_refused(repo_root, run_id, record))
     for claimed in (False, True):
         _unlink_both(repo_root, run_id, claimed=claimed)
-    _unlink_both(repo_root, run_id, escrow=True)
+    if not keep:
+        _unlink_both(repo_root, run_id, escrow=True)
     _index("index_remove", repo_root, run_id)
     _wake_stage_waiters(repo_root, run_id)
 
@@ -1829,7 +2085,8 @@ def _wake_stage_waiters(repo_root: Path, ended_run_id: str) -> None:
     run) frees every stage parked behind it (`stage_wait.wake_on_end`). Each freed waiter's token is
     retired, so the spool's live-token coalescing cannot swallow its refire, then its
     `engine-ask {sizing, resume_run_id}` refire is spooled for the warm server's own drain; no
-    drain, mint or spawn runs inside this call. Honors `run.hold`: a waiter whose run has an active or unreadable
+    drain, mint or spawn runs inside this call. A never-fired minted waiter keeps its token (see
+    `_refire_stage_waiter`). Honors `run.hold`: a waiter whose run has an active or unreadable
     `held.json` spools nothing and keeps its token and wait record (`_refire_stage_waiter` answers `REFIRE_HELD`),
     and the first sweep after the clear refires it once. Never raises: a failure is a logged advisory."""
     import logging
@@ -1908,7 +2165,7 @@ def _resume_close_landed(repo_root: Path, waiter: dict, sha: Optional[str]) -> O
     from coordinator_core.ops.dispatch_emit import run_close_hand_landed
 
     run_id = waiter["run_id"]
-    if escrowed(repo_root, run_id) is not None:
+    if escrowed(repo_root, run_id) is not None or escrow_unknown(repo_root, run_id):
         return False
     from coordinator_core.ops.dispatch_emit import stranded_wait
 
@@ -1936,13 +2193,17 @@ def _resume_notify(repo_root: Path, waiter: dict) -> bool:
 def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = None) -> bool:
     """Run the waiter's recorded `resume_action` (`refire`, `close_landed` at `sha`, `notify`) and stamp the
     record `resumed_by` (`engine`, or `pm` after an attention flag), `session: null`, `action`, `sha`,
-    `resumed_at`; True when the action did its work. A refused `close_landed` is held as attention, unstamped."""
+    `resumed_at`; True when the action did its work. A refused `close_landed` is held as attention, unstamped.
+    A spooled refire has started nothing: it is stamped `woken_at`, with no `resumed_by` or `resumed_at`."""
+    spooled = False
     action = waiter.get("resume_action")
     if action == "close_landed":
         done = _resume_close_landed(repo_root, waiter, sha)
     elif action == "notify":
         done = _resume_notify(repo_root, waiter)
     else:
+        from coordinator_core.ops.dispatch_emit.auto_resume_gate import OWNER_TEXT
+
         action = "refire"
         outcome = _refire_stage_waiter(repo_root, waiter)
         if outcome in (REFIRE_OBSTRUCTED, REFIRE_HELD):
@@ -1950,34 +2211,48 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
 
             stage_wait.reopen_start(repo_root, waiter["run_id"])
             _notify_retryable_refire(repo_root, waiter, outcome)
+        elif outcome in OWNER_TEXT:
+            _notify_retryable_refire(repo_root, waiter, outcome)
         elif outcome == REFIRE_NO_SIZING:
             _stamp_resume(repo_root, waiter["run_id"], {
                 "status": "attention",
                 "attention": {"kind": "no_sizing", "ref": waiter["run_id"], "flagged_at": time.time()},
             })
         done = True if outcome in (REFIRE_SPOOLED, REFIRE_ESCROW) else None
+        spooled = outcome == REFIRE_SPOOLED
     _stamp_resume(repo_root, waiter["run_id"], {"settled_start": waiter.get("started_at")})
     if done is not None:
         now = time.time()
-        fields = {
-            "resumed_by": "pm" if waiter.get("pm_resolved") else "engine",
-            "session": None,
-            "action": action,
-            "sha": sha if action == "close_landed" else None,
-            "resumed_at": now,
-        }
-        if fields["resumed_by"] == "engine":
-            fields["em_notice"] = _notify_resume_owner(repo_root, waiter, action, now)
+        by = "pm" if waiter.get("pm_resolved") else "engine"
+        fields = {"session": None, "action": action, "sha": sha if action == "close_landed" else None}
+        if spooled:
+            fields["woken_at"] = now
+        else:
+            fields.update(resumed_by=by, resumed_at=now)
+        if by == "engine":
+            fields["em_notice"] = _notify_resume_owner(repo_root, waiter, action, now, spooled=spooled)
         _stamp_resume(repo_root, waiter["run_id"], fields)
     return bool(done)
 
 
-def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float) -> dict:
-    """Tell the waiter's owning session that the engine resumed its run: one bridge message, walking the waiter's
-    own `session_id` then `unlanded_ask._live_repo_ems`; an ended session passes to the next, a failed delivery
-    stops the walk. Returns `em_notice` `{target, sent_at}`, both None when nobody was told. Never the Group EM."""
+def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float, *, spooled: bool = False) -> dict:
+    """Tell the waiter's owning session that the engine resumed its run, or, for a `spooled` refire, woke it with
+    nothing started yet and the call that starts it: one bridge message, walking the waiter's own `session_id` then
+    `unlanded_ask._live_repo_ems`; an ended session passes to the next, a failed delivery stops the walk. Returns
+    `em_notice` `{target, sent_at}`, both None when nobody was told. Never the Group EM."""
     waited = max(0.0, now - float(waiter.get("parked_at") or now))
-    entry = {"line": f"run {waiter['run_id']} resumed by the engine (action {action}) after {int(waited)}s", "call": "none"}
+    run_id = waiter["run_id"]
+    if spooled:
+        from coordinator_core.ops.dispatch_emit.stage_wait_status import _start_call
+
+        call = _start_call(Path(repo_root), run_id)
+        entry = {
+            "line": f"run {run_id} woken by the engine after {int(waited)}s: refire spooled, not started"
+            + ("; if no launch follows, start it with the call below" if call else ""),
+            "call": call or "none",
+        }
+    else:
+        entry = {"line": f"run {run_id} resumed by the engine (action {action}) after {int(waited)}s", "call": "none"}
     target = _wake_resume_owner(repo_root, waiter, entry)
     return {"target": target, "sent_at": now if target else None}
 
@@ -2002,13 +2277,15 @@ def _wake_resume_owner(repo_root: Path, waiter: dict, entry: dict) -> Optional[s
 
 
 def _notify_retryable_refire(repo_root: Path, waiter: dict, outcome: str) -> None:
-    """Tell the waiter's owner once per (run id, outcome) that its refire is retryable (`obstructed`, `held`): a held
+    """Tell the waiter's owner once per (run id, outcome) that its refire is retryable (`obstructed`, `held`), or barred
+    for good (`auto_resume_gate.OWNER_TEXT`): a held
     waiter is reopened and re-picked every sweep, so the outcome is stamped `retry_notice` and a repeat is skipped.
     The line names the run and the outcome; its call is the run's resume command. Never raises."""
     import logging
 
     try:
         from coordinator_core.ops.dispatch_emit import halt_pauses, stage_wait
+        from coordinator_core.ops.dispatch_emit.auto_resume_gate import OWNER_TEXT
 
         run_id = waiter["run_id"]
         current = stage_wait.read(repo_root, run_id) or waiter
@@ -2016,7 +2293,8 @@ def _notify_retryable_refire(repo_root: Path, waiter: dict, outcome: str) -> Non
         if isinstance(stamped, dict) and stamped.get("outcome") == outcome:
             return
         entry = {
-            "line": f"stage-wait refire of run {run_id} is {outcome}; the engine retries on its next sweep",
+            "line": f"stage-wait refire of run {run_id}: {OWNER_TEXT[outcome]}" if outcome in OWNER_TEXT
+            else f"stage-wait refire of run {run_id} is {outcome}; the engine retries on its next sweep",
             "call": halt_pauses.resume_command_for(run_id),
         }
         target = _wake_resume_owner(repo_root, waiter, entry)
@@ -2032,14 +2310,6 @@ REFIRE_NO_SIZING = "no_sizing"
 REFIRE_OBSTRUCTED = "obstructed"
 REFIRE_HELD = "held"
 REFIRE_TERMINAL = "terminal"
-
-
-def _run_held(repo_root: Path, run_id: str) -> bool:
-    """True when the run has an active `run.hold` or a `held.json` that cannot be read; the stage-wait wake honors
-    both and retries on the next sweep. Only an absent file (or an unsafe run id) reads not held."""
-    from coordinator_core.ops.dispatch_emit import run_hold
-
-    return run_hold.blocks_launch(repo_root, run_id)
 
 
 def _stranded_minted(repo_root: Path, run_id: str) -> bool:
@@ -2065,12 +2335,36 @@ def _ask_dir_sizing(repo_root: Path, run_id: str) -> Optional[str]:
         return None
 
 
-def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
-    """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes.
+def _never_fired_minted(repo_root: Path, run_id: str) -> bool:
+    """True when the run never left stage minted and its live record names a written script: a submit of its
+    sizing starts it under its own id only while that token is held."""
+    from coordinator_core.ops.dispatch_emit import op, stage_wait_status
 
-    `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
+    root = Path(repo_root)
+    record = _read_rec(root, run_id)
+    return (
+        record is not None
+        and stage_wait_status._minted_unstarted(root, run_id)
+        and op._script_written(root, record)
+    )
+
+
+def _start_barred(repo_root: Path, run_id: str) -> Optional[str]:
+    """`REFIRE_HELD`, or the cause of `auto_resume_gate.barred`, when `auto_resume_gate` bars an automatic start of the waiter, else None."""
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    if auto_resume_gate.held(repo_root, run_id):
+        return REFIRE_HELD
+    return auto_resume_gate.barred(repo_root, run_id)
+
+
+def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
+    """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes. A never-fired minted
+    run (`_never_fired_minted`) keeps its token and spools its sizing alone, with no `resume_run_id`.
+
+    A cause of `auto_resume_gate.barred` starts nothing, keeps the token and is told to the owner once. `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
     run's halt marker is superseded, closed or an accepted abandon) and `no_sizing` are terminal with no
-    entry; `obstructed` (the spool write failed) and `held` (the run has an active `run.hold`; token and
+    entry; `obstructed` (the spool write failed, or the token record stalled: untouched) and `held` (the run has an active `run.hold`; token and
     wait record untouched) are retryable.
 
     A launcher child (a live escrow) is left untouched and spools nothing: its parked script holds in
@@ -2083,14 +2377,20 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
     run_id = waiter["run_id"]
-    if _run_held(repo_root, run_id):
-        return REFIRE_HELD
+    barred = _start_barred(Path(repo_root), run_id)
+    if barred:
+        return barred
+    held = _read_rec(repo_root, run_id)
+    if is_unreadable(held) or escrow_unknown(repo_root, run_id):
+        return REFIRE_OBSTRUCTED
     if escrowed(repo_root, run_id) is not None and not _stranded_minted(repo_root, run_id):
         return REFIRE_ESCROW
-    sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel") or _ask_dir_sizing(
+    sizing_rel = (held or {}).get("sizing_rel") or waiter.get("sizing_rel") or _ask_dir_sizing(
         repo_root, run_id
     )
-    discard(repo_root, run_id, wake=False)
+    minted = _never_fired_minted(repo_root, run_id)
+    if not minted:
+        discard(repo_root, run_id, wake=False)
     if not (isinstance(sizing_rel, str) and sizing_rel):
         logging.getLogger(__name__).warning("stage-wait %s has no sizing to refire; its token is retired", run_id)
         return REFIRE_NO_SIZING
@@ -2109,7 +2409,11 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
         "tool_name": "Workflow",
         "tool_input": {
             "name": "coordinator:engine-ask",
-            "args": {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": str(Path(repo_root).resolve())},
+            "args": {
+                "sizing": sizing_rel,
+                **({} if minted else {RESUME_RUN_ID_ARG: run_id}),
+                "repo": str(Path(repo_root).resolve()),
+            },
         },
     }
     session = waiter.get("session_id") or "stage-wait"
@@ -2170,7 +2474,7 @@ def bind_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> bool:
     binding (`run.json`) decides when the run has one, else the newer `sizing_stamp` wins; the
     older never displaces it. True on a write."""
     path = _record_path(repo_root, run_id)
-    record = _read_rec(repo_root, run_id)
+    record = _settled_record(repo_root, run_id)
     if path is None or record is None or not _fresh(record):
         return False
     held = record.get("sizing_rel")
@@ -2202,7 +2506,7 @@ def bind_launcher(repo_root: Path, run_id: str, launcher_id: str) -> bool:
     Trap: only a fresh record whose `launcher_pid` is this process's launcher pid (`_own_launcher_pid`) and that
     names no launcher yet is bound; a record another live launcher holds keeps its identity."""
     path = _record_path(repo_root, run_id)
-    record = _read_rec(repo_root, run_id)
+    record = _settled_record(repo_root, run_id)
     if path is None or record is None or not _fresh(record) or not isinstance(launcher_id, str) or not launcher_id:
         return False
     if record.get("launcher_id") or record.get("launcher_pid") != _own_launcher_pid():

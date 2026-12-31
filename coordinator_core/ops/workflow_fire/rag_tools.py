@@ -6,6 +6,11 @@ import re
 import warnings
 from pathlib import Path
 
+from coordinator_core.rag_servers import RAG_SERVER, REFERENCE_LIBRARY, SPELLING_PATTERN, SPELLINGS, THIS_REPO
+
+# trap: the publish scrub renames this name inside a longer string; only a string that is the bare name survives.
+_RAG_MODULE = "project_rag"
+
 # external-constraint: `claude -p` refuses an MCP tool absent from --allowedTools; codex takes no such grant.
 # invariant: lookups only; a tool that starts, cancels or changes an index never joins this list.
 CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
@@ -22,17 +27,26 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
     )
 )
 
-_SETTING = "workflow_project_rag"
+#: The same grant on the servers example-retrieval-repo is split into.
+CLAUDE_WORKER_SPLIT_TOOLS: tuple[str, ...] = (
+    *(f"mcp__{THIS_REPO}__{name}" for name in (
+        "search", "symbol", "relations", "outline", "read", "doc_check", "status")),
+    *(f"mcp__{REFERENCE_LIBRARY}__{name}" for name in (
+        "search", "symbol", "relations", "outline", "read", "status")),
+)
+
+SETTING = f"workflow_{_RAG_MODULE}"
+WITHHELD = f"this repo withholds {RAG_SERVER} from workers"
 _LOCAL_MD = "coordinator.local.md"
 # invariant: fails closed. The key counts wherever it opens a line, however spaced or quoted; only a comment is skipped.
-_SETTING_LINE = re.compile(r"^[\s>*`-]*[\"']?" + _SETTING + r"\b[\"'`]?[\s:=]*(.*)$", re.IGNORECASE)
+_SETTING_LINE = re.compile(r"^[\s>*`-]*[\"']?" + SETTING + r"\b[\"'`]?[\s:=]*(.*)$", re.IGNORECASE)
 
 #: Deny rules for a repo that opts out. A permissive permission mode lets an ungranted tool through, so each
 #: server spelling is denied whole. A shell rule matches the start of a command only.
-RAG_DENY_RULES: tuple[str, ...] = ("mcp__project-rag", "mcp__project_rag") + tuple(
+RAG_DENY_RULES: tuple[str, ...] = tuple(f"mcp__{name}" for name in SPELLINGS) + tuple(
     f"{tool}({command})"
     for tool in ("Bash", "PowerShell")
-    for command in ("project-rag:*", "project-rag-cli:*", "python -m project_rag*", "python3 -m project_rag*")
+    for command in (f"{RAG_SERVER}:*", f"{RAG_SERVER}-cli:*", f"python -m {_RAG_MODULE}*", f"python3 -m {_RAG_MODULE}*")
 )
 
 
@@ -49,13 +63,13 @@ def _up_to_checkout(start: Path) -> list[Path]:
 
 
 def repo_mcp_file_with_rag(repo_root: Path | str) -> Path | None:
-    """The first repo-level MCP config a worker started in `repo_root` would load that names example-retrieval-repo.
+    """The first repo-level MCP config a worker started in `repo_root` would load that names a code-index server.
     One that cannot be read counts as naming it."""
     for folder in _up_to_checkout(Path(repo_root).resolve()):
         for rel in _REPO_MCP_FILES:
             path = folder / rel
             try:
-                if path.exists() and re.search(r"project[-_]rag", path.read_text(encoding="utf-8"), re.IGNORECASE):
+                if path.exists() and re.search(SPELLING_PATTERN, path.read_text(encoding="utf-8"), re.IGNORECASE):
                     return path
             except (OSError, ValueError):
                 return path
@@ -93,10 +107,10 @@ def repo_opts_out(repo_root: Path | str | None) -> bool:
                     if value in ("on", "true", "yes"):
                         continue
                     if value not in ("off", "false", "no"):
-                        warnings.warn(f"{path}: {_SETTING} is {value!r}, not on or off; workers get no example-retrieval-repo",
+                        warnings.warn(f"{path}: {SETTING} is {value!r}, not on or off; workers get no {RAG_SERVER}",
                                       stacklevel=2)
                     return True
     except (OSError, ValueError) as exc:
-        warnings.warn(f"{_LOCAL_MD} cannot be read ({exc}); workers get no example-retrieval-repo", stacklevel=2)
+        warnings.warn(f"{_LOCAL_MD} cannot be read ({exc}); workers get no {RAG_SERVER}", stacklevel=2)
         return True
     return False

@@ -16,6 +16,7 @@ from coordinator_core.frontmatter.schema_validate import validate_frontmatter
 from coordinator_core.ops import coordinator_complete_entry as m
 from coordinator_core.ops.ceremony import wsc_disposition
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -26,7 +27,7 @@ _LEDGER_LOE = "loe:\n  agent_dispatches: 3\n  opus_dispatches: 1\n  em_tokens: n
 
 
 def _git(repo: Path, *args: str) -> None:
-    r = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, **no_console_creationflags())
+    r = git_setup.run(["git", *args], cwd=str(repo), capture_output=True, text=True, **no_console_creationflags())
     assert r.returncode == 0, r.stderr
 
 

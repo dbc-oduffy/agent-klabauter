@@ -35,9 +35,7 @@ def _enveloped(check):
 
 
 def _install_git_stub(monkeypatch, diff_result: Tuple[int, str]) -> None:
-    """Replace `_run_git` with a table: sequencer `rev-parse` probes resolve
-    to a path that does not exist (no merge/cherry-pick/revert in flight),
-    and every `git diff` -- the index probes this module is about -- returns
+    """Every `git diff` -- the index probes this module is about -- returns
     `diff_result`."""
 
     def _stub(
@@ -46,8 +44,6 @@ def _install_git_stub(monkeypatch, diff_result: Tuple[int, str]) -> None:
         timeout: float = 2.0,
         extra_env: Optional[Dict[str, str]] = None,
     ) -> Tuple[int, str]:
-        if args and args[0] == "rev-parse":
-            return 0, "no-such-sequencer-state\n"
         return diff_result
 
     monkeypatch.setattr(dispatch_checks._dc_git_probe, "_run_git", _stub)

@@ -210,6 +210,16 @@ def _admitted_release_branch(name: str, git_root: Path) -> bool:
         return False
 
 
+def _words(segment: str, tool_name: str) -> List[str]:
+    """The segment's words; in PowerShell a backslash is part of the path, not an escape."""
+    lexer = shlex.shlex(segment, posix=True, punctuation_chars=False)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if tool_name == "PowerShell":
+        lexer.escape = ""
+    return list(lexer)
+
+
 def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
     """The deny verdict for a Codex command that mints a non-canonical branch (local or remote), else None."""
     try:
@@ -228,7 +238,7 @@ def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
                 break
         for segment in _SEGMENT_SPLIT.split(command.replace("\r", "")):
             try:
-                tokens = shlex.split(segment)
+                tokens = _words(segment, host_event.tool_name)
             except ValueError:
                 continue
             if tokens and tokens[0] == "cd":

@@ -112,6 +112,7 @@ def test_parallel_sets_of_distinct_keys_all_survive(sandbox):
     assert not (sandbox / _OLD_LOCK).exists()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the lock is free by then; the writer must not wait out its timeout")
 def test_old_and_new_copies_writing_together_keep_every_key(sandbox, old_copy):
     jobs = [(impl, f"repos.{tag}{i}") for i in range(6) for tag, impl in (("old", old_copy), ("new", _IMPL))]
 

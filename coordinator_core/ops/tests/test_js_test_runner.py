@@ -161,6 +161,17 @@ def test_parse_vitest_fail_carries_ids_once():
     assert got["failing"] == ["src/a.test.ts > math > adds", "src/a.test.ts > math > subtracts"]
 
 
+@pytest.mark.parametrize("printed, name", [
+    ("src/a.test.ts [ src/a.test.ts ]", "src/a.test.ts"),
+    ("|unit| src/a.test.ts [ src/a.test.ts ]", "src/a.test.ts"),
+    ("src/[id]/my page.test.ts [ src/[id]/my page.test.ts ]", "src/[id]/my page.test.ts"),
+    ("src/a.test.ts > takes [ x ]", "src/a.test.ts > takes [ x ]"),
+])
+def test_parse_vitest_names_a_file_that_did_not_load_by_its_path(printed, name):
+    text = f"\n FAIL  {printed}\nError: no\n\n Test Files  1 failed (1)\n      Tests  no tests\n"
+    assert jtr.parse_summary("vitest", text)["failing"] == [name]
+
+
 def test_parse_jest_pass():
     assert jtr.parse_summary("jest", JEST_PASS) == {"passed": 4, "failed": 0, "failing": [], "parsed": True}
 
@@ -183,7 +194,7 @@ def test_run_appends_targets_after_separator_for_script_and_resolves_cmd_shim(mo
         seen["full"], seen["kw"] = full, kw
         return subprocess.CompletedProcess(full, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: "shims/pnpm.cmd" if name == "pnpm" else None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: "shims/pnpm.cmd" if name == "pnpm" else None)
     _patch_spawn(monkeypatch, fake_run)
     got = jtr.run(["pnpm", "run", "test"], ["a.test.ts"], tmp_path, 30)
     assert got == {"rc": 0, "stdout": "ok", "stderr": "", "argv": ["shims/pnpm.cmd", "run", "test", "--", "a.test.ts"]}
@@ -234,7 +245,7 @@ def test_run_direct_tool_appends_targets_without_separator(monkeypatch, tmp_path
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(["pnpm", "vitest", "run"], ["a.test.ts"], tmp_path, 30)
     assert seen["full"] == ["pnpm", "vitest", "run", "a.test.ts"]
@@ -248,7 +259,7 @@ def test_run_pnpm_vitest_script_execs_the_runner_directly_with_targets(monkeypat
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(["pnpm", "run", "test"], ["src/ok.test.ts"], tmp_path, 30)
     assert seen["full"] == ["pnpm", "exec", "vitest", "run", "src/ok.test.ts"]
@@ -262,7 +273,7 @@ def test_run_pnpm_compound_script_keeps_the_separator_form(monkeypatch, tmp_path
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(["pnpm", "run", "test"], ["a.test.ts"], tmp_path, 30)
     assert seen["full"] == ["pnpm", "run", "test", "--", "a.test.ts"]
@@ -287,7 +298,7 @@ def test_declared_script_runner_spawns_with_the_targets(monkeypatch, tmp_path, m
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     got = jtr.run(declared["argv"], ["src/ok.test.ts"], tmp_path, 30)
     assert seen["full"] == expect and got["argv"] == expect
@@ -308,7 +319,7 @@ def test_declared_direct_runner_spawns_with_the_targets(monkeypatch, tmp_path, c
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(declared["argv"], ["src/ok.test.ts"], tmp_path, 30)
     assert seen["full"] == expect
@@ -364,7 +375,16 @@ def vitest_project(tmp_path_factory):
     (root / "src" / "bad.test.ts").write_text(
         "import {test, expect} from 'vitest'\ntest('breaks', () => { expect(1).toBe(2) })\n", encoding="utf-8"
     )
+    (root / "src" / "unloaded.test.ts").write_text("import './gone'\n", encoding="utf-8")
     return root
+
+
+def test_real_vitest_file_that_does_not_load_is_named_by_its_path(vitest_project):
+    runner = jtr.resolve_declared_runner(vitest_project)
+    ran = jtr.run(runner["argv"], ["src/unloaded.test.ts"], vitest_project, 120)
+    summary = jtr.parse_summary("vitest", ran["stdout"] + ran["stderr"])
+    assert ran["rc"] != 0
+    assert summary["failing"] == ["src/unloaded.test.ts"]
 
 
 def test_real_vitest_target_scopes_the_run_to_the_passing_spec(vitest_project):
@@ -383,6 +403,21 @@ def test_real_vitest_failing_target_is_red_with_its_id(vitest_project):
     assert ran["rc"] != 0
     assert summary["failed"] == 1 and summary["passed"] == 0
     assert summary["failing"] == ["src/bad.test.ts > breaks"]
+
+
+@pytest.mark.parametrize(("runner_id", "prefix", "node_id"), [
+    ("src/a.test.ts > math > adds", "", "src/a.test.ts::math > adds"),
+    ("src/a.test.ts > math > adds", "web/", "web/src/a.test.ts::math > adds"),
+    ("|node| src/a.spec.mts > adds", "", "src/a.spec.mts::adds"),
+    ("src/a.test.ts", "web/", "web/src/a.test.ts"),
+    ("suite failed", "web/", "suite failed"),
+    ("src/a.test.ts::math > adds", "", "src/a.test.ts::math > adds"),
+    ("pkg/test_x.py::test_a[a.ts > b]", "", "pkg/test_x.py::test_a[a.ts > b]"),
+])
+def test_a_runner_id_becomes_a_repo_node_id_whose_file_can_be_run_again(runner_id, prefix, node_id):
+    assert jtr.repo_node_id(runner_id, prefix) == node_id
+    assert jtr.node_file(node_id) == node_id.split("::")[0]
+    assert jtr.node_file("src/a.test.ts > math > adds") == "src/a.test.ts"
 
 
 def test_run_refused_admission_spawns_nothing_and_is_rc_75(monkeypatch, tmp_path):
@@ -417,7 +452,7 @@ def _spawned(monkeypatch, tmp_path, argv, targets):
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
+    monkeypatch.setattr(jtr, "resolve_launchable", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(argv, targets, tmp_path, 30)
     return seen["full"]

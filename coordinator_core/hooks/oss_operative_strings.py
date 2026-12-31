@@ -35,7 +35,7 @@ Two of the historically-considered four classes are DERIVABLE, not
 curatable, and are computed here rather than hand-listed — see
 `mcp_tool_prefixes()` and `is_identifier_shape_operative()`:
 
-  - MCP tool-name prefixes (`mcp__project-rag__*`, `mcp__example_game_repo-control__*`)
+  - MCP tool-name prefixes (`mcp__project-rag__*`, `mcp__holodeck-control__*`)
     are derived from `coordinator/mcp-topology.yaml`, which already declares
     every first-party MCP server's `configKey`. Adding a server there makes
     its prefix exempt automatically — no edit here.
@@ -138,7 +138,7 @@ def _resolve_mcp_topology_path() -> Optional[Path]:
     except Exception:
         return None
 
-    plugin_base = claude_config_dir() / "plugins" / "coordinator-claude"
+    plugin_base = claude_config_dir() / "plugins" / "agent-coordinator"
     for candidate_root in (plugin_base / "coordinator", plugin_base):
         candidate = candidate_root / "mcp-topology.yaml"
         if candidate.is_file():
@@ -215,7 +215,7 @@ def _engine_sibling_record() -> dict:
 #: forms only from a record entry's own declared `short_forms`, never from
 #: another entry's name.
 _PINNED_UNREACHABLE_RECORD: dict = {
-    "DoE-claude": {
+    "coordinator-content-repo": {
         "is_engine_sibling": False,
         "oss_reachable": False,
         "short_forms": (),
@@ -296,6 +296,11 @@ WIRE_CONSTANT_SITES: tuple = (
     (
         "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py",
         "RAG_MANDATE",
+        "project-rag",
+    ),
+    (
+        "coordinator_core/codex_runner/workflow.py",
+        "_EXAMPLE_RETRIEVAL_REPO_ALLOW",
         "project-rag",
     ),
     *(

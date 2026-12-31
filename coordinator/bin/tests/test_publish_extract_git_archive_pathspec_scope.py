@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -207,8 +208,8 @@ def test_root_tracked_at_sha_but_absent_from_working_tree_is_still_covered(tmp_p
     contributing = root / "src"
     contributing.mkdir()
     (contributing / "file.txt").write_bytes(b"hello\n")
-    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(root), "add", "-A"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(
         ["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True, creationflags=_NO_WINDOW
     )
     sha = publish._git_rev_parse(root, "HEAD")
@@ -241,8 +242,8 @@ def _foreign_repo_with_two_dirs(tmp_path):
     _init_repo(foreign, "declared/a.txt")
     (foreign / "other").mkdir()
     (foreign / "other" / "b.txt").write_bytes(b"y\n")
-    subprocess.run(["git", "-C", str(foreign), "add", "other"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(foreign), "commit", "-q", "-m", "more"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(foreign), "add", "other"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(foreign), "commit", "-q", "-m", "more"], check=True, creationflags=_NO_WINDOW)
     return own, foreign
 
 
@@ -287,8 +288,8 @@ def test_toplevel_rooted_row_is_scoped_to_its_allowlist_entries(tmp_path, monkey
     publish._bootstrap_engine()
     own, foreign = _foreign_repo_with_two_dirs(tmp_path)
     (foreign / "INSTALL.md").write_bytes(b"doc\n")
-    subprocess.run(["git", "-C", str(foreign), "add", "INSTALL.md"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(foreign), "commit", "-q", "-m", "doc"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(foreign), "add", "INSTALL.md"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(foreign), "commit", "-q", "-m", "doc"], check=True, creationflags=_NO_WINDOW)
     monkeypatch.setattr(publish, "_REPO_ROOT", own)
     monkeypatch.setattr(
         publish, "load_targets",
@@ -303,8 +304,8 @@ def test_toplevel_rooted_row_archives_only_its_files(tmp_path, monkeypatch):
     publish._bootstrap_engine()
     own, foreign = _foreign_repo_with_two_dirs(tmp_path)
     (foreign / "INSTALL.md").write_bytes(b"doc\n")
-    subprocess.run(["git", "-C", str(foreign), "add", "INSTALL.md"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(foreign), "commit", "-q", "-m", "doc"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(foreign), "add", "INSTALL.md"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(foreign), "commit", "-q", "-m", "doc"], check=True, creationflags=_NO_WINDOW)
     monkeypatch.setattr(publish, "_REPO_ROOT", own)
     monkeypatch.setattr(
         publish, "load_targets",
@@ -369,8 +370,8 @@ def test_root_on_disk_but_untracked_at_sha_is_left_out(tmp_path, monkeypatch):
     committed = root / "src"
     committed.mkdir()
     (committed / "file.txt").write_bytes(b"hello\n")
-    subprocess.run(["git", "-C", str(root), "add", "src"], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(root), "add", "src"], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(root), "commit", "-q", "-m", "init"], check=True, creationflags=_NO_WINDOW)
     sha = publish._git_rev_parse(root, "HEAD")
     uncommitted = root / "pending"
     uncommitted.mkdir()
@@ -399,8 +400,8 @@ def _init_repo(root, tracked_rel):
         f = root / tracked_rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"x\n")
-        subprocess.run(["git", "-C", str(root), "add", tracked_rel], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(["git", "-C", str(root), "commit", "-q", "--allow-empty", "-m", "init"],
+        git_setup.run(["git", "-C", str(root), "add", tracked_rel], check=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(root), "commit", "-q", "--allow-empty", "-m", "init"],
                    check=True, creationflags=_NO_WINDOW)
     return publish._git_rev_parse(root, "HEAD")
 

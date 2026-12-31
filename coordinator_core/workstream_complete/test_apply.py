@@ -33,6 +33,7 @@ from typing import Any, Callable, Optional
 import pytest
 
 from coordinator_core.ceremony_common.apply_halt import UnrecognizedDirective
+from coordinator_core.testing import git_setup
 from coordinator_core.ceremony_common.cli_rejection import CliExitClass
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.workstream_complete import CONSUMES_MANIFEST, TransportFailure
@@ -898,7 +899,7 @@ def test_apply_executes_directives_from_a_successful_brief(monkeypatch: pytest.M
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags())
+    return git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags())
 
 
 def _init_repo(root: Path) -> None:

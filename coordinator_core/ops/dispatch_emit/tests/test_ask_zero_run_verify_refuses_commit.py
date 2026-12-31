@@ -20,9 +20,15 @@ pytestmark = [
 
 _SIZING = "state/sizings/x.yaml"
 
+_TEST_RAN_DECL = (
+    f"const {ask_compose._TEST_RAN_FN} = () => {ask_compose._TEST_RAN_JS};\n"
+    f"const _selMissingPaths = {ask_compose._SELECTED_MISSING_PATHS_JS};"
+)
+
 _PROGRAM = """
 const _TEST_GUARD = true;
 let _halted = null, _runId = 'r', _testResult = %s;
+%s
 %s
 %s
 console.log(JSON.stringify(_halted));
@@ -33,7 +39,7 @@ def _run(test_result: str, reverify: str | None = None) -> dict | None:
     decl = "" if reverify is None else f"let _reviewReverify = {reverify};"
     body = _test_verdict_empty_halt_js(_SIZING).replace("TEST_GUARD", "_TEST_GUARD")
     out = subprocess.run(
-        [shutil.which("node"), "-"], input=_PROGRAM % (test_result, decl, body), capture_output=True,
+        [shutil.which("node"), "-"], input=_PROGRAM % (test_result, decl, _TEST_RAN_DECL, body), capture_output=True,
         text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
     return json.loads(out)
@@ -46,7 +52,7 @@ def test_budget_exhausted_zero_run_halts_naming_the_cause():
         )
         assert halted and halted["halted"] == "test_infra_failure"
         assert "budget-exhausted" in halted["detail"] and "zero tests" in halted["detail"]
-        assert "Refire" in halted["next_action"]
+        assert "Resume to re-run the test leg" in halted["next_action"]
 
 
 def test_zero_run_without_a_stated_cause_halts():

@@ -92,7 +92,7 @@ def test_subcommand_set_is_the_fifteen_doe_names_plus_retire_publisher_require_a
     doe_names = {
         "get", "has", "keys", "external-workspace", "store", "relocate-store", "dump",
         "check", "path", "dir", "set", "unset", "array-append", "array-set",
-        "migrate-publish-mirrors",
+        "migrate-publish-mirrors", "replace",
     }
     assert seen["names"] == doe_names | {"retire-publisher", "require", "locate"}
 
@@ -133,10 +133,10 @@ def test_check_reports_shadowed_key_and_load_is_silent(tmp_path):
     _seed_concern(sandbox)
     _write_file(
         os.path.join(sandbox, "registry.local.toml"),
-        "[unreal]\nengine_roots = 'x'\n[repos]\nfoo = 'y'\n",
+        f"[unreal]\nengine_roots = 'x'\n[repos]\nfoo = '{_fwd(sandbox)}'\n",
     )
     r = _run_ml(sandbox, ["get", "repos.foo"])
-    assert r.returncode == 0 and r.stdout.strip() == "y"
+    assert r.returncode == 0 and r.stdout.strip() == _fwd(sandbox)
     assert "concern namespace" not in r.stderr
     c = _run_ml(sandbox, ["check"])
     assert c.returncode == 1

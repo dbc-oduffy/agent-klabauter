@@ -1296,7 +1296,7 @@ _TRUST_CAVEAT_TMPL = (
     "\n## Trust caveats\n"
     "- Unreal Engine project detected (`{uproject}`) — do NOT trust your training data "
     "on UE5 APIs, classes, or Blueprint semantics. Verify every claim via "
-    "`mcp__project-rag__*` tools or dispatch `game-dev:staff-game-dev` (the Game Dev Reviewer). This "
+    "example-retrieval-repo tools or dispatch `game-dev:staff-game-dev` (the Game Dev Reviewer). This "
     "applies to your delegates — restate it in every UE dispatch brief.\n"
 )
 

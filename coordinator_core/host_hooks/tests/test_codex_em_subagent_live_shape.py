@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.host_hooks import shim
+from coordinator_core.testing import git_setup
 from coordinator_core.invoke.__main__ import _dispatch_argv
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -40,7 +41,7 @@ PAYLOADS = [
     {"id": "em-apply-patch", "channel": "host hook", "expect": "quiet", "payload": {
         "hook_event_name": "PreToolUse", "session_id": "codex-em-s1", "tool_name": "apply_patch",
         "tool_input": {"command": _PATCH}}},
-    {"id": "em-git-clean", "channel": "host hook", "expect": "allow", "payload": {
+    {"id": "em-git-clean", "channel": "host hook", "expect": "em-deny", "payload": {
         "hook_event_name": "PreToolUse", "session_id": "codex-em-s1", "tool_name": "exec_command",
         "tool_input": {"command": "git reset --hard"}}},
     {"id": "subagent-git-clean", "channel": "host hook", "expect": "deny", "payload": {
@@ -72,7 +73,7 @@ def repo(tmp_path):
     path.mkdir()
     for args in (("init", "-q", "-b", "main"),
                  ("remote", "add", "origin", "https://github.com/me/thing.git")):
-        subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", "-C", str(path), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
     (path / "untracked.txt").write_text("u", encoding="utf-8")
     return path
 
@@ -94,7 +95,7 @@ def _hso(answer: dict) -> dict:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, creationflags=_NO_WINDOW)
 
 
 def _over_bound_repo(tmp_path: Path) -> Path:
@@ -108,7 +109,7 @@ def _over_bound_repo(tmp_path: Path) -> Path:
     _git(path, "add", "-A")
     _git(path, "commit", "-q", "-m", "base")
     for i in range(3):
-        (path / f"f{i}.txt").write_text("base\n" + "x\n" * 13, encoding="utf-8")
+        (path / f"f{i}.txt").write_text("base\n" + "x\n" * 55, encoding="utf-8")
     return path
 
 
@@ -131,8 +132,9 @@ def test_codex_hook_payload_draws_the_expected_verdict(repo, entry):
     if expect == "quiet":
         _assert_no_engine_text(answer)
         assert _hso(answer).get("permissionDecision") != "deny"
-    elif expect == "allow":
-        assert _hso(answer).get("permissionDecision") != "deny"
+    elif expect == "em-deny":
+        assert _hso(answer).get("permissionDecision") == "deny"
+        assert _SUBAGENT_GUARD not in str(_hso(answer))
     else:
         assert _hso(answer).get("permissionDecision") == "deny"
         assert _SUBAGENT_GUARD in str(_hso(answer))

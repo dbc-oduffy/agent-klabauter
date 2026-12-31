@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -19,18 +20,19 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 RUN = "run1"
 SIZING = "state/sizings/20260101-a.yaml"
 _SID = "11111111-2222-3333-4444-555555555555"
-_VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+_VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 _C2_PARTIAL = "PARTIAL: sha reply owed after the commit\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -77,8 +79,8 @@ def repo(tmp_path, monkeypatch):
 
 
 def _stage(repo: Path, c1_report: str = "DONE: wired\n") -> None:
-    _write(repo, "a.py", "a\n")
-    _write(repo, "docs/note.md", "note\n")
+    journaled_write(repo, RUN, "a.py", "a\n")
+    journaled_write(repo, RUN, "docs/note.md", "note\n")
     _write(repo, "reports/C1.md", c1_report)
     _write(repo, "reports/C2.md", _C2_PARTIAL)
     request = CommitRequest(

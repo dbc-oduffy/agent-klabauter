@@ -1,6 +1,7 @@
 """host_install_muse: named keys merged into settings.json, other keys kept, idempotent, lock-gated, verified."""
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 import sys
@@ -74,6 +75,16 @@ def test_existing_tui_and_tools_keys_survive_in_order(tmp_path: Path) -> None:
     assert doc["model_reasoning_efforts"] == {"muse-wonder-1.0": "medium", "other-model": "max"}
     assert doc["contributor_mode_enabled"] is False
     assert list(doc)[:5] == list(seed)
+
+
+def test_repairs_preseed_without_schema_version(tmp_path: Path) -> None:
+    mcp = {"project-rag": {"command": "/example/project-rag-mcp", "args": []}}
+    _seed(tmp_path, {"mcpServers": mcp})
+
+    assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
+    current = json.loads(_file(tmp_path).read_text())
+    assert current["schema_version"] == 1
+    assert current["mcpServers"] == mcp
 
 
 def test_second_run_reports_current_and_leaves_bytes_identical(tmp_path: Path) -> None:
@@ -161,7 +172,7 @@ def test_held_lock_skips_and_writes_nothing(tmp_path: Path) -> None:
 
     _file(tmp_path).parent.mkdir(parents=True)
     lock = _file(tmp_path).parent / him.LOCK_FILE
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
     try:
         assert _try_lock(fd)
         r = him.apply(tmp_path, _env(tmp_path))
@@ -208,6 +219,16 @@ def test_a_stale_owned_hook_is_replaced_not_duplicated_and_verify_names_the_even
     assert [h["command"] for h in _handlers(tmp_path, "SessionEnd")] == [him.hook_command("SessionEnd")]
 
 
+def test_a_registry_row_written_under_the_modules_old_name_is_replaced_not_doubled(tmp_path: Path) -> None:
+    old = {"type": "command", "command": him.hook_command("SessionStart").replace("host_session_registry", "external_registry")}
+    assert old["command"] != him.hook_command("SessionStart")
+    _seed(tmp_path, {"hooks": {"SessionStart": [{"matcher": "", "hooks": [old]}]}})
+    him.apply(tmp_path, _env(tmp_path))
+    commands = [h["command"] for h in _handlers(tmp_path, "SessionStart")]
+    assert old["command"] not in commands
+    assert commands.count(him.hook_command("SessionStart")) == 1
+
+
 def test_a_near_miss_foreign_handler_survives_apply(tmp_path: Path) -> None:
     near = {"type": "command", "command": "tool host_session_registry --provider muse-sync"}
     _seed(tmp_path, {"hooks": {"SessionStart": [{"matcher": "", "hooks": [near]}]}})
@@ -231,9 +252,11 @@ def test_the_installed_hook_command_runs_and_calls_host_session_registry_for_mus
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(cmd), input='{"session_id": "x"}', capture_output=True, text=True,
-                         env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
-    assert out.returncode == 0 and out.stdout.strip() == "{}"
-    assert out.stderr.startswith("host-session:")
+                         env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (out.returncode, out.stdout.strip(), out.stderr) == (0, "{}", "")  # muse sees no error text at its start
+    ended = subprocess.run(shlex.split(him.hook_command("SessionEnd")), input="[]", capture_output=True, text=True,
+                           env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert ended.returncode == 0 and ended.stderr.startswith("host-session:")  # the registry module did run
 
 
 def _groups(tmp_path: Path, event: str) -> list[dict]:
@@ -294,7 +317,7 @@ def test_a_stale_host_guard_group_is_replaced_not_duplicated(tmp_path: Path) -> 
 
 
 def test_the_host_guard_matcher_covers_the_muse_shell_and_edit_tools_and_names_the_guard_script(tmp_path: Path) -> None:
-    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch", "subagent_spawn", "send_session_message", "list_peer_sessions"}
+    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch", "spawn_agent", "subagent", "subagent_spawn", "send_session_message", "list_peer_sessions"}
     assert him.GUARD_HOOK_SCRIPT == "unimatrix-host-guard.py"
     him.apply(tmp_path, _env(tmp_path))
     assert [g["matcher"] for g in _guard_groups(tmp_path)] == [him.GUARD_HOOK_MATCHER]
@@ -347,7 +370,7 @@ def test_the_workflow_hook_command_names_this_checkouts_script_and_runs_clean_on
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(cmd), input='{"session_id": "x", "tool_name": "bash"}', capture_output=True,
-                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
+                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0 and out.stdout.strip() == ""
 
 
@@ -393,7 +416,7 @@ def test_the_saved_workflow_is_valid_javascript_for_the_muse_module_shape(tmp_pa
         pytest.skip("no node to parse the module")
     path = tmp_path / "wf.mjs"
     path.write_text(him.workflow_script(), encoding="utf-8")
-    out = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
 
 
@@ -416,7 +439,7 @@ def test_the_saved_workflow_runs_to_the_terminal_outcome_in_a_stubbed_workflow_r
         f"const mod = await import({json.dumps(path.as_uri())});\n"
         "const out = await mod.default(host);\n"
         "console.log(JSON.stringify({ out, commands }));\n", encoding="utf-8")
-    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60)
+    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert run.returncode == 0, run.stderr
     seen = json.loads(run.stdout)
     assert seen["out"] == {"engine_run_id": "run-1", "stages": ["minted", "staged", "landed"],
@@ -439,7 +462,7 @@ def test_a_follower_that_returns_nothing_ends_the_workflow_without_claiming_comp
         "const host = { agent: async () => ({ data: null }) };\n"
         f"const mod = await import({json.dumps(path.as_uri())});\n"
         "console.log(JSON.stringify(await mod.default(host)));\n", encoding="utf-8")
-    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60)
+    run = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {"engine_run_id": "unknown", "stages": [], "terminal_outcome": None,
                                       "followed_to_end": False, "refusal": "follower returned no stage"}
@@ -495,7 +518,7 @@ def test_the_installed_row_hook_command_runs_clean_on_an_unusable_payload(tmp_pa
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(him.row_hook_command()), input='{"session_id": "bad id"}', capture_output=True,
-                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
+                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0 and out.stdout == ""
 
 
@@ -663,7 +686,7 @@ def test_the_win32_hook_command_is_one_line_and_its_code_still_runs(tmp_path: Pa
     code = re.search(r"-c (.*)$", cmd).group(1)
     code = code[1:-1].replace('\\"', '"') if code.startswith('"') else code
     out = subprocess.run([sys.executable, "-c", code], input='{"session_id": "x"}', capture_output=True,
-                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
+                         text=True, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0 and out.stdout.strip() == "{}"
 
 
@@ -722,7 +745,7 @@ def test_the_installed_registry_hook_resolves_the_engine_from_the_registry_at_ru
     command, env = _installed_registry_hook(tmp_path)
     engine = Path(him.__file__).resolve().parents[2]
     (tmp_path / "settings" / "machine-local" / "registry.local.toml").write_text(f'[repos]\nagent_klabauter = "{engine.as_posix()}"\n')
-    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert "HookRootsError" not in done.stderr and "No module named" not in done.stderr, done.stderr
 
 
@@ -730,10 +753,10 @@ def test_the_installed_registry_hook_names_the_key_and_path_when_the_engine_is_m
     import subprocess
 
     command, env = _installed_registry_hook(tmp_path)
-    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0 and "repos.agent_klabauter" in done.stderr
     (tmp_path / "settings" / "machine-local" / "registry.local.toml").write_text(f'[repos]\nagent_klabauter = "{(tmp_path / "gone").as_posix()}"\n')
-    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(command, shell=True, input="{}", capture_output=True, text=True, env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode != 0 and "gone" in done.stderr and "not a directory" in done.stderr
 
 

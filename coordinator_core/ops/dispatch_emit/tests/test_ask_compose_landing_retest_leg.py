@@ -139,14 +139,14 @@ def test_an_always_awaiting_landing_is_awaited_at_most_twice_then_the_stage_ends
         "const _terminalCommitParamsLine = () => '';",
         "const _halted = false; const _runId = 'r'; const _RUN_TOKEN = 't'; const _consumedReturns = {};",
         "const _nextAction = { params: { script_path: 's' } }; const _incompleteChunks = [];",
-        "const _blockedChunks = []; const _testResult = null; const _docs = null;",
+        "const _blockedChunks = []; const _testResult = null; const _docs = null; const _reopenPass = null, _reopenVerify = null;",
         "(async () => { let _commit = null;",
         segment,
         "console.log(JSON.stringify({ calls, awaiting: _commit && _commit.awaiting === true, refused: _commit && _commit.refused === true })); })();",
     ])
     script = tmp_path / "stage.mjs"
     script.write_text(program, encoding="utf-8")
-    done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30, cwd=tmp_path)
+    done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30, cwd=tmp_path, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout.strip().splitlines()[-1])

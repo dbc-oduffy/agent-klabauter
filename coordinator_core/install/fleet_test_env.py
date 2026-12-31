@@ -36,6 +36,7 @@ from coordinator_core.install.bounded_registry_path import touch_registry_path
 from coordinator_core.install.setup_check import CheckItem
 from coordinator_core.install.timeouts import FLEET_TEST_DEP_INSTALL_SECS
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
+from coordinator_core.testing.nested_session_guard import guarded_child_env
 from coordinator_core.win_portability import no_console_creationflags
 
 FLEET_PROBE_PROCESS_BUDGET_S = 0.5
@@ -72,8 +73,10 @@ _DEPS_PROBE_CODE = (
 
 
 def _run(argv: list, cwd: Path, timeout: float) -> "subprocess.CompletedProcess":
+    env = guarded_child_env(os.environ, cwd) if argv[1:3] == ["-m", "pytest"] else None
     return subprocess.run(
         argv,
+        env=env,
         cwd=str(cwd),
         capture_output=True,
         text=True,

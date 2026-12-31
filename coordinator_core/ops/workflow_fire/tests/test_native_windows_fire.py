@@ -11,6 +11,7 @@ import pytest
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import rewrite_input
 from coordinator_core.ipc import dispatch_message
+from coordinator_core.ops import engine_ask_submit
 from coordinator_core.ops.workflow_fire import headless_agents
 
 OP = "engine_ask.submit"
@@ -51,6 +52,7 @@ def test_windows_claude_ask_emits_native_workflow_and_spawns_no_headless_worker(
     monkeypatch.setattr(headless_agents.subprocess, "Popen", lambda *a, **k: spawned.append(a))
     monkeypatch.setattr(headless_agents, "_run_admitted", lambda *a, **k: spawned.append(a))
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: {"CLAUDECODE": "1"})
+    monkeypatch.setattr(engine_ask_submit, "_interactive_em_family", lambda *a: ("sess-1", "claude"))
     monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "nt")
 
     reply = _submit(tmp_path, caller="claude-em")

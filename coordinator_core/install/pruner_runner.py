@@ -14,6 +14,7 @@ repo still runs; defines no pruning policy of its own.
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 from pathlib import Path
 from typing import Any, ContextManager
@@ -93,7 +94,7 @@ def run_once(roots: list[Path] | None = None, log_path: Path | None = None) -> l
     try:
         path = Path(log_path) if log_path is not None else pruner_log_path()
         if path.stat().st_size > MAX_LOG_BYTES:
-            path.replace(path.with_name(path.name + ".1"))
+            os.replace(path, path.with_name(path.name + ".1"))
     except Exception:  # noqa: BLE001 -- an absent or unrotatable log must not stop a prune tick
         pass
     try:

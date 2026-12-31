@@ -576,6 +576,70 @@ def _newer_index_banner(out: List[str], env: Mapping[str, Any], repo_root: Optio
         )
 
 
+_STRUCTURAL_INDEX_STALE_HOURS = 24
+_STRUCTURAL_REFRESH_PENDING_HOURS = 3
+
+
+def _pushed_branch_moved_at(repo_root: str) -> Optional[float]:
+    """When this clone last saw origin's copy of the checked-out branch move, from that ref's log; None if unknown."""
+    from coordinator_core.git.git_state import resolve_git_common_dir
+
+    try:
+        branch = head_branch(repo_root)
+        if not branch:
+            return None
+        log = Path(resolve_git_common_dir(repo_root)) / "logs" / "refs" / "remotes" / "origin" / branch
+        with log.open("rb") as handle:
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - 4096))
+            line = handle.read().splitlines()[-1]
+        return float(line.split(b"\t", 1)[0].split()[-2])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _structural_index_banner(out: List[str], env: Mapping[str, Any], repo_root: Optional[str]) -> None:
+    """Names a structural-index refresh that failed, never finished or fell behind the pushed branch: small file
+    reads, no spawn. Silent for a repository without an index, a current one, and an old one nobody pushed past."""
+    if not repo_root or _env_get(env, "COORDINATOR_STRUCTURAL_INDEX_REFRESH_OFF"):
+        return
+    index_dir = Path(repo_root) / ".structural-index"
+
+    def read(name: str) -> dict:
+        try:
+            data = json.loads((index_dir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def age_hours(stamp: Any) -> Optional[float]:
+        try:
+            then = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return None
+        return (datetime.now(timezone.utc) - then).total_seconds() / 3600
+
+    last, status = read("refresh-last.json"), read("status.json")
+    checked = age_hours(status.get("checked_at"))
+    good = f"last good one {checked:.0f}h ago" if checked is not None else "no good one on record"
+    code = last.get("exit_code")
+    if last.get("pending"):
+        started = age_hours(last.get("started_at"))
+        if started is not None and started > _STRUCTURAL_REFRESH_PENDING_HOURS:
+            out.append(f"── Structural index: refresh started {started:.0f}h ago never finished; {good} ──\n")
+        return
+    # 3: another refresh held the lock and records its own outcome.
+    if isinstance(code, int) and code not in (0, 3):
+        tail = last.get("stderr_tail")
+        why = str(tail[-1]).strip()[:120] if isinstance(tail, list) and tail else "no error text"
+        out.append(f"── Structural index: last refresh failed (exit {code}: {why}); {good} ──\n")
+        return
+    if checked is None or checked <= _STRUCTURAL_INDEX_STALE_HOURS:
+        return
+    moved = _pushed_branch_moved_at(repo_root)
+    if moved is not None and moved > time.time() - checked * 3600:
+        out.append(f"── Structural index: stale, {good} — /workday-start refreshes it ──\n")
+
+
 def _corpus_currency_banner(out: List[str], env: Mapping[str, Any]) -> None:
     if _env_get(env, "COORDINATOR_CURRENCY_STATUS_OFF"):
         return
@@ -958,7 +1022,8 @@ def _launch_scratch_hygiene(repo_root: str, params: str) -> bool:
 def _scratch_size_banner(out: List[str], repo_root: Optional[str], source: str = "unknown") -> None:
     """Warn, and launch fleet.scratch_hygiene in the background, when scratch is over
     SCRATCH_WARN_BYTES, its read hit the entry bound, or the volume is under
-    SCRATCH_LOW_DISK_FREE_FRACTION free; silent and idle otherwise.
+    SCRATCH_LOW_DISK_FREE_FRACTION free; silent and idle otherwise. A held repo gets the hold and its
+    end in place of the remedy, and no launch.
 
     Both reads are bounded (read_scratch, one statvfs); at most one launch per
     SCRATCH_TRIGGER_INTERVAL_SECS.
@@ -989,6 +1054,12 @@ def _scratch_size_banner(out: List[str], repo_root: Optional[str], source: str =
         head = f"Scratch holds over {WALK_ENTRY_LIMIT} entries"
     else:
         head = f"Scratch read stopped at its time allowance ({read.entries} entries)"
+    from coordinator_core.ops.records_off_switch import hold_text
+
+    held = hold_text(repo_root)
+    if held:
+        out.append(f"── ⚠ {head} — {held}; nothing to run ──\n")
+        return
     lead = "resolve"
     if (over_size or low_disk) and _claim_scratch_trigger(repo_root):
         if _launch_scratch_hygiene(str(repo_root), params):
@@ -1196,6 +1267,7 @@ def _handler(params: dict, repo_root=None) -> dict:
         lambda o: _install_currency_banner(o, env),
         lambda o: _corpus_currency_banner(o, env),
         lambda o: _newer_index_banner(o, env, session_repo_root),
+        lambda o: _structural_index_banner(o, env, session_repo_root),
         lambda o: _tier_currency_banner(o, env, session_repo_root),
         lambda o: _scratch_size_banner(o, session_repo_root, source),
         lambda o: _scratch_deletions_banner(o, session_repo_root),

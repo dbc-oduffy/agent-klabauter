@@ -53,7 +53,7 @@ class _Mux:
 def _stub_link(roster, monkeypatch, seen):
     class Mux:
         @staticmethod
-        def for_remote(remote, key, direct, mux_options, extra):
+        def for_remote(remote, key, direct, mux_options, extra, peer=None):
             seen.append(extra)
             return _Mux(extra)
 

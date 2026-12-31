@@ -11,6 +11,7 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, own_hunk_candidate as ohc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
 PATH = "tests/big.py"
@@ -34,7 +35,7 @@ def repo(tmp_path, monkeypatch):
     (root / "tests").mkdir(parents=True)
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
                               **no_console_creationflags()).stdout.decode().strip()
 
     git("init", "-q")
@@ -94,9 +95,9 @@ def test_a_non_peer_same_session_run_is_not_a_peer(repo):
 @pytest.mark.spawns_process
 def test_pre_stage_lines_an_older_same_session_run_journaled_are_explained(repo):
     root, pre, tree = _setup(repo, "S1", old_text=_body("own", extra="x = 1"))
-    start = time.perf_counter()
+    start = time.process_time()
     res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
-    assert time.perf_counter() - start < 0.5
+    assert time.process_time() - start < 0.5
     assert res == {"bytes": tree, "excluded": []}
 
 

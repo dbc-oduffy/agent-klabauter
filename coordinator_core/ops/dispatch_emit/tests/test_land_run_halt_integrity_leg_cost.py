@@ -45,9 +45,9 @@ def test_own_delta_run_state_is_read_once_per_leg_not_per_touched_path(
     builds: list = []
     real = own_delta_live._Run.__init__
 
-    def counting(self, root, run_id, paths) -> None:
+    def counting(self, root, run_id, paths, *args, **kwargs) -> None:
         builds.append(len(paths))
-        real(self, root, run_id, paths)
+        real(self, root, run_id, paths, *args, **kwargs)
 
     monkeypatch.setattr(own_delta_live._Run, "__init__", counting)
 

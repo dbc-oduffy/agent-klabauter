@@ -119,6 +119,11 @@ def read_text(path: Path) -> Optional[str]:
     return _read_text(path)
 
 
+_DETECT_PARSES: ContextVar[Optional[Dict[str, Tuple[Optional[ast.Module], Optional[str]]]]] = ContextVar(
+    "import_closure_detect_parses", default=None
+)
+
+
 def _parse_source(text: str) -> Tuple[Optional[ast.Module], Optional[str]]:
     try:
         return ast.parse(text), None
@@ -131,10 +136,16 @@ _parse_recent = functools.lru_cache(maxsize=8)(_parse_source)
 
 def parse_result(text: str) -> Tuple[Optional[ast.Module], Optional[str]]:
     """`(tree, None)`, or `(None, "<line>: syntax error: <message>")`. One parse per distinct text inside a
-    `call_io_scope`, so every closure pass shares it; outside one, the last 8 texts. The tree is read-only."""
+    `call_io_scope`, so every closure pass shares it, or inside one `detect` call; outside both, the last 8 texts.
+    The tree is read-only."""
     if call_io_scope.scope_open():
         return call_io_scope.memo("py-parse", text, lambda: _parse_source(text))
-    return _parse_recent(text)
+    held = _DETECT_PARSES.get()
+    if held is None:
+        return _parse_recent(text)
+    if text not in held:
+        held[text] = _parse_source(text)
+    return held[text]
 
 
 def parse_shared(text: str) -> Optional[ast.Module]:
@@ -693,6 +704,17 @@ def detect(
 
     `cache` carries work between calls of one caller over an unchanging tree (see `DetectCache`); the findings
     are those a cache-less call returns."""
+    token = _DETECT_PARSES.set({})
+    try:
+        return _detect(root, gate_paths, head, landed_text, cache)
+    finally:
+        _DETECT_PARSES.reset(token)
+
+
+def _detect(
+    root: Path, gate_paths: Sequence[str], head: HeadView, landed_text: Optional[LandedText],
+    cache: Optional[DetectCache],
+) -> List[LeakFinding]:
     _check_pass("authoring_leaks.import_closure.detect")
     root = Path(root)
     cache = cache if cache is not None else DetectCache()

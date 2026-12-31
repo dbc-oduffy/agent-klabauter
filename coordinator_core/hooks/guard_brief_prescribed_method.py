@@ -17,12 +17,18 @@ Forwarder contract. `evaluate(payload, env=None, repo_root=None) -> dict` is the
 registered op and the seam a thin external hook script forwards to. Table level `warn` returns an
 allow + additionalContext advisory; `strict` returns a deny resolved through `apply_guard_level`
 (guard name `guard-brief-prescribed-method`). A method deny stands unchanged; a method advisory
-gains the type text; the type text alone is `context_only`. No table, no `brief_lint`, no match,
+gains the type text; the type text alone is `context_only`. Third leg: an Agent call from the EM (main)
+session -- no `agent_id` in the payload -- whose brief directs writing a repo file gains an engine-ask
+advisory naming the hand-work-is-recorded rule and appends one `kind=engine-friction` row to
+`<repo>/.coordinator-local/engine-friction.jsonl`; never a deny, at any table level. No table, no `brief_lint`, no match,
 or any internal error returns `{}` for that leg; each leg fails open on its own. No subprocess.
 """
 
 from __future__ import annotations
 
+import json
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -122,6 +128,83 @@ def _type_advisory(params: dict, tool_input: Mapping) -> str:
     return f"{count} all-tools {noun} (no type or general-purpose). Name a narrow type: {types}."
 
 
+_FRICTION_LOG_REL = ".coordinator-local/engine-friction.jsonl"
+_FRICTION_SOURCE = "hooks.guard_brief_prescribed_method"
+_READ_ONLY_TYPES = frozenset({"Explore", "Plan"})
+_WRITE_VERB = r"(?:write|writes|edit|edits|modify|modifies|create|creates|patch|patches|rewrite|update|append|delete|rename)"
+_FILE_TOKEN = r"[\w./\\-]+\.(?:py|md|json|jsonl|ya?ml|toml|txt|sh|ps1|ts|tsx|js|mjs|cpp|h|hpp|cs|ini)\b"
+_WRITE_INTENT = re.compile(
+    rf"\b{_WRITE_VERB}\b[^\n.]{{0,80}}?{_FILE_TOKEN}"
+    r"|\bwrites:\s*\[|\bfiles you may write\b|\bfootprint\b[^\n]{0,40}\bwrite",
+    re.IGNORECASE,
+)
+_HAND_WORK_TEXT = (
+    "This brief directs an Agent worker to write a repo file from the EM session. "
+    "Repo-file work goes through engine-ask (the process records, sizes and verifies it); "
+    "hand-work is recorded: a hand-dispatched write is logged as engine-friction and is reported, "
+    "not silent. Submit it with engine-ask unless the work is genuinely outside the engine's reach."
+)
+
+
+def _is_em_session(params: dict, tool_input: Mapping) -> bool:
+    if params.get("agent_id") or tool_input.get("agent_id"):
+        return False
+    return params.get("tool_name") == "Agent"
+
+
+def _brief_writes_repo_file(tool_input: Mapping) -> bool:
+    if tool_input.get("subagent_type") in _READ_ONLY_TYPES:
+        return False
+    brief = _brief_of("Agent", tool_input)
+    return brief is not None and _WRITE_INTENT.search(brief) is not None
+
+
+def _record_friction(params: dict, tool_input: Mapping, repo_root) -> None:
+    from coordinator_core.ops.dispatch_emit import agent_route
+
+    root = repo_root if repo_root else agent_route.repo_root_of(params.get("cwd"))
+    if not root:
+        return
+    row = {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "kind": "engine-friction",
+        "source": _FRICTION_SOURCE,
+        "class": "em-agent-repo-write",
+        "event": "EM-session Agent brief directs a repo-file write; routed past engine-ask",
+    }
+    session = params.get("session_id")
+    if isinstance(session, str) and session:
+        row["session_id"] = session
+    sub = tool_input.get("subagent_type")
+    if isinstance(sub, str) and sub:
+        row["agent_type"] = sub
+    log = Path(root) / _FRICTION_LOG_REL
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _hand_work_advisory(params: dict, tool_input: Mapping, repo_root) -> str:
+    """Advisory text for an EM-session Agent brief that writes a repo file, else "". Fail-open.
+    Silent, and no friction row, while an `engine-role: none` skill is in force."""
+    try:
+        if not _is_em_session(params, tool_input) or not _brief_writes_repo_file(tool_input):
+            return ""
+        from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
+        from coordinator_core.session.skill_engine_role import engine_free_in_force
+
+        root = _repo_root(params) if params.get("cwd") else repo_root
+        if engine_free_in_force(root, params.get("session_id"), params.get("transcript_path")):
+            return ""
+    except Exception:
+        return ""
+    try:
+        _record_friction(params, tool_input, repo_root)
+    except Exception:
+        pass
+    return _HAND_WORK_TEXT
+
+
 def _compose(method: dict, type_text: str) -> dict:
     if not type_text:
         return method
@@ -159,7 +242,8 @@ def _evaluate(params: dict, repo_root) -> dict:
         method = _method_lint(params, tool_input, repo_root)
     except Exception:
         method = no_advisory()
-    return _compose(method, type_text)
+    composed = _compose(method, type_text)
+    return _compose(composed, _hand_work_advisory(params, tool_input, repo_root))
 
 
 def _method_lint(params: dict, tool_input: Mapping, repo_root) -> dict:

@@ -8,13 +8,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards.dispatch_checks import check_destructive_git_orphan
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

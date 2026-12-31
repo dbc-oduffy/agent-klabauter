@@ -65,6 +65,7 @@ import yaml
 # MUST precede all test functions.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY
+from coordinator_core.testing import git_setup
 
 from coordinator_core.authz.classification import OP_CLASSIFICATION, OpClass, classify
 from coordinator_core.ipc import _REGISTRY
@@ -112,21 +113,21 @@ _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def _make_git_repo(root: Path) -> Path:
     """Create a minimal git repo at ``root``; return its common_dir (.git path)."""
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(root),
         capture_output=True,
         check=True,
         creationflags=_NO_WIN,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "author-fork-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,
         creationflags=_NO_WIN,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Author Fork Test"],
         cwd=str(root),
         capture_output=True,

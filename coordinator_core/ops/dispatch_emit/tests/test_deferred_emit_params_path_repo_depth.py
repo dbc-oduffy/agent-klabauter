@@ -32,7 +32,7 @@ def test_the_hand_off_spill_and_its_spawn_argv_name_the_same_absolute_root_from_
     monkeypatch.chdir(repo.parent)
     seen: dict = {}
 
-    def _spawn(cwd, script, args):
+    def _spawn(cwd, script, args, env_extra=None):
         seen["cwd"], seen["args"] = cwd, list(args)
         return True
 

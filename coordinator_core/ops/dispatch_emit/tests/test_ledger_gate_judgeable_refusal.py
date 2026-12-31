@@ -17,6 +17,12 @@ def test_every_failure_judgeable_refuses_typed_with_ids() -> None:
     assert rl.UNJUDGED_REASON not in out["error"]
 
 
+def test_a_given_judge_call_is_quoted_in_the_error() -> None:
+    call = 'Workflow({name: "x", args: {"sizing": "s.yaml"}})'
+    assert call in tcl._judgeable_refusal([_JUDGEABLE], judge_call=call)["error"]
+    assert call not in tcl._judgeable_refusal([_JUDGEABLE])["error"]
+
+
 def test_a_mixed_failure_set_is_not_a_judgeable_refusal() -> None:
     assert tcl._judgeable_refusal([_JUDGEABLE, _UNJUDGED]) is None
     assert tcl._judgeable_refusal([_UNJUDGED]) is None

@@ -1,7 +1,8 @@
-"""hooks.plugin_leg_*: six coordinator plugin hook scripts, answered through a plugin hook host.
+"""hooks.plugin_leg_*: seven coordinator plugin hook scripts, answered through a plugin hook host.
 
-Each op runs the plugin's own script, so matcher, verdict and text are the script's. This module is
-no engine guard: it binds no guard name or class and applies no guard level. A guard-lane leg whose
+Each op runs the plugin's own script, so matcher, verdict and text are the script's. Only
+`guard-python-syntax-on-write` passes through the engine's guard level: the plugin's write runner drops
+that script's refusal unsaid, and `deny_registry.ADVISORY_BY_RULING` makes it advice. A guard-lane leg whose
 host gives no answer starts its script directly; if that gives none either, or an effect-lane host
 gives none, the leg is an allow that says so (`script_leg_miss`).
 """
@@ -17,10 +18,12 @@ import time
 from fnmatch import fnmatchcase
 from typing import Any, Mapping
 
+from coordinator_core import request_cwd
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.hooks import _preuse_phases
-from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_RULES
+from coordinator_core.hooks.production_leg_ledger import PRODUCTION_LEG_RULES, LegRule
 from coordinator_core.ipc import register_op
+from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.session.caller_env import carried_caller_env
 from coordinator_core.telemetry import op_row_fields
 from coordinator_core.warm import foreign_hook_host
@@ -40,6 +43,8 @@ _DIRECT_REPLY_SECS = 0.3
 #: The plugin runs these two with `--no-rewrite`.
 _NO_REWRITE = frozenset({"guard-runaway-spawn", "guard-family-stage-prompt-preamble"})
 
+_PYTHON_SYNTAX = "guard-python-syntax-on-write"
+
 SCRIPT_LEGS: Mapping[str, tuple[str, str, float]] = {
     "hooks.plugin_leg_guard_runaway_spawn": ("guard-runaway-spawn", _GUARD_LANE, 5.0),
     "hooks.plugin_leg_guard_family_stage_prompt_preamble": (
@@ -50,7 +55,15 @@ SCRIPT_LEGS: Mapping[str, tuple[str, str, float]] = {
     "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": (_ROUTE_LEG, _EFFECT_LANE, 45.0),
     "hooks.plugin_leg_postuse_split_readme_autosync": (
         "postuse-split-readme-autosync", _EFFECT_LANE, 10.0),
+    # Advice: a host that gives no answer costs no direct start.
+    "hooks.plugin_leg_guard_python_syntax_on_write": (_PYTHON_SYNTAX, _EFFECT_LANE, _GUARD_HOST_SECS),
 }
+
+#: `PRODUCTION_LEG_RULES` holds the plugin's own registrations; this leg is the engine's alone.
+_RULES = (
+    *PRODUCTION_LEG_RULES,
+    LegRule(_PYTHON_SYNTAX, "PreToolUse", "Write|Edit|MultiEdit", "file_path", "coordinator/&.py", ""),
+)
 
 _IN_PROGRESS = (
     "[unimatrix] The hook that forwards this SendMessage is still running: the forward is in "
@@ -90,10 +103,10 @@ def _text_matches(field: str, text: str, needles: str) -> bool:
 
 
 def could_act(leg: str, event: dict) -> bool:
-    """Whether a `PRODUCTION_LEG_RULES` row of `leg` admits `event`. A field the row reads that the
+    """Whether a `_RULES` row of `leg` admits `event`. A field the row reads that the
     payload does not carry as expected admits it; `probe` is ignored."""
     name, tool = str(event.get("hook_event_name") or ""), str(event.get("tool_name") or "")
-    for rule in PRODUCTION_LEG_RULES:
+    for rule in _RULES:
         if not (fnmatchcase(leg, rule.leg) and _listed(rule.events, name) and _listed(rule.tools, tool)):
             continue
         if not rule.field:
@@ -225,7 +238,7 @@ def run_script_leg(op: str, event: dict) -> dict:
     if not script or not os.path.isfile(script):
         return _miss(leg, "no_script")
     sent_cwd = event.get("cwd")
-    cwd = sent_cwd if isinstance(sent_cwd, str) and sent_cwd else os.getcwd()
+    cwd = request_cwd.or_bound(sent_cwd if isinstance(sent_cwd, str) else None) or request_cwd.current()
     env = {**caller_env(event), "CLAUDE_PLUGIN_ROOT": root}
     stdin = json.dumps({k: v for k, v in event.items() if k != "env"}).encode("utf-8")
     answer = _hosted(leg, lane, timeout, root, script, stdin, env, cwd)
@@ -269,29 +282,46 @@ def _shaped(leg: str, event: dict, answer: "foreign_hook_host.Answer") -> dict:
 
 @register_op("hooks.plugin_leg_guard_runaway_spawn")
 def _runaway_spawn(params: dict, repo_root=None) -> dict:
-    return run_script_leg("hooks.plugin_leg_guard_runaway_spawn", payload_of(params))
+    payload = payload_of(params)
+    return run_script_leg("hooks.plugin_leg_guard_runaway_spawn", payload)
 
 
 @register_op("hooks.plugin_leg_guard_family_stage_prompt_preamble")
 def _family_stage(params: dict, repo_root=None) -> dict:
-    return run_script_leg("hooks.plugin_leg_guard_family_stage_prompt_preamble", payload_of(params))
+    payload = payload_of(params)
+    return run_script_leg("hooks.plugin_leg_guard_family_stage_prompt_preamble", payload)
 
 
 @register_op("hooks.plugin_leg_preuse_write_dispatch")
 def _write_dispatch(params: dict, repo_root=None) -> dict:
-    return run_script_leg("hooks.plugin_leg_preuse_write_dispatch", payload_of(params))
+    payload = payload_of(params)
+    return run_script_leg("hooks.plugin_leg_preuse_write_dispatch", payload)
 
 
 @register_op("hooks.plugin_leg_pretooluse_config_abs_path_guard")
 def _config_abs_path(params: dict, repo_root=None) -> dict:
-    return run_script_leg("hooks.plugin_leg_pretooluse_config_abs_path_guard", payload_of(params))
+    payload = payload_of(params)
+    return run_script_leg("hooks.plugin_leg_pretooluse_config_abs_path_guard", payload)
 
 
 @register_op("hooks.plugin_leg_postuse_sendmessage_unimatrix_route")
 def _sendmessage_route(params: dict, repo_root=None) -> dict:
-    return run_script_leg("hooks.plugin_leg_postuse_sendmessage_unimatrix_route", payload_of(params))
+    payload = payload_of(params)
+    return run_script_leg("hooks.plugin_leg_postuse_sendmessage_unimatrix_route", payload)
 
 
 @register_op("hooks.plugin_leg_postuse_split_readme_autosync")
 def _split_readme(params: dict, repo_root=None) -> dict:
-    return run_script_leg("hooks.plugin_leg_postuse_split_readme_autosync", payload_of(params))
+    payload = payload_of(params)
+    return run_script_leg("hooks.plugin_leg_postuse_split_readme_autosync", payload)
+
+
+@register_op("hooks.plugin_leg_guard_python_syntax_on_write")
+def _python_syntax(params: dict, repo_root=None) -> dict:
+    payload = payload_of(params)
+    said = run_script_leg("hooks.plugin_leg_guard_python_syntax_on_write", payload)
+    reason = str((said.get("hookSpecificOutput") or {}).get("permissionDecisionReason") or "")
+    return apply_guard_level(
+        _PYTHON_SYNTAX, said, risk=reason.replace(", so it cannot land", "") or None,
+        session_id=str(payload.get("session_id") or ""), cwd=payload.get("cwd"),
+    ) or no_advisory()

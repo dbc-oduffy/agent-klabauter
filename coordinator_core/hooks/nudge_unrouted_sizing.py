@@ -569,7 +569,7 @@ def _session_key(payload: dict) -> tuple[str, bool]:
         safe = re.sub(r"[^A-Za-z0-9_-]", "", sid.strip())
         if safe:
             return safe, True
-    return f"pid-{os.getpid()}", False
+    return "", False
 
 
 from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root  # noqa: E402
@@ -601,7 +601,9 @@ def _sentinel_path(payload: dict) -> str | None:
     git_dir = _resolve_git_dir(os.path.join(probe, ".git"))
     if not git_dir:
         return None
-    session_key, _has_true_sid = _session_key(payload)
+    session_key, has_true_sid = _session_key(payload)
+    if not has_true_sid:
+        return None
     return os.path.join(
         str(session_dir_for(Path(git_dir), session_key)),
         "unrouted-sizing-nudge.fired",
@@ -1249,8 +1251,8 @@ def op(payload: dict) -> dict | None:
     _, has_true_sid = _session_key(payload)
     if not has_true_sid:
         message += (
-            "\n[nudge] (sentinel is invocation-scoped: no session_id was"
-            " present, so this nudge may repeat.)\n"
+            "\n[nudge] (no session_id was present, so no invocation-scoped"
+            " sentinel is written and this nudge may repeat.)\n"
         )
     envelope = context_only("Stop", message)
     return {"message": envelope["hookSpecificOutput"]["additionalContext"]}

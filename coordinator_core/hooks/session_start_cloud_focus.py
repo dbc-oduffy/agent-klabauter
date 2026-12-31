@@ -7,7 +7,9 @@ same silent-everywhere-else contract.
 
 Cloud-only, by the engine's own detector (`coordinator_core.env_locality
 .harness_rung`, harness rung only -- a headless VM is not a cloud session);
-a silent no-op everywhere else. One leg:
+a silent no-op everywhere else. Two legs:
+
+- `UNIMATRIX_CLOUD_DOOR_URL`: start Unimatrix's router and its link to that door.
 
 - `COORDINATOR_CLOUD_FOCUS_REPO`, `owner/repo` or bare `repo`. This hook
   locates that checkout, and gives its session branch an empty anchor
@@ -41,15 +43,19 @@ warm-hook-migration.md
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Tuple
 
 from coordinator_core._hook_envelope import payload_of
 from coordinator_core.hooks._envelope import context_only, no_advisory
 from coordinator_core.ipc import register_op
+from coordinator_core.win_portability import no_console_creationflags
 
 FOCUS_ENV = "COORDINATOR_CLOUD_FOCUS_REPO"
 SESSION_ID_ENV = "CLAUDE_CODE_REMOTE_SESSION_ID"
+DOOR_ENV = "UNIMATRIX_CLOUD_DOOR_URL"
 
 # abs-path-ok: cloud-sandbox mount points, not a machine-local repo path -- ported
 # verbatim from the DoE source script's own `CHECKOUT_ROOTS`.
@@ -196,7 +202,7 @@ def write_anchor_commit(repo: Path, message: str) -> bool:
         _sign_commit_tree,
         _stamp,
     )
-    from coordinator_core.git.git_dir import resolve_git_dir
+    from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
     from coordinator_core.git.git_objects import cas_ref, write_object
     from coordinator_core.git.git_state import head_sha, head_tree_sha
 
@@ -221,7 +227,7 @@ def write_anchor_commit(repo: Path, message: str) -> bool:
         )
     gitdir = resolve_git_dir(repo)
     if commit_sha is None:
-        commit_sha = write_object(gitdir, b"commit", body.encode("utf-8", "surrogateescape"))
+        commit_sha = write_object(resolve_git_common_dir(repo), b"commit", body.encode("utf-8", "surrogateescape"))
 
     target = _cas_target(repo)
     if target is None:
@@ -270,6 +276,25 @@ def render_focus_line(focus: str, name: Optional[str], branch: Optional[str],
     return f"CLOUD FOCUS: {name}, branch {branch} -> {base}. First act: invoke coordinator:cloud-channel."
 
 
+def start_unimatrix(env: Mapping[str, str]) -> None:
+    """Start the router and the link to the door unless both run. A cloud VM can restart in the middle of a session,
+    so this runs at every start of one, new or resumed; the script itself does nothing when all is up."""
+    from coordinator_core._settings_home import settings_home
+    from coordinator_core.unimatrix_https import program
+
+    script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "unimatrix-autolink.py"
+    try:
+        if script.is_file():
+            # Nothing else puts it there: cloud_setup.py does not run unimatrix-install.
+            program.install(settings_home() / "unimatrix" / "bin")
+            subprocess.Popen(  # popen-stderr-ok: fire-and-forget; it writes its own log
+                [sys.executable, str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True, env=dict(env),
+                creationflags=no_console_creationflags().get("creationflags", 0))
+    except OSError:
+        pass
+
+
 def is_cloud_session(env: Mapping[str, str]) -> bool:
     from coordinator_core.env_locality import harness_rung
 
@@ -287,6 +312,9 @@ def compute_context(payload: dict) -> Optional[str]:
             return None
     except Exception:  # noqa: BLE001
         return None
+
+    if env.get(DOOR_ENV):
+        start_unimatrix(env)
 
     cwd = payload.get("cwd")
     session_id = str(env.get(SESSION_ID_ENV, "") or "")

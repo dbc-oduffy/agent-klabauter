@@ -237,9 +237,9 @@ def run_benchmark(base: Optional[Path] = None) -> dict:
     """Measure the three surfaces under `base` (a fresh temp dir when None, removed after)."""
     owned = base is None
     if owned:
-        from coordinator_core.temp_layout import make_managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        base = make_managed_temp_dir(prefix="liveness-budget-")
+        base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="liveness-budget-")
     else:
         base = Path(base)
     try:

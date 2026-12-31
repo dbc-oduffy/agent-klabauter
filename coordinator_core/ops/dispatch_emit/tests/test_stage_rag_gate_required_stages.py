@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.tests.conftest import patch_readable_compose
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 
 pytestmark = pytest.mark.complete
@@ -29,6 +30,7 @@ def _run_gate(stage, reply):
     harness = (
         "(async () => {\n  let _halted = null; const _runId = 'r1', _SESSION_ID = 's', _sizingRel = 'z.yaml'; const log = () => {};\n"
         f"  const engineOp = async (op, p) => {{ if (op !== 'dispatch.stage_rag_gate' || p.stage !== {json.dumps(stage)}) throw new Error(op); return {reply}; }};\n"
+        + ask_compose._STAGE_RAG_GATE_DECL_JS
         + ask_compose._stage_rag_gate_js(stage)
         + "\n  console.log(JSON.stringify(_halted));\n})();"
     )
@@ -45,7 +47,9 @@ def _flat(text):
 
 @pytest.fixture(scope="module")
 def default_run():
-    return _flat(_compose(in_run_commit=True))
+    with pytest.MonkeyPatch.context() as mp:
+        patch_readable_compose(mp)
+        return _flat(_compose(in_run_commit=True))
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
@@ -54,10 +58,10 @@ def test_the_default_run_carries_each_required_stage_gate_once(default_run, stag
 
 
 def test_required_stage_gates_run_in_pipeline_order_before_the_next_stage(default_run):
-    stages = re.findall(r"stage: '(\w+)' \}\); \}\ncatch \(e\) \{ log\('stage rag gate threw", default_run)
+    stages = re.findall(r"await _ragGate\('(\w+)'\);", default_run)
     assert [s for s in stages if s in REQUIRED_STAGES] == list(REQUIRED_STAGES)
-    assert default_run.index("phase('gate')") > default_run.index("stage: 'sizing'")
-    assert default_run.index("stage: 'plan'") < default_run.index("stage: 'build'") < default_run.index("stage: 'review'")
+    assert default_run.index("phase('gate')") > default_run.index("await _ragGate('sizing')")
+    assert default_run.index("await _ragGate('plan')") < default_run.index("await _ragGate('build')") < default_run.index("await _ragGate('review')")
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)

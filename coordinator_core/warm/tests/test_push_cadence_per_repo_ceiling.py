@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.ceremony.push as push_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.ops.ceremony.push_ceiling import PUSH_CEILING_MAX_SECS
 from coordinator_core.warm import push_background, push_cadence, telemetry
@@ -31,7 +32,7 @@ def _reset(monkeypatch):
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

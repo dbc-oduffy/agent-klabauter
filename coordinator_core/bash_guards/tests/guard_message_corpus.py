@@ -87,12 +87,13 @@ from __future__ import annotations
 
 import importlib
 import json as _json
-from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import os
 import shlex
 import shutil
 import subprocess
 import tempfile
+import types
 import unittest.mock
 import uuid
 from dataclasses import dataclass, field
@@ -136,20 +137,14 @@ _CWD_OVERRIDE_KEY = "__cwd__"
 #: guard/hook's own rendered text (the containment-denial reason, an
 #: advisory rewrite embedding the scratch cwd, ...) trips B7 purely because
 #: of WHICH MACHINE ran the suite, never because of anything the guard
-#: actually composed. `guard_concrete_path_citations`'s own fixture already
-#: worked around this one call site with a hand-picked synthetic literal
-#: (a drive-letter-rooted stand-in path, see `_wg_concrete_path_citations_fire`
-#: below); this is the same fix generalized to every OTHER `tempfile.
-#: TemporaryDirectory` call in this module, at one source, rather than
+#: actually composed. Apply one synthetic root to all the temporary directories.
 #: hand-patching each fixture's rendered text individually. `scratch/`
 #: matches this repo's own `.gitignore` at any depth, so nothing lands
 #: under version control; each `TemporaryDirectory` still self-cleans on
 #: context exit, same as before.
 #:
 #: A SIBLING of the repo root, never a directory NESTED under it: several
-#: fixtures below (`bump-outside-repo-write`, `bump-foreign-repo-write`,
-#: the `block_consumed_handoff_edit`/`block_cutover_phase_hand_edit`/
-#: `block_memo_status_hand_edit` "no git root resolved" legs, ...) assert
+#: fixtures below for writes outside this repo or into a foreign one rely
 #: on the scratch dir having NO git-repo ancestor at all -- measured live:
 #: an earlier revision of this constant nested the scratch parent inside
 #: this repo's own checkout, which put a REAL `.git` back above every
@@ -483,7 +478,7 @@ def _stale_temp_index_setup(make_stale: bool) -> Callable[[Path, pytest.MonkeyPa
             env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
             if index is not None:
                 env["GIT_INDEX_FILE"] = str(index)
-            subprocess.run(
+            git_setup.run(
                 ["git", "-c", "commit.gpgsign=false", *args], cwd=str(repo), env=env,
                 check=True, capture_output=True, **no_console_creationflags(),
             )
@@ -511,7 +506,7 @@ def _stale_temp_index_setup(make_stale: bool) -> Callable[[Path, pytest.MonkeyPa
 def _build_advisory_only_repo(scratch_dir: Path) -> Path:
     repo = scratch_dir / "advisory-only-repo"
     repo.mkdir()
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -540,7 +535,7 @@ def _git_repo_advisory_setup(cmd_template: str) -> Callable[[Path, pytest.Monkey
 def _bump_confinement_anchor_repo(scratch_dir: Path) -> Path:
     anchor = scratch_dir / "anchor"
     anchor.mkdir()
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(anchor), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -572,7 +567,7 @@ def _bump_foreign_repo_write_fire_setup(
     anchor = _bump_confinement_anchor_repo(scratch_dir)
     foreign = scratch_dir / "foreign"
     foreign.mkdir()
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(foreign), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -604,6 +599,30 @@ def _bump_outside_repo_write_fire_setup(
     mp.setattr(applicability, "resolve_launch_anchor", lambda *a, **k: str(anchor))
     mp.setattr(allowlist, "target_is_bare_temp_scratch", lambda *a, **k: False)
 
+    src = anchor / "README.md"
+    dest = outside / "newfile.txt"
+    return {
+        _CMD_OVERRIDE_KEY: f"cp {src} {dest}",
+        _CWD_OVERRIDE_KEY: str(anchor),
+    }
+
+
+def _memory_cap_setup(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, str]:
+    from coordinator_core.bash_guards import _write_bump_applicability as applicability
+
+    from coordinator_core.bash_guards import bump_outside_repo_write as guard
+
+    anchor = _bump_confinement_anchor_repo(scratch_dir)
+    outside = scratch_dir / "outside"
+    outside.mkdir()
+
+    mp.setattr(guard, "bump_applies", lambda *a, **k: True)
+    mp.setattr(guard, "resolve_launch_anchor", lambda *a, **k: str(anchor))
+    mp.setattr(applicability, "resolve_launch_anchor", lambda *a, **k: str(anchor))
+    mp.setattr(guard, "is_agent_memory_store_path", lambda _target: True)
+    mp.setattr(guard, "bash_write_verdict", lambda _target: "The memory store has reached its cap.")
     src = anchor / "README.md"
     dest = outside / "newfile.txt"
     return {
@@ -716,21 +735,6 @@ def fire_row(row: CorpusRow) -> GuardCapture:
 
 _DENY = dispatch.GuardBand.CONFINEMENT_DENY
 
-def _post_executor_setup(scratch_dir: Path, runs_so_far: int) -> Dict[str, str]:
-    """A repo whose session has dispatched an executor and run pytest `runs_so_far` times."""
-    import os
-
-    sid = os.environ["CLAUDE_CODE_SESSION_ID"]
-    (scratch_dir / ".git").mkdir()  # the gate's repo-root walk needs a `.git` entry
-    ledger = hub_for_common(scratch_dir / ".git") / sid
-    ledger.mkdir(parents=True)
-    (ledger / "dispatched-agents.txt").write_text("abcdef0123456789\tsonnet\tcoordinator:executor\t1\n")
-    if runs_so_far:
-        share = scratch_dir / ".coordinator-local" / "subagent-share" / sid
-        share.mkdir(parents=True)
-        (share / "post-executor-pytest-runs").write_text(str(runs_so_far))
-    return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
-
 
 def _approval_gate_on_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
@@ -769,39 +773,6 @@ def _rehomed_doctrine_surface_setup(
     return {"plugin_root": str(plugin_root)}
 
 
-def _rehomed_repo_setup_claude_home_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    """This guard denies only when the scaffold mechanism's resolved target
-    root EQUALS Claude Home, so both sides must name the same scratch path:
-    `CLAUDE_CONFIG_DIR` declares it and the overridden command targets it. A
-    fixed literal would compare the real machine's Claude Home against an
-    invented path and never fire."""
-    home = scratch_dir / ".claude"
-    home.mkdir(exist_ok=True)
-    return {
-        "env": {"CLAUDE_CONFIG_DIR": str(home)},
-        _CMD_OVERRIDE_KEY: (
-            "python3 -m coordinator_core.install.scaffold_structure --root %s" % home
-        ),
-    }
-
-
-def _rehomed_subagent_bash_ban_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, str]:
-    """Host-opt-in guard: inert until `coordinator.local.md` declares
-    `subagent_bash_policy: deny` at or above cwd AND the payload carries an
-    agent_id the identity resolver RECOGNISES. `deadbeef0123` is bare hex and
-    resolves; a shape like `a1` does not and is EM-treated (allow) -- the
-    named divergence from DoE's raw non-empty-string test."""
-    (scratch_dir / "coordinator.local.md").write_text(
-        "---" + chr(10) + "subagent_bash_policy: deny" + chr(10) + "---" + chr(10),
-        encoding="utf-8",
-    )
-    return dict(_EXECUTOR_IDENTITY)
-
-
 def _p4_verb_fence_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
@@ -820,20 +791,37 @@ def _p4_verb_fence_setup(
     return {}
 
 
-def _rehomed_subagent_spawn_shapes_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, str]:
-    (scratch_dir / "coordinator.local.md").write_text(
-        "---" + chr(10) + "subagent_bash_spawn_shapes: deny" + chr(10) + "---" + chr(10),
-        encoding="utf-8",
-    )
-    return dict(_EXECUTOR_IDENTITY)
-
-
 def _subagent_heavy_ue_launch_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
     """Subagent-cohort guard with no host opt-in: the executor identity is the whole setup."""
+    return dict(_EXECUTOR_IDENTITY)
+
+
+def pin_short_memory(root: Path, mp: pytest.MonkeyPatch) -> None:
+    """guard-heavy-command-admission's RAM leg reads fixed values below its floor, and no
+    lease, process table, box hold or log of the real host."""
+    from coordinator_core.bash_guards import _heavy_lease_store as leases
+    from coordinator_core.bash_guards import guard_heavy_command_admission as guard
+    from coordinator_core.bash_guards._heavy_admission_contract import (
+        KEY_FREE_RAM_FLOOR_MB,
+        KEY_LEASE_RESERVE_MB,
+        MemoryReading,
+    )
+
+    config = {KEY_FREE_RAM_FLOOR_MB: "1000", KEY_LEASE_RESERVE_MB: "500"}
+    mp.setattr(guard, "_read_config", lambda: config)
+    mp.setattr(guard, "_read_available", lambda: MemoryReading(400, True, "fixture"))
+    mp.setattr(guard, "_read_box_hold", lambda: None)
+    mp.setattr(guard, "_requester_session", lambda payload, primitives: None)
+    mp.setattr(guard, "_deny_log_path", lambda: root / "would-deny.jsonl")
+    mp.setattr(leases, "leases_dir", lambda: root / "heavy-leases")
+
+
+def _short_memory_setup(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, str]:
+    pin_short_memory(scratch_dir, mp)
     return dict(_EXECUTOR_IDENTITY)
 
 
@@ -846,16 +834,6 @@ def _deploy_dirty_tree_setup(
     return {}
 
 
-def _home_root_bash_write_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, str]:
-    home = scratch_dir / "fixture-home"
-    home.mkdir(parents=True, exist_ok=True)
-    mp.setenv("HOME", str(home))
-    mp.setenv("USERPROFILE", str(home))
-    return {_CMD_OVERRIDE_KEY: "echo x > ~/stray.txt"}
-
-
 def _drive_root_new_dir_bash_write_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
@@ -863,8 +841,7 @@ def _drive_root_new_dir_bash_write_setup(
     home.mkdir(parents=True, exist_ok=True)
     mp.setenv("HOME", str(home))
     mp.setenv("USERPROFILE", str(home))
-    # The guard denies only a subagent payload (non-empty agent_id).
-    return {_CMD_OVERRIDE_KEY: "echo x > ~/stray-dir/x.txt", "agent_id": _EXECUTOR_IDENTITY["agent_id"]}
+    return {_CMD_OVERRIDE_KEY: "echo x > ~/stray-dir/x.txt"}
 
 
 def _noncanonical_branch_creation_hazard_setup(
@@ -987,7 +964,55 @@ def _symlink_escape_bash_write_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) 
     }
 
 
+def _codex_win32_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-codex-exec-windows-sandbox` speaks only on win32 and without its override."""
+    from coordinator_core.bash_guards import guard_codex_exec_windows_sandbox as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    mp.delenv(guard.OVERRIDE_KEY, raising=False)
+    return {}
+
+
+def _msys_win32_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-msys-ps-wait` speaks only on win32."""
+    from coordinator_core.bash_guards import guard_msys_ps_wait as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    return {}
+
+
+def _clone_into_work_tree_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """Make the row's cwd a work tree with a name of its own; withhold the registry scratch-root exemption."""
+    from coordinator_core.bash_guards import guard_self_clone_into_repo as guard
+
+    mp.setattr(guard, "_scratch_root", lambda: None)
+    return _repo_cwd_setup(scratch_dir, mp)
+
+
+def _repo_cwd_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    repo = scratch_dir / "repo"
+    (repo / ".git").mkdir(parents=True)
+    return {_CWD_OVERRIDE_KEY: str(repo)}
+
+
 CONFINEMENT_ROWS: List[CorpusRow] = [
+    CorpusRow(
+        "guard-recursive-grep-repo-root",
+        "guard-recursive-grep-repo-root-fire",
+        "grep -rn needle .",
+        True,
+        _DENY,
+        False,
+        setup=_repo_cwd_setup,
+    ),
+    CorpusRow(
+        "guard-recursive-grep-repo-root",
+        "guard-recursive-grep-repo-root-control",
+        "git grep needle -- sub",
+        False,
+        _DENY,
+        False,
+    ),
     CorpusRow(
         "block-clone-shaped-cruft",
         "block-clone-shaped-cruft-fire",
@@ -1321,42 +1346,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         setup=_approval_gate_on_setup,
     ),
     CorpusRow(
-        "block-worktree-sentinel-creation",
-        "block-worktree-sentinel-creation-fire",
-        "touch .coordinator-override-worktree-guard",
-        True,
-        _DENY,
-        False,
-        setup=_from_factory("block-worktree-sentinel-creation"),
-    ),
-    CorpusRow(
-        "block-worktree-sentinel-creation",
-        "block-worktree-sentinel-creation-control",
-        "touch normal_file.txt",
-        False,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
-        "block-worktree-sentinel-creation",
-        "block-worktree-sentinel-creation-indirection",
-        "printf x | xargs touch",
-        True,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
-        "block-subagent-plan-body-bash-write",
-        "block-subagent-plan-body-bash-write-fire",
-        "echo x >> docs/plans/foo.md",
-        True,
-        _DENY,
-        False,
-        setup=_from_factory_with_identity(
-            "block-subagent-plan-body-bash-write", _EXECUTOR_IDENTITY
-        ),
-    ),
-    CorpusRow(
         "deny-subagent-engine-fire",
         "deny-subagent-engine-fire-fire",
         "coordinator-invoke engine_ask.submit",
@@ -1372,19 +1361,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         True,
         _DENY,
         False,
-    ),
-    CorpusRow(
-        "block-subagent-plan-body-bash-write",
-        "block-subagent-plan-body-bash-write-control",
-        "cat docs/plans/foo.md",
-        False,
-        _DENY,
-        False,
-        setup=_control_from_factory(
-            "block-subagent-plan-body-bash-write",
-            "cat docs/plans/foo.md",
-            identity=_EXECUTOR_IDENTITY,
-        ),
     ),
     CorpusRow(
         "block-noncanonical-branch-creation",
@@ -1509,14 +1485,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "block-topic-branch",
-        "block-topic-branch-control",
-        "git status",
-        False,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
         "block-perforce-submit",
         "block-perforce-submit-control",
         "p4 edit a.cpp",
@@ -1581,15 +1549,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "guard-post-executor-verification",
-        "guard-post-executor-verification-control",
-        "python -m pytest tests/test_x.py",
-        False,
-        _DENY,
-        False,
-        setup=lambda scratch_dir, mp: _post_executor_setup(scratch_dir, runs_so_far=0),
-    ),
-    CorpusRow(
         "guard-doctrine-surface-bash-write",
         "guard-doctrine-surface-bash-write-fire",
         "echo corrupted > CLAUDE.md",
@@ -1606,58 +1565,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         _DENY,
         False,
         setup=_rehomed_doctrine_surface_setup,
-    ),
-    CorpusRow(
-        "guard-repo-setup-claude-home-refusal",
-        "guard-repo-setup-claude-home-refusal-fire",
-        "python3 -m coordinator_core.install.scaffold_structure --root <claude-home>",
-        True,
-        _DENY,
-        False,
-        setup=_rehomed_repo_setup_claude_home_setup,
-    ),
-    CorpusRow(
-        "guard-repo-setup-claude-home-refusal",
-        "guard-repo-setup-claude-home-refusal-control",
-        "python3 -m coordinator_core.install.scaffold_structure --root ./somewhere-else",
-        False,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
-        "guard-host-subagent-bash-ban",
-        "guard-host-subagent-bash-ban-fire",
-        "ls -la",
-        True,
-        _DENY,
-        False,
-        setup=_rehomed_subagent_bash_ban_setup,
-    ),
-    CorpusRow(
-        "guard-host-subagent-bash-ban",
-        "guard-host-subagent-bash-ban-control",
-        "ls -la",
-        False,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
-        "guard-host-subagent-bash-spawn-shapes",
-        "guard-host-subagent-bash-spawn-shapes-fire",
-        'for f in *.md; do wc -l "$f"; done',
-        True,
-        _DENY,
-        False,
-        setup=_rehomed_subagent_spawn_shapes_setup,
-    ),
-    CorpusRow(
-        "guard-host-subagent-bash-spawn-shapes",
-        "guard-host-subagent-bash-spawn-shapes-control",
-        "cat one.md",
-        False,
-        _DENY,
-        False,
-        setup=_rehomed_subagent_spawn_shapes_setup,
     ),
     CorpusRow(
         "guard-subagent-heavy-ue-launch",
@@ -1702,7 +1609,7 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         True,
         _DENY,
         False,
-        setup=_subagent_heavy_ue_launch_setup,
+        setup=_short_memory_setup,
     ),
     CorpusRow(
         "guard-heavy-command-admission",
@@ -1711,7 +1618,7 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         False,
         _DENY,
         False,
-        setup=_subagent_heavy_ue_launch_setup,
+        setup=_short_memory_setup,
     ),
     CorpusRow(
         "guard-disk-fill",
@@ -1757,23 +1664,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         "guard-uncapped-pytest-plugin",
         "guard-uncapped-pytest-plugin-control",
         "pytest -p xdist tests/",
-        False,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
-        "block-home-root-bash-write",
-        "block-home-root-bash-write-fire",
-        "echo x > ~/stray.txt",
-        True,
-        _DENY,
-        False,
-        setup=_home_root_bash_write_setup,
-    ),
-    CorpusRow(
-        "block-home-root-bash-write",
-        "block-home-root-bash-write-control",
-        "echo x > normal_file.txt",
         False,
         _DENY,
         False,
@@ -1906,6 +1796,73 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         _DENY,
         False,
     ),
+    CorpusRow(
+        "block-doctrine-guard-lowering",
+        "block-doctrine-guard-lowering-fire",
+        "doctrine-guard-break-glass",
+        True,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "block-doctrine-guard-lowering",
+        "block-doctrine-guard-lowering-control",
+        "machine-local get coordinator.guard_level.guard-doctrine-surface-edits",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-self-clone-into-repo",
+        "guard-self-clone-into-repo-fire",
+        "git clone https://example.invalid/r.git shape-probe",
+        True,
+        _DENY,
+        False,
+        setup=_clone_into_work_tree_fire_setup,
+    ),
+    CorpusRow(
+        "guard-self-clone-into-repo",
+        "guard-self-clone-into-repo-control",
+        "git status",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-msys-ps-wait",
+        "guard-msys-ps-wait-fire",
+        "until ! ps -ef | grep -q runner; do sleep 5; done",
+        True,
+        _DENY,
+        False,
+        setup=_msys_win32_fire_setup,
+    ),
+    CorpusRow(
+        "guard-msys-ps-wait",
+        "guard-msys-ps-wait-control",
+        "ps -ef",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-codex-exec-windows-sandbox",
+        "guard-codex-exec-windows-sandbox-fire",
+        "codex exec shape-probe",
+        True,
+        _DENY,
+        False,
+        setup=_codex_win32_fire_setup,
+    ),
+    CorpusRow(
+        "guard-codex-exec-windows-sandbox",
+        "guard-codex-exec-windows-sandbox-control",
+        "codex --version",
+        False,
+        _DENY,
+        False,
+    ),
 ]
 
 #: Sanity invariant this module itself relies on -- every one of
@@ -1917,18 +1874,13 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
 #: CONFINEMENT_DENY registrations `CONFINEMENT_GUARDS`/`GUARD_NAMES` do not
 #: yet know about -- the AC2 closer test (bottom of this module) is the one
 #: that must hold by equality against the LIVE chain, not this static bank.
-#: Guards in the static `CONFINEMENT_GUARDS` bank that are registered in
-#: ADVISORY_REWRITE; excluded so the subset check still catches drift for the rest.
-_FLIPPED_TO_ADVISORY_REWRITE = {
-    "check-raw-pid-liveness",
-}
 #: Moved out of module scope into
 #: `test_guard_corpus_registration_invariants.py` (docs/plans/2026-08-07-
 #: install-dogfood-mechanical-residue.md, chunk C3, F13a) -- an import-time
 #: bare `assert` here turned one missing registration into an import
 #: failure for every test module that imports this corpus, masking whatever
 #: was broken behind it. The computation these two invariants depend on
-#: (`_FLIPPED_TO_ADVISORY_REWRITE`, `CONFINEMENT_GUARDS`, `GUARD_NAMES`,
+#: (`CONFINEMENT_GUARDS`, `GUARD_NAMES`,
 #: `CONFINEMENT_ROWS`) stays here; only the assertions moved.
 
 
@@ -1963,14 +1915,13 @@ _FLIPPED_TO_ADVISORY_REWRITE = {
 # ---------------------------------------------------------------------------
 
 _REWRITE = dispatch.GuardBand.ADVISORY_REWRITE
-_PLATFORM = dispatch.GuardBand.PLATFORM_CONDITIONED_DENY
 
 
 def _validate_commit_frontmatter_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
     root = scratch_dir
-    _git = lambda *args: subprocess.run(  # noqa: E731
+    _git = lambda *args: git_setup.run(  # noqa: E731
         ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags()
     )
     _git("init", "-q")
@@ -1987,20 +1938,6 @@ def _validate_commit_frontmatter_setup(
         _CMD_OVERRIDE_KEY: 'git commit -m "tweak plan"',
         _CWD_OVERRIDE_KEY: str(root),
     }
-
-
-def _heredoc_repo_write_advise_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, str]:
-    # The target must read as inside a session repo or the guard stays silent;
-    # patch that seam rather than pointing cwd at a fake root, which the
-    # advisory counter would then create on disk.
-    from coordinator_core.bash_guards import _dc_rewrites
-
-    mp.setattr(_dc_rewrites, "_heredoc_target_outside_any_session_repo", lambda target, payload: False)
-    # scratch_dir lives under $TEMP, which heredoc-repo-write-advise treats as scratch.
-    mp.setattr(_dc_rewrites, "_heredoc_write_target_is_scratch", lambda abs_path: False)
-    return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
 def _em_post_fire_shell_write_setup(
@@ -2021,12 +1958,25 @@ def _em_post_fire_shell_write_setup(
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
+def _em_code_edit_pause_setup(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, str]:
+    from coordinator_core.hooks import nudge_em_code_dispatch as counter
+    from coordinator_core.session import xs_lane_budget
+
+    (scratch_dir / ".git").mkdir(exist_ok=True)
+    mp.setattr(counter, "is_counted_code_path", lambda path: True)
+    paused = xs_lane_budget.CodeEdit(xs_lane_budget.PAUSE_AT, xs_lane_budget.PAUSE_S)
+    mp.setattr(xs_lane_budget, "count_code_edit", lambda *a: paused)
+    return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
+
+
 def _move_from_inside_cwd_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
     root = scratch_dir.as_posix()
     return {
-        _CMD_OVERRIDE_KEY: "mv %s/a %s/z" % (root, root),
+        _CMD_OVERRIDE_KEY: "rmdir %s/a" % root,
         _CWD_OVERRIDE_KEY: "%s/a" % root,
     }
 
@@ -2128,24 +2078,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         setup=_headless_plugin_dir_dev_install_setup,
     ),
     CorpusRow(
-        # Advisory leg (indirection) of `block-dev-repo-sentinel-removal`; the
-        # deny leg's row is in `CONFINEMENT_ROWS`.
-        "block-dev-repo-sentinel-removal-advisory",
-        "block-dev-repo-sentinel-removal-advisory-fire",
-        "echo .coordinator-dev-repo | xargs rm",
-        True,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "block-dev-repo-sentinel-removal-advisory",
-        "block-dev-repo-sentinel-removal-advisory-control",
-        "git status",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
         "offer-git-c",
         "offer-git-c-fire",
         "cd /tmp/repo && git status",
@@ -2237,31 +2169,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "block-illegal-filename",
-        "block-illegal-filename-fire",
-        "echo x > bad?name.txt",
-        True,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "block-illegal-filename",
-        "block-illegal-filename-control",
-        "echo x > normal.txt",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "block-illegal-filename",
-        "block-illegal-filename-powershell-fire",
-        "echo x > bad?name.txt",
-        True,
-        _REWRITE,
-        False,
-        setup=lambda scratch_dir, mp: {"tool_name": "PowerShell"},
-    ),
-    CorpusRow(
         "block-em-post-fire-product-write",
         "block-em-post-fire-product-write-fire",
         "echo x > pkg/step_ledger.py",
@@ -2277,6 +2184,24 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
         _REWRITE,
         False,
+    ),
+    CorpusRow(
+        "em-code-edit-pause",
+        "em-code-edit-pause-fire",
+        "echo x > pkg/mod.py",
+        True,
+        _REWRITE,
+        False,
+        setup=_em_code_edit_pause_setup,
+    ),
+    CorpusRow(
+        "em-code-edit-pause",
+        "em-code-edit-pause-control",
+        "echo hi",
+        False,
+        _REWRITE,
+        False,
+        setup=_em_code_edit_pause_setup,
     ),
     CorpusRow(
         "find-exec-rewrite",
@@ -2319,40 +2244,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "cat-heredoc-write-advise",
-        "cat-heredoc-write-advise-fire",
-        "cat > out.txt <<'EOF'\nhello\nEOF",
-        True,
-        _REWRITE,
-        False,
-        setup=_heredoc_repo_write_advise_setup,
-    ),
-    CorpusRow(
-        "cat-heredoc-write-advise",
-        "cat-heredoc-write-advise-control",
-        "echo hi",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "heredoc-repo-write-advise",
-        "heredoc-repo-write-advise-fire",
-        "python3 - <<'PY'\nimport pathlib\npathlib.Path(\"coordinator_core/x.py\").write_text(\"hi\")\nPY",
-        True,
-        _REWRITE,
-        False,
-        setup=_heredoc_repo_write_advise_setup,
-    ),
-    CorpusRow(
-        "heredoc-repo-write-advise",
-        "heredoc-repo-write-advise-control",
-        "echo hi",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
         "trailing-background-ampersand",
         "trailing-background-ampersand-fire",
         "sleep 5 &",
@@ -2371,7 +2262,7 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
     CorpusRow(
         "move-from-inside-cwd",
         "move-from-inside-cwd-fire",
-        "mv a z",
+        "rmdir a",
         True,
         _REWRITE,
         True,
@@ -2380,7 +2271,7 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
     CorpusRow(
         "move-from-inside-cwd",
         "move-from-inside-cwd-control",
-        "echo hi",
+        "mv a z",
         False,
         _REWRITE,
         True,
@@ -2525,7 +2416,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         _REWRITE,
         False,
     ),
-    # Band-flip reconciliation (X2, 2026-08-06, apply-guard-class-census):
     CorpusRow(
         "check-raw-pid-liveness",
         "check-raw-pid-liveness-fire",
@@ -2580,13 +2470,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
         setup=_bump_foreign_repo_write_fire_setup,
     ),
-    # Drift fix (C5, 2026-08-03): `bump-outside-repo-write` is C4's sibling
-    # ADVISORY_REWRITE registration (`dispatch.py`, `bump-foreign-repo-write`'s
-    # own registration comment block) -- landed uncommitted in this tree by a
-    # concurrent session (docs/plans/2026-08-02-write-confinement-guards.md,
-    # coordinator-content-repo repo) after this block was last written, and the
-    # module-level sanity assert below (comparing against the LIVE chain)
-    # failed on import until this row existed.
     CorpusRow(
         "bump-outside-repo-write",
         "bump-outside-repo-write-control",
@@ -2604,12 +2487,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
         setup=_bump_outside_repo_write_fire_setup,
     ),
-    # C4 coverage-gap closer, 2026-08-30 (two-ratchet-gates-the-work-outran):
-    # `stash-apply-verification-advisory` (dispatch.py:2537, landed 2026-08-30)
-    # had no corpus row. Genuinely fireable -- `check_apply_advisory` is a
-    # pure text classifier (`_STASH_WORD_RE` + subcommand match on `apply`,
-    # see `block_stash_destruction.py`'s "APPLY ADVISORY LEG"), no fixture
-    # repo needed since it never executes git, so a real fire+control pair.
     CorpusRow(
         "stash-apply-verification-advisory",
         "stash-apply-verification-advisory-fire",
@@ -2626,57 +2503,28 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         _REWRITE,
         False,
     ),
+
+
+    CorpusRow(
+        "guard-memory-store-cap",
+        "guard-memory-store-cap-control",
+        "git status",
+        False,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "guard-memory-store-cap",
+        "guard-memory-store-cap-fire",
+        "cp <anchor>/README.md <outside>/newfile.txt",
+        True,
+        _REWRITE,
+        False,
+        setup=_memory_cap_setup,
+    ),
 ]
 
 PLATFORM_CONDITIONED_ROWS: List[CorpusRow] = [
-    CorpusRow(
-        "multiprobe-banner",
-        "multiprobe-banner-fire",
-        'echo "=== facts ==="; pwd; whoami; git status; git rev-parse HEAD',
-        True,
-        _PLATFORM,
-        False,
-    ),
-    CorpusRow(
-        "multiprobe-banner",
-        "multiprobe-banner-control",
-        "git status",
-        False,
-        _PLATFORM,
-        False,
-    ),
-    CorpusRow(
-        "plumbing-and-loops",
-        "plumbing-and-loops-fire",
-        "find . -name '*.py' | head -n 5",
-        True,
-        _PLATFORM,
-        False,
-    ),
-    CorpusRow(
-        "plumbing-and-loops",
-        "plumbing-and-loops-control",
-        "git status",
-        False,
-        _PLATFORM,
-        False,
-    ),
-    CorpusRow(
-        "plumbing-and-loops",
-        "plumbing-and-loops-label-echo-fire",
-        'echo "--- status ---"; pwd; git status',
-        True,
-        _PLATFORM,
-        False,
-    ),
-    CorpusRow(
-        "plumbing-and-loops",
-        "plumbing-and-loops-label-echo-control",
-        "echo hi",
-        False,
-        _PLATFORM,
-        False,
-    ),
 ]
 
 #: Same import-time sanity shape as `CONFINEMENT_ROWS`'s own invariant above
@@ -2694,7 +2542,7 @@ _LIVE_CHAIN_FOR_SANITY = dispatch._build_guard_chain(
 #: Moved out of module scope into
 #: `test_guard_corpus_registration_invariants.py` (docs/plans/2026-08-07-
 #: install-dogfood-mechanical-residue.md, chunk C3, F13a) -- same rationale
-#: as `_FLIPPED_TO_ADVISORY_REWRITE` above. `_LIVE_CHAIN_FOR_SANITY` stays
+#: as `CONFINEMENT_ROWS` above. `_LIVE_CHAIN_FOR_SANITY` stays
 #: here as the shared computation both moved assertions depend on.
 
 
@@ -2789,91 +2637,6 @@ def _wg_benign(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     }
 
 
-def _wg_scratch_needed_file_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(scratch_dir / "probe.py"),
-            "content": 'from pathlib import Path\nMODEL = Path("scratch/likeness/model.task").read_bytes()\n',
-        },
-    }
-
-
-def _wg_completion_monolith_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "archive/completed/2026-08.md", "content": "x"},
-    }
-
-
-def _wg_published_engine_mirror_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    mirror = scratch_dir / "published-engine-mirror"
-    mirror.mkdir(parents=True, exist_ok=True)
-    mp.setattr("coordinator_core.engine_root.published_engine_mirror_path", lambda: str(mirror))
-    mp.setattr("coordinator_core.engine_root.engine_source_root", lambda: None)
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(mirror / "coordinator_core" / "mod_x.py"), "content": "x = 1\n"},
-    }
-
-
-def _wg_authoring_leak_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    from coordinator_core.authoring_leaks import foreign_identity
-
-    (scratch_dir / "coordinator_core").mkdir(parents=True, exist_ok=True)
-    mp.setattr(
-        "coordinator_core.write_guards._repo_root.resolve_repo_root",
-        lambda cwd=None: str(scratch_dir),
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(scratch_dir / "coordinator_core" / "mod_x.py"),
-            "content": 'NAME = "%s"\n' % foreign_identity._tokens()[0],
-        },
-    }
-
-
-def _wg_executor_added_comment_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    agent, session = "a1b2c3d4e5f60718", "corpus-em-session"
-    hub = scratch_dir / ".coordinator-local" / "coordinator-sessions"
-    (hub / ".agents" / agent).mkdir(parents=True)
-    (hub / ".agents" / agent / "em-session-id.txt").write_text(session + "\n", encoding="utf-8")
-    (hub / session).mkdir(parents=True)
-    (hub / session / "dispatched-agents.txt").write_text(
-        f"{agent}\tx\tcoordinator:executor\n", encoding="utf-8"
-    )
-    mp.setattr(
-        "coordinator_core.write_guards._repo_root.resolve_repo_root",
-        lambda cwd=None: str(scratch_dir),
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(scratch_dir / "tools" / "mod_x.py"),
-            "content": "x = 1  # keep this because the test was flaky\n",
-        },
-        "agent_id": agent,
-        "session_id": session,
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_consumed_handoff_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    target = scratch_dir / "state" / "handoffs" / "foo.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("---\nstatus: claimed\n---\nbody line\n", encoding="utf-8")
-    return {
-        "tool_name": "Edit",
-        "tool_input": {
-            "file_path": "state/handoffs/foo.md",
-            "old_string": "body line",
-            "new_string": "body line, continued",
-        },
-        "cwd": str(scratch_dir),
-    }
-
-
 def _wg_duplicate_decision_record_id_fire(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, Any]:
@@ -2886,6 +2649,27 @@ def _wg_duplicate_decision_record_id_fire(
             "file_path": str(decisions / "DR-1-duplicate.md"),
             "content": "---\nid: DR-1\n---\n",
         },
+    }
+
+
+def _wg_scratch_needed_file_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
+    return {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(scratch_dir / "probe.py"),
+            "content": 'from pathlib import Path\nMODEL = Path("scratch/likeness/model.task").read_bytes()\n',
+        },
+    }
+
+
+def _wg_published_engine_mirror_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
+    mirror = scratch_dir / "published-engine-mirror"
+    mirror.mkdir(parents=True, exist_ok=True)
+    mp.setattr("coordinator_core.engine_root.published_engine_mirror_path", lambda: str(mirror))
+    mp.setattr("coordinator_core.engine_root.engine_source_root", lambda: None)
+    return {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(mirror / "coordinator_core" / "mod_x.py"), "content": "x = 1\n"},
     }
 
 
@@ -2923,178 +2707,14 @@ def _wg_confined_agent_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> 
     }
 
 
-def _wg_cutover_phase_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    target = scratch_dir / "state" / "roadmap" / "foo" / "cutovers" / "bar.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("---\nphase: old\n---\nbody\n", encoding="utf-8")
-    return {
-        "tool_name": "Edit",
-        "tool_input": {
-            "file_path": "state/roadmap/foo/cutovers/bar.md",
-            "old_string": "phase: old",
-            "new_string": "phase: new",
-        },
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_sizing_schema_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
-    target = scratch_dir / "state" / "sizings" / "s.yaml"
-    target.parent.mkdir(parents=True)
-    # Every OTHER required field present (an otherwise-valid document) so
-    # only `pm_resolution` trips -- a document missing every required field
-    # (the earlier fixture) makes the guard's own `"; ".join(parts)` message
-    # legitimately huge, which is B5/leg-1 cap fallout from the FIXTURE, not
-    # a defect in the guard's composition.
-    content = (
-        "schema: sizing-object\n"
-        "intent: test intent\n"
-        "estimate:\n"
-        "  tshirt: S\n"
-        "  provisional: true\n"
-        "route: dispatch\n"
-        "detents: []\n"
-        "fork: null\n"
-        "xl_exit: null\n"
-        "status: sized\n"
-        "premise:\n"
-        "  provenance: read\n"
-        "  evidence: test evidence\n"
-        "pm_resolution: not-a-mapping\n"
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(target), "content": content},
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_process_time_figure_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
-    target = scratch_dir / "docs" / "research" / "note.md"
-    target.parent.mkdir(parents=True)
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(target), "content": "The op took 900 ms of process time.\n"},
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_derived_global_doctrine_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    #: Set both HOME and USERPROFILE (not delenv USERPROFILE) so the
-    #: redirect actually resolves on win32 too -- `Path.home()` there reads
-    #: USERPROFILE (falling back to HOMEDRIVE/HOMEPATH), never HOME; a bare
-    #: `delenv("USERPROFILE")` left `Path.home()` nothing to resolve and it
-    #: raised `RuntimeError: Could not determine home directory.` (F13d,
-    #: docs/plans/2026-08-07-install-dogfood-mechanical-residue.md, C3).
-    mp.setenv("HOME", str(scratch_dir))
-    mp.setenv("USERPROFILE", str(scratch_dir))
-    # The guard speaks only on a dev install with a resolvable authoring root.
-    from coordinator_core.write_guards import block_derived_global_doctrine_write as guard_mod
-
-    mp.setattr(guard_mod, "_is_dev_install", lambda: True)
-    mp.setattr(
-        guard_mod, "registry_get",
-        lambda key: str(scratch_dir / "authoring") if key == "repos.content_root" else None,
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(scratch_dir / ".claude" / "CLAUDE.md"), "content": "x"},
-    }
-
-
 def _wg_dev_repo_sentinel_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     return {"tool_name": "Write", "tool_input": {"file_path": ".coordinator-dev-repo"}}
-
-
-def _wg_dev_side_mirror_wiki_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    from coordinator_core.write_guards import block_dev_side_mirror_wiki as guard_mod
-
-    plugin_root = scratch_dir / "plugin"
-    bundled = plugin_root / "docs" / "wiki"
-    bundled.mkdir(parents=True)
-    (bundled / "foo.md").write_text("bundled copy\n", encoding="utf-8")
-    mp.setattr(guard_mod, "_resolve_plugin_root", lambda: str(plugin_root))
-    mp.setenv("HOME", str(scratch_dir))
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(scratch_dir / ".claude" / "docs" / "wiki" / "foo.md"),
-            "content": "dev-side edit\n",
-        },
-    }
 
 
 def _wg_disarm_marker_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     return {
         "tool_name": "Write",
         "tool_input": {"file_path": ".coordinator-bash-guards-disarmed"},
-    }
-
-
-def _wg_sentinel_retained_review_sidecar_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    sidecar_dir = scratch_dir / "state" / "subagent-share" / "sess-nsr-01"
-    sidecar_dir.mkdir(parents=True)
-    (sidecar_dir / "findings.md").write_text(
-        "---\nagent_type: coordinator:code-reviewer\n---\n"
-        "## Findings\n"
-        "- target.py: something\n"
-        "<!-- One entry per finding: `- [severity] <finding> "
-        "— disposition: accepted | rejected | deferred — rationale: ...` -->\n",
-        encoding="utf-8",
-    )
-    return {
-        "tool_name": "Edit",
-        "tool_input": {
-            "file_path": "target.py",
-            "old_string": "x",
-            "new_string": "y",
-        },
-        "session_id": "sess-nsr-01",
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_goals_log_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "goals-log.2026-08.jsonl", "content": "{}"},
-    }
-
-
-def _wg_hand_authored_sidecar_creation_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    """Fires `block_hand_authored_sidecar_creation.check`: a Write CREATING
-    a new file under `state/subagent-share/<session-id>/<leaf>.md` whose
-    content carries no non-empty `agent_type:` frontmatter -- the exact
-    hand-authored-scaffold shape the 2026-08-16 incident produced."""
-    sidecar_path = scratch_dir / "state" / "subagent-share" / "sess-1" / "hand-made.md"
-    return {
-        "tool_name": "Write",
-        "cwd": str(scratch_dir),
-        "tool_input": {
-            "file_path": str(sidecar_path),
-            "content": "---\nstatus: open\n---\n\nhand-authored body\n",
-        },
-    }
-
-
-def _wg_hand_authored_handoff_creation_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    """Fires `block_hand_authored_handoff_creation.check`: a Write CREATING a
-    new file under `state/handoffs/`."""
-    return {
-        "tool_name": "Write",
-        "cwd": str(scratch_dir),
-        "tool_input": {
-            "file_path": str(scratch_dir / "state" / "handoffs" / "hand-made.md"),
-            "content": "hand-authored body",
-        },
     }
 
 
@@ -3113,30 +2733,6 @@ def _wg_refuse_session_child_running_custody_fire(
     }
 
 
-def _wg_home_dir_memo_delivery_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    mp.setenv("HOME", str(scratch_dir))
-    mp.setenv("USERPROFILE", str(scratch_dir))
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(scratch_dir / ".claude" / "cross-repo" / "inbox" / "foo.md"),
-            "content": "hand-written memo",
-        },
-    }
-
-
-def _wg_home_root_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    home = scratch_dir / "fixture-home"
-    home.mkdir(parents=True, exist_ok=True)
-    mp.setenv("HOME", str(home))
-    mp.setenv("USERPROFILE", str(home))
-    return {
-        "tool_name": "Write",
-        "cwd": str(scratch_dir),
-        "tool_input": {"file_path": str(home / "stray.txt"), "content": "x"},
-    }
-
-
 def _wg_drive_root_new_dir_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     home = scratch_dir / "fixture-home"
     home.mkdir(parents=True, exist_ok=True)
@@ -3147,55 +2743,6 @@ def _wg_drive_root_new_dir_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch)
         "cwd": str(scratch_dir),
         "agent_id": _EXECUTOR_IDENTITY["agent_id"],
         "tool_input": {"file_path": str(home / "stray-dir" / "x.txt"), "content": "x"},
-    }
-
-
-def _wg_illegal_filename_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {"tool_name": "Write", "tool_input": {"file_path": "bad?name.txt", "content": "x"}}
-
-
-def _wg_memo_status_hand_edit_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    target = scratch_dir / "cross-repo" / "inbox" / "foo.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("---\nstatus: open\n---\nbody\n", encoding="utf-8")
-    return {
-        "tool_name": "Edit",
-        "tool_input": {
-            "file_path": "cross-repo/inbox/foo.md",
-            "old_string": "status: open",
-            "new_string": "status: actioned",
-        },
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_oss_mirror_memo_delivery_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    from coordinator_core.write_guards import block_oss_mirror_memo_delivery as guard_mod
-
-    mp.setattr(guard_mod.publish_round, "live_round_mirrors", lambda: [scratch_dir])
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(scratch_dir / "cross-repo" / "inbox" / "foo.md"),
-            "content": "hand-written memo",
-        },
-    }
-
-
-def _wg_priority_ledger_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "state/priority-ledger/foo.yaml", "content": "x"},
-    }
-
-
-def _wg_subagent_archive_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "archive/foo/bar.md", "content": "x"},
-        "agent_id": "deadbeef0123",
     }
 
 
@@ -3230,38 +2777,12 @@ def _wg_subagent_guard_grant_write_fire(
     }
 
 
-def _wg_subagent_plan_body_write_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    from coordinator_core.write_guards import block_subagent_plan_body_write as guard_mod
-
-    mp.setattr(guard_mod, "_resolve_git_root", lambda cwd: str(scratch_dir))
-    mp.setattr(
-        guard_mod, "_read_backpointer_subagent_type", lambda git_root, agent_id: "coordinator:executor"
-    )
-    mp.setattr(guard_mod, "_write_block_log", lambda *a, **kw: None)
-    return {
-        "tool_name": "Edit",
-        "tool_input": {"file_path": "docs/plans/foo.md", "old_string": "x", "new_string": "y"},
-        "cwd": str(scratch_dir),
-        "agent_id": "aexecutor-teammate-1234567890abcdef",
-        "session_id": "sess-c3c-02",
-    }
-
-
 def _wg_unauthorized_claude_md_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     return {
         "tool_name": "Write",
         "tool_input": {"file_path": "CLAUDE.md", "content": "x"},
         "agent_id": "deadbeef0123",
         "cwd": str(scratch_dir),
-    }
-
-
-def _wg_worktree_sentinel_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": ".coordinator-override-worktree-guard"},
     }
 
 
@@ -3279,23 +2800,12 @@ def _wg_check_claude_md_size_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> 
     }
 
 
-def _wg_concrete_path_citations_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    subprocess.run(["git", "init", "-q", str(scratch_dir)], check=True, **no_console_passthrough_kwargs())
-    target = scratch_dir / "coordinator" / "skills" / "doc.md"
-    target.parent.mkdir(parents=True)
-    offending = "the repo lives at " + "X:" + r"\some-checkout"
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(target), "content": offending},
-        "session_id": "sess-c3c-cpc",
-    }
-
-
 def _wg_doctrine_surface_edits_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     from coordinator_core.write_guards import guard_doctrine_surface_edits as guard_mod
 
     target = scratch_dir / "CLAUDE.md"
     target.write_text("old rule\n", encoding="utf-8")
+    (scratch_dir / ".git").mkdir(exist_ok=True)
     mp.setattr(guard_mod, "_git_root", lambda: str(scratch_dir))
     mp.setattr(guard_mod, "_content_root", lambda: None)
     mp.setattr(guard_mod, "gem_admitted", lambda *a, **k: False)
@@ -3317,16 +2827,6 @@ def _wg_settings_json_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> D
         "tool_input": {
             "file_path": str(scratch_dir / "settings.json"),
             "content": '{"path": "%s"}' % drive_path,
-        },
-    }
-
-
-def _wg_baton_body_bar_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "state/handoffs/2026-08-03-foo.md",
-            "content": "---\ntitle: t\n---\n| a | b |\n| c | d |\n| e | f |\n",
         },
     }
 
@@ -3355,127 +2855,12 @@ def _wg_em_code_dispatch_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict
     }
 
 
-def _wg_handoff_ac_shape_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    content = (
-        "---\n"
-        "kind: spinoff\n"
-        "---\n"
-        "## Acceptance criteria\n"
-        "\n"
-        "AC1 met, verified by tests.\n"
-        "AC2 met, see the diff.\n"
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "state/handoffs/foo.md", "content": content},
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_handoff_author_lint_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    """A `Write` to a not-yet-existing `state/handoffs/*.md` path whose
-    `summary:` is over the 140-char cap -- `SUMMARY_OVER_CAP`, one of the
-    three codes `nudge_handoff_author_lint` relays."""
-    summary = "x" * 150
-    content = f'---\nkind: spinoff\nsummary: "{summary}"\n---\n# Body\n'
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "state/handoffs/bar.md", "content": content},
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_dangling_sizing_citation_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    (scratch_dir / ".git").mkdir()
-    content = (
-        "---\n"
-        "kind: plan\n"
-        "sizing_object: state/sizings/2026-09-20-never-written.yaml\n"
-        "---\n"
-        "# A plan citing a sizing object that was never written\n"
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "docs/plans/2026-09-20-corpus-row.md", "content": content},
-        "cwd": str(scratch_dir),
-    }
-
-
-def _wg_improvement_queue_write_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "state/improvement-queue/new-item.yaml",
-            "content": "title: test\ndescription: a thing",
-        },
-    }
-
-
-def _wg_prose_queue_append_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    state_dir = scratch_dir / "state"
-    state_dir.mkdir(exist_ok=True)
-    target = state_dir / "bug-backlog.md"
-    target.write_text("- 2026-07-01 | old | entry\n", encoding="utf-8")
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(target),
-            "content": "- 2026-07-01 | old | entry\n- 2026-08-03 | new | entry\n",
-        },
-    }
-
-
-def _wg_prose_queue_creation_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    target = scratch_dir / "state" / "improvement-queue.md"
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": str(target),
-            "content": "- 2026-08-03 | new entry | details",
-        },
-    }
-
-
 def _wg_tasks_state_folder_split_fire(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, Any]:
     return {
         "tool_name": "Write",
         "tool_input": {"file_path": "tasks/orientation_cache.md", "content": "x"},
-    }
-
-
-def _wg_plan_sidecar_family_split_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "state/plan-sidecars/2026-08-03-some-plan.staff-eng-review.md",
-            "content": "x",
-        },
-    }
-
-
-def _wg_terminal_artifact_edit_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    target = scratch_dir / "docs" / "plans" / "foo.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("---\nstatus: implemented\n---\nbody\n", encoding="utf-8")
-    # `new_string` must carry a forward-binding instruction tell (`_INSTRUCTION_RE`
-    # — must/should/do not/going forward). The guard checks the Edit's DELTA, not
-    # the file, and deliberately stays silent for ordinary prose: recording
-    # correspondence or history against a delivered plan is legitimate, and only
-    # an instruction meant to constrain FUTURE work is what this guard targets.
-    # A payload of plain text ("body2") exercised the silent path while the row
-    # asserted a speaker, so the row failed on the fixture rather than on the guard.
-    return {
-        "tool_name": "Edit",
-        "tool_input": {
-            "file_path": "docs/plans/foo.md",
-            "old_string": "body",
-            "new_string": "body\n\nAnti-scope: future sessions must not widen this surface.\n",
-        },
-        "cwd": str(scratch_dir),
     }
 
 
@@ -3488,73 +2873,6 @@ def _wg_windows_subprocess_popup_fire(
             "file_path": "run.py",
             "content": 'import subprocess\nsubprocess.run(["powershell.exe", "-Command", "dir"])\n',
         },
-    }
-
-
-def _wg_shell_shaped_spawn_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "run.py",
-            "content": 'import subprocess\nsubprocess.run("ls -la", shell=True)\n',
-        },
-    }
-
-
-def _wg_unmarked_spawning_test_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
-    """A spawning test file carrying TWO unmarked functions, neither
-    `spawns_process` nor a module-level `pytestmark`, at a realistic
-    ABSOLUTE path -- the guard's real `file_path` always
-    comes from the tool payload, which is always absolute, and a real
-    firing routinely names more than one function; a bare relative
-    `"test_thing.py"` with zero names was the smallest shape the guard can
-    render and hid the over-cap failure from this suite's own message-size
-    gate. `scratch_dir` gives a real absolute prefix without this row
-    needing a real repo tree on disk (the guard never reads this path for
-    a `Write`). The `test_`-prefixed basename is load-bearing twice over:
-    it is what `_is_test_tree_path` gates on, and it is the same filename
-    test the ratchet's own `_iter_test_files` uses to decide membership --
-    so `_wg_benign`'s `.txt` write stays a valid non-firing control here
-    for the path reason as well as the suffix one."""
-    file_path = str(scratch_dir / "coordinator_core" / "tests" / "test_no_new_spawning_tests.py")
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": file_path,
-            "content": (
-                "import subprocess\n"
-                "\n"
-                "\n"
-                "def test_rule2_new_spawning_files_ratchet():\n"
-                '    subprocess.run(["git", "status"], check=True)\n'
-                "\n"
-                "\n"
-                "def test_rule4_every_spawning_file_is_cadence_tiered():\n"
-                '    subprocess.run(["git", "log"], check=True)\n'
-            ),
-        },
-    }
-
-
-def _wg_outbox_draft_frontmatter_shape_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    content = (
-        "---\n"
-        "title: \"a memo\"\n"
-        "from: \"agent-klabauter-em\"\n"
-        "to: \"some-em\"\n"
-        "created: 2026-08-07\n"
-        "status: open\n"
-        "delivery_mode: receiver-repo\n"
-        "summary: \"a summary\"\n"
-        "---\n"
-        "body\n"
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "state/memo-outbox/foo.md", "content": content},
-        "cwd": str(scratch_dir),
     }
 
 
@@ -3579,23 +2897,6 @@ def _wg_peer_notice_unread_fire(
         "tool_input": {"file_path": "whatever.py"},
         "session_id": session_id,
         "cwd": str(scratch_dir),
-    }
-
-
-def _wg_private_git_fact_resolver_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    """FIRE-SET membership (module docstring): a hand-rolled `git rev-parse
-    --show-toplevel` spawn inside a hot-path module (`write_guards/`) --
-    `coordinator_core.git.repo_root.show_toplevel` is the offered
-    non-spawning seam."""
-    content = (
-        "import subprocess\n"
-        "subprocess.run(['git', 'rev-parse', '--show-toplevel'])\n"
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "write_guards/private_resolver.py", "content": content},
     }
 
 
@@ -3637,32 +2938,6 @@ def _wg_cross_repo_agent_write_fire(
     }
 
 
-def _wg_foreign_family_sidecar_write_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    from coordinator_core.write_guards import (
-        block_foreign_family_sidecar_write as guard_mod,
-    )
-
-    mp.setattr(guard_mod, "resolve_repo_root", lambda cwd: str(scratch_dir))
-    mp.setattr(guard_mod, "_resolve_subagent_identity", lambda raw, session_id: raw)
-    mp.setattr(
-        guard_mod,
-        "_read_backpointer_subagent_type",
-        lambda git_root, agent_id, expected_em_session_id=None: "coordinator:review-integrator",
-    )
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "state/subagent-share/sess-fff/coordinator-review-integrator.siblingagent0123.md",
-            "content": "integrated_from: [x]\n",
-        },
-        "cwd": str(scratch_dir),
-        "agent_id": "deadbeef0123",
-        "session_id": "sess-fff",
-    }
-
-
 def _wg_hand_set_test_verdict_fire(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, Any]:
@@ -3675,37 +2950,6 @@ def _wg_hand_set_test_verdict_fire(
         },
         "cwd": str(scratch_dir),
         "session_id": "sess-fff",
-    }
-
-
-def _wg_session_display_name_as_identifier_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    """Fires `nudge_session_display_name_as_identifier.check`: an
-    attribution-verb construction ("ESTABLISHED AND FIXED BY
-    agent-klabauter-49", the live incident's own shape) inside a body
-    write to an in-scope record class (`state/lessons/`)."""
-    return {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "state/lessons/2026-08-30-a-thing.md",
-            "content": "ESTABLISHED AND FIXED BY agent-klabauter-49.\n",
-        },
-    }
-
-
-def _wg_wiki_changelog_prose_advisory_fire(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    from coordinator_core.write_guards import wiki_changelog_prose_advisory as guard_mod
-
-    (scratch_dir / "docs" / "wiki").mkdir(parents=True, exist_ok=True)
-    mp.setattr(guard_mod, "resolve_repo_root", lambda cwd: str(scratch_dir))
-    wiki_path = str(scratch_dir / "docs" / "wiki" / "some-doctrine.md")
-    return {
-        "tool_name": "Write",
-        "tool_input": {"file_path": wiki_path, "content": "Ruled 2026-08-01 that X."},
-        "cwd": str(scratch_dir),
     }
 
 
@@ -3784,8 +3028,6 @@ def _wg_p4_checkout_before_edit_control(
 
 
 WRITE_GUARD_ROWS: List[WriteGuardRow] = [
-    WriteGuardRow("block_completion_monolith_write", "fire", True, _wg_completion_monolith_fire),
-    WriteGuardRow("block_completion_monolith_write", "control", False, _wg_benign),
     WriteGuardRow(
         "block_confined_agent_write", "fire", True, _wg_confined_agent_write_fire
     ),
@@ -3798,14 +3040,6 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         "block_published_engine_mirror_write", "fire", True, _wg_published_engine_mirror_write_fire
     ),
     WriteGuardRow("block_published_engine_mirror_write", "control", False, _wg_benign),
-    WriteGuardRow("nudge_authoring_leak", "fire", True, _wg_authoring_leak_fire),
-    WriteGuardRow("nudge_authoring_leak", "control", False, _wg_benign),
-    WriteGuardRow("nudge_executor_added_comment", "fire", True, _wg_executor_added_comment_fire),
-    WriteGuardRow("nudge_executor_added_comment", "control", False, _wg_benign),
-    WriteGuardRow("nudge_scratch_needed_file", "fire", True, _wg_scratch_needed_file_fire),
-    WriteGuardRow("nudge_scratch_needed_file", "control", False, _wg_benign),
-    WriteGuardRow("block_consumed_handoff_edit", "fire", True, _wg_consumed_handoff_fire),
-    WriteGuardRow("block_consumed_handoff_edit", "control", False, _wg_benign),
     WriteGuardRow(
         "block_duplicate_decision_record_id",
         "fire",
@@ -3813,6 +3047,10 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         _wg_duplicate_decision_record_id_fire,
     ),
     WriteGuardRow("block_duplicate_decision_record_id", "control", False, _wg_benign),
+    WriteGuardRow("nudge_scratch_needed_file", "fire", True, _wg_scratch_needed_file_fire),
+    WriteGuardRow("nudge_scratch_needed_file", "control", False, _wg_benign),
+    WriteGuardRow("check_claude_md_size", "fire", True, _wg_check_claude_md_size_fire),
+    WriteGuardRow("check_claude_md_size", "control", False, _wg_benign),
     WriteGuardRow(
         "bump_out_of_repo_tool_write",
         "control",
@@ -3828,23 +3066,10 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     ),
     WriteGuardRow("guard_memory_store_cap", "fire", True, _wg_memory_store_cap_fire),
     WriteGuardRow("guard_memory_store_cap", "control", False, _wg_benign),
-    WriteGuardRow("block_cutover_phase_hand_edit", "fire", True, _wg_cutover_phase_fire),
-    WriteGuardRow("block_cutover_phase_hand_edit", "control", False, _wg_benign),
-    WriteGuardRow(
-        "block_derived_global_doctrine_write", "fire", True, _wg_derived_global_doctrine_fire
-    ),
-    WriteGuardRow("block_derived_global_doctrine_write", "control", False, _wg_benign),
-    WriteGuardRow("block_sizing_object_schema_violation", "fire", True, _wg_sizing_schema_fire),
-    WriteGuardRow("block_sizing_object_schema_violation", "control", False, _wg_benign),
-    WriteGuardRow("nudge_unattributed_process_time_figure", "fire", True, _wg_process_time_figure_fire),
-    WriteGuardRow("nudge_unattributed_process_time_figure", "control", False, _wg_benign),
     WriteGuardRow("block_dev_repo_sentinel_write", "fire", True, _wg_dev_repo_sentinel_fire),
     WriteGuardRow("block_dev_repo_sentinel_write", "control", False, _wg_benign),
     # A recorder that never returns an envelope: no firing row exists by design.
     WriteGuardRow("record_run_own_edit", "control", False, _wg_benign),
-    WriteGuardRow("guard_abs_path_literal_on_write", "control", False, _wg_benign),
-    WriteGuardRow("block_dev_side_mirror_wiki", "fire", True, _wg_dev_side_mirror_wiki_fire),
-    WriteGuardRow("block_dev_side_mirror_wiki", "control", False, _wg_benign),
     WriteGuardRow("block_disarm_marker_sentinel_write", "fire", True, _wg_disarm_marker_fire),
     WriteGuardRow("block_disarm_marker_sentinel_write", "control", False, _wg_benign),
     WriteGuardRow(
@@ -3852,25 +3077,9 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     ),
     WriteGuardRow("block_fleet_delegation_write", "control", False, _wg_benign),
     WriteGuardRow(
-        "block_foreign_family_sidecar_write",
-        "fire",
-        True,
-        _wg_foreign_family_sidecar_write_fire,
-    ),
-    WriteGuardRow("block_foreign_family_sidecar_write", "control", False, _wg_benign),
-    WriteGuardRow("block_goals_log_hand_write", "fire", True, _wg_goals_log_fire),
-    WriteGuardRow("block_goals_log_hand_write", "control", False, _wg_benign),
-    WriteGuardRow(
         "block_hand_set_test_verdict", "fire", True, _wg_hand_set_test_verdict_fire
     ),
     WriteGuardRow("block_hand_set_test_verdict", "control", False, _wg_benign),
-    WriteGuardRow(
-        "block_hand_authored_handoff_creation",
-        "fire",
-        True,
-        _wg_hand_authored_handoff_creation_fire,
-    ),
-    WriteGuardRow("block_hand_authored_handoff_creation", "control", False, _wg_benign),
     WriteGuardRow(
         "refuse_session_child_running_custody",
         "fire",
@@ -3878,31 +3087,8 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         _wg_refuse_session_child_running_custody_fire,
     ),
     WriteGuardRow("refuse_session_child_running_custody", "control", False, _wg_benign),
-    WriteGuardRow(
-        "block_hand_authored_sidecar_creation",
-        "fire",
-        True,
-        _wg_hand_authored_sidecar_creation_fire,
-    ),
-    WriteGuardRow("block_hand_authored_sidecar_creation", "control", False, _wg_benign),
-    WriteGuardRow("block_home_dir_memo_delivery", "fire", True, _wg_home_dir_memo_delivery_fire),
-    WriteGuardRow("block_home_dir_memo_delivery", "control", False, _wg_benign),
     WriteGuardRow("block_drive_root_new_dir_write", "fire", True, _wg_drive_root_new_dir_write_fire),
     WriteGuardRow("block_drive_root_new_dir_write", "control", False, _wg_benign),
-    WriteGuardRow("block_home_root_write", "fire", True, _wg_home_root_write_fire),
-    WriteGuardRow("block_home_root_write", "control", False, _wg_benign),
-    WriteGuardRow("block_illegal_filename", "fire", True, _wg_illegal_filename_fire),
-    WriteGuardRow("block_illegal_filename", "control", False, _wg_benign),
-    WriteGuardRow("block_memo_status_hand_edit", "fire", True, _wg_memo_status_hand_edit_fire),
-    WriteGuardRow("block_memo_status_hand_edit", "control", False, _wg_benign),
-    WriteGuardRow(
-        "block_oss_mirror_memo_delivery", "fire", True, _wg_oss_mirror_memo_delivery_fire
-    ),
-    WriteGuardRow("block_oss_mirror_memo_delivery", "control", False, _wg_benign),
-    WriteGuardRow("block_priority_ledger_edit", "fire", True, _wg_priority_ledger_fire),
-    WriteGuardRow("block_priority_ledger_edit", "control", False, _wg_benign),
-    WriteGuardRow("block_subagent_archive_write", "fire", True, _wg_subagent_archive_write_fire),
-    WriteGuardRow("block_subagent_archive_write", "control", False, _wg_benign),
     WriteGuardRow(
         "block_subagent_grant_record_write",
         "control",
@@ -3928,130 +3114,31 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     ),
     WriteGuardRow("block_subagent_guard_grant_write", "control", False, _wg_benign),
     WriteGuardRow(
-        "block_subagent_plan_body_write", "fire", True, _wg_subagent_plan_body_write_fire
-    ),
-    WriteGuardRow("block_subagent_plan_body_write", "control", False, _wg_benign),
-    WriteGuardRow(
         "block_unauthorized_claude_md_write", "fire", True, _wg_unauthorized_claude_md_fire
     ),
     WriteGuardRow("block_unauthorized_claude_md_write", "control", False, _wg_benign),
-    WriteGuardRow("block_worktree_sentinel_write", "fire", True, _wg_worktree_sentinel_fire),
-    WriteGuardRow("block_worktree_sentinel_write", "control", False, _wg_benign),
-    WriteGuardRow("check_claude_md_size", "fire", True, _wg_check_claude_md_size_fire),
-    WriteGuardRow("check_claude_md_size", "control", False, _wg_benign),
-    WriteGuardRow(
-        "guard_concrete_path_citations", "fire", True, _wg_concrete_path_citations_fire
-    ),
-    WriteGuardRow("guard_concrete_path_citations", "control", False, _wg_benign),
     WriteGuardRow("guard_doctrine_surface_edits", "fire", True, _wg_doctrine_surface_edits_fire),
     WriteGuardRow("guard_doctrine_surface_edits", "control", False, _wg_benign),
     WriteGuardRow("guard_settings_json_write", "fire", True, _wg_settings_json_write_fire),
     WriteGuardRow("guard_settings_json_write", "control", False, _wg_benign),
-    WriteGuardRow("nudge_baton_body_bar", "fire", True, _wg_baton_body_bar_fire),
-    WriteGuardRow("nudge_baton_body_bar", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_dangling_sizing_citation", "fire", True, _wg_dangling_sizing_citation_fire
-    ),
-    WriteGuardRow("nudge_dangling_sizing_citation", "control", False, _wg_benign),
     WriteGuardRow("nudge_em_code_dispatch", "fire", True, _wg_em_code_dispatch_fire),
     WriteGuardRow("nudge_em_code_dispatch", "control", False, _wg_benign),
-    WriteGuardRow("nudge_handoff_ac_shape", "fire", True, _wg_handoff_ac_shape_fire),
-    WriteGuardRow("nudge_handoff_ac_shape", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_handoff_author_lint", "fire", True, _wg_handoff_author_lint_fire
-    ),
-    WriteGuardRow("nudge_handoff_author_lint", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_improvement_queue_write", "fire", True, _wg_improvement_queue_write_fire
-    ),
-    WriteGuardRow("nudge_improvement_queue_write", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_outbox_draft_frontmatter_shape",
-        "fire",
-        True,
-        _wg_outbox_draft_frontmatter_shape_fire,
-    ),
-    WriteGuardRow("nudge_outbox_draft_frontmatter_shape", "control", False, _wg_benign),
     WriteGuardRow("nudge_peer_notice_unread", "fire", True, _wg_peer_notice_unread_fire),
     WriteGuardRow("nudge_peer_notice_unread", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_plan_sidecar_family_split", "fire", True, _wg_plan_sidecar_family_split_fire
-    ),
-    WriteGuardRow("nudge_plan_sidecar_family_split", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_private_git_fact_resolver", "fire", True, _wg_private_git_fact_resolver_fire
-    ),
-    WriteGuardRow("nudge_private_git_fact_resolver", "control", False, _wg_benign),
-    WriteGuardRow("nudge_prose_queue_append", "fire", True, _wg_prose_queue_append_fire),
-    WriteGuardRow("nudge_prose_queue_append", "control", False, _wg_benign),
-    WriteGuardRow("nudge_prose_queue_creation", "fire", True, _wg_prose_queue_creation_fire),
-    WriteGuardRow("nudge_prose_queue_creation", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_sentinel_retained_review_sidecar",
-        "fire",
-        True,
-        _wg_sentinel_retained_review_sidecar_fire,
-    ),
-    WriteGuardRow("nudge_sentinel_retained_review_sidecar", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_session_display_name_as_identifier",
-        "fire",
-        True,
-        _wg_session_display_name_as_identifier_fire,
-    ),
-    WriteGuardRow("nudge_session_display_name_as_identifier", "control", False, _wg_benign),
     WriteGuardRow(
         "nudge_tasks_state_folder_split", "fire", True, _wg_tasks_state_folder_split_fire
     ),
     WriteGuardRow("nudge_tasks_state_folder_split", "control", False, _wg_benign),
-    WriteGuardRow("nudge_shell_shaped_spawn", "fire", True, _wg_shell_shaped_spawn_fire),
-    WriteGuardRow("nudge_shell_shaped_spawn", "control", False, _wg_benign),
-    WriteGuardRow(
-        "nudge_unmarked_spawning_test", "fire", True, _wg_unmarked_spawning_test_fire
-    ),
-    WriteGuardRow("nudge_unmarked_spawning_test", "control", False, _wg_benign),
-    WriteGuardRow("nudge_terminal_artifact_edit", "fire", True, _wg_terminal_artifact_edit_fire),
-    WriteGuardRow("nudge_terminal_artifact_edit", "control", False, _wg_benign),
     WriteGuardRow(
         "nudge_windows_subprocess_popup", "fire", True, _wg_windows_subprocess_popup_fire
     ),
     WriteGuardRow("nudge_windows_subprocess_popup", "control", False, _wg_benign),
-    WriteGuardRow(
-        "validate_frontmatter_schema_advisory",
-        "control",
-        False,
-        _wg_benign,
-        unverified_reason=(
-            "AC2-registration-only: this guard's real fire reads coordinator-content-repo's live schema "
-            "corpus/registry manifest off a sibling checkout (read_content_root()) -- not "
-            "reproducible from a synthetic scratch dir without standing up that sibling tree, "
-            "which is more environment state than this row is worth per the plan's own "
-            "lighter-path sanction."
-        ),
-    ),
-    WriteGuardRow(
-        "validate_frontmatter_schema_deny",
-        "control",
-        False,
-        _wg_benign,
-        unverified_reason=(
-            "AC2-registration-only: same sibling-checkout dependency as "
-            "validate_frontmatter_schema_advisory above."
-        ),
-    ),
     WriteGuardRow(
         "p4_checkout_before_edit", "fire", True, _wg_p4_checkout_before_edit_fire
     ),
     WriteGuardRow(
         "p4_checkout_before_edit", "control", False, _wg_p4_checkout_before_edit_control
     ),
-    WriteGuardRow(
-        "wiki_changelog_prose_advisory",
-        "fire",
-        True,
-        _wg_wiki_changelog_prose_advisory_fire,
-    ),
-    WriteGuardRow("wiki_changelog_prose_advisory", "control", False, _wg_benign),
 ]
 
 
@@ -4059,7 +3146,7 @@ _WG_NAMES, _WG_IMPORT_FAILED = write_guards_engine.discover_guard_names()
 #: Moved out of module scope into
 #: `test_guard_corpus_registration_invariants.py` (docs/plans/2026-08-07-
 #: install-dogfood-mechanical-residue.md, chunk C3, F13a) -- same rationale
-#: as `_FLIPPED_TO_ADVISORY_REWRITE` above. `_WG_NAMES`/`_WG_IMPORT_FAILED`
+#: as `CONFINEMENT_ROWS` above. `_WG_NAMES`/`_WG_IMPORT_FAILED`
 #: stay here as the shared computation the moved assertions depend on; a
 #: real import failure among the discovered write guards must still surface
 #: loudly, now as a failing test rather than a collection error.
@@ -4228,9 +3315,8 @@ from coordinator_core.hooks import nudge_named_agent_report_delivery as _hook_nu
 from coordinator_core.hooks import nudge_unauthorized_handoff as _hook_nudge_unauthorized_handoff
 from coordinator_core.hooks import postuse_advisory_dispatch as _hook_postuse_advisory_dispatch
 from coordinator_core.hooks import example_retrieval_repo_detect as _hook_example_retrieval_repo_detect
-from coordinator_core.hooks import flag_em_poll_in_flight as _hook_flag_em_poll_in_flight
 from coordinator_core.hooks import submit_engine_ask as _hook_submit_engine_ask
-from coordinator_core.hooks import guard_terminal_review as _hook_guard_terminal_review
+from coordinator_core.hooks import flag_em_poll_in_flight as _hook_flag_em_poll_in_flight
 from coordinator_core.hooks import guard_agent_route_admission as _hook_guard_agent_route_admission
 from coordinator_core.hooks import guard_brief_prescribed_method as _hook_guard_brief_prescribed_method
 from coordinator_core.hooks import guard_editor_python_direct as _hook_guard_editor_python_direct
@@ -4278,13 +3364,8 @@ from coordinator_core.hooks import guard_doctrine_changelog_prose as _hook_guard
 from coordinator_core.hooks import guard_doctrine_surface_ratio as _hook_guard_doctrine_surface_ratio
 from coordinator_core.hooks import guard_handoff_summary_cap_on_write as _hook_guard_handoff_summary_cap_on_write
 from coordinator_core.hooks import guard_hook_generation_self_probe as _hook_guard_hook_generation_self_probe
-from coordinator_core.hooks import guard_host_subagent_bash_ban as _hook_guard_host_subagent_bash_ban
-from coordinator_core.hooks import guard_host_subagent_bash_spawn_shapes as _hook_guard_host_subagent_bash_spawn_shapes
-from coordinator_core.hooks import guard_manufactured_blocker as _hook_guard_manufactured_blocker
 from coordinator_core.hooks import guard_named_dispatch_tool_restriction as _hook_guard_named_dispatch_tool_restriction
 from coordinator_core.hooks import guard_posix_invocation_doctrine_write as _hook_guard_posix_invocation_doctrine_write
-from coordinator_core.hooks import guard_python_syntax_on_write as _hook_guard_python_syntax_on_write
-from coordinator_core.hooks import guard_repo_setup_claude_home_refusal as _hook_guard_repo_setup_claude_home_refusal
 from coordinator_core.hooks import guard_test_tree_git_fixture_spawn as _hook_guard_test_tree_git_fixture_spawn
 from coordinator_core.hooks import nudge_cross_repo_cwd_boundary as _hook_nudge_cross_repo_cwd_boundary
 from coordinator_core.warm.skew import _engine_stamp_path
@@ -4853,7 +3934,7 @@ def _fire_postuse_advisory_dispatch_control() -> Optional[Dict[str, Any]]:
 # manifest lookup itself is left real, only the example-game-repo legs are forced
 # absent so this row exercises the UNINITIALIZED banner path regardless of
 def _git_scratch_repo(scratch: str) -> None:
-    subprocess.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
 
 
 def _fire_flag_em_poll_in_flight_with(transcript_tools: List[str], run_in_flight: bool) -> Optional[Dict[str, Any]]:
@@ -5030,29 +4111,6 @@ def _fire_submit_engine_ask_subagent() -> Optional[Dict[str, Any]]:
     return _fire_submit_engine_ask_with("submit", subagent=True)
 
 
-def _fire_guard_terminal_review_with(commit_path: str) -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gtr-", dir=_neutral_scratch_parent()) as scratch:
-        _git_scratch_repo(scratch)
-        (Path(scratch) / commit_path).write_text("x = 1\n", encoding="utf-8")
-        subprocess.run(["git", "-C", scratch, "add", commit_path], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
-            ["git", "-C", scratch, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
-             "-m", "work", "-m", "Session-Id: sess-gtr"],
-            check=True,
-            **no_console_passthrough_kwargs(),
-        )
-        payload = {"session_id": "sess-gtr", "cwd": scratch, "stop_hook_active": False}
-        return _hook_envelope_from_message(_hook_guard_terminal_review.op(payload))
-
-
-def _fire_guard_terminal_review() -> Optional[Dict[str, Any]]:
-    return _fire_guard_terminal_review_with("app.py")
-
-
-def _fire_guard_terminal_review_control() -> Optional[Dict[str, Any]]:
-    return _fire_guard_terminal_review_with("notes.md")
-
-
 _ROUTE_TABLE_UE = {
     "schema_version": 1,
     "default_agent_type": "coordinator:executor",
@@ -5107,7 +4165,7 @@ def _fire_guard_agent_route_admission_control() -> Optional[Dict[str, Any]]:
 
 def _fire_guard_brief_prescribed_method_with(prompt: str) -> Optional[Dict[str, Any]]:
     table = dict(_ROUTE_TABLE_UE)
-    table["brief_lint"] = {"prescribed_method_patterns": [r"ue_\w+_job\.py"], "level": "warn"}
+    table["brief_lint"] = {"prescribed_method_patterns": [r"\bue_\w+_job\.py\b"], "level": "warn"}
 
     def _fire(scratch: str) -> Optional[Dict[str, Any]]:
         payload = {"tool_name": "Agent", "tool_input": {"prompt": prompt, "subagent_type": "Explore"}, "cwd": scratch}
@@ -5390,8 +4448,13 @@ def _fire_allow_emitted_workflow_fire_control() -> Optional[Dict[str, Any]]:
 
 
 def _fire_assert_em_role() -> Optional[Dict[str, Any]]:
+    from coordinator_core import env_locality
+
     payload = {"payload": {"cwd": "/tmp", "session_id": "sess-aer"}}
-    return _to_envelope_or_none(_run_maybe_async(_hook_assert_em_role._handler(payload)))
+    with pytest.MonkeyPatch.context() as mp:
+        # The message names the box's own processor; its length is the host's, not the author's.
+        mp.setattr(env_locality, "box_hardware", lambda: env_locality.BoxHardware("Apple M2", 8, 8, 16 * 2**30))
+        return _to_envelope_or_none(_run_maybe_async(_hook_assert_em_role._handler(payload)))
 
 
 def _fire_block_dispatch_suite_invocation() -> Optional[Dict[str, Any]]:
@@ -5946,46 +5009,6 @@ def _fire_guard_hook_generation_self_probe_control() -> Optional[Dict[str, Any]]
         return _to_envelope_or_none(_run_maybe_async(_hook_guard_hook_generation_self_probe._handler({})))
 
 
-def _fire_guard_host_subagent_bash_ban() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ghsb-", dir=_neutral_scratch_parent()) as scratch:
-        scratch_dir = Path(scratch)
-        (scratch_dir / "coordinator.local.md").write_text("---\nsubagent_bash_policy: deny\n---\n")
-        payload = {
-            "tool_name": "Bash",
-            "tool_input": {"command": "ls"},
-            "cwd": str(scratch_dir),
-            "agent_id": "aexecutor-1234567890abcdef",
-        }
-        return _to_envelope_or_none(_run_maybe_async(_hook_guard_host_subagent_bash_ban._handler(payload)))
-
-
-def _fire_guard_host_subagent_bash_ban_control() -> Optional[Dict[str, Any]]:
-    payload = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
-    return _to_envelope_or_none(_run_maybe_async(_hook_guard_host_subagent_bash_ban._handler(payload)))
-
-
-def _fire_guard_host_subagent_bash_spawn_shapes() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ghsss-", dir=_neutral_scratch_parent()) as scratch:
-        scratch_dir = Path(scratch)
-        (scratch_dir / "coordinator.local.md").write_text("---\nsubagent_bash_spawn_shapes: deny\n---\n")
-        payload = {
-            "tool_name": "Bash",
-            "tool_input": {"command": "cat foo.txt | head -20"},
-            "cwd": str(scratch_dir),
-            "agent_id": "aexecutor-1234567890abcdef",
-        }
-        return _to_envelope_or_none(
-            _run_maybe_async(_hook_guard_host_subagent_bash_spawn_shapes._handler(payload))
-        )
-
-
-def _fire_guard_host_subagent_bash_spawn_shapes_control() -> Optional[Dict[str, Any]]:
-    payload = {"tool_name": "Bash", "tool_input": {"command": "npm test"}}
-    return _to_envelope_or_none(
-        _run_maybe_async(_hook_guard_host_subagent_bash_spawn_shapes._handler(payload))
-    )
-
-
 def _stop_envelope_or_none(result: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Stop/SubagentStop drop `hookSpecificOutput` (`_hook_envelope.event_advisory`,
     `deny`): an advisory is top-level `systemMessage`, a hold is `{"decision": "block",
@@ -5997,40 +5020,6 @@ def _stop_envelope_or_none(result: Optional[Dict[str, Any]]) -> Optional[Dict[st
     if isinstance(text, str) and text:
         return {"hookSpecificOutput": {"additionalContext": text}}
     return _to_envelope_or_none(result)
-
-
-def _fire_guard_manufactured_blocker() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gmb-", dir=_neutral_scratch_parent()) as scratch:
-        transcript = Path(scratch) / "t.jsonl"
-        with open(transcript, "w", encoding="utf-8") as fh:
-            fh.write(
-                _json.dumps(
-                    {
-                        "type": "assistant",
-                        "message": {"content": [{"type": "text", "text": "Proceeding with the next step."}]},
-                    }
-                )
-                + "\n"
-            )
-        payload = {"payload": {"transcript_path": str(transcript), "session_id": "sess-gmb", "cwd": scratch}}
-        return _stop_envelope_or_none(_hook_guard_manufactured_blocker._handler(payload))
-
-
-def _fire_guard_manufactured_blocker_control() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gmb-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-        transcript = Path(scratch) / "t.jsonl"
-        with open(transcript, "w", encoding="utf-8") as fh:
-            fh.write(
-                _json.dumps(
-                    {
-                        "type": "assistant",
-                        "message": {"content": [{"type": "text", "text": "Done. Fixed, verified, closed."}]},
-                    }
-                )
-                + "\n"
-            )
-        payload = {"payload": {"transcript_path": str(transcript), "session_id": "sess-gmb-2", "cwd": scratch}}
-        return _stop_envelope_or_none(_hook_guard_manufactured_blocker._handler(payload))
 
 
 def _fire_guard_named_dispatch_tool_restriction() -> Optional[Dict[str, Any]]:
@@ -6071,53 +5060,6 @@ def _fire_guard_posix_invocation_doctrine_write_control() -> Optional[Dict[str, 
         return _to_envelope_or_none(
             _run_maybe_async(_hook_guard_posix_invocation_doctrine_write._handler(payload))
         )
-
-
-def _fire_guard_python_syntax_on_write() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gpsw-", dir=_neutral_scratch_parent()) as scratch:
-        target = Path(scratch) / "coordinator_core" / "hooks" / "fake_mod.py"
-        target.parent.mkdir(parents=True)
-        payload = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "def f(:\n    pass"}}
-        return _to_envelope_or_none(_run_maybe_async(_hook_guard_python_syntax_on_write._handler(payload)))
-
-
-def _fire_guard_python_syntax_on_write_control() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gpsw-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-        target = Path(scratch) / "coordinator_core" / "hooks" / "fake_mod.py"
-        target.parent.mkdir(parents=True)
-        payload = {
-            "tool_name": "Write",
-            "tool_input": {"file_path": str(target), "content": "def f():\n    pass\n"},
-        }
-        return _to_envelope_or_none(_run_maybe_async(_hook_guard_python_syntax_on_write._handler(payload)))
-
-
-def _fire_guard_repo_setup_claude_home_refusal() -> Optional[Dict[str, Any]]:
-    with pytest.MonkeyPatch.context() as mp:
-        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-grschr-", dir=_neutral_scratch_parent()) as scratch:
-            mp.setenv("CLAUDE_CONFIG_DIR", scratch)
-            payload = {
-                "tool_name": "Bash",
-                "tool_input": {"command": "python3 -m coordinator_core.install.scaffold_structure"},
-                "cwd": scratch,
-            }
-            return _to_envelope_or_none(
-                _run_maybe_async(_hook_guard_repo_setup_claude_home_refusal._handler(payload))
-            )
-
-
-def _fire_guard_repo_setup_claude_home_refusal_control() -> Optional[Dict[str, Any]]:
-    with pytest.MonkeyPatch.context() as mp:
-        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-grschr-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-            mp.setenv("CLAUDE_CONFIG_DIR", scratch)
-            payload = {
-                "tool_name": "Bash",
-                "tool_input": {"command": "python3 -m coordinator_core.install.scaffold_structure --dry-run"},
-                "cwd": scratch,
-            }
-            return _to_envelope_or_none(
-                _run_maybe_async(_hook_guard_repo_setup_claude_home_refusal._handler(payload))
-            )
 
 
 def _fire_guard_test_tree_git_fixture_spawn() -> Optional[Dict[str, Any]]:
@@ -6318,14 +5260,23 @@ def _fire_preuse_agent_dispatch_control() -> Optional[Dict[str, Any]]:
 
 
 def _fire_preuse_bash_dispatch() -> Optional[Dict[str, Any]]:
-    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-pbd-", dir=_neutral_scratch_parent()) as scratch:
-        os.makedirs(os.path.join(scratch, ".git"))
-        (Path(scratch) / "coordinator.local.md").write_text("---\nsubagent_bash_policy: deny\n---\n")
+    """`git add -A` in a repo the machine registry lists; the guard is silent in any other repo."""
+    with pytest.MonkeyPatch.context() as mp, tempfile.TemporaryDirectory(
+        prefix="guard-message-corpus-pbd-", dir=_neutral_scratch_parent()
+    ) as scratch:
+        repo = Path(scratch) / "repo"
+        repo.mkdir()
+        git_setup.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+        registry = Path(scratch) / "registry"
+        registry.mkdir()
+        (registry / "registry.local.toml").write_text(
+            '[repos]\nproject_x = "%s"\n' % repo.as_posix(), encoding="utf-8"
+        )
+        mp.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
         payload = {
             "tool_name": "Bash",
-            "tool_input": {"command": "ls"},
-            "cwd": scratch,
-            "agent_id": "aexecutor-1234567890abcdef",
+            "tool_input": {"command": "git -C %s add -A" % repo.as_posix()},
+            "cwd": str(repo),
             "session_id": "sess-pbd",
         }
         return _to_envelope_or_none(_run_maybe_async(_hook_preuse_bash_dispatch._handler(payload)))
@@ -6439,7 +5390,9 @@ def _orientation_payload(scratch: str) -> Dict[str, Any]:
 
 
 def _pin_engine_resolved(mp: pytest.MonkeyPatch) -> None:
-    """Resolves the engine so the banner never renders the host-dependent no-engine fetch line."""
+    """Resolves the engine and gives the volume room, so the banner never renders the host-dependent no-engine
+    fetch line or low-disk line."""
+    mp.setattr(_hook_project_orientation, "_free_fraction", lambda repo_root: 0.5)
     mp.setattr(
         _hook_project_orientation,
         "_resolve_engine_root_with_class",
@@ -6667,8 +5620,8 @@ def _fire_stop_dispatch() -> Optional[Dict[str, Any]]:
 
 def _fire_stop_dispatch_control() -> Optional[Dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="guard-message-corpus-sd-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-        subprocess.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "-C", scratch, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
             check=True,
             **no_console_passthrough_kwargs(),
@@ -6849,6 +5802,171 @@ def _fire_session_start_watch_presence_control() -> Optional[Dict[str, Any]]:
             return _to_envelope_or_none(
                 _run_maybe_async(_hook_session_start_watch_presence._handler(payload))
             )
+
+
+def _hooks_scratch() -> "tempfile.TemporaryDirectory":
+    return tempfile.TemporaryDirectory(prefix="guard-message-corpus-gc-", dir=_neutral_scratch_parent())
+
+
+def _fire_guard_engine_corpus_only(marked: bool, command: str = "example-retrieval-repo search x") -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import guard_engine_corpus_only as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "apply_guard_level", lambda name, envelope, **kw: envelope)
+        mp.setattr(hook, "repo_opts_out", lambda root: not marked)
+        mp.setattr(hook, "spawn_prompt", lambda payload: "marked")
+        mp.setattr(hook, "marked_commit", lambda prompt: "abc1234")
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "agent_id": "a1", "cwd": "/nonexistent"}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_guard_family_stage_prompt(preamble: bool) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import guard_family_stage_prompt_preamble as hook
+    from coordinator_core.ops.workflow_fire.worker_preamble import PREAMBLE
+
+    with _hooks_scratch() as scratch:
+        (Path(scratch) / "p.txt").write_text((PREAMBLE if preamble else "") + "brief", encoding="utf-8")
+        payload = {"tool_name": "Bash", "tool_input": {"command": "grok --prompt-file p.txt"}, "cwd": scratch, "env": {}}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_guard_grep_tool_scope(target: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import guard_grep_tool_scope as hook
+
+    with _hooks_scratch() as scratch:
+        os.makedirs(os.path.join(scratch, ".git"))
+        os.makedirs(os.path.join(scratch, "pkg"))
+        payload = {"tool_name": "Grep", "tool_input": {"path": os.path.join(scratch, target)}, "cwd": scratch}
+        return _to_envelope_or_none(hook.evaluate(payload))
+
+
+def _fire_nudge_em_agent_dispatch(role: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import nudge_em_agent_dispatch as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "claim_once", lambda session_id, key: True)
+        mp.setattr(hook, "_pm_requested_direct_agents", lambda params, repo_root: False)
+        mp.setattr(hook, "_engine_free", lambda params, repo_root: False)
+        payload = {"tool_name": "Agent", "session_id": "sess-gc", "tool_input": {"subagent_type": role, "prompt": "look"}}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_postuse_declaration_gate(file_name: str) -> Optional[Dict[str, Any]]:
+    """The plugin's gate and lint scripts are stand-ins; the wrapping text is the module's own."""
+    from types import SimpleNamespace
+
+    from coordinator_core.hooks import postuse_declaration_gate as hook
+
+    with _hooks_scratch() as scratch:
+        root = Path(scratch)
+        (root / "hooks").mkdir()
+        (root / "hooks" / "hooks.json").write_text("{}", encoding="utf-8")
+        (root / "a.py").write_text("def f(): pass", encoding="utf-8")
+        gate = SimpleNamespace(
+            _repo_root=lambda d: root,
+            _is_scannable=lambda rel: True,
+            _relative=lambda r, a: a.name,
+            scan=lambda r, paths, ref: ([{"path": "a.py"}], []),
+            _render=lambda f: "a.py:1 f",
+            run_ty=lambda paths, timeout: SimpleNamespace(ran=False, returncode=None, output=""),
+        )
+        lint = SimpleNamespace(
+            findings=lambda hooks_json: [{"event": "Stop", "matcher": "", "script": "x.py", "status": "unlisted"}]
+        )
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(hook, "_load_script", lambda plugin_root, name, mod: lint if name == "hook_door_lint.py" else gate)
+            payload = {"tool_input": {"file_path": str(root / file_name)}, "cwd": scratch}
+            return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_path_fault(path_value: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import postusefailure_path_fault_advisory as hook
+
+    payload = {"tool_name": "Bash", "error": "git: command not found", "env": {"PATH": path_value}}
+    return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_path_fault_delivery_reason() -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import postusefailure_path_fault_advisory as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            hook,
+            "diagnose_delivery",
+            lambda payload, **kw: {"reason": "session_gone", "evidence": "grok session 1234abcd pid 1 is gone"},
+        )
+        return _to_envelope_or_none(hook._handler({"tool_name": "SendMessage"}))
+
+
+def _fire_preuse_monitor(command: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import preuse_monitor_dispatch as hook
+
+    return _to_envelope_or_none(hook._handler({"tool_name": "Monitor", "tool_input": {"command": command}}))
+
+
+def _fire_preuse_workflow(name: str, answer: Any) -> Optional[Dict[str, Any]]:
+    """`answer` stands in for the submit op; an exception instance is raised."""
+    from coordinator_core.hooks import preuse_workflow_dispatch as hook
+
+    def _submit_stub(payload):
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "_load_handler", lambda module: _submit_stub if "submit" in module else (lambda payload: {}))
+        return _to_envelope_or_none(hook._handler({"tool_name": "Workflow", "tool_input": {"name": name}}))
+
+
+def _fire_group_em_autoenter(exit_code: int, is_home: bool = True) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import session_start_group_em_autoenter as hook
+
+    entered = {"standing": {"claimed": True}, "roster": [{"candidate": True}], "roster_considered": 3}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook.gem_home, "is_home", lambda cwd: is_home)
+        mp.setattr(hook, "_spawn_autolink", lambda: None)
+        mp.setattr(
+            hook,
+            "_enter",
+            lambda cwd, sid: (exit_code, {} if exit_code else entered, "no proof in transcript" if exit_code else ""),
+        )
+        mp.setattr(hook, "_box_blocks", lambda cwd, sid, ent: [])
+        payload = {"source": "startup", "session_id": "sess-gc", "cwd": "/nonexistent"}
+        return _to_envelope_or_none(hook._handler(payload))
+
+
+def _fire_session_start_thread_caps() -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import session_start_thread_caps as hook
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "thread_cap", lambda: 4)
+        return _to_envelope_or_none(hook._handler({"env": {}}))
+
+
+def _fire_unreal_training_notice(declared: bool) -> Optional[Dict[str, Any]]:
+    from coordinator_core import ue_project_detection
+    from coordinator_core.hooks import subagent_start_unreal_training_notice as hook
+
+    with _hooks_scratch() as scratch, pytest.MonkeyPatch.context() as mp:
+        (Path(scratch) / "coordinator.local.md").write_text("", encoding="utf-8")
+        mp.setattr(ue_project_detection, "declared_ue", lambda root: declared)
+        mp.setattr(hook, "addon_path", lambda filename: "")
+        return _to_envelope_or_none(hook._handler({"cwd": scratch}))
+
+
+def _fire_ue_research_first(ue_repo: bool) -> Optional[Dict[str, Any]]:
+    """The plugin lib is a stand-in; only the line this module appends is its own text."""
+    from types import SimpleNamespace
+
+    from coordinator_core.hooks import ue_research_first as hook
+
+    lib = SimpleNamespace(NAG_TEXT="UE repo: research first.", is_ue_project=lambda root: ue_repo)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hook, "_plugin_enabled", lambda home: True)
+        mp.setattr(hook, "_lib_path", lambda home: Path("lib"))
+        mp.setattr(hook, "_load_lib", lambda path: lib)
+        payload = {"hook_event_name": "SessionStart", "cwd": "/nonexistent", "env": {"HOME": "/nonexistent"}}
+        return _to_envelope_or_none(hook._handler(payload))
 
 
 HOOK_ROWS: List[HookRow] = [
@@ -7104,8 +6222,6 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("submit_bug_blitz", "fire-non-repo", True, _fire_submit_bug_blitz_non_repo),
     HookRow("submit_bug_blitz", "fire-subagent-submits", True, _fire_submit_bug_blitz_subagent),
     HookRow("submit_bug_blitz", "control-other-workflow", False, _fire_submit_bug_blitz_control),
-    HookRow("guard_terminal_review", "fire-unreviewed-code-commit", True, _fire_guard_terminal_review),
-    HookRow("guard_terminal_review", "control-doc-only-commit", False, _fire_guard_terminal_review_control),
     HookRow("guard_agent_route_admission", "fire-uncovered-subagent-type", True, _fire_guard_agent_route_admission),
     HookRow("guard_agent_route_admission", "control-covering-subagent-type", False, _fire_guard_agent_route_admission_control),
     HookRow("guard_brief_prescribed_method", "fire-prescribed-method", True, _fire_guard_brief_prescribed_method),
@@ -7299,32 +6415,6 @@ HOOK_ROWS: List[HookRow] = [
         False,
         _fire_guard_hook_generation_self_probe_control,
     ),
-    HookRow("guard_host_subagent_bash_ban", "fire-deny-policy", True, _fire_guard_host_subagent_bash_ban),
-    HookRow(
-        "guard_host_subagent_bash_ban",
-        "control-no-policy",
-        False,
-        _fire_guard_host_subagent_bash_ban_control,
-    ),
-    HookRow(
-        "guard_host_subagent_bash_spawn_shapes",
-        "fire-deny-spawn-shape",
-        True,
-        _fire_guard_host_subagent_bash_spawn_shapes,
-    ),
-    HookRow(
-        "guard_host_subagent_bash_spawn_shapes",
-        "control-no-policy",
-        False,
-        _fire_guard_host_subagent_bash_spawn_shapes_control,
-    ),
-    HookRow("guard_manufactured_blocker", "fire-declarative-stall", True, _fire_guard_manufactured_blocker),
-    HookRow(
-        "guard_manufactured_blocker",
-        "control-real-completion",
-        False,
-        _fire_guard_manufactured_blocker_control,
-    ),
     HookRow(
         "guard_named_dispatch_tool_restriction",
         "fire-named-explore",
@@ -7348,25 +6438,6 @@ HOOK_ROWS: List[HookRow] = [
         "control-plain-text",
         False,
         _fire_guard_posix_invocation_doctrine_write_control,
-    ),
-    HookRow("guard_python_syntax_on_write", "fire-syntax-error", True, _fire_guard_python_syntax_on_write),
-    HookRow(
-        "guard_python_syntax_on_write",
-        "control-valid-syntax",
-        False,
-        _fire_guard_python_syntax_on_write_control,
-    ),
-    HookRow(
-        "guard_repo_setup_claude_home_refusal",
-        "fire-claude-home-target",
-        True,
-        _fire_guard_repo_setup_claude_home_refusal,
-    ),
-    HookRow(
-        "guard_repo_setup_claude_home_refusal",
-        "control-dry-run",
-        False,
-        _fire_guard_repo_setup_claude_home_refusal_control,
     ),
     HookRow(
         "guard_test_tree_git_fixture_spawn",
@@ -7430,7 +6501,7 @@ HOOK_ROWS: List[HookRow] = [
     ),
     HookRow("preuse_agent_dispatch", "fire-unenumerated-type", True, _fire_preuse_agent_dispatch),
     HookRow("preuse_agent_dispatch", "control-empty-input", False, _fire_preuse_agent_dispatch_control),
-    HookRow("preuse_bash_dispatch", "fire-host-ban", True, _fire_preuse_bash_dispatch),
+    HookRow("preuse_bash_dispatch", "fire-blanket-add", True, _fire_preuse_bash_dispatch),
     HookRow("preuse_bash_dispatch", "control-no-chain-hit", False, _fire_preuse_bash_dispatch_control),
     HookRow("preuse_sendmessage_dispatch", "fire-chatty-run-first-send", True, _fire_preuse_sendmessage_dispatch),
     HookRow("preuse_sendmessage_dispatch", "control-not-sendmessage", False, _fire_preuse_sendmessage_dispatch_control),
@@ -7489,6 +6560,35 @@ HOOK_ROWS: List[HookRow] = [
     HookRow(
         "strip_worktree_isolation", "control-no-isolation", False, _fire_strip_worktree_isolation_control
     ),
+    HookRow("guard_engine_corpus_only", "fire-repo-opts-out", True, lambda: _fire_guard_engine_corpus_only(False)),
+    HookRow("guard_engine_corpus_only", "fire-marked-worker", True, lambda: _fire_guard_engine_corpus_only(True)),
+    HookRow("guard_engine_corpus_only", "control-unrelated-command", False, lambda: _fire_guard_engine_corpus_only(True, "git status")),
+    HookRow("guard_family_stage_prompt_preamble", "fire-no-preamble", True, lambda: _fire_guard_family_stage_prompt(False)),
+    HookRow("guard_family_stage_prompt_preamble", "control-preamble", False, lambda: _fire_guard_family_stage_prompt(True)),
+    HookRow("guard_grep_tool_scope", "fire-repo-root", True, lambda: _fire_guard_grep_tool_scope(".")),
+    HookRow("guard_grep_tool_scope", "control-subpath", False, lambda: _fire_guard_grep_tool_scope("pkg")),
+    HookRow("nudge_em_agent_dispatch", "fire-executor", True, lambda: _fire_nudge_em_agent_dispatch("executor")),
+    HookRow("nudge_em_agent_dispatch", "control-exempt-role", False, lambda: _fire_nudge_em_agent_dispatch("Explore")),
+    HookRow("postuse_declaration_gate", "fire-undeclared-return", True, lambda: _fire_postuse_declaration_gate("a.py")),
+    HookRow("postuse_declaration_gate", "fire-unlisted-hook", True, lambda: _fire_postuse_declaration_gate("hooks/hooks.json")),
+    HookRow("postuse_declaration_gate", "control-non-python", False, lambda: _fire_postuse_declaration_gate("a.md")),
+    HookRow("postusefailure_path_fault_advisory", "fire-placeholder-path", True, lambda: _fire_path_fault("<dir>")),
+    HookRow("postusefailure_path_fault_advisory", "fire-delivery-reason", True, _fire_path_fault_delivery_reason),
+    HookRow("postusefailure_path_fault_advisory", "control-real-path", False, lambda: _fire_path_fault("/usr/bin")),
+    HookRow("preuse_monitor_dispatch", "fire-threshold-watch", True, lambda: _fire_preuse_monitor("tail -f x.log | grep -q FAILED")),
+    HookRow("preuse_monitor_dispatch", "fire-timer-only", True, lambda: _fire_preuse_monitor("sleep 60")),
+    HookRow("preuse_monitor_dispatch", "control-stream", False, lambda: _fire_preuse_monitor("tail -f x.log")),
+    HookRow("preuse_workflow_dispatch", "fire-submit-raises", True, lambda: _fire_preuse_workflow("engine-ask", RuntimeError("boom"))),
+    HookRow("preuse_workflow_dispatch", "fire-no-run", True, lambda: _fire_preuse_workflow("bug-blitz", {"systemMessage": "bad args"})),
+    HookRow("preuse_workflow_dispatch", "control-non-stub", False, lambda: _fire_preuse_workflow("other", None)),
+    HookRow("session_start_group_em_autoenter", "fire-entered", True, lambda: _fire_group_em_autoenter(0)),
+    HookRow("session_start_group_em_autoenter", "fire-not-entered", True, lambda: _fire_group_em_autoenter(8)),
+    HookRow("session_start_group_em_autoenter", "control-not-home", False, lambda: _fire_group_em_autoenter(0, False)),
+    HookRow("session_start_thread_caps", "fire-always", True, _fire_session_start_thread_caps),
+    HookRow("subagent_start_unreal_training_notice", "fire-ue-repo", True, lambda: _fire_unreal_training_notice(True)),
+    HookRow("subagent_start_unreal_training_notice", "control-not-ue", False, lambda: _fire_unreal_training_notice(False)),
+    HookRow("ue_research_first", "fire-ue-repo", True, lambda: _fire_ue_research_first(True)),
+    HookRow("ue_research_first", "control-not-ue", False, lambda: _fire_ue_research_first(False)),
 ]
 
 
@@ -7759,7 +6859,7 @@ def test_every_confinement_guard_has_a_non_firing_control_row():
     non_firing_guards = {row.guard for row in CONFINEMENT_ROWS if not row.expected_speaker}
     assert non_firing_guards >= {
         name for name, _ in CONFINEMENT_GUARDS
-    } - _FLIPPED_TO_ADVISORY_REWRITE
+    }
 
 
 def test_every_advisory_and_platform_guard_has_a_non_firing_control_row():
@@ -7910,7 +7010,10 @@ def test_every_hooks_row_guard_has_a_non_firing_control_row():
         on this corpus's own real-repo-anchored run, so its own
         CONCATENATE-ALL aggregate has no reachable silent cell here
         either -- same shape as `cater_subagent_start`'s own fan-in
-        exception above."""
+        exception above.
+
+    `session_start_thread_caps` is the same: `_handler` has one return,
+    `context_only(...)`."""
     non_firing = {row.guard for row in HOOK_ROWS if not row.expected_speaker}
     expected = {row.guard for row in HOOK_ROWS} - {
         "nudge_unrouted_sizing",
@@ -7920,6 +7023,7 @@ def test_every_hooks_row_guard_has_a_non_firing_control_row():
         "project_orientation",
         "session_start_announce_job_mode",
         "sessionstart_dispatch",
+        "session_start_thread_caps",
     }
     assert non_firing == expected
 

@@ -54,7 +54,7 @@ def native_parser():
     def parse(text):
         # Exact native fixture, no shell, model, service, inherited pipe or fallback.
         result=subprocess.run([str(executable),text],stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.returncode==0
     return parse
 

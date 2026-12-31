@@ -1622,13 +1622,8 @@ def main(argv=None) -> int:
         default="auto",
         help=(
             "whether coordinator:* agent types resolve on this host. Default `auto`: DETECTED "
-            "from the plugin root's own agents/ directory, never assumed. `false` is NOT the "
-            "safe direction on a box carrying the write guards — an undeclared agentType is "
-            "stamped `workflow-subagent`, which is on no roster, so the guards confine the "
-            "planner out of writing any plan at all. Measured: a whole wave of plans refused by "
-            "`block_subagent_plan_body_write`, with `plan-spine-check.py` denied alongside it. "
-            "A field whose wrong value costs a whole wave silently cannot have a default — the "
-            "same rule this module already applies to `executionOpen`."
+            "from the plugin root's own agents/ directory. An undeclared agentType is "
+            "stamped `workflow-subagent`, so a planner can lose its role."
         ),
     )
     ap.add_argument(

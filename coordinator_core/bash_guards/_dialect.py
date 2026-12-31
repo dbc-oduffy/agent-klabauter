@@ -26,8 +26,8 @@ OUTPUT SHAPE -- deliberately NOT a new segmentation abstraction. The
 PowerShell tokenizer below (`_powershell_tokens`) emits a `List[str]`
 token stream shaped so it can be handed DIRECTLY to
 `_command_tokenizer.segments_from_tokens_with_pipe_flag` /
-`segments_from_tokens_simple` UNCHANGED: a PowerShell `;` statement
-separator becomes the literal token `";"`, and a leading `&` call-operator
+`segments_from_tokens_simple` UNCHANGED: a PowerShell `;` or a newline
+between executable statements becomes the literal token `";"`, and a leading `&` call-operator
 becomes the literal token `"&"` -- both already recognized separator
 punctuation by `_command_tokenizer._SEPARATOR_TOKEN_RE`. This is what lets
 `tokenize_command`'s callers (C4/C5's per-guard conversions) reuse the
@@ -459,7 +459,85 @@ def _parse_powershell(cmd_text: str) -> Tree:
     return parser.parse(cmd_text.encode("utf-8", errors="surrogateescape"))
 
 
-def _flatten_powershell_tokens(node, src: bytes) -> List[str]:
+def _data_end(node, src: bytes) -> int:
+    """End of a closed Bash heredoc to cat or tee on a dual-dialect host."""
+    if node.type != "pipeline" or b"<<" not in src[node.start_byte:node.end_byte]:
+        return 0
+    from coordinator_core.protected_rm_target import _quoted_segments, _verb_and_args
+    from coordinator_core.remote_rm_target import _HEREDOC_RE, _ssh
+
+    line = src[node.start_byte:node.end_byte].decode("utf-8", errors="surrogateescape")
+    intro = _HEREDOC_RE.search(line)
+    if not intro or intro.end() != len(line):
+        return 0
+    parts = _quoted_segments(line[:intro.start()])
+    if len(parts) != 1:
+        return 0
+    verb, args = _verb_and_args(parts[0])
+    if verb == "ssh":
+        target = _ssh(args)
+        parts = _quoted_segments(" ".join(target.words)) if target else []
+        verb = _verb_and_args(parts[0])[0] if len(parts) == 1 else ""
+    if verb not in ("cat", "tee"):
+        return 0
+    tag = intro[2].strip("'\"").encode("utf-8", errors="surrogateescape")
+    tabs = rb"\t*" if intro[1] else b""
+    end = re.compile(rb"^" + tabs + re.escape(tag) + rb"\r?$", re.MULTILINE).search(src, node.end_byte)
+    return end.end() if end else 0
+
+
+def _invoked_block(node, src: bytes) -> bool:
+    """A script block literal can be a value or an executable body."""
+    parent = node.parent
+    while parent is not None and parent.type in (
+        "unary_expression", "pipeline_chain", "pipeline", "parenthesized_expression",
+    ):
+        parent = parent.parent
+    if parent is None:
+        return False
+    if parent.type in ("command_name_expr", "switch_clause_condition"):
+        return True
+    if parent.type == "invocation_expression":
+        return any(
+            part.type == "member_name"
+            and src[part.start_byte:part.end_byte].lower() in (b"invoke", b"invokereturnasis")
+            for part in parent.children
+        )
+    if parent.type != "command_elements":
+        return False
+    name = parent.parent.child_by_field_name("command_name")
+    if name is None:
+        return False
+    raw = src[name.start_byte:name.end_byte].decode("utf-8", errors="surrogateescape")
+    verb = _command_tokenizer.normalize_executable_basename(_strip_ps_quotes(raw))
+    if verb in ("pwsh", "powershell"):
+        # A script block can itself be the command. After -File or a
+        # positional script, a block is just an argument to that script.
+        implicit = True
+        command = False
+        for part in parent.children:
+            if part.type in ("command_argument_sep", "comment"):
+                continue
+            here = part.start_byte <= node.start_byte < part.end_byte
+            if command or here:
+                return here and (command or implicit)
+            if part.type != "command_parameter":
+                implicit = False
+                continue
+            flag = src[part.start_byte:part.end_byte].lower()
+            if flag in (b"-file", b"-f", b"-encodedcommand", b"-ec", b"-e"):
+                return False
+            command = flag.startswith(b"-c") and b"-command".startswith(flag)
+            if flag not in (b"-noprofile", b"-nop", b"-nologo", b"-nol", b"-noninteractive", b"-noni"):
+                implicit = False
+        return False
+    return verb in (
+        "foreach-object", "foreach", "%", "where-object", "where", "?",
+        "invoke-command", "icm", "start-job", "start-threadjob", "measure-command",
+    )
+
+
+def _flatten_powershell_tokens(node, src: bytes, executable: bool = True) -> List[str]:
     """Walk a `tree-sitter-pwsh` parse tree and emit a flat `List[str]`
     token stream shaped for `_command_tokenizer.segments_from_tokens_*`
     (see module docstring "Output shape").
@@ -497,15 +575,49 @@ def _flatten_powershell_tokens(node, src: bytes) -> List[str]:
     """
     if node.type == "empty_statement":
         return [";"]
+    if node.type == "member_access":
+        # The member dot is part of one operand, never a cwd argument.
+        text = src[node.start_byte:node.end_byte]
+        if text.lower() in (b"$_.fullname", b"$psitem.fullname"):
+            return [text.decode("ascii")]
     if node.type in _ATOMIC_ARGUMENT_NODE_TYPES:
         text = src[node.start_byte:node.end_byte].decode("utf-8", errors="surrogateescape")
         return [text] if text.strip() else []
     if len(node.children) == 0:
         text = src[node.start_byte:node.end_byte].decode("utf-8", errors="surrogateescape")
         return [text] if text.strip() else []
-    tokens: List[str] = []
+    # Only statement lists introduce boundaries. Array elements and
+    # hashtable entries can span lines without starting another command.
+    if executable and node.type == "script_block_expression":
+        executable = _invoked_block(node, src)
+    parent = node.parent if node.type == "statement_list" else None
+    body = executable and parent is not None and parent.type in ("statement_block", "script_block_body")
+    if executable and parent is not None and parent.type == "sub_expression":
+        # A parameter default can run a statement list. Do not split a
+        # command's own arguments at an ordinary $(...) expansion.
+        outer = parent.parent
+        if outer is not None and outer.type == "unary_expression":
+            outer = outer.parent
+        body = outer is not None and outer.type == "script_parameter_default"
+    separate = body or node.type == "program" or (parent is not None and parent.type == "program")
+    # Keep the opener and closing brace out of the command's argv.
+    tokens: List[str] = [";"] if body else []
+    mixed = separate and b"<<" in src
+    data_end = 0
+    previous = None
     for child in node.children:
-        tokens.extend(_flatten_powershell_tokens(child, src))
+        if (
+            separate and previous is not None and previous.type != "empty_statement"
+            and child.start_byte >= data_end and child.type not in ("comment", "empty_statement")
+            and b"\n" in src[previous.end_byte:child.start_byte]
+        ):
+            tokens.append(";")
+        if mixed and child.start_byte >= data_end:
+            data_end = _data_end(child, src)
+        tokens.extend(_flatten_powershell_tokens(child, src, executable))
+        previous = child
+    if body:
+        tokens.append(";")
     return tokens
 
 

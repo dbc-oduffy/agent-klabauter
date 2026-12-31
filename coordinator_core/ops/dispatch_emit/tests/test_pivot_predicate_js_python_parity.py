@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.ask_compose import _PIVOT_HALT_SPREAD_JS
+from coordinator_core.ops.dispatch_emit.ask_compose import ASK_MANIFEST_MARKER, _PIVOT_HALT_SPREAD_JS, _share_pure_exprs
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_LEDGER_PIVOT_FIELD, halt_carries_pivot
 
 
@@ -58,7 +58,7 @@ _EXPECTED_TRUE = {
 }
 
 
-def _js_verdicts(records):
+def _js_verdicts(records, *, shared=False):
     js = (
         f"const cases = {json.dumps(records)};"
         "const verdict = (rec) => { const _blitz = rec.blitz; "
@@ -66,6 +66,11 @@ def _js_verdicts(records):
         f"return rec.{RESUME_LEDGER_PIVOT_FIELD} === true || out.{RESUME_LEDGER_PIVOT_FIELD} === true; }};"
         "console.log(JSON.stringify(cases.map(verdict)));"
     )
+    if shared:
+        # Two uses, as in a script: one where `_blitz` is a block's own const, one where no `_blitz` exists.
+        undeclared = f"if (({{ {_PIVOT_HALT_SPREAD_JS}}}).pivot) throw new Error('pivot with no plan-blitz');\n"
+        js = _share_pure_exprs(f"{ASK_MANIFEST_MARKER}\n{undeclared}{js}")
+        assert js.count("_blitzPivot(") == 2 and js.count("'PIVOT'") == 1
     out = subprocess.run(
         ["node", "-"], input=js, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -79,7 +84,7 @@ def _js_verdicts(records):
 def test_js_pivot_marker_and_halt_carries_pivot_agree_on_every_halt_record():
     names = list(_HALT_TABLE)
     records = [_HALT_TABLE[n] for n in names]
-    js = dict(zip(names, _js_verdicts(records)))
     py = {n: halt_carries_pivot(_HALT_TABLE[n]) for n in names}
-    assert js == py
+    for shared in (False, True):
+        assert dict(zip(names, _js_verdicts(records, shared=shared))) == py, shared
     assert {n for n, v in py.items() if v} == _EXPECTED_TRUE

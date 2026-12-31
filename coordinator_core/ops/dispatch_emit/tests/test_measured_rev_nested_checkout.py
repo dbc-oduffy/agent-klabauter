@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from pathlib import Path
 
@@ -21,10 +22,10 @@ def _init(path) -> None:
         ("config", "user.name", "t"),
         ("config", "core.autocrlf", "false"),
     ):
-        subprocess.run(["git", *args], cwd=path, check=True)
+        git_setup.run(["git", *args], cwd=path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (path / "f.txt").write_bytes(b"x\n")
-    subprocess.run(["git", "add", "-A"], cwd=path, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=path, check=True)
+    git_setup.run(["git", "add", "-A"], cwd=path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "commit", "-q", "-m", "base"], cwd=path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture

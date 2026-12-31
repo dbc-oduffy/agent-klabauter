@@ -171,7 +171,8 @@ def _run_trampoline(
     if flag:
         argv.append("--check-only")
     return subprocess.run(
-        argv, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=240
+        argv, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=240,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

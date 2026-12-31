@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import changelog_ops
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args],
         check=True,
         capture_output=True,
