@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, RUN_DIR_ROOT
@@ -47,7 +48,7 @@ _VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

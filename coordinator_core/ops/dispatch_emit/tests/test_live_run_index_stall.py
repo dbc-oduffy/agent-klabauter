@@ -268,6 +268,7 @@ def test_a_refused_record_being_read_by_another_thread_is_waited_for(
         timer.join()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the index write stands still; a note must not wait for it")
 def test_a_note_does_not_wait_long_while_the_index_write_is_outstanding(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

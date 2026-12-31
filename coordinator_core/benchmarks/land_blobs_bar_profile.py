@@ -486,9 +486,10 @@ def main(argv: list) -> int:
     if args.worker:
         return _worker(args.worker, Path(args.worker_root), args.worker_base, Path(args.worker_sync), target)
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir, mkdtemp_in
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    from coordinator_core.temp_layout import mkdtemp_in
 
-    workdir = make_managed_temp_dir(prefix="lbbar-") if args.dir is None else mkdtemp_in("lbbar-", args.dir)
+    workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lbbar-") if args.dir is None else mkdtemp_in("lbbar-", args.dir)
     try:
         with fixture_settings_home(workdir):
             row = run_live(workdir, args.live_siblings, args.tracked, args.chain, target, args.verify)

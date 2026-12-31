@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import ref_cas_retry
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit_stamp as tcs
 
 SHA = "deadbeef" * 5
@@ -51,7 +52,7 @@ def test_real_commit_v2_lands_stamp_and_leaves_ignored_untracked(tmp_path: Path)
     from coordinator_core.ops.ceremony.commit_v2 import _handler
 
     def git(*args: str) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout.strip()

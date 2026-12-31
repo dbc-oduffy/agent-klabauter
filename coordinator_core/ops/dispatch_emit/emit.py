@@ -1847,16 +1847,6 @@ def _code_agent_type_options(script: str) -> list:
     ]
 
 
-def _plugin_agent_types(claude_plugin_root: Optional[str]) -> Optional[frozenset]:
-    """``coordinator:<stem>`` for each definition under the plugin root's ``agents/``; None without one."""
-    if not claude_plugin_root:
-        return None
-    agents_dir = Path(claude_plugin_root) / "agents"
-    if not agents_dir.is_dir():
-        return None
-    return frozenset(f"coordinator:{p.stem}" for p in agents_dir.glob("*.md"))
-
-
 def resolve_script_agent_types(
     script: str,
     *,
@@ -1868,10 +1858,11 @@ def resolve_script_agent_types(
     spawn is rewritten through ``substitute_agent_type``, its ``model:`` kept, with one ``log()`` line
     per substitution after the ``meta`` block. ``loaded`` is the session's proven roster, else None.
     A box with neither a proven roster nor a plugin install is left to ``check_agent_types_resolve``."""
-    from coordinator_core.agent_types import loaded_agent_types, substitute_agent_type
+    from coordinator_core.agent_types import DefinedAgentTypes, loaded_agent_types, substitute_agent_type
 
     loaded = loaded_agent_types(session_id) if session_id else None
-    on_disk = _plugin_agent_types(claude_plugin_root)
+    agents_dir = Path(claude_plugin_root) / "agents" if claude_plugin_root else None
+    on_disk = DefinedAgentTypes(agents_dir) if agents_dir and agents_dir.is_dir() else None
     if loaded is None and on_disk is None:
         return script, None
     if loaded is None and agent_type_host == _AGENT_TYPE_HOST_DEGRADED:
@@ -2934,7 +2925,7 @@ def _with_standing_rules(preamble: Optional[str], plan_text: Optional[str]) -> O
 
 
 def _example_retrieval_repo_first_line() -> str:
-    """DoE's example-retrieval-repo-preamble step-1 select line, read from the plugin snippet at call
+    """DoE's project-rag-preamble step-1 select line, read from the plugin snippet at call
     time; ``_EXAMPLE_RETRIEVAL_REPO_HINT`` when the snippet is unreadable. Never raises."""
     from coordinator_core.bash_guards._rewrite_support import _EXAMPLE_RETRIEVAL_REPO_HINT
 
@@ -2955,7 +2946,7 @@ def _example_retrieval_repo_first_line() -> str:
 _RAG = "project" + "-rag"
 _EXAMPLE_RETRIEVAL_REPO_LINE_MARK = f"Code lookup: {_RAG} first."
 # The example-retrieval-repo plugin's own nudge opens with this token; text carrying it already states example-retrieval-repo-first.
-_EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN = "EXAMPLE-RETRIEVAL-REPO-FIRST"
+_EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN = "PROJECT-RAG-FIRST"
 _EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE = (
     "If a code-index call fails, retry it once, then fall back to scoped grep and report the fallback. "
     "When no project-rag tool is exposed (ToolSearch finds none) or every call fails, work from Grep/Read, "
@@ -6461,6 +6452,9 @@ def _run_row_helper_js(
         "  }\n"
         f"  const _REFUSAL_RE = {_REFUSAL_JS_RE};\n"
         f"  const _RAN_FAIL_RE = {_RAN_FAIL_JS_RE};\n"
+        "  const _statusReask = async (id, ask, raw) => agent('Your earlier reply for row ' + id + ask + "
+        f"' Do no new work. Your earlier reply was:\\n' + raw.slice(0, {STATUS_REASK_PRIOR_CAP}), "
+        f"{{ label: 'status-reask:' + id, agentType: {_js_string_literal(_EXECUTOR_AGENT_TYPE)}, {_model_opt(_EXECUTOR_AGENT_TYPE)}, effort: 'low' }});\n"
         "  async function _runRowInner(id, deps, verifyScope, run, commit, reroute) {\n"
         "    if (typeof id !== 'string' || !id) {\n"
         "      if (!_halted) _halted = 'refusal: invalid chunk id ' + JSON.stringify(id ?? null) + "
@@ -6575,7 +6569,8 @@ def _run_row_helper_js(
         # before the row is declared to have returned nothing.
         "    if (result == null && !_rowError && !(await _cancelCheck())) {\n"
         "      try {\n"
-        "        const _lost = await agent('Row ' + id + ' reported its work, but its final reply reached the engine empty. "
+        # The clause leads: this answer can be a DONE that releases dependents, so relayed chat must not supply it.
+        f"        const _lost = await agent({_js_string_literal(_BRIEF_PRECEDENCE_CLAUSE + chr(10) * 2 + 'Row ')} + id + ' reported its work, but its final reply arrived empty. "
         "Inspect what the row wrote (its report sidecar and the changed files) and reply with ONLY one line: "
         "DONE: <one-line reason>, PARTIAL: <one-line reason> or BLOCKED: <one-line reason>. Do no new work.', "
         f"{{ label: 'lost-reply-reask:' + id, agentType: {_js_string_literal(_EXECUTOR_AGENT_TYPE)}, {_model_opt(_EXECUTOR_AGENT_TYPE)}, effort: 'low' }});\n"
@@ -6616,12 +6611,10 @@ def _run_row_helper_js(
         "      _noStatusHead = _raw.split(_REASON_SPLIT_RE).map((l) => l.trim()).find((l) => l) || '';\n"
         "      _noStatusHead = _noStatusHead.slice(0, 200);\n"
         "      try {\n"
-        "        const _re = await agent('Your earlier reply for row ' + id + ' is the row\\'s finished work and it stands; "
-        "this turn asks only for its contract status line, so no new work is owed and none is graded. "
+        "        const _re = await _statusReask(id, ' is the row\\'s finished work and it stands; "
+        "this turn asks only for its contract status line. "
         "Reply with ONLY one line describing that earlier reply: DONE: <one-line reason>, PARTIAL: <one-line reason> or "
-        "BLOCKED: <one-line reason> (BLOCKED only if the earlier reply itself reports a blocker). "
-        f"Your earlier reply was:\\n' + _raw.slice(0, {STATUS_REASK_PRIOR_CAP}), "
-        f"{{ label: 'status-reask:' + id, agentType: {_js_string_literal(_EXECUTOR_AGENT_TYPE)}, {_model_opt(_EXECUTOR_AGENT_TYPE)}, effort: 'low' }});\n"
+        "BLOCKED: <one-line reason> (BLOCKED only if the earlier reply itself reports a blocker).', _raw);\n"
         "        const _rt = typeof _re === 'string' ? _re : JSON.stringify(_re ?? null);\n"
         f"        if ({_ANY_STATUS_JS_RE}.test(_rt) && !{_BLOCKED_STATUS_JS_RE}.test(_rt)) {{ _bindWorkStatus(id, _re, true); result = _re; _text = JSON.stringify(result); _noStatusHead = ''; }}\n"
         # A non-empty finished report whose re-ask came back empty or BLOCKED grades PARTIAL on the
@@ -6643,10 +6636,28 @@ def _run_row_helper_js(
         "      else if (_owedMeas) { }\n"
         f"      else if (_reaskPartial) {{ {CHUNK_REASON_VAR}[id] = _reasonOf(result); }}\n"
         "      else {\n"
-        f"        {CHUNK_REASON_VAR}[id] = _reasonOf(result);\n"
-        f"        if ({_BLOCKED_STATUS_JS_RE}.test(_hd)) _blockedChunks.push(id);\n"
-        "        _incompleteChunks.push(id);\n"
         "        incomplete = true;\n"
+        "        let _noReport = '';\n"
+        # A finished row whose only gap is its report file is asked once whether anything else is open. DONE
+        # releases it, and its own reply rides on as the in-band report. Trap: any other answer, or none, keeps
+        # the original status; the re-ask above turns an empty answer into a release and must not serve here.
+        f"        if (!_rowFailed && {_NO_REPORT_FILE_JS_RE}.test(_hd) && !{_STOP_RULE_JS_RE}.test(_hd)) {{\n"
+        "          _noReport = 'missing sidecar: ';\n"
+        "          const _raw = _blockText(result);\n"
+        "          const _re = String(await _statusReask(id, ' says a report file was not written. Only the row\\'s own status report is not owed: the reply is kept for it. "
+        "Is anything in this row\\'s own work open, a file it was to produce included? "
+        "Reply with ONLY one line: DONE: <one-line reason> if nothing is, else PARTIAL: <what is open>.', _raw).catch(() => ''));\n"
+        "          if (_DEP_ANY_STATUS_RE.test(_re) && !_DEP_NON_DONE_RE.test(_re)) {\n"
+        "            _bindWorkStatus(id, _re, true);\n"
+        f"            result = _re + '\\n{_bg_isolation.INBAND_TOKEN}:\\n' + _raw.replace(/PARTIAL|BLOCKED/g, 'earlier $&');\n"
+        "            incomplete = false;\n"
+        "          }\n"
+        "        }\n"
+        "        if (incomplete) {\n"
+        f"          {CHUNK_REASON_VAR}[id] = _noReport + _reasonOf(result);\n"
+        f"          if ({_BLOCKED_STATUS_JS_RE}.test(_hd)) _blockedChunks.push(id);\n"
+        "          _incompleteChunks.push(id);\n"
+        "        }\n"
         "      }\n"
         "    } else if (!" + f"{_ANY_STATUS_JS_RE}.test(_hd)) {{\n"
         "      const _tv = _trVerdictOf(_hd);\n"
@@ -8403,32 +8414,12 @@ def _found_material_present(repo_root: Path, run_id: str) -> bool:
         return False
     if _prior_pre_planning_belt_halt(repo_root, run_id):
         return False
-    if _basis_records_outage(repo_root / record_homes.home_rel("warp") / run_id):
-        from coordinator_core.ops.dispatch_emit import rag_health as _rag_health
+    from coordinator_core.ops.dispatch_emit import rag_health as _rag_health
 
-        if _rag_health.repo_verdict(repo_root) is None:
-            return False
-    return True
-
-
-_OUTAGE_BASIS_MARKERS = ("project-rag unreachable", "no band searched")
-
-
-def _basis_records_outage(run_dir: Path) -> bool:
-    """Whether the run's cached pre-planning (`corpus-basis.md`, `pre-planning/*/corpus-basis.md`, `research-found-material.json`) records an infra outage."""
-    paths = [run_dir / "corpus-basis.md", run_dir / "research-found-material.json"]
-    try:
-        paths.extend(sorted((run_dir / "pre-planning").glob("*/corpus-basis.md")))
-    except OSError:
-        pass
-    for path in paths:
-        try:
-            text = path.read_text(encoding="utf-8").lower()
-        except (OSError, ValueError):
-            continue
-        if any(marker in text for marker in _OUTAGE_BASIS_MARKERS):
-            return True
-    return False
+    return not (
+        _rag_health.basis_records_outage(repo_root / record_homes.home_rel("warp") / run_id)
+        and _rag_health.repo_verdict(repo_root) is None
+    )
 
 
 def _sizing_tshirt(repo_root: Path, sizing_rel: str) -> Optional[str]:
@@ -9916,6 +9907,14 @@ _STATUS_FIELD_JS = r'[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,
 #: Characters of the prior turn's reply a status-line re-ask shows the re-ask agent.
 STATUS_REASK_PRIOR_CAP = 6000
 
+#: A PARTIAL or BLOCKED reply that says its report or sidecar file was not written. It only decides whether the
+#: row is asked once more; the answer decides the row, so a loose match costs one cheap leg and releases nothing.
+_NO_REPORT_FILE_JS_RE = (
+    r"/(?=[^\n\\]{0,99}\b(?:sidecar|report)\b)[^\n\\]{0,99}"
+    r"(?:not|n't|never|unable to|failed to) (?:be(?:en)? )?(?:writ|creat|sav)"
+    r"|(?:missing|no) sidecar|sidecar is missing/i"
+)
+
 _NON_DONE_STATUS_JS_RE = (
     rf'/{_LINE_START_JS}\s*[*_`]{{0,2}}(?:PARTIAL|BLOCKED)[*_`]{{0,2}}:'
     rf'|{_LINE_START_JS}{_STATUS_FIELD_JS}(?:PARTIAL|BLOCKED)\b'
@@ -11130,6 +11129,7 @@ def emit_script(
         for raw in _load_raw_rows(plan_text or "").rows
         if isinstance(raw, dict) and isinstance(raw.get("id"), str)
     }
+    spine_rows = rows
     if sibling is None and not review_only and not landed_rows and not hold_rows and not parked_held:
         rows, raw_by_id, _merges = shape_rows_for_emit(rows, raw_by_id)
         if findings_out is not None:
@@ -11165,9 +11165,11 @@ def emit_script(
     if auto_split and sibling is None:
         cap = _sibling_split.runtime_cap()
         if len(rows) > cap:
-            split = _sibling_split.plan_split(dag_from_waves(waves), cap)
-            if split is not None:
-                raise _sibling_split.WidthOverCapError(split)
+            if _sibling_split.plan_split(dag_from_waves(waves), cap) is not None:
+                # invariant: a sibling emit selects its rows before the chunk shaper runs, so a split names spine ids, never a merged id.
+                raise _sibling_split.WidthOverCapError(
+                    _sibling_split.plan_split(dag_from_waves(build_waves(spine_rows)), cap)
+                )
 
     spec_path = _spec_path_for_prompt(plan_path, repo_root)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ipc import CallerFacingValidationError
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import dispatch_test_leg
 from coordinator_core.ops.dispatch_emit import refire_noop
 from coordinator_core.win_portability import no_console_creationflags
@@ -31,7 +32,7 @@ plan_id: pln-noop
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()
 

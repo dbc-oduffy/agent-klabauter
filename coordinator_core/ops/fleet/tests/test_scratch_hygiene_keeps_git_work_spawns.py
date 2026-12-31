@@ -53,3 +53,19 @@ def test_only_a_clean_pushed_clone_goes(tmp_path, monkeypatch, work, root):
         assert rec["action"] == "would-delete", rec
     else:
         assert rec["action"] == "skipped-live" and rec["reason"].startswith("git-work-only-here:"), rec
+
+
+@pytest.mark.parametrize("folder", ["benchmark-clones", "throwaway.noindex/repo"])
+def test_a_disposable_clone_goes_whatever_it_holds(tmp_path, monkeypatch, folder):
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "repo"
+    entry = repo / "scratch" / folder / "old"
+    entry.mkdir(parents=True)
+    _git(entry, "init", "-q")
+    (entry / "new.txt").write_text("new\n")
+    age(entry)
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    rec = plan.classify_entry(entry, repo_root=repo, registry_dir=registry)
+    assert rec["action"] == "would-delete", rec

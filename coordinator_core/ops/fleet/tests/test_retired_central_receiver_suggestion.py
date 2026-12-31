@@ -95,6 +95,8 @@ def test_reader_tolerates_a_non_mapping_field(monkeypatch):
 
 def test_every_retired_id_suggests_its_successor_not_a_fuzzy_match(repos):
     retired = _map_or_skip()
+    # The manifest of the installed plugin names the successor, so its id differs between installs.
+    repos = repos | {R.convention_repo_key(successor): "/x/successor" for successor in retired.values()}
     for dead, successor in retired.items():
         assert R.suggest_nearest_receiver(dead, repos) == successor, (
             f"{dead!r} should suggest its recorded successor {successor!r}"

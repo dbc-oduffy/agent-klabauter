@@ -30,6 +30,7 @@ def test_the_held_server_cut_equals_the_servers_and_the_reply_is_due_before_it()
     assert mod._caller_budget_s() * mod._ANSWER_SHARE < mod._SERVER_CUT_S - mod._REPLY_MARGIN_S
 
 
+@pytest.mark.deliberate_wall_clock(reason="no time is left; the wait must be none")
 def test_a_wait_with_nothing_left_adds_no_floor():
     token = mod._REPLY_BY.set(time.monotonic() - 1.0)
     release = threading.Event()
@@ -128,7 +129,7 @@ def test_detached_emit_notifies_and_keeps_params_only_when_it_fails(tmp_path, mo
     spill = tmp_path / "defer-params.json"
     spill.write_text(json.dumps({"session_id": "s-1", "emit_kind": "ask"}), encoding="utf-8")
 
-    def run(root, rid, hook_pid, params_file, *, hook_birth=None):
+    def run(root, rid, hook_pid, params_file, *, hook_birth=None, workflow_session=None):
         def emit(params, emit_root):
             if fails:
                 raise RuntimeError("boom")

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import kept_work, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RUN_DIR_ROOT,
@@ -20,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.credit_gate import KEPT_REVIEW_CHUNK_ID
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("unsplit_landing", "no_ambient_session")]
 
@@ -33,7 +35,7 @@ _REVIEWED = {
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -64,9 +66,6 @@ def _stage(repo: Path, *, kept_review: tuple, recorded: tuple) -> None:
     carries a kept-review chunk over `kept_review`."""
     run_dir = repo / RUN_DIR_ROOT / "run1"
     run_dir.mkdir(parents=True)
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
-    for rel in (HUNK_A, HUNK_B):
-        (repo / rel).write_text("REVIEW_EDIT = 1\n", encoding="utf-8")
     chunks = [ChunkCommit(id="C1", title="t1", paths=("a.py",))]
     if kept_review:
         chunks.append(ChunkCommit(id=KEPT_REVIEW_CHUNK_ID, title="kept post-checkpoint hunks", paths=kept_review))
@@ -77,6 +76,9 @@ def _stage(repo: Path, *, kept_review: tuple, recorded: tuple) -> None:
         marker_path=f"{RUN_DIR_ROOT}/run1/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    journaled_write(repo, "run1", "a.py", "a\n")
+    for rel in (HUNK_A, HUNK_B):
+        journaled_write(repo, "run1", rel, "REVIEW_EDIT = 1\n")
     kept_work.write(
         run_dir, {}, None, {rel: kept_work.fingerprint(repo, rel) for rel in recorded},
     )

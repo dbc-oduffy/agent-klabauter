@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import run_scratch
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_gates, commit_v2
 from coordinator_core.session import scratch_citations
 from coordinator_core.telemetry import spawn_counter
@@ -26,7 +27,7 @@ _RECORDS = ("state/handoffs/h.md", "docs/decisions/d.md", "state/pm-flags/f.json
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

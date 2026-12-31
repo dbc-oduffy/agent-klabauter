@@ -17,7 +17,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -309,16 +308,13 @@ def main(argv=None) -> int:
     global _USE_INSTALLED
     _USE_INSTALLED = args.installed
     try:
-        scratch = _scratch_root()
+        _scratch_root()
     except ReplayRefused as exc:
         print(f"fleet_memo_claim_replay: refused: {exc}", file=sys.stderr)
         return 2
-    root = scratch / f"fleet-memo-claim-replay.{os.getpid()}"
-    from coordinator_core.run_scratch import ensure_root_entry
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    if root.exists():
-        raise FileExistsError(str(root))
-    ensure_root_entry(root, "benchmarks.fleet_memo_claim_replay", process_bound=True)
+    root = mkdtemp_for_clone(_ENGINE_ROOT, prefix="fmc-")
     try:
         fixture = _build_fixture(root)
         if args.reject_claim_writes:
@@ -329,7 +325,7 @@ def main(argv=None) -> int:
         return 2
     finally:
         if not args.keep:
-            shutil.rmtree(root, ignore_errors=True)
+            rmtree_or_raise(root, label="fleet-memo-claim-replay")
 
 
 if __name__ == "__main__":

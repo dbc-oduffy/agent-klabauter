@@ -70,7 +70,7 @@ def fire_target(tmp_path: Path) -> tuple[Path, Path]:
 def _fire(monkeypatch, fire_target, *, native_dir):
     """Run the wait=False fire; return (record, [argv of every Popen the op started])."""
     repo, script = fire_target
-    monkeypatch.setattr(fire, "_native_plugin_dir", lambda: native_dir)
+    monkeypatch.setattr(fire, "registered_coordinator_dir", lambda: native_dir)
     monkeypatch.setattr(fire.time, "sleep", lambda _s: None)
     shim_dir = str(repo)
     real_popen = subprocess.Popen

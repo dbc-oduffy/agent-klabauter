@@ -17,7 +17,7 @@ ANNOUNCE_TEXT = "I'll now run the full fast test suite and report the results."
 @pytest.fixture(autouse=True)
 def _strict_level(monkeypatch):
     monkeypatch.setattr(machine_profile, "guard_level", lambda *_a, **_k: "strict")
-    monkeypatch.delenv("COORDINATOR_COCKPIT", raising=False)
+    monkeypatch.delenv("COORDINATOR_OPTICON", raising=False)
 
 
 def _stop_payload(tmp_path: Path, text: str) -> dict:
@@ -39,7 +39,7 @@ def _stop_payload(tmp_path: Path, text: str) -> dict:
 
 
 def test_turn_intent_blocks_announced_but_unexecuted_final_turn(tmp_path, monkeypatch):
-    monkeypatch.setenv("COORDINATOR_COCKPIT", "1")
+    monkeypatch.setenv("COORDINATOR_OPTICON", "1")
     result = gti._handler({"payload": _stop_payload(tmp_path, ANNOUNCE_TEXT)})
     assert result.get("decision") != "block", result
     assert str(result.get("systemMessage", "")).startswith("Advisory: "), result

@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from coordinator_core.codex_runner import workflow as agents
+from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext
 from coordinator_core.ops.workflow_fire import headless_agents
 from coordinator_core.ops.workflow_fire.worker_preamble import PREAMBLE, WORKER_BACKENDS, with_worker_preamble
 
@@ -66,6 +67,7 @@ def spawned(monkeypatch):
         monkeypatch.setattr(module, "_persona", lambda _t: "persona text")
     monkeypatch.setattr(agents, "_family_argv", lambda *a, **kw: [sys.executable])
     monkeypatch.setattr(agents, "shape_codex_child", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "shape_agy_child", lambda *a, **kw: AgyHomeContext("shaped", None, None))
     monkeypatch.setattr(headless_agents, "shape_codex_child", lambda *a, **kw: None)
     return seen
 

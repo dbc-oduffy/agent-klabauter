@@ -251,6 +251,14 @@ def test_main_exits_1_on_writer_outside_scratch_root(tmp_path: Path, capsys: pyt
     assert "writer-outside-scratch-root" in out and "temp_layout.scratch_root" in out
 
 
+@pytest.mark.parametrize("root, expected", [("Path('scratch')", 1), ("scratch_root()", 0)])
+def test_names_that_refer_to_each_other_are_each_read_once(root: str, expected: int) -> None:
+    names = [f"n{i}" for i in range(40)]
+    body = "".join(f"    {n} = [{', '.join(names)}]\n" for n in names)
+    src = f"def f():\n{body}    n39 = {root}\n    n0.mkdir()\n"
+    assert [f.kind for f in _scan(src)].count(_OUT) == expected
+
+
 def test_head_scan_has_no_writer_outside_scratch_root() -> None:
     assert [f for f in m.scan() if f.kind == _OUT] == []
 

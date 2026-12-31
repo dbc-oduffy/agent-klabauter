@@ -328,7 +328,7 @@ def clamp_max_length(value: Any, schema: Any, *, _fallback_anchor: str = "") -> 
     300+ character decision prose (fires 554b79/fe2a19a5, ca61ef, d40c3159).
     Coerces string/aliased `{item, anchor}` items using the enclosing sidecar/plan
     path as fallback anchor, slices arrays/objects with `maxItems`/`maxProperties`,
-    and truncates over-long strings to `maxLength`.
+    and truncates over-long strings to `maxLength`. A tally (integer, minimum 0) given as "none" is 0.
     """
     if isinstance(value, dict) and isinstance(schema, dict):
         anchor = _fallback_anchor
@@ -404,6 +404,8 @@ def clamp_max_length(value: Any, schema: Any, *, _fallback_anchor: str = "") -> 
             if "anchor" in props:
                 coerced["anchor"] = _fallback_anchor
             return clamp_max_length(coerced, schema, _fallback_anchor=_fallback_anchor)
+        if schema.get("type") == "integer" and schema.get("minimum") == 0 and value.strip().lower() == "none":
+            return 0  # a tally that starts at 0: "none" can only be none of them
         cap = schema.get("maxLength")
         if isinstance(cap, int) and 0 < cap < len(value):
             value = value[:cap - 3].rstrip() + "..." if cap >= 3 else value[:cap]

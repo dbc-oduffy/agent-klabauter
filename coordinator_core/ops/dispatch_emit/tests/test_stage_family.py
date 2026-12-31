@@ -144,11 +144,12 @@ _BOX = {
 }
 
 
-def test_grok_spawn_env_keeps_every_sign_in_locator_the_brief_names():
+def test_grok_spawn_env_keeps_every_sign_in_locator_the_brief_names(monkeypatch):
     """Binds the brief to the spawn: each env name SIGN_IN_LINE promises is one _build_env forwards."""
     named = re.findall(r"\b[A-Z][A-Z_]{2,}\b", sf.SIGN_IN_LINE.split(";", 1)[0])
     assert named, sf.SIGN_IN_LINE
     box = {**_BOX, **{k: f"v-{k}" for k in named if k not in _BOX}}
+    monkeypatch.setenv("GROK_HOME", box["GROK_HOME"])  # caller-forwarded: a child takes the caller's value, never the base's
     env = grok._build_env(box, windows=True)
     assert {k: env.get(k) for k in named} == {k: box[k] for k in named}
 

@@ -111,5 +111,6 @@ def test_an_engine_that_closes_the_connection_fails_open_inside_the_probe(posix_
 
     assert "command allowed" in json.loads(proc.stdout.decode("utf-8"))["systemMessage"]
     assert elapsed_ms < _PROBE_MS
-    (line,) = _fail_open_lines(settings)
+    line, cold = _fail_open_lines(settings)
+    assert "re-verdict cold after a delivered call" in cold
     assert "elapsed_ms=" in line and "op=hooks.preuse_bash_dispatch" in line

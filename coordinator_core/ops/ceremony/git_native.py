@@ -3100,11 +3100,13 @@ def _hash_worktree_blobs(
     if not paths:
         return GitResult(returncode=0, stdout="", stderr="")
 
+    from coordinator_core.git.commit import FilterUnsupported, _autocrlf_once, _unset_checkin_bytes
+
     root = Path(cwd)
     in_process_shas: Dict[str, str] = {}
     refused: List[str] = []
-    autocrlf_true: Optional[bool] = None
     common_dir = resolve_git_common_dir(root)
+    autocrlf = _autocrlf_once(root)
 
     for path in paths:
         try:
@@ -3119,14 +3121,15 @@ def _hash_worktree_blobs(
         if b"\r" not in content:
             in_process_shas[path] = write_object(common_dir, b"blob", content)
             continue
-        if autocrlf_true is None:
-            autocrlf_true = _repo_autocrlf_true(root)
-        if autocrlf_true and _text_attribute_pinned(root, normalized) is None:
-            in_process_shas[path] = write_object(
-                common_dir, b"blob", _autocrlf_checkin_normalize(content)
-            )
+        if _text_attribute_pinned(root, normalized) is not None:
+            refused.append(path)
             continue
-        refused.append(path)
+        try:
+            form = _unset_checkin_bytes(root, normalized, content, autocrlf)
+        except FilterUnsupported:
+            refused.append(path)
+            continue
+        in_process_shas[path] = write_object(common_dir, b"blob", form)
 
     if refused:
         spawn_result = _hash_object_stdin_paths(refused, cwd=root, timeout=timeout)

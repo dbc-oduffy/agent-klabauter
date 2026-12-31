@@ -77,12 +77,26 @@
 - Override: none found in the module
 - Channels: sentinel-eligible
 
+## gr:block-perforce-discard
+
+- Native: `crates/agent-klabauter-guards-shell/src/parts/perforce/mod.rs` (Bash and PowerShell; Rust only)
+- Purpose: refuses the p4 revert, clean and reconcile -w that throw away unsubmitted work, and an option word that cannot be read.
+- Instead: leave the files open, name the changelist in the report, and leave the revert to a person.
+- Override: none; no setting lifts it
+
 ## gr:block-perforce-submit
 
 - Bash: `coordinator_core/bash_guards/block_perforce_submit.py` (band confinement-deny, fail-closed)
 - Purpose: PreToolUse(Bash, PowerShell) hard deny: no shell command puts a changelist on Perforce from a box under the no-submit policy.
 - Override: none found in the module
 - Channels: sentinel-eligible
+
+## gr:block-perforce-take
+
+- Native: `crates/agent-klabauter-guards-shell/src/parts/perforce/mod.rs` (Bash and PowerShell; Rust only)
+- Purpose: refuses the p4 sync, flush, resolve, unlock, unshelve -f and forced spec edits that overwrite files or drop workspace state.
+- Instead: preview with -n where the verb has one, or leave it to a person.
+- Override: none; no setting lifts it
 
 ## gr:block-push-pr-non-owned-remote
 
@@ -137,13 +151,6 @@
 
 - Bash: `coordinator_core/bash_guards/block_worktree_creation.py` (band confinement-deny, fail-closed)
 - Purpose: PreToolUse(Bash) hard-deny guard closing the fleet-wide structural `git worktree` ban's main-loop gap.
-- Override: none found in the module
-- Channels: sentinel-eligible
-
-## gr:block-worktree-sentinel-creation
-
-- Bash: `coordinator_core/bash_guards/block_worktree_sentinel_creation.py` (band confinement-deny, fail-closed)
-- Purpose: PreToolUse (Bash) hard-deny guard that makes the git-worktree ban's override sentinel un-creatable by any agent -- Bash-level, EM included.
 - Override: none found in the module
 - Channels: sentinel-eligible
 
@@ -244,13 +251,6 @@
 - Purpose: PreToolUse(Bash, PowerShell) hard-deny for box-degrading recursive searches.
 - Override: none found in the module
 - Channels: none
-
-## gr:guard-repo-setup-claude-home-refusal
-
-- Bash: `coordinator_core/bash_guards/guard_repo_setup_claude_home_refusal.py` (band confinement-deny, fail-closed)
-- Purpose: PreToolUse(Bash|PowerShell) hard-deny guard making repo-setup's "never target ~/.claude" precondition executable rather than prose.
-- Override: none found in the module
-- Channels: sentinel-eligible
 
 ## gr:guard-self-clone-into-repo
 

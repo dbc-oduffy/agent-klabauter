@@ -1164,7 +1164,7 @@ def _compose_example_retrieval_repo_leg(
     """The example-retrieval-repo-first line for any worker on a example-retrieval-repo-served repo, else "".
 
     Withheld when `already` (the legs composed so far) or the worker's own spawn prompt carries
-    the line or the example-retrieval-repo plugin's `EXAMPLE-RETRIEVAL-REPO-FIRST` token, and when this (session,
+    the line or the example-retrieval-repo plugin's `PROJECT-RAG-FIRST` token, and when this (session,
     agent) was already handed it. A spawn prompt carrying the engine-corpus-only mark yields "".
     No subprocess; a lookup miss or error yields "".
     """

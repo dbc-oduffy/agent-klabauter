@@ -1,7 +1,7 @@
 """Cost of the per-commit publisher copy against loading the same publisher imports from a pinned commit.
 
 `--mode copy` runs `commit_clone.py` as it stood at `--loader-sha` (read with `git show`, so the
-mode outlives the file) into a fresh managed-temp cache, then imports PROBE_MODULES from the clone:
+mode outlives the file) into a fresh throwaway cache, then imports PROBE_MODULES from the clone:
 `cold` is the first run against the cache, `warm` the second. `--mode pinned` activates
 `pinned_source` and imports the same modules from the checkout. Every sample is a fresh
 interpreter; process time covers that interpreter and its children. Samples are interleaved and
@@ -15,11 +15,10 @@ import json
 import shutil
 import statistics
 import sys
-import tempfile
 from pathlib import Path
 
-from coordinator_core import temp_layout
 from coordinator_core.benchmarks import process_time
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.git.run import run_git
 
 BASELINE_SHA = "7538533183a0b542e8844b86bd875962706acea4"
@@ -142,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     if opts.mode == "pinned" and not (repo / PINNED_MODULE_REL).is_file():
         print(f"pinned: unavailable ({PINNED_MODULE_REL} is not in {repo})")
         return 1
-    scratch = Path(tempfile.mkdtemp(prefix="publish-commit-copy-cost-", dir=temp_layout.managed_tempdir()))
+    scratch = mkdtemp_for_clone(repo, prefix="publish-commit-copy-cost-")
     try:
         wanted = opts.sha or (BASELINE_SHA if opts.mode == "copy" else "HEAD")
         sha = _git(repo, "rev-parse", "--verify", f"{wanted}^{{commit}}").decode().strip()
@@ -154,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{opts.mode}: no measurement: {exc}", file=sys.stderr)
         return 1
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        rmtree_or_raise(scratch, label="publish-commit-copy-cost")
     print(f"mode={opts.mode} sha={sha} samples={opts.samples} (medians)")
     for leg, row in legs.items():
         print(f"{leg}: wall_ms={row['wall_ms']:.1f} process_ms={row['process_ms']:.1f} files_written={row['files']:g}")

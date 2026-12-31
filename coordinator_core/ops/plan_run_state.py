@@ -215,12 +215,12 @@ def _ended(repo_root: Path, index: RunIndex, run: _Run) -> dict:
 
     if run.marker is _UNREADABLE:
         return _unknown(f"halted.json of {run.run_id} is unreadable")
-    out = {"state": "ended", "run_id": run.run_id, "record": "state/warp"}
+    out = {"state": "ended", "run_id": run.run_id, "record": home_rel("warp")}
     if not run.in_warp and run.outcome is not None:
         if run.outcome is _UNREADABLE:
             return _unknown(f"outcome.json of {run.run_id} is unreadable")
         halt = run.outcome.get("halt_kind")
-        out.update(record="state/run-evidence", status=run.outcome.get("state"),
+        out.update(record=home_rel("run-evidence"), status=run.outcome.get("state"),
                    halt_kind=halt_kind_of(halt), halted_at=None, halted_at_source="not_recorded")
         return out
     if run.marker is not None:

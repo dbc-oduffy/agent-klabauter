@@ -653,7 +653,7 @@ def test_codex_reseed_prunes_removed_skill_but_keeps_foreign(tmp_path: Path, ski
 
 
 MANAGED = "managed by unimatrix-install\n"
-OTHER_HOSTS = ("mistral", "muse", "grok", "agy")
+OTHER_HOSTS = ("mistral", "grok")
 ALL_INVOCABLE = ["alpha", "beta", "delta", "research", "sub-deep"]
 
 
@@ -713,6 +713,7 @@ def test_every_other_host_gets_each_user_invocable_skill_and_command(tmp_path: P
 
 def test_commands_convert_to_named_skills_with_absolute_references(tmp_path: Path, plugin: Path) -> None:
     dest = tmp_path / "skills"
+    (plugin / "skills" / ds.CORE_SKILLS_LIST).write_text("research\nsub-deep\n")
     ds.seed_host_skills(dest, plugin / "skills", "muse")
     research = (dest / "research" / "SKILL.md").read_text()
     assert research.startswith("---\n") and "name: research\n" in research and "description: Research a topic" in research
@@ -724,10 +725,12 @@ def test_commands_convert_to_named_skills_with_absolute_references(tmp_path: Pat
     assert "name: sub-deep\n" in deep and "description:" in deep
 
 
-def test_skill_wins_a_name_clash_with_a_command(tmp_path: Path, plugin: Path) -> None:
+@pytest.mark.parametrize("host", ["muse", "agy"])
+def test_skill_wins_a_name_clash_with_a_command(tmp_path: Path, plugin: Path, host: str) -> None:
     (plugin / "commands" / "alpha.md").write_text("command alpha\n")
     dest = tmp_path / "skills"
-    assert ds.seed_host_skills(dest, plugin / "skills", "agy") == ALL_INVOCABLE
+    assert ds.host_skill_names(plugin / "skills", host) == ["alpha", "beta"]
+    assert ds.seed_host_skills(dest, plugin / "skills", host) == ["alpha", "beta"]
     assert (dest / "alpha" / "SKILL.md").read_text() == "# alpha\n"
 
 
@@ -763,6 +766,7 @@ def test_hand_made_managed_symlinks_are_adopted_not_refused(tmp_path: Path, plug
 
 def test_foreign_destination_is_still_refused_for_a_non_codex_host(tmp_path: Path, plugin: Path) -> None:
     dest = tmp_path / "skills"
+    (plugin / "skills" / ds.CORE_SKILLS_LIST).write_text("alpha\nresearch\ndelta\n")
     (dest / "research").mkdir(parents=True)
     (dest / "research" / "SKILL.md").write_text("operator skill")
     _hand_link(dest, "delta", tmp_path, marker=False)
@@ -776,11 +780,13 @@ def test_reseed_rewrites_changed_commands_only_and_prunes_dropped_entries(tmp_pa
     dest = tmp_path / "skills"
     (dest / "mine").mkdir(parents=True)
     (dest / "mine" / "SKILL.md").write_text("operator skill")
-    ds.seed_host_skills(dest, plugin / "skills", "muse")
+    ds.seed_host_skills(dest, plugin / "skills", "mistral")
+    (plugin / "skills" / ds.CORE_SKILLS_LIST).write_text("alpha\ndelta\nresearch\n")
+    assert ds.seed_host_skills(dest, plugin / "skills", "muse") == ["alpha", "delta", "research"]
     writes = []
     original = Path.write_bytes
     monkeypatch.setattr(Path, "write_bytes", lambda p, data: writes.append(p) or original(p, data))
-    assert ds.seed_host_skills(dest, plugin / "skills", "muse") == ALL_INVOCABLE
+    assert ds.seed_host_skills(dest, plugin / "skills", "muse") == ["alpha", "delta", "research"]
     assert writes == []
     (plugin / "commands" / "research.md").write_text("changed body\n")
     ds.seed_host_skills(dest, plugin / "skills", "muse")
@@ -791,6 +797,31 @@ def test_reseed_rewrites_changed_commands_only_and_prunes_dropped_entries(tmp_pa
     for gone in ("sub-deep", "beta"):
         assert not (dest / gone).exists() and not ds._marker(dest / gone).exists()
     assert (dest / "mine" / "SKILL.md").read_text() == "operator skill"
+
+
+@pytest.mark.parametrize("host", ["muse", "agy"])
+def test_core_selection_handles_command_alias_and_rejects_invalid_before_pruning(tmp_path, plugin, host):
+    root = plugin / "skills"
+    manifest = root / ds.CORE_SKILLS_LIST
+    (plugin / "commands" / "merging-to-main.md").write_text("Merge\n")
+    manifest.write_text("alpha\nresearch\nmerge-to-main\n")
+    dest = tmp_path / "resident"
+    expected = ["alpha", "merging-to-main", "research"]
+    assert ds.host_skill_names(root, host) == expected
+    assert ds.seed_host_skills(dest, root, host) == expected
+    assert (root / "delta" / "SKILL.md").is_file()
+    before = {p.name: p.read_bytes() for p in dest.glob("*coordinator-managed")}
+    for invalid in ("", "../alpha\n", "gamma\n", "missing\n", None):
+        if invalid is None:
+            manifest.unlink()
+        else:
+            manifest.write_text(invalid)
+        with pytest.raises(ValueError, match="core skills"):
+            ds.host_skill_names(root, host)
+        with pytest.raises(ValueError, match="core skills"):
+            ds.seed_host_skills(dest, root, host)
+        assert {p.name: p.read_bytes() for p in dest.glob("*coordinator-managed")} == before
+        assert all((dest / name / "SKILL.md").is_file() for name in expected)
 
 
 def test_seeded_references_resolve_when_linked(tmp_path: Path, plugin: Path) -> None:
@@ -814,6 +845,7 @@ def test_seeded_references_resolve_when_copied(tmp_path: Path, plugin: Path, mon
     monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     monkeypatch.setattr(os, "symlink", refuse)
     dest = tmp_path / "skills"
+    (plugin / "skills" / ds.CORE_SKILLS_LIST).write_text("delta\nresearch\n")
     names = ds.seed_host_skills(dest, plugin / "skills", "muse")
     assert not (dest / "delta").is_symlink()
     assert _local_refs(dest, names) == []

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("ssh_reaches_no_box")
+
 BIN = Path(__file__).resolve().parents[1]
 FAR_SOCK = "/tmp/cc-socks/cc-msg-086bf13a2ac11a310327603bcc2288c5.sock"
 REMOTE = "example-operator@192.168.0.174"

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.testing import leg_batch, leg_credit
 from coordinator_core.testing.leg_reporter import engine_root
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ BUDGET_S = 18
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                    check=True, capture_output=True, **no_console_creationflags())
 
 

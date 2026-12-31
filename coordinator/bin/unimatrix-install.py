@@ -453,6 +453,16 @@ def router_is_live(dest):
         return False
 
 
+def installed_router_holder(dest) -> dict:
+    """{"pid", "program", "ours"} of whoever routes the box, by the installed autolink's `router_holder`; {} when it cannot say."""
+    mod = _installed_autolink(dest)
+    ask = getattr(mod, "router_holder", None)
+    if ask is None or mod._core_module("paths").native_router(Path(dest)):
+        return {}
+    holder = ask(mod._roster(), Path(dest))
+    return {**holder, "ours": holder["program"] == mod.ROUTER_SCRIPT}
+
+
 def restart_installed_router(dest, say):
     """Hand the box over to the installed router through the installed autolink's `restart_router`."""
     mod = _installed_autolink(dest)
@@ -679,7 +689,21 @@ def install_scripts(src_dir, dest_dir, on_copy=None, check=False) -> list:
         _copy_if_changed(Path(src_dir) / name, dest / name, on_copy, check)
     if all(name in extra for name in STATUS_COPY_SCRIPTS):
         _install_status_copy_command(dest.resolve(), on_copy, check)
+    _install_https_program(Path(src_dir), dest, on_copy, check)
     return wanted + extra
+
+
+def _install_https_program(src_dir, dest, on_copy, check) -> None:
+    """Put this platform's `unimatrix-https` in place; nothing on a platform it is not built for."""
+    package = src_dir.parent.parent / "coordinator_core" / "unimatrix_https"
+    if not (package / "program.py").is_file():
+        return
+    spec = importlib.util.spec_from_file_location("unimatrix_https_program", package / "program.py")
+    program = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(program)
+    placed = program.install(dest / "bin", check)
+    if placed and on_copy:
+        on_copy(placed)
 
 
 def _install_status_copy_command(dest, on_copy, check):
@@ -1991,6 +2015,18 @@ def _codex_handler_identity(handler) -> str:
     return str(handler.get("command", "")) if isinstance(handler, dict) else ""
 
 
+def _same_settings_dirs(target) -> list:
+    """`target` as text, plus the same folder under the other settings-home name when one is a link to the other."""
+    target = Path(target)
+    names = (SETTINGS_DIRNAME, LEGACY_SETTINGS_DIRNAME)
+    found = [target]
+    if target.parent.name in names:
+        other = target.parent.with_name(names[target.parent.name == names[0]]) / target.name
+        if os.path.realpath(other) == os.path.realpath(target):
+            found.append(other)
+    return [str(d).replace("\\", "/") for d in found]
+
+
 def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
     if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
         return None
@@ -2014,8 +2050,8 @@ def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
             return None
     script_path = argv[0].replace("\\", "/")
     target = dest_dir if dest_dir is not None else settings_home() / "unimatrix"
-    directory = str(target).replace("\\", "/")
-    windows_path = os.name == "nt" or str(target).startswith("\\\\") or re.match(r"^[a-zA-Z]:/", directory)
+    directories = _same_settings_dirs(target)
+    windows_path = os.name == "nt" or str(target).startswith("\\\\") or re.match(r"^[a-zA-Z]:/", directories[0])
     if windows_path:
         script_path = script_path.casefold()
     script_name = Path(script_path).name
@@ -2023,11 +2059,12 @@ def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
         script_path if windows_path else argv[0].replace("\\", "/")
     )
     for script in scripts:
-        wanted = (Path(directory) / script).as_posix()
-        wanted_cmp = wanted.casefold() if windows_path else wanted
-        script_cmp = script.casefold() if windows_path else script
-        if script_path == wanted_cmp or (in_legacy_home and script_name == script_cmp):
+        if in_legacy_home and script_name == (script.casefold() if windows_path else script):
             return script
+        for directory in directories:
+            wanted = (Path(directory) / script).as_posix()
+            if script_path == (wanted.casefold() if windows_path else wanted):
+                return script
     return None
 
 
@@ -2220,9 +2257,13 @@ def _codex_expected_handlers(hooks_path, dest_dir=None):
     return expected
 
 
-# trap: a spec-loaded import (tests, the installer run from another cwd) has no script dir on sys.path.
-if "_unimatrix" not in sys.modules and str(_BIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_BIN_DIR))
+def _put_bin_dir_on_path():
+    # trap: a spec-loaded import (tests, the installer run from another cwd) has no script dir on sys.path.
+    if "_unimatrix" not in sys.modules and str(_BIN_DIR) not in sys.path:
+        sys.path.insert(0, str(_BIN_DIR))
+
+
+_put_bin_dir_on_path()
 from _unimatrix.install_toml import (  # noqa: E402, F401
     _STATUS_DEFAULT,
     _footer_state,
@@ -3081,7 +3122,7 @@ AGY_BARE_SAFE_COMMIT_RULE = "command(coordinator-safe-commit *)"
 
 
 def agy_absolute_allow_rules(dest_dir=None, sac_blocked=False) -> list[str]:
-    """Full coordinator allowlist for agy `permissions.allow`: engine ops, safe-commit, unimatrix-send, bare doors and example-retrieval-repo MCP.
+    """Full coordinator allowlist for agy `permissions.allow`: engine ops, safe-commit, unimatrix-send, bare doors and project-rag MCP.
 
     `sac_blocked` swaps the Windows `.exe` launchers, which cannot run, for their `.cmd` siblings; every other rule is unchanged.
     """
@@ -4178,6 +4219,7 @@ def _pid_alive(pid):
 
 
 DAEMON_SCRIPTS = ("unimatrix-roster.py", "unimatrix-peer-router.py", "warm/supervisor.py")
+SETTINGS_DIRNAME = ".agent-coordinator-settings"
 LEGACY_SETTINGS_DIRNAME = ".coordinator-claude-settings"
 
 
@@ -4829,7 +4871,8 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     hp = codex_hooks_path()
     from coordinator_core.install import host_install_codex
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
+    from coordinator_core.install.host_targets import MCP_SERVERS_LABEL
+    from coordinator_core.rag_servers import RAG_SERVER
     if not host_present("codex"):
         print("Codex runtime: codex CLI absent; install Codex then rerun coordinator-install", file=out)
         return 7
@@ -4905,11 +4948,11 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
             print(f"Codex runtime: incomplete: {', '.join(missing)}", file=out)
             return 7
         mcp = host_install_codex.apply()
-        print(f"Codex runtime: {MCP_SERVER_NAME} MCP {mcp.mcp}", file=out)
+        print(f"Codex runtime: {MCP_SERVERS_LABEL} MCP {mcp.mcp}", file=out)
         for line in mcp.notes:
             print(f"Codex runtime: {line}", file=out)
         if mcp.mcp == "drift":
-            print(f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}", file=out)
+            print(f"Codex runtime: {MCP_SERVERS_LABEL} MCP entries are operator-owned and left as found; confirm they reach {RAG_SERVER}", file=out)
         if mcp.mcp not in ("written", "current", "present", "replaced", "drift"):
             return 7
         foreign_left = mcp.mcp == "drift"
@@ -4917,7 +4960,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Codex runtime: {exc}", file=out)
         return 7
-    print(f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
+    print(f"Codex runtime enrolled; {MCP_SERVERS_LABEL} MCP entries unverified" if foreign_left else "Codex runtime ready", file=out)
     return 0
 
 
@@ -4963,6 +5006,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
         source = _chosen_enroll_source("Agy", "agy", plugin_root, dest, out, engine_root=root)
         if source is None:
             return 7
+        _plugin_gen().validate_agy_core(source.root)
         if check:
             reg =register_agy_plugin(tree, pj, out, check=True, label="Agy runtime", engine_root=root)
             return 7 if reg is not None and not reg.ok else 0
@@ -5153,6 +5197,8 @@ def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_
         return 7
     selected, skills_root = str(source.root), source.skills
     try:
+        if host == "muse":
+            _seed().host_skill_names(skills_root, host)
         probed = seed_hooks(root, dest, None, True)
         if check:
             print(f"{label} runtime: hooks={_hooks_word(label, probed != 'present', ' '.join(scripts), dest, check, out)}", file=out)

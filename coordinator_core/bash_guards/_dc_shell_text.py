@@ -22,12 +22,31 @@ from coordinator_core.bash_guards._rewrite_support import (
     _bt_has_redirection,
     _bt_is_redirection_token,
 )
+from coordinator_core.bash_guards._tool_names import POWERSHELL_TOOL_NAMES
 
 
 def _join_backslash_newlines(cmd: str) -> str:
     """Join `\\<NL>` line-continuations into a single space (mirrors
     `CMD="${CMD//\\$NL/ }"`)."""
     return cmd.replace("\\\n", " ")
+
+
+_CONTINUATION_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+
+
+#: A shell comment, or a quoted or escaped piece that may hold a `#`.
+_COMMENT_OR_QUOTED_RE = re.compile(r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"|(?<![^\s;&|()])#[^\n]*", re.DOTALL)
+
+
+def joined_lines(cmd: str, tool_name: Optional[str] = None) -> str:
+    """`cmd` with each backslash line end removed, as a POSIX shell does: nothing takes its place, and `\\\\` at a line
+    end is a backslash. A comment ends with its line, whatever stands last in it. PowerShell has no such continuation,
+    there `cd C:\\repo\\` ends its line."""
+    if tool_name in POWERSHELL_TOOL_NAMES or "\\\n" not in cmd:
+        return cmd
+    if "#" in cmd:
+        cmd = _COMMENT_OR_QUOTED_RE.sub(lambda m: m[0].rstrip("\\") if m[0][0] == "#" else m[0], cmd)
+    return _CONTINUATION_RE.sub(r"\1", cmd)
 
 
 _SHELL_C_WRAPPER_INTERPRETERS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
@@ -629,6 +648,12 @@ def _closed_substitutions(text: str, body: bool = False) -> List[str]:
     return found
 
 
+def _heredoc_reader_kind(line: str, at: int) -> str:
+    """`_classify_heredoc_intro` for the `<<` at `at`: in `git commit -m "$(cat <<EOF` the reader is `cat`."""
+    start = line.rfind("$(", 0, at) + 2 if "$(" in line[:at] else 0
+    return _classify_heredoc_intro(line[start:at], line[start:])
+
+
 def substituted_commands(cmd: str) -> List[str]:
     """The commands a POSIX shell runs inside `$(...)` or backticks in `cmd`, for a caller that judges each like a
     command of its own. A heredoc body counts unless its delimiter is quoted; an unclosed one gives none."""
@@ -651,14 +676,65 @@ def substituted_commands(cmd: str) -> List[str]:
             body.append(inner)
         else:
             return []
-        if _classify_heredoc_intro(line[:m.start()], line) == "shell":
-            shell_lines.extend(body)
+        if _heredoc_reader_kind(line, m.start()) == "shell":
+            shell_lines += [*body, end_word]
         elif word[0] not in "'\"\\":
             bodies.append("\n".join(body))
     found = _closed_substitutions("\n".join(shell_lines))
     for text in bodies:
         found += _closed_substitutions(text, body=True)
     return found
+
+
+def without_heredoc_text(cmd: str, scripts: bool = False) -> str:
+    """`cmd` without the heredoc bodies that are data for the command reading them. A body a shell runs stays; one for
+    python, perl or node goes too, unless `scripts`. An unterminated heredoc returns `cmd` unchanged."""
+    if "<<" not in cmd:
+        return cmd
+    out: List[str] = []
+    lines = iter(cmd.split("\n"))
+    for line in lines:
+        out.append(line)
+        for m in _HEREDOC_OPEN_RE.finditer(line):
+            kind = _heredoc_reader_kind(line, m.start())
+            keep = kind in ("shell", "unknown") or (scripts and kind == "scriptable")
+            word = m.group(2).strip("'\"\\")
+            body: List[str] = []
+            for inner in lines:
+                body.append(inner)
+                if (inner.lstrip("\t") if m.group(1) else inner) == word:
+                    break
+            else:
+                return cmd
+            if keep:
+                out.extend(body)
+    return "\n".join(out)
+
+
+_QUOTED_OR_ESCAPED_RE = re.compile(r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.DOTALL)
+
+
+def split_command_lines(cmd: str) -> List[str]:
+    """`_split_segments`, and a line break ends a command too. Lines inside an open `(` or backtick come as one piece,
+    for a target that spans them, and then one by one. A line that begins with `\\v` stays with the one before it."""
+    out: List[str] = []
+    for seg in _split_segments(cmd):
+        held: List[str] = []
+        depth = ticks = 0
+        for line in [*re.split(r"\n(?!\v)", seg), None]:
+            if line is not None:
+                held.append(line)
+                code = _QUOTED_OR_ESCAPED_RE.sub("", line)
+                depth = max(0, depth + code.count("(") - code.count(")"))
+                ticks += code.count("`")
+                if depth or ticks % 2:
+                    continue
+            if held:
+                out.append("\n".join(held))
+                if len(held) > 1:
+                    out.extend(held)
+            held, depth, ticks = [], 0, 0
+    return [piece.replace("\v", "") for piece in out]
 
 
 def _strip_heredoc_bodies_for_prose_scan(cmd: str) -> str:
@@ -735,8 +811,8 @@ def _strip_heredoc_bodies_for_prose_scan(cmd: str) -> str:
                 in_hd = False
                 if hd_class == "scriptable":
                     if _heredoc_body_has_spawn_indicator(pending_body_lines, hd_interp):
-                        out_lines.extend(_protect_line_quotes(bl) for bl in pending_body_lines)
-                        out_lines.append(line)
+                        # A line of a script is no command of the shell: `\v` keeps `split_command_lines` from it.
+                        out_lines.extend("\v" + _protect_line_quotes(bl) for bl in [*pending_body_lines, line])
                     # else: prose -- buffered body lines AND terminator both
                     # suppressed, matching `_strip_heredoc_bodies`'s own
                     # terminator handling.

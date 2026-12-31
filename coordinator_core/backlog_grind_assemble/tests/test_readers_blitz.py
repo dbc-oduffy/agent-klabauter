@@ -7,6 +7,7 @@ import pytest
 
 
 def _collect_bug_blitz(tmp_path: Path, monkeypatch) -> object:
+    monkeypatch.setattr(readers_blitz, "cloud_box_basis", lambda *a, **k: None)
     monkeypatch.setattr(readers_blitz, "_repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(readers_blitz, "load_family_records", lambda *a, **k: [])
     return readers_blitz.collect("bug-blitz")

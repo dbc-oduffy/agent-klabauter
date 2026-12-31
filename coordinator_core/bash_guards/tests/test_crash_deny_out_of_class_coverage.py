@@ -39,10 +39,8 @@ from coordinator_core.bash_guards import (
     block_kill_by_port_or_tree,
     block_whole_filesystem_scan,
     block_worktree_creation,
-    block_worktree_sentinel_creation,
     dispatch,
     dispatch_checks as dc,
-    guard_repo_setup_claude_home_refusal,
     p4_verb_fence,
     refuse_unrecordable_detached_spawn,
 )
@@ -235,14 +233,6 @@ def _p4(cmd: str, ctx: _Ctx) -> Optional[Dict[str, Any]]:
     return p4_verb_fence.check(_bash(cmd, cwd=str(ctx.tmp_path)))
 
 
-def _repo_setup(cmd: str, ctx: _Ctx) -> Optional[Dict[str, Any]]:
-    claude_home = ctx.tmp_path / ".claude"
-    claude_home.mkdir(exist_ok=True)
-    return guard_repo_setup_claude_home_refusal.check(
-        _bash(cmd, cwd=str(claude_home), env={"HOME": str(ctx.tmp_path)})
-    )
-
-
 def _stale_temp_index(cmd: str, ctx: _Ctx) -> Optional[Dict[str, Any]]:
     root = _dirty_repo(ctx)
 
@@ -269,7 +259,6 @@ def _split(basename: str) -> str:
 
 
 _APPROVAL = ".coordinator-doctrine-edit-approved"
-_WORKTREE_SENTINEL = ".coordinator-override-worktree-guard"
 
 Runner = Callable[[str, _Ctx], Optional[Dict[str, Any]]]
 
@@ -348,8 +337,6 @@ _DENIED: List[Tuple[str, str, Runner]] = [
         ("refuse-unrecordable-detached-spawn", cmd, _check_module(refuse_unrecordable_detached_spawn, _bash))
         for cmd in ("nohup $CMD", "setsid $CMD", "$CMD &")
     ),
-    ("guard-repo-setup-claude-home-refusal", "python3 -m coordinator_core.install.scaffold_structure", _repo_setup),
-    ("guard-repo-setup-claude-home-refusal", "repo-setup-args-and-register --name demo", _repo_setup),
     ("block-doctrine-guard-lowering", "doctrine-guard-break-glass", _check_module(block_doctrine_guard_lowering, _bash)),
     (
         "block-doctrine-guard-lowering",
@@ -365,7 +352,6 @@ _DENIED: List[Tuple[str, str, Runner]] = [
 
 for _guard, _target, _module, _entry in (
     ("block-approval-sentinel-creation", _APPROVAL, block_approval_sentinel_creation, "check_ungated"),
-    ("block-worktree-sentinel-creation", _WORKTREE_SENTINEL, block_worktree_sentinel_creation, "check"),
 ):
     _DENIED.extend(
         [

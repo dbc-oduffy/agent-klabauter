@@ -83,7 +83,7 @@ let _execLaunched = 0;
 const _execRetryNull = (_id, run) => run();
 const _placeLeg = (_leg, _cwd, run) => run('');
 const _rowPlan = {};
-const _widenOf = {};
+const _widenOf = {}; const _contOf = {};
 const _verdictReports = [];
 const _replies = %(replies)s;
 const agent = async (prompt, opts) => {

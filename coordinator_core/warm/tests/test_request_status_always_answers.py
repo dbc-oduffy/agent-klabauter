@@ -120,6 +120,7 @@ def _door_params(poll_params: dict) -> dict:
     return {"argv": ["warm.request_status", json.dumps(poll_params)], "cwd": "."}
 
 
+@pytest.mark.deliberate_wall_clock(reason="every worker is held; the poll must not wait for one")
 @pytest.mark.parametrize("wait_secs", [None, 0, 25])
 def test_bare_poll_answers_a_status_object_while_every_worker_is_held(saturated, wait_secs) -> None:
     params = {"key": "no-such-key"}
@@ -144,6 +145,7 @@ def test_door_form_poll_answers_a_status_object_while_every_worker_is_held(satur
     assert "state" in json.loads(out["stdout"]), reply
 
 
+@pytest.mark.deliberate_wall_clock(reason="nothing answers; the cap must end the poll")
 def test_a_guard_lane_poll_never_holds_its_thread_past_the_guard_wait_cap(saturated) -> None:
     started = time.monotonic()
     reply = _answer(saturated, "warm.request_status", {"key": "no-such-key", "wait_secs": 25}, 3)

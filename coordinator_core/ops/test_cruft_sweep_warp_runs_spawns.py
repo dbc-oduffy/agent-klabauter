@@ -49,8 +49,8 @@ def test_tracked_run_dir_kept(tmp_path: Path) -> None:
         **no_console_creationflags(),
     )
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git, "add", "-f", "state/distillation-log.md"], check=True, **no_console_creationflags())
-    subprocess.run([*git, "commit", "-qm", "log"], check=True, **no_console_creationflags())
+    git_setup.run([*git, "add", "-f", "state/distillation-log.md"], check=True, **no_console_creationflags())
+    git_setup.run([*git, "commit", "-qm", "log"], check=True, **no_console_creationflags())
     _, n = _sweep(tmp_path)
     assert n == 1
     assert tracked.exists() and not loose.exists()

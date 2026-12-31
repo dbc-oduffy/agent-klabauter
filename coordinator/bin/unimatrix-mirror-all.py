@@ -64,6 +64,10 @@ def __getattr__(name) -> "ModuleType":
     raise AttributeError(name)
 
 
+def _cloud_door() -> "ModuleType":
+    return _roster()._core_module("cloud_door")
+
+
 def parse_args(argv) -> "Namespace":
     p = argparse.ArgumentParser(prog="unimatrix-mirror-all.py")
     p.add_argument("log")
@@ -109,6 +113,8 @@ def live_sessions(skip):
         except (OSError, ValueError):
             continue
         name = d.get("name")
+        if _cloud_door().configured():
+            name = _cloud_door().mirror_name(d)
         if d.get(_roster().FAR_SOCKET_FIELD) or not name or name in skip or not NAME_RE.fullmatch(str(name)):
             continue
         if d.get("unimatrixMirror") and not d.get("unimatrixReplyInbox"):
@@ -349,7 +355,7 @@ def far_owns_mirror(cfg, say) -> bool:
     refused and only this side's mirror carries its sessions to the far box. A far Windows owner whose
     relay advertises inbox-pipe is the same case mirrored: it mirrors its own sessions here, so this side
     mirrors its own there; a far Windows relay without the verb still defers, as before."""
-    if sys.platform == "win32":
+    if sys.platform == "win32" or _cloud_door().serves(cfg.remote):  # the box behind a door cannot reach this one
         return False
     box_of = _box_mux_module().box_of
     me, far = box_of(socket.gethostname()), box_of(cfg.remote)
@@ -495,7 +501,8 @@ def _box_mux_module() -> "ModuleType":
 
 def _send_stale_mark(cfg, command):
     remote = _roster().pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None), key=cfg.key)
-    return _box_mux().for_remote(remote, key=cfg.key, extra=["-o", "ConnectTimeout=10"]).run(command, b"", timeout=15)
+    channel = _box_mux().for_remote(remote, key=cfg.key, peer=cfg.remote, extra=["-o", "ConnectTimeout=10"])
+    return channel.run(command, b"", timeout=15)
 
 
 def publish_stale(clients, live, cfg, say, send=None) -> None:

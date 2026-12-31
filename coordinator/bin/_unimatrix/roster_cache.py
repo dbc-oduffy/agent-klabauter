@@ -6,18 +6,16 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 from pathlib import Path
 
 from _unimatrix import proc
+from _unimatrix.journal import REPLACE_ATTEMPTS, replace  # noqa: F401
 
 FILE_NAME = "roster-list.json"
 VERSION = 1
 MAX_AGE_SECONDS = 60
 CELLS = ("name", "box", "this_box", "vendor", "state", "alive", "pending")
-REPLACE_ATTEMPTS = 5
-REPLACE_BACKOFF_SECONDS = 0.02
 
 
 def _start_or_none(pid) -> "str | None":
@@ -44,23 +42,9 @@ def write(state_dir, rows, footer, checked_at, *, far_seen_max_age) -> None:
     data = {"version": VERSION, "checked_at": checked_at, "far_seen_max_age": far_seen_max_age,
             "router": {"pid": os.getpid(), "procStart": _start_or_none(os.getpid())},
             "rows": [_stamped(row) for row in rows], "footer": list(footer)}
-    payload = json.dumps(data, separators=(",", ":"))
+    payload = json.dumps(data, separators=(",", ":")).encode("utf-8")
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=FILE_NAME + ".", suffix=".tmp", dir=target.parent)  # mode 0600
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, target)
-                return
-            except PermissionError:  # a reader holding the target open blocks the replace on some systems
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(REPLACE_BACKOFF_SECONDS * (attempt + 1))
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    replace(target, (), payload)
 
 
 def _number(value) -> bool:

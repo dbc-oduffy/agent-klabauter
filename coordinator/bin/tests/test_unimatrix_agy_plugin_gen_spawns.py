@@ -59,6 +59,7 @@ def plugin(tmp_path: Path):
     (root / "commands" / "sub" / "bar.md").write_bytes(b"no frontmatter, no trailing newline")
     (root / "skills" / "real-dir").mkdir(parents=True)
     (root / "skills" / "real-dir" / "SKILL.md").write_bytes(b"---\nname: real-name\ndescription: R\n---\nbody\n")
+    (root / "skills" / "codex-core-skills.txt").write_text("real-dir\n", encoding="utf-8")
     (root / "skills" / "real-dir" / "ref.txt").write_bytes(b"ref\r\n")
     (root / "skills" / "flat.md").write_bytes(b"flat skill\n")
     (root / "hooks" / "scripts").mkdir(parents=True)

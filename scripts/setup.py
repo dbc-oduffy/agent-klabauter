@@ -216,6 +216,9 @@ EXIT_INTERPRETER_UNSUPPORTED = 96
 # because the correct target is a checkout this run does not own.
 EXIT_ENGINE_AT_DEV_TREE = 97
 
+# The clone holds an older engine than the installed one, and --replace-newer-engine was not passed.
+EXIT_OLDER_ENGINE = 99
+
 # Windows-only: suppresses the console-popup a subprocess spawn otherwise
 # triggers when this installer is invoked from a headless/GUI parent
 # (agent dispatch, packaging installer). getattr(...) resolves to 0 (no-op)
@@ -345,6 +348,8 @@ Options:
   --native-programs <dir>            Folder with the native engine's programs (<system>/engine), for an engine that
                                       carries none; remembered for later installs, '' forgets it. A program of
                                       another build is refused. Without one the Python engine answers
+  --replace-newer-engine             Install this clone's engine although a newer one is installed; without it that is
+                                      refused with exit 99, naming both source commits
   --with-test-deps                   Also install the declared test extra (pytest + plugins). Off by
                                       default: the installer provisions the engine, not the dev loop
   --register-only                    Skip Step Zero + dep check; run registration + verification only.
@@ -366,7 +371,7 @@ Options:
   --record-fleet-test-env-baseline   With --check only: record the currently failing fleet test-env items
                                       as the baseline; a later --check reports them "baselined" and passes
   --host <csv>                       Host-only install for Codex / agy / Grok (codex, agy, grok): writes the
-                                      example-retrieval-repo MCP entry and the host's global-doctrine slot; no root
+                                      project-rag MCP entry and the host's global-doctrine slot; no root
                                       registration, warm opt-in or seeding. Advisory: one [host:<id>] report each, never
                                       changes the exit status; with --check it writes nothing. An
                                       unknown id exits 1
@@ -553,6 +558,8 @@ class Args:
         self.agent_klabauter_root: str = ""
         self.coordinator_root: str = ""
         self.native_programs: "str | None" = None
+        self.replace_newer_engine = False
+        self.override_root: "Path | None" = None  # the clone that runs, once --replace-newer-engine chose it
         self.bind_roots = False
         self.engine_root: str = ""
         self.content_root: str = ""
@@ -662,6 +669,8 @@ def parse_args(argv: list[str]) -> Args:
             # cloud_setup.py's caller (the only one that may pass it) discovers
             # it from the plan/decision record, not from --help.
             args.container_optin = True
+        elif tok == "--replace-newer-engine":
+            args.replace_newer_engine = True
         elif tok == "--with-test-deps":
             args.with_test_deps = True
         elif tok == "--register-only":
@@ -2707,6 +2716,8 @@ def resolve_agent_klabauter_root(repo_root: Path, args: Args) -> tuple[Path, str
     if os.environ.get("AGENT_KLABAUTER_ROOT"):
         # Advisory only: the retired name answers nothing.
         _emit_agent_klabauter_root_retired("scripts.setup", os.environ["AGENT_KLABAUTER_ROOT"])
+    if args.override_root:
+        return args.override_root, "--replace-newer-engine"
     if args.agent_klabauter_root:
         flagged = Path(args.agent_klabauter_root)
         # A agent-klabauter tree carries no engine stamp; the flag never names one.
@@ -2750,6 +2761,64 @@ def _check_durable_install_root(root: Path, args: Args) -> bool:
         file=sys.stderr,
     )
     return False
+
+
+def _home_before_migration() -> Path:
+    """The settings home that holds this box's state while `migrate_legacy_settings_home_step` has not run."""
+    from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME, settings_home
+
+    home = settings_home()
+    if home.name != SETTINGS_DIR_NAME:
+        return home
+    legacy = home.with_name(LEGACY_SETTINGS_DIR_NAME)
+    if legacy.is_dir() and not legacy.is_symlink() and not (home.is_dir() and any(home.iterdir())):
+        return legacy
+    return home
+
+
+def _check_not_older_than_installed(repo_root: Path, args: Args) -> bool:
+    """False when this run would replace a newer installed engine unasked. Writes nothing.
+
+    Under --replace-newer-engine, a refused clone that runs becomes `args.override_root`."""
+    from coordinator_core.install import installed_source
+
+    home = _home_before_migration()
+    redirect = "MACHINE_LOCAL_REGISTRY_DIR" not in os.environ
+    if redirect:
+        os.environ["MACHINE_LOCAL_REGISTRY_DIR"] = str(home / "machine-local")
+    try:
+        root, _ = resolve_agent_klabauter_root(repo_root, args)
+        published = _engine_root_module().published_engine_mirror_path()
+    finally:
+        if redirect:
+            del os.environ["MACHINE_LOCAL_REGISTRY_DIR"]
+    registered = Path(published) if published else None
+
+    # --deps-only installs the resolved root alone; --agent-klabauter-live-root names the one root meant.
+    clone = None if args.deps_only or args.agent_klabauter_root else repo_root
+    why = installed_source.refusal([root, clone] if clone else [root], home, registered)
+    if why is None:
+        return True
+    if not args.replace_newer_engine:
+        print(f"ERROR (exit {EXIT_OLDER_ENGINE}): {why}", file=sys.stderr)
+        return False
+    of_clone = installed_source.refusal([clone], home, registered) if clone else None
+    if of_clone:
+        args.override_root = clone
+        why = of_clone
+    replaced = "\n".join(why.splitlines()[:3])
+    print(f"WARN [engine-source] {installed_source.OVERRIDE}, going on although {replaced}", file=sys.stderr)
+    return True
+
+
+def _record_installed_source(root: Path) -> None:
+    from coordinator_core._settings_home import settings_home
+    from coordinator_core.install import installed_source
+
+    try:
+        installed_source.record(root, settings_home())
+    except OSError as exc:
+        print(f"[ADVISORY] the installed source commit is not on record: {exc}", file=sys.stderr)
 
 
 def _engine_root_module():
@@ -3424,6 +3493,18 @@ def register_fleet_with_example_retrieval_repo(repo_root: Path) -> None:
         from coordinator_core.ops.ceremony import detached_spawn
 
         rag = reg.detect_example_retrieval_repo()
+        if os.environ.get("COORDINATOR_CODEX_CLOUD_SETUP") == "1":
+            from coordinator_core.machine_resolver import registry_get
+
+            target = registry_get("repos.agent_klabauter")
+            reason = None
+            if not target or not (Path(target).expanduser() / ".git").exists():
+                reason = "agent-klabauter checkout unavailable during Setup"
+            elif rag is None:
+                reason = "example-retrieval-repo installation unavailable during Setup"
+            if reason:
+                print(f"example-retrieval-repo: agent-klabauter registration and index readiness deferred to Codex Start ({reason})")
+                return
         if rag is None:
             return
         plan = reg.registration_plan(rag)
@@ -4430,7 +4511,7 @@ def apply_example_retrieval_repo_mcp_timeout(agent_klabauter_root_resolved: Path
     fatal to the install (the caller ignores the result); returns False only on FAIL.
     """
     print()
-    print("--- example-retrieval-repo MCP timeout ---")
+    print("--- project-rag MCP timeout ---")
     if str(agent_klabauter_root_resolved) not in sys.path:
         sys.path.insert(0, str(agent_klabauter_root_resolved))
     import json as _json
@@ -5529,7 +5610,7 @@ def _register_with_elevation_hint(register, repo_root: Path, label: str) -> bool
 
 
 def _announce_background_jobs() -> None:
-    """Name the two background jobs before they are registered, with the per-OS mechanism and the removal command."""
+    """Name the background jobs before they are registered, with the per-OS mechanism and the removal command."""
     if sys.platform == "win32":
         how = "Task Scheduler tasks"
     elif sys.platform == "darwin":
@@ -5537,7 +5618,8 @@ def _announce_background_jobs() -> None:
     else:
         how = "systemd user timers"
     print()
-    print(f"NOTICE: registering two background jobs ({how}): host-sampler (every 20m), pruner (every 15m).")
+    print(f"NOTICE: registering three background jobs ({how}): host-sampler (every 20m), pruner (every 15m), "
+          "subscription-allowance (every 20m).")
     print("  Remove the pruner: python3 scripts/setup.py --uninstall-pruner")
 
 
@@ -5606,6 +5688,30 @@ def install_pruner_task(repo_root: Path, agent_klabauter_root_resolved: Path) ->
         _note_change("pruner", "periodic scratch-hygiene pruner scheduled job registered or refreshed")
 
 
+def install_allowance_job(repo_root: Path, agent_klabauter_root_resolved: Path) -> None:
+    """Install-chain step: put the subscription-allowance program in place and register its periodic sample.
+    ADVISORY, non-fatal, idempotent; skips under a redirected install or an unregistered clone, as the pruner does."""
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
+    from coordinator_core.install.allowance_scheduler import register_allowance_job
+    from coordinator_core.install.install_root_scope import (
+        redirected_install_reason,
+        unregistered_clone_reason,
+    )
+
+    if redirected_install_reason() is None:
+        unregistered = unregistered_clone_reason(repo_root)
+        if unregistered is not None:
+            print(
+                f"[ADVISORY] subscription-allowance job not registered: {unregistered} "
+                "(machine-global job belongs to the registered clone)"
+            )
+            return
+
+    if _register_with_elevation_hint(register_allowance_job, repo_root, "subscription-allowance"):
+        _note_change("subscription-allowance", "subscription allowance sampler installed and scheduled")
+
+
 def uninstall_pruner_task(repo_root: Path) -> int:
     """Uninstall leg: remove the periodic pruner job. An absent job is success; a
     genuine removal failure exits 1."""
@@ -5627,7 +5733,13 @@ def uninstall_engine(repo_root: Path, uninstall_argv: list[str]) -> int:
         sys.path.insert(0, str(repo_root))
     from coordinator_core.install.uninstall_legs import orchestrate_uninstall
 
-    return orchestrate_uninstall(uninstall_argv)
+    home = _home_before_migration()
+    rc = orchestrate_uninstall(uninstall_argv)
+    if rc == 0 and not {"--dry-run", "-h", "--help"}.intersection(uninstall_argv):
+        from coordinator_core.install import installed_source
+
+        installed_source.forget(home)
+    return rc
 
 
 def migrate_legacy_settings_home_step() -> None:
@@ -6362,7 +6474,7 @@ def install_foreign_hosts(
             )
             verb = {"written": "writes", "would-write": "would write"}.get(str(result.mcp))
             if verb:
-                scope = "trusted_folders tables only; existing bytes kept" if host == "grok" else "example-retrieval-repo MCP entry only; other keys kept"
+                scope = "trusted_folders tables only; existing bytes kept" if host == "grok" else "project-rag MCP entry only; other keys kept"
                 print(f"  {verb}: {result.config_path} ({scope})")
             else:
                 print(f"  writes: nothing (mcp {result.mcp})")
@@ -6650,6 +6762,20 @@ def main(argv: list[str]) -> int:
         print(_ENROLL_RUNTIME_ERROR, file=sys.stderr)
         return 1
 
+    repo_root = Path(__file__).resolve().parent.parent
+    if not (args.preflight or args.bind_roots or args.uninstall_pruner or args.uninstall):
+        # Override flag pair gate (exit 93 on single-flag violation — contract § exit-code 93)
+        if args.skip_dep_check != args.accept_risk:
+            print(
+                "ERROR (exit 93): Both --skip-dep-check AND --accept-missing-deps-risk must be "
+                "passed together. Passing only one is not valid.",
+                file=sys.stderr,
+            )
+            return EXIT_FLAG_PAIR_VIOLATION
+        # Ahead of the first write: only these runs replace the engine.
+        if not (args.check or args.repair or args.hosts) and not _check_not_older_than_installed(repo_root, args):
+            return EXIT_OLDER_ENGINE
+
     if not (args.preflight or args.check):
         migrate_legacy_settings_home_step()
 
@@ -6665,15 +6791,6 @@ def main(argv: list[str]) -> int:
     if args.uninstall:
         return uninstall_engine(Path(__file__).resolve().parent.parent, args.uninstall_argv)
 
-    # Override flag pair gate (exit 93 on single-flag violation — contract § exit-code 93)
-    if args.skip_dep_check != args.accept_risk:
-        print(
-            "ERROR (exit 93): Both --skip-dep-check AND --accept-missing-deps-risk must be "
-            "passed together. Passing only one is not valid.",
-            file=sys.stderr,
-        )
-        return EXIT_FLAG_PAIR_VIOLATION
-
     if args.deps_only:
         return run_deps_only(args)
 
@@ -6682,7 +6799,6 @@ def main(argv: list[str]) -> int:
         return relaunch_rc
 
     script_path = Path(__file__).resolve()
-    repo_root = script_path.parent.parent
     if args.check and not args.agent_klabauter_root and _engine_root_module().coordinator_engine_root_with_class()[0] is None:
         print("setup.py --check: no engine install resolved (removed or never installed); nothing to verify.")
         return 1
@@ -6855,14 +6971,19 @@ def main(argv: list[str]) -> int:
         _announce_background_jobs()
         install_host_sampler_task(repo_root, agent_klabauter_root_resolved)
         install_pruner_task(repo_root, agent_klabauter_root_resolved)
+        install_allowance_job(repo_root, agent_klabauter_root_resolved)
         forwarder_verify_failed = bool(
             install_verify_settings_home(agent_klabauter_root_resolved, forwarders_failed=forwarders_failed)
         )
+        _record_installed_source(agent_klabauter_root_resolved)
         install_record_receipt(agent_klabauter_root_resolved)
         install_write_hook_plane_verdict(repo_root, agent_klabauter_root_resolved, args)
-        install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=FOREIGN_HOSTS)
+        setup_skips = args.skip_hosts if os.environ.get("COORDINATOR_CODEX_CLOUD_SETUP") == "1" else ()
+        staged_hosts = [host for host in FOREIGN_HOSTS if host not in setup_skips]
+        install_foreign_hosts(agent_klabauter_root_resolved, args, hosts=staged_hosts)
         install_host_doctrine_slots(
-            repo_root, agent_klabauter_root_resolved, args, _present_doctrine_hosts(SETUP_HOSTS))
+            repo_root, agent_klabauter_root_resolved, args,
+            _present_doctrine_hosts([host for host in SETUP_HOSTS if host not in setup_skips]))
         device_failed = not enroll_device_in_unimatrix(
             agent_klabauter_root_resolved, engine_py,
             skip_hosts=args.skip_hosts, plugin_root=_device_plugin_root(repo_root, args))

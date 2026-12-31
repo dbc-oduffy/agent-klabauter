@@ -24,6 +24,7 @@ import pytest
 
 from coordinator_core.group_em import capacity_admit, capacity_record, job_peaks
 from coordinator_core.testing import suite_admission as sa
+from coordinator_core.telemetry import host_sampler
 from coordinator_core.testing import suite_mutex
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -620,11 +621,15 @@ def two_slots(monkeypatch: pytest.MonkeyPatch) -> int:
     return 2
 
 
-def _fake_psutil(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float) -> None:
+_LIVE_FREE_RAM_MB = sa._live_free_ram_mb
+
+
+def _fake_box(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float | None) -> None:
     import psutil
 
     monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: cores)
-    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("VM", (), {"available": avail_mb * 2**20})())
+    monkeypatch.setattr(sa, "_live_free_ram_mb", _LIVE_FREE_RAM_MB)
+    monkeypatch.setattr(host_sampler, "avail_mb", lambda: (avail_mb, 64000))
 
 
 @pytest.mark.parametrize(
@@ -634,17 +639,12 @@ def _fake_psutil(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float) -> 
 def test_scoped_slot_count_is_half_the_physical_cores_capped_by_150mb_each(
     monkeypatch: pytest.MonkeyPatch, cores, avail_mb: float, expected: int
 ) -> None:
-    _fake_psutil(monkeypatch, cores=cores, avail_mb=avail_mb)
+    _fake_box(monkeypatch, cores=cores, avail_mb=avail_mb)
     assert sa.scoped_slot_count() == expected
 
 
 def test_scoped_slot_count_fails_closed_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psutil
-
-    def boom(*a, **k):
-        raise OSError("unreadable")
-
-    monkeypatch.setattr(psutil, "virtual_memory", boom)
+    _fake_box(monkeypatch, cores=8, avail_mb=None)
     assert sa.scoped_slot_count() == 1
 
 

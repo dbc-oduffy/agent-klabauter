@@ -80,7 +80,7 @@ _RATCHET_PATH = (
     _REPO_ROOT
     / "state"
     / "audits"
-    / "2026-08-27-reviewed-set-whole-corpus-differential.json"
+    / "2026-08/2026-08-27-reviewed-set-whole-corpus-differential.json"
 )
 
 

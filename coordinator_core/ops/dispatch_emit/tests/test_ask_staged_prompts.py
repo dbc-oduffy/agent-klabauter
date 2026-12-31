@@ -675,6 +675,20 @@ def test_a_phase_child_whose_text_does_not_hash_to_its_name_is_refused_unwritten
     assert not (tmp_path / "phases").exists()
 
 
+def test_two_texts_under_one_name_are_both_published_and_read_back(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts as asp
+    from coordinator_core.ops.dispatch_emit.ask_compose import _unique_stager
+
+    bodies: dict[str, str] = {}
+    staged = _unique_stager(bodies.__setitem__, bodies)
+    for text in ("one", "two", "one"):
+        staged("review-wave", text)
+    assert bodies == {"review-wave": "one", "review-wave~2": "two"}
+    assert asp.publish_bodies(tmp_path / "prompts", bodies) == asp._read_manifest(tmp_path / "prompts")
+    with pytest.raises(asp.StagedBodyRefused):
+        asp.validate_inventory({"~2": asp.body_sha256("x")})
+
+
 def test_a_staged_name_takes_eight_digits_and_a_longer_one_only_on_a_collision() -> None:
     sink: dict[str, str] = {}
     staged, _decl = ask_staged_prompts.compact_staging(sink, "rec")

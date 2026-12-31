@@ -174,17 +174,21 @@ def _refusal(script: str, child_id: str, reply: dict, sizing_rel: str = ""):
     )
     out = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return _strip_reemit(json.loads(out.stdout))
+    return _strip_reemit(json.loads(out.stdout), sizing_rel)
 
 
-_REEMIT = '; re-emit with dispatch.reemit {"params_file": <the refused emit params file>} and start the returned script'
+_REEMIT = '; correct the refusal and resubmit the original engine-ask'
 
 
-def _strip_reemit(why):
+def _strip_reemit(why, sizing_rel=""):
     if why is None:
         return None
-    assert why.endswith(_REEMIT)
-    return why[: -len(_REEMIT)]
+    from coordinator_core.warp_fire import fire_command
+
+    remedy = _REEMIT if not sizing_rel else '; correct the refusal and resubmit ' + fire_command(sizing_rel)
+    assert why.endswith(remedy)
+    assert "params_file" not in why
+    return why[: -len(remedy)]
 
 
 @pytest.mark.spawns_process
@@ -195,6 +199,7 @@ def test_failed_emit_surfaces_the_op_error_not_a_run_id_mismatch(tmp_path: Path)
     got = _refusal(script, "ask-r1", failed)
     assert got == "emit failed: SizingFireRefused: sizing-object not found on disk"
     assert "run_id" not in got
+    assert _refusal(script, "ask-r1", failed, "state/sizings/ask-r1.yaml") == got
 
 
 @pytest.mark.spawns_process
@@ -222,7 +227,7 @@ def _chain_refusal(script: str, child_id: str, reply: dict):
     )
     out = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return _strip_reemit(json.loads(out.stdout))
+    return json.loads(out.stdout)
 
 
 @pytest.mark.spawns_process
@@ -779,7 +784,7 @@ def test_a_refused_emitted_reply_starts_nothing_and_carries_the_reason(tmp_path:
     results, prompts = json.loads(out.stdout)
     assert results[0]["status"] == "emit_refused"
     assert _DECLINE in results[0]["error"]
-    assert 'dispatch.reemit {"params_file":' in results[0]["error"]
+    assert _strip_reemit(results[0]["error"], "state/sizings/ask-r1.yaml") == "emit failed: " + _DECLINE
     assert prompts == []
 
 
@@ -810,7 +815,7 @@ def test_a_rerun_launcher_never_re_emits_a_refused_baked_reply_and_leaves_an_ok_
     assert out.returncode == 0, out.stderr
     results, calls, legs = json.loads(out.stdout)
     assert [r["status"] for r in results] == ["emit_refused", "ok"]
-    assert 'dispatch.reemit {"params_file":' in results[0]["error"]  # the manual recovery route a refused child names
+    assert _strip_reemit(results[0]["error"], "state/sizings/ask-r1.yaml") == "emit failed: " + _DECLINE
     assert legs == []
     assert calls == [f"{tmp_path.as_posix()}/scratch/warp/ask-r2.workflow.mjs"]
 
@@ -1218,7 +1223,7 @@ def test_chained_handoffs_reply_stays_refused_without_a_fresh_run_id_or_outside_
 
     def refusal(reply):
         got = _emit_js(script, prefix, f"_emitRefusal({child},_handoffScript({json.dumps(reply)}),true)")
-        return got if got is None else got[: -len(_REEMIT)]
+        return got
 
     md = "/r/state/handoffs/2026-11/x.md"
     no_run = {"path": md, "run_id": "", "fire_args": {}}
@@ -1250,9 +1255,11 @@ def test_home_prefix_is_repo_relative_state_home_slash_terminated(kind: str) -> 
 
 def _chain_emit(repo, sizing_rel, chain_parent=None):
     from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+    from coordinator_core.session.caller_env import bind_caller_env
 
     params = {"ask": True, "sizing_path": sizing_rel, "target_root": str(repo), LAUNCHER_CHILD_EMIT_PARAM: True}
-    return _dispatch_emit({**params, "chain_parent": chain_parent} if chain_parent else params)
+    with bind_caller_env({"COORDINATOR_AGENT_ROLE": "em"}):
+        return _dispatch_emit({**params, "chain_parent": chain_parent} if chain_parent else params)
 
 
 def test_a_chain_emit_for_a_halted_entry_run_mints_a_fresh_run_the_launcher_accepts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1271,6 +1278,7 @@ def test_a_chain_emit_for_a_halted_entry_run_mints_a_fresh_run_the_launcher_acce
     monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
 
     entry = _chain_emit(tmp_path, REL)
+    assert "run_id" in entry, entry
     halted_run.write_halt_marker(record_dir(tmp_path, entry["run_id"]), halted="criterion", sizing_rel=REL, run_base_sha=_BASE)
 
     chained = _chain_emit(tmp_path, REL, chain_parent=entry["run_id"])

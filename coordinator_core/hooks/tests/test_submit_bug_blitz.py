@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.benchmarks.budget import load_manifest
 from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.bug_blitz import targeted_run
 from coordinator_core.bug_blitz.contract import FailingTest, ParseResult, TargetSpec, run_tag
 from coordinator_core.hooks import submit_bug_blitz as mod
 from coordinator_core.session_hub_path import hub_for_common
@@ -28,8 +29,21 @@ TESTS = (
 )
 
 
+_OPEN_ROW = """id: OPEN-1
+title: an open row
+status: open
+severity: P2
+surface: a.py
+"""
+
+
 def _budget() -> int:
     return load_manifest()["overrides"]["hooks.submit_bug_blitz"]["spawn_count_budget"]["targets_submission"]
+
+
+@pytest.fixture(autouse=True)
+def _every_language_has_a_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(targeted_run, "head_for", lambda root, files: ("fake", ["fake"]))
 
 
 @pytest.fixture
@@ -118,6 +132,46 @@ def test_targets_submission_emits_the_grind_and_rewrites_the_call(repo, monkeypa
     assert decisions["minted"] == ["state/bug-backlog/TF-0.yaml", "state/bug-backlog/TF-1.yaml"]
     assert len(spawns) == _budget(), [s.argv for s in spawns]
     _no_grant_records(repo)
+
+
+@pytest.mark.parametrize("targets", ["red-set", "backlog"])
+def test_a_submission_verifies_through_the_targeted_runner_its_decisions_name(repo, targets: str) -> None:
+    (repo / "state" / "bug-backlog" / "OPEN-1.yaml").write_text(_OPEN_ROW, encoding="utf-8")
+    env = _call(repo, {"targets": targets})
+    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
+    text = script.read_text(encoding="utf-8")
+    decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    assert decisions["verify"] == "targeted-tests" and decisions["suite"] == "not-run (targeted-runner)"
+    for step in ("run its tests only through", "Run the row\\'s tests only through", "run the row\\'s tests only through"):
+        assert step in text
+    assert text.count("targeted-test-run") == 3
+    assert '["failed", "refused", "no-runner", "passed-on-foreign-uncommitted"].includes(' in text
+
+
+@pytest.mark.parametrize("targets", ["red-set", "backlog"])
+def test_a_repo_without_a_runner_is_refused_once_and_nothing_is_minted(repo, monkeypatch, targets: str) -> None:
+    (repo / "state" / "bug-backlog" / "OPEN-1.yaml").write_text(_OPEN_ROW, encoding="utf-8")
+    monkeypatch.setattr(targeted_run, "head_for", lambda root, files: None)
+    minted: list = []
+
+    env = _call(repo, {"targets": targets}, mint=lambda *a, **k: minted.append(a) or [])
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    first = "pkg/a.test.ts and 1 more" if targets == "red-set" else "a.py"
+    assert f"No test runner in {repo.as_posix()} for {first}: every row" in _reason(env)
+    assert minted == [] and not (repo / "state" / "scratch" / "bug-blitz" / RUN_ID).exists()
+
+
+@pytest.mark.parametrize("surface", ["surface: Source/a.cpp", "surface:", "title: no surface"])
+@pytest.mark.parametrize("beside_python", [False, True])
+def test_a_row_that_needs_no_runner_keeps_the_backlog_open(repo, monkeypatch, surface: str, beside_python: bool) -> None:
+    backlog = repo / "state" / "bug-backlog"
+    assert "surface: a.py" in _OPEN_ROW
+    (backlog / "OPEN-2.yaml").write_text(_OPEN_ROW.replace("surface: a.py", surface), encoding="utf-8")
+    if beside_python:
+        (backlog / "OPEN-1.yaml").write_text(_OPEN_ROW, encoding="utf-8")
+    monkeypatch.setattr(targeted_run, "head_for", lambda root, files: None)
+    assert _call(repo, {"targets": "backlog"})["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
 def test_fire_args_and_decisions_carry_no_work_root(repo, monkeypatch: pytest.MonkeyPatch) -> None:

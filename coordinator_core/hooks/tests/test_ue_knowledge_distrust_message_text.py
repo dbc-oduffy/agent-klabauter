@@ -171,7 +171,7 @@ def test_banner_drops_named_adjacency_hazard_string(tmp_path: Path) -> None:
     result = mod.run(str(tmp_path), "unused-plugin-root")
 
     assert "via example-game-repo-docs MCP" not in result.banner
-    assert "example-game-repo-docs" not in result.banner
+    assert "holodeck-docs" not in result.banner
 
 
 def test_banner_fits_prose_cap_and_names_live_alternative(tmp_path: Path) -> None:

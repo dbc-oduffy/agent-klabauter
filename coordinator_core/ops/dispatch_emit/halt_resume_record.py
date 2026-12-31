@@ -47,6 +47,8 @@ MISSING = _Sentinel("MISSING")
 STALLED = _Sentinel("STALLED")
 
 _inflight: dict[str, threading.Event] = {}
+#: Those of `_inflight` that outlived the deadline of the call that began them.
+_given_up: set[threading.Event] = set()
 _inflight_lock = threading.Lock()
 
 
@@ -85,6 +87,7 @@ def _forget_workers_after_fork() -> None:
     _inflight_lock, _idle_lock = threading.Lock(), threading.Lock()
     _idle_workers.clear()
     _inflight.clear()
+    _given_up.clear()
 
 
 if hasattr(os, "register_at_fork"):
@@ -111,9 +114,12 @@ def bounded_read(
     """Bytes of `path`, `MISSING` when absent or unreadable, `OVERSIZE` when the file exceeds
     `max_bytes`, `STALLED` when the read outlives `deadline_ms`. The size check runs before the
     read, on the worker thread. The read runs on a daemon thread left to finish after a stall; at
-    most one read per path is in flight, so a second call while one is outstanding returns
-    `STALLED` at once. With `await_inflight` it instead waits, within `deadline_ms`, for that
-    outstanding read to finish and then reads with whatever deadline remains."""
+    most one read per path is in flight. A second call while one is outstanding waits, within
+    `deadline_ms`, for that read to finish and then reads with whatever deadline remains; once a
+    caller gave that read up as stalled it returns `STALLED` at once, unless `await_inflight`.
+
+    Trap: two threads that read one healthy file at the same moment are no stall; `STALLED` for the
+    second one made a live record read as absent."""
     key = str(path)
     started = time.monotonic()
     done = threading.Event()
@@ -121,11 +127,12 @@ def bounded_read(
         pending = _inflight.get(key)
         if pending is None:
             _inflight[key] = done
+        given_up = pending is not None and pending in _given_up
     if pending is not None:
-        if not await_inflight or not pending.wait(max(deadline_ms, 0) / 1000.0):
+        if (given_up and not await_inflight) or not pending.wait(max(deadline_ms, 0) / 1000.0):
             return STALLED
         remaining_ms = deadline_ms - (time.monotonic() - started) * 1000.0
-        return bounded_read(path, remaining_ms, max_bytes, await_inflight=True)
+        return bounded_read(path, remaining_ms, max_bytes, await_inflight)
     box: list = []
 
     def work() -> None:
@@ -151,6 +158,7 @@ def bounded_read(
         finally:
             with _inflight_lock:
                 _inflight.pop(key, None)
+                _given_up.discard(done)
             done.set()
 
     try:
@@ -161,6 +169,9 @@ def bounded_read(
         done.set()
         return STALLED
     if not done.wait(max(deadline_ms, 0) / 1000.0):
+        with _inflight_lock:
+            if _inflight.get(key) is done:
+                _given_up.add(done)
         return STALLED
     return box[0]
 

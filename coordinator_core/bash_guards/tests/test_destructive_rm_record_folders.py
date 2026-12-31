@@ -228,6 +228,7 @@ def test_a_live_peers_claim_is_said_first(records: Path, monkeypatch: pytest.Mon
     assert "LIVE peer session peer-sess" in (_reason(records, "rm -rf state") or "")
 
 
+@pytest.mark.deliberate_wall_clock(reason="the lookup sleeps; the refusal must not wait for it")
 @pytest.mark.parametrize("target, found", [("state", _HANDOFF), ("src", "src/new.py")])
 def test_a_slow_peer_lookup_delays_no_refusal_and_is_not_skipped_by_the_override(
     records: Path, monkeypatch: pytest.MonkeyPatch, target: str, found: str
@@ -281,6 +282,7 @@ def test_a_status_out_of_time_is_not_clean(records: Path, monkeypatch: pytest.Mo
     assert "git status failed" in (_reason(records, "rm -rf src") or "")
 
 
+@pytest.mark.deliberate_wall_clock(reason="git sleeps; the limit must end it")
 def test_the_git_process_itself_ends_at_its_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The child stands in for a slow git and would leave a file behind if it outlived its limit."""
     from coordinator_core.git import run

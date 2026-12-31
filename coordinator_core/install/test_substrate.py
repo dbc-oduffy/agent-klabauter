@@ -1090,6 +1090,40 @@ def test_engine_site_absent_dir_skips_provider_import(monkeypatch, tmp_path):
     assert str(tmp_path / ipc._ENGINE_SITE_DIR_NAME) not in sys.path
 
 
+def test_engine_site_check_knows_every_settings_home(monkeypatch, tmp_path):
+    import coordinator_core
+    from coordinator_core import _settings_home
+
+    assert set(coordinator_core._SETTINGS_DIR_NAMES) == {
+        _settings_home.SETTINGS_DIR_NAME, _settings_home.LEGACY_SETTINGS_DIR_NAME,
+    }
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    for n, name in enumerate(coordinator_core._SETTINGS_DIR_NAMES):
+        for var in ("CLAUDE_HOME", "HOME"):
+            base = tmp_path / f"{var}-{n}"
+            monkeypatch.delenv("CLAUDE_HOME", raising=False)
+            monkeypatch.setenv(var, str(base))
+            if var == "HOME":
+                monkeypatch.setenv("USERPROFILE", str(base))
+            assert coordinator_core._no_engine_site_anywhere()
+            (base / name / "engine-site").mkdir(parents=True)
+            assert not coordinator_core._no_engine_site_anywhere()
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "empty"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "own"))
+    assert coordinator_core._no_engine_site_anywhere()
+    (tmp_path / "own" / "engine-site").mkdir(parents=True)
+    assert not coordinator_core._no_engine_site_anywhere()
+
+
+def test_a_process_with_no_engine_site_never_loads_the_settings_home(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "COORDINATOR_SETTINGS_HOME"}
+    env.update(CLAUDE_HOME=str(tmp_path), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    code = "import sys, coordinator_core; sys.exit('coordinator_core._settings_home' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=60).returncode == 0
+    (tmp_path / ".agent-coordinator-settings" / "engine-site").mkdir(parents=True)
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=60).returncode == 1
+
+
 def test_engine_site_gate_name_matches_provider():
     from coordinator_core import ipc
     from coordinator_core.install import engine_interpreter

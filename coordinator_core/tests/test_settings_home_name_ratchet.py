@@ -24,6 +24,7 @@ LEGACY_NAME = ".coordinator-claude-settings"
 
 _LEGACY_ONLY_ALLOWED = {
     ".abs-path-carve-outs.toml": "pinned fixture lines of tests that exercise the legacy directory; byte-identical by rule",
+    "crates/agent-klabauter-run/src/emit/script/ask/size.js": "template text; `emit/land.rs::placed` writes this box's settings home over either name",
 }
 
 _CODE_SUFFIXES = (".py", ".c", ".h", ".sh", ".ps1", ".cmd", ".bat", ".toml", ".json", ".yaml", ".yml", ".js", ".ts")
@@ -38,6 +39,8 @@ def _is_test_path(rel: str) -> bool:
         or name.startswith("test_")
         or name.endswith(("_test.py", ".test.ts", ".test.js"))
         or name == "conftest.py"
+        or rel.startswith("proof/cases/")
+        or (parts[0] == "crates" and "cases" in parts[:-1])
     )
 
 

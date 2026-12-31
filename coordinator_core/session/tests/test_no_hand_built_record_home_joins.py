@@ -84,7 +84,6 @@ _KNOWN_LITERAL_SITES = frozenset({
     "backlog_grind_assemble/readers_blitz.py",
     "backlog_grind_assemble/readers_mise.py",
     "backlog_grind_assemble/readers_sweep.py",
-    "bash_guards/_alternative_liveness.py",
     "bash_guards/_write_bump_message.py",
     "bash_guards/_write_bump_stand_down.py",
     "bash_guards/_dc_blanket_add.py",
@@ -130,7 +129,6 @@ _KNOWN_LITERAL_SITES = frozenset({
     "ops/cascade_divergence_report.py",
     "ops/cascade_retract.py",
     # Hands a repo-relative baton name to `pickup_brief.resolve_artifact`; joins no root.
-    "ops/ceremony/commit_v2.py",
     "ops/ceremony/renderers.py",
     "ops/ceremony/tail_ops.py",
     "ops/changelog_ops.py",
@@ -284,10 +282,7 @@ def _holds_counted_literal(text: str) -> bool:
 
 
 def _head_py_texts():
-    """``(rel under coordinator_core/, text)`` for every scanned ``.py`` blob in HEAD's tree, in two spawns;
-    None outside a git checkout (a git-less export holds only tracked files, so its disk walk is HEAD)."""
-    if not os.path.exists(os.path.join(_REPO_ROOT, ".git")):
-        return None
+    """``(rel under coordinator_core/, text)`` for every scanned ``.py`` blob in HEAD's tree, in two spawns."""
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     listing = subprocess.run(
         ["git", "ls-tree", "-r", "-z", "HEAD", "--", "coordinator_core/"],
@@ -321,9 +316,9 @@ def _head_py_texts():
 def _sites_with_literal() -> frozenset[str]:
     """Sites in HEAD's tree in a checkout -- a peer's uncommitted or untracked file in the shared tree never
     reddens the gate -- else the on-disk tree."""
-    head = _head_py_texts()
-    if head is not None:
-        return frozenset(rel for rel, text in head if _holds_counted_literal(text))
+    if os.path.exists(os.path.join(_REPO_ROOT, ".git")):
+        return frozenset(rel for rel, text in _head_py_texts() if _holds_counted_literal(text))
+    # A git-less export holds only tracked files, so its disk walk is HEAD.
     hits = set()
     for fpath in _iter_py_files():
         try:

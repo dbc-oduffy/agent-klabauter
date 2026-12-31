@@ -16,6 +16,8 @@ import concurrent.futures
 import threading
 import time
 
+import pytest
+
 from coordinator_core.warm import server, telemetry
 
 _HOOK = "hooks.preuse_write_dispatch"
@@ -131,6 +133,7 @@ def _wedge_guard_workers(ctx, count):
     assert len(ctx._guard_overdue) == count
 
 
+@pytest.mark.deliberate_wall_clock(reason="every worker is overdue; the hook must not wait for one")
 def test_sendmessage_hook_answers_after_every_guard_worker_went_overdue(tmp_path, monkeypatch):
     ctx, built = _ctx(tmp_path, monkeypatch)
     try:
@@ -146,6 +149,7 @@ def test_sendmessage_hook_answers_after_every_guard_worker_went_overdue(tmp_path
         _close(ctx, built)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the standby is still booting; the hook must not wait for it")
 def test_hook_while_the_standby_boots_is_refused_at_once_and_does_not_recycle(tmp_path, monkeypatch):
     ctx, built = _ctx(tmp_path, monkeypatch)
     old = ctx._guard_pool

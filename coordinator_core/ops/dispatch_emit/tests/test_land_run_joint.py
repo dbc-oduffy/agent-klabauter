@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, halted_run_landed, halted_withheld_index
 from coordinator_core.ops.dispatch_emit import joint_leg_verdict as jlv
 from coordinator_core.ops.dispatch_emit import land_run_joint as joint
@@ -27,7 +28,7 @@ BASE = "".join(f"line{i}\n" for i in range(1, 9))
 
 
 def _git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, input=stdin, **no_console_creationflags(),
     )
     return done.stdout.decode("utf-8")

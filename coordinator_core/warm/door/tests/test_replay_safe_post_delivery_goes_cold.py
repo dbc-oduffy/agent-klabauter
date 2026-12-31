@@ -117,6 +117,7 @@ def _run(door: Path, root: Path, runtime_base: Path, *args: str, reply: bytes | 
     from coordinator_core.warm import breadcrumb, election, skew
 
     env = dict(os.environ)
+    env.pop("COORDINATOR_WARM", None)  # a caller's opt-out sends every door call cold
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     env["COORDINATOR_WARM_RUNTIME_BASE"] = str(runtime_base)
     prior = os.environ.get(breadcrumb.RUNTIME_BASE_ENV)

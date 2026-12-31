@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -23,7 +24,7 @@ _CALL_TIME_IMPORT = "def answer():\n    from peer_mod import VALUE\n\n    return
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

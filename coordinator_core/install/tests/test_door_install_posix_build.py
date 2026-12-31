@@ -12,7 +12,7 @@ import pytest
 
 from coordinator_core.install import door_install_posix_build as posix_install
 from coordinator_core.warm.door import build_posix
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.win_portability import is_executable, no_console_creationflags
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -202,7 +202,7 @@ def test_the_launcher_in_place_stays_whole_until_the_new_one_is_ready(tmp_path):
         'echo new > "$2"; chmod 755 "$2"\n', encoding="utf-8")
     compiler.chmod(0o755)
     build_posix.build(root, output=output, compiler=str(compiler))
-    assert output.read_text(encoding="utf-8") == "new\n" and os.access(output, os.X_OK)
+    assert output.read_text(encoding="utf-8") == "new\n" and is_executable(output)
     compiler.write_text('#!/bin/sh\nexit 1\n', encoding="utf-8")
     with pytest.raises(SystemExit, match="compile failed"):
         build_posix.build(root, output=output, compiler=str(compiler))

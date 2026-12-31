@@ -450,10 +450,9 @@ def main(argv: list) -> int:
     args = ap.parse_args(argv)
     if not 0 < args.paths <= args.dirty:
         ap.error("--paths must be between 1 and --dirty")
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    workdir = make_managed_temp_dir(prefix="mrdt-")
+    workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="mrdt-")
     try:
         with fixture_settings_home(workdir):
             result = run(workdir, args.dirty, args.runs, args.paths, max(args.repeat, 1), args.at_head, args.untracked)

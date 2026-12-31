@@ -926,16 +926,21 @@ def _advise_nested(argv: list[str]) -> None:
         )
 
 
-def _hooks_module_flags(plugin_dir: str) -> list[str]:
-    """`--plugin-dir` flags for the hooks module beside the coordinator folder; [] unless both parts are there.
+def _plugin_flags(plugin_dir: str) -> list[str]:
+    """The `--plugin-dir` flags for `plugin_dir`, as every start of Claude passes them. Without
+    `claude_plugin_flags.py`, the folder alone: its hooks then run without the module.
 
-    Order matters: watch, module, then the coordinator. The module takes rows only from a plugin loaded after it.
-    """
-    base = os.path.join(os.path.dirname(os.path.abspath(plugin_dir)), "hooks-module")
-    dirs = [os.path.join(base, name) for name in ("watch", "module")]
-    if not all(os.path.isfile(os.path.join(d, ".claude-plugin", "plugin.json")) for d in dirs):
-        return []
-    return [part for d in dirs for part in ("--plugin-dir", d)]
+    trap: an installer copies this one file to the settings home, so the plugin's own `bin/lib` comes first."""
+    for bin_dir in (os.path.join(plugin_dir, "bin"), os.path.dirname(os.path.abspath(__file__))):
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "_claude_author_plugin_flags", os.path.join(bin_dir, "lib", "claude_plugin_flags.py"))
+            shared = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shared)
+            return shared.plugin_dir_flags(plugin_dir)
+        except Exception:  # noqa: BLE001 -- a launch never fails on the hooks module
+            continue
+    return ["--plugin-dir", plugin_dir]
 
 
 _NO_STATUS_COMMAND = '{"statusLine":{"type":"command","command":""}}\n'
@@ -945,11 +950,12 @@ _SETTINGS_CHANGING_FLAGS = ("--settings", "--setting-sources", "--worktree", "-w
 
 
 def _is_our_status_command(command: object, home: Path) -> bool:
-    """True only for a bare call of `<settings home>/bin/statusline[.exe]`, with no argument but `claude`."""
+    """True only for a bare call of `<settings home>/bin/statusline[.exe]`, with or without the shell's `exec`
+    before it, with no argument but `claude`."""
     if not isinstance(command, str) or not command.strip() or any(c in command for c in "|&;<>`\n"):
         return False
-    text = command.strip()
-    if text[0] in "\"'":
+    text = command.strip().removeprefix("exec ").lstrip()
+    if text[:1] in ("\"", "'"):
         exe, _, rest = text[1:].partition(text[0])
     else:
         exe, _, rest = text.partition(" ")
@@ -1044,7 +1050,7 @@ def _status_line_flags(plugin_dir: str, claude_args: list[str], write: bool = Tr
     home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".agent-coordinator-settings")
     if (home / "statusline-inner.json").exists() or not _applying_status_line_is_ours(home):
         return []
-    dirs = _hooks_module_flags(plugin_dir)[1::2]
+    dirs = _plugin_flags(plugin_dir)[1::2]
     dirs += [a.partition("=")[2] for a in claude_args if a.startswith("--plugin-dir=")]
     dirs += [value for flag, value in zip(claude_args, claude_args[1:]) if flag == "--plugin-dir"]
 
@@ -1184,7 +1190,7 @@ def main(argv: list[str]) -> int:
         # Security: single %s so passthrough args containing % are never treated as format specifiers.
         suffix = f" {' '.join(passthrough_args)}" if passthrough_args else ""
         verb = "supervise" if control_socket else "exec"
-        print(" ".join([verb, "claude", *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator, *_status_line_flags(doe_coordinator, passthrough_args, write=False)]) + suffix)
+        print(" ".join([verb, "claude", *_plugin_flags(doe_coordinator), *_status_line_flags(doe_coordinator, passthrough_args, write=False)]) + suffix)
         if control_socket:
             print(f"control-socket: {control_base}")
         print(f"forwarded-flags: {' '.join(a for a in passthrough_args if a.startswith('--'))}")
@@ -1220,7 +1226,7 @@ def main(argv: list[str]) -> int:
         return 127
 
     exec_prefix = _claude_exec_argv(claude_bin)
-    full_argv = [*exec_prefix, *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator,
+    full_argv = [*exec_prefix, *_plugin_flags(doe_coordinator),
                  *_status_line_flags(doe_coordinator, passthrough_args), *passthrough_args]
 
     # Cross-session peer messaging is gated behind the harness's `ig()` predicate,

@@ -198,6 +198,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "SESSIONS", str(sessions))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(mod._box_mux(), "IS_WIN", False)  # these tests stub subprocess.run, the direct channel's spawn
+    monkeypatch.setattr(mod._box_mux()._roster(), "lan_reachable", lambda alias: True)
     mod.cfg = types.SimpleNamespace(endpoint=MIRROR, key="k", remote="farbox", port=None)
     mod.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
     mod.written = []

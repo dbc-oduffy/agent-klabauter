@@ -154,7 +154,7 @@ class Box:
         self.settings.mkdir()
         (self.registry / "registry.toml").write_text(
             f'"repos.content_root" = {json.dumps(str(self.checkout_tree))}\n'
-            f'"plugin.mirrors.coordinator-claude.live_path" = {json.dumps(str(self.checkout))}\n',
+            f'"plugin.mirrors.agent-coordinator.live_path" = {json.dumps(str(self.checkout))}\n',
             encoding="utf-8",
         )
         registry = {"plugins": {"coordinator@agent-coordinator": [{"version": "0.1.13", "installPath": str(self.new)}]}}

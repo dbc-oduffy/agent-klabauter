@@ -319,6 +319,46 @@ def test_landed_run_with_a_non_verify_halt_keeps_exit_one(tmp_path: Path) -> Non
     assert (result['exit_code'], result['outcome']) == (1, 'failed')
 
 
+DIGEST = {'schema': 'wake-digest', 'outcome': 'completed', 'completed': True, 'incomplete': []}
+
+
+@pytest.mark.parametrize('status', ['not_met', 'indeterminate', 'not_run', 'unstructured'])
+def test_a_landing_that_reports_an_open_criterion_is_landed_and_leaves_no_halt(tmp_path: Path, monkeypatch, status) -> None:
+    """The landing reply carries the verdict too; read as a failed landing, it put a halt over landed work."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    monkeypatch.setattr(failed_fire_halt, 'halt_failed_fire', lambda *a, **k: pytest.fail('a landed run was halted'))
+    path = record(tmp_path, 'return ' + json.dumps(DIGEST) + ';')
+    result = headless.execute(path, terminal_runner=lambda *a: {'committed': True, 'sha': 'abc', 'criterion_status': status})
+    assert (result['outcome'], result['exit_code']) == ('landed-verify-indeterminate', headless.LANDED_VERIFY_INDETERMINATE_EXIT)
+    assert status in result['outcome_basis']
+
+
+@pytest.mark.parametrize('digest, landing', [
+    ({'incomplete': ['C2']}, {}),
+    ({'blocked': ['C2']}, {}),
+    ({}, {'withheld': {'a.py': 'changed'}}),
+])
+def test_a_partial_landing_with_an_open_criterion_still_halts(tmp_path: Path, monkeypatch, digest, landing) -> None:
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    halts = []
+    monkeypatch.setattr(failed_fire_halt, 'halt_failed_fire', lambda repo, ids, *a, **k: halts.append(ids) or ids)
+    path = record(tmp_path, 'return ' + json.dumps({**DIGEST, **digest}) + ';')
+    result = headless.execute(
+        path, terminal_runner=lambda *a: {'committed': True, 'sha': 'abc', 'criterion_status': 'not_met', **landing})
+    assert result['outcome'] == 'failed' and len(halts) == 1
+
+
+def test_a_failure_after_a_whole_landing_leaves_no_halt(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    monkeypatch.setattr(failed_fire_halt, 'halt_failed_fire', lambda *a, **k: pytest.fail('a landed run was halted'))
+    rec = {'repo_root': str(tmp_path), 'run_id': 'r', 'landing': {'committed': True, 'sha': 'abc'}}
+    headless._halt_failed_fire(rec, DIGEST, 'TimeoutError: workflow deadline expired')
+    assert 'abc' in rec['halt_skipped'] and 'halted_runs' not in rec
+
+
 def test_not_started_fan_child_is_a_failure_naming_its_leg_reason() -> None:
     reason = 'start leg: no run dir'
     failed = headless._result_failure(
@@ -693,6 +733,26 @@ def test_registered_caller_stamps_stage_and_fire_record_and_binds_once(owned_sta
     assert record['registration_generation'] == 'gen-1'
     assert (stage['fire_id'], stage['registration_generation']) == (record['fire_id'], 'gen-1')
     assert fx.binds == [(fx.owner, fx.tmp, RUN, record["fire_id"])]
+
+
+def test_headless_start_keeps_admission_on_failed_reserved_fire(owned_start, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+    from coordinator_core.tui_status import session_status
+    from coordinator_core.warm import breadcrumb
+
+    fx = owned_start
+    fx.register(fx.owner)
+    monkeypatch.setattr(breadcrumb, 'handover_pending_remaining_secs', lambda: 0)
+    monkeypatch.setattr(session_status, 'current_pm_turn', lambda *_: 'turn-1')
+    store = session_status.SessionStatusStore()
+    generation = store.admit_request(fx.owner, fx.tmp)
+    route = {'version': 1, 'session_id': SESSION, 'provider': 'codex'}
+    requirements_ledger.start(fx.tmp, RUN, verified_em_route=route, request_generation=generation)
+    record = _start(fx, caller_session_id=SESSION)
+    assert record['request_generation'] == generation
+    assert record['outcome'] == 'failed'
+    bound = store.request_binding(SESSION, fx.tmp)
+    assert bound['fire_id'] == record['fire_id'] and bound['run_id'] == RUN
 
 
 def test_preflight_failure_after_reservation_shows_as_that_attempts_terminal_outcome(owned_start) -> None:

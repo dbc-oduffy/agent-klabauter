@@ -408,7 +408,12 @@ def _handler(params: dict, repo_root=None) -> dict:
                 else _turn_intent.BLOCK_REASON
             )
             return apply_guard_level("guard-turn-intent", deny("Stop", reason)) or no_advisory()
-        return _go_ask_advisory(payload, text)
+        advice = _go_ask_advisory(payload, text)
+        if payload.get("hook_event_name") == "Stop":
+            from coordinator_core.agent_pipe.mailbox_advisory import StopReply
+
+            return StopReply(advice, payload)
+        return advice
     except Exception:
         pass
     return no_advisory()

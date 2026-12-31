@@ -500,10 +500,7 @@ def test_compound_deny_spends_no_index_probe(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setattr(dispatch_checks.subprocess, "run", _counting_run)
     assert _verdict(cmd) == "rewrite"
-    assert not [a for a in spawned if "diff" in a], spawned
-    # Pin the pre-existing cost too, so a REGRESSION that adds a fourth
-    # spawn to this path is caught by the row that measures the path.
-    assert len(spawned) == 3, spawned
+    assert spawned == []
 
 
 def test_explicit_pathspec_on_commit_still_short_circuits_before_any_probe(tmp_path: Path) -> None:

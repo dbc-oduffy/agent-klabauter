@@ -52,6 +52,12 @@ def test_a_worker_finds_the_settings_bin_when_the_engine_path_lacks_it(launch, m
     assert launch.envs[-1]["PATH"].split(os.pathsep)[-2:] == ["base", str(settings_bin)]
 
 
+def test_a_worker_loads_the_plugin_whatever_the_settings_of_the_box_enable(launch, monkeypatch, tmp_path):
+    monkeypatch.setattr(workflow, "registered_plugin_flags", lambda: ["--plugin-dir", "/box/coordinator"])
+    argv = launch("author")
+    assert argv[argv.index("--plugin-dir") + 1] == "/box/coordinator"
+
+
 def test_a_maker_box_worker_runs_on_bypass(launch):
     assert _mode(launch("author")) == "bypassPermissions"
 

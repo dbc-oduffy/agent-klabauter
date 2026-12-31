@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core import plan_completion_ledger as led
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -37,7 +38,7 @@ def _day(days: int) -> str:
 
 def _git(repo: Path, *args: str, days_ago: int = 0) -> str:
     env = {**os.environ, "GIT_AUTHOR_DATE": _ago(days_ago), "GIT_COMMITTER_DATE": _ago(days_ago)}
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
          "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, env=env,

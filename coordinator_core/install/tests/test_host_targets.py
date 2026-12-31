@@ -62,7 +62,7 @@ def test_mistral_paths_from_home(tmp_path: Path, platform) -> None:
     assert p.hooks_path == tmp_path / ".vibe" / "hooks.toml"
     assert p.instructions_path == tmp_path / ".vibe" / "AGENTS.md"
     assert p.skills_dir == tmp_path / ".vibe" / "skills"
-    assert any("[[mcp_servers]]" in c and "project-rag" in c for c in p.changes)
+    assert any("[[mcp_servers]]" in c and "this-repo and reference-library" in c for c in p.changes)
     assert p.host_provides and p.unreachable
 
 

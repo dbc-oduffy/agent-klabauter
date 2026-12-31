@@ -71,7 +71,9 @@ def test_any_ready_op_error_but_the_did_not_run_sentinel_becomes_a_stage_refusal
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS)
     monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
     script = _compose(prompt=None, sizing_rel="state/sizings/s.yaml")
-    assert "_adoptReadyError(_ready)" in script and "_adoptReadyError(_reready)" in script
+    take_ready = script.split("const _takeReady = async (_rd) => {", 1)[1].split("\n    };", 1)[0]
+    assert "_adoptReadyError(_rd);" in take_ready
+    assert "await _takeReady(_ready);" in script and "await _takeReady(_reready);" in script
     assert "_re !== '' && !/did not run|owed by the EM/.test(_re)) _stageRefusal = _re;" in unshare_regex_literals(script)
 
 

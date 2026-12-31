@@ -98,7 +98,7 @@ def test_clone_is_torn_down(tmp_path):
     clean_clone_proof.prove(root, RUN_ID)
     leftovers = [p for p in root.rglob("ccp-*") if ".git" not in p.parts]
     assert leftovers == []
-    survivors = sorted(p.name for p in (root / "scratch" / "checkout-reuse").iterdir())
+    survivors = sorted(p.name for p in (root / "scratch" / "checkout-reuse.noindex").iterdir())
     assert survivors == ["ccp"]
 
 
@@ -120,7 +120,7 @@ def test_second_proof_reuses_the_verified_slot_and_mints_no_clone(tmp_path):
 def test_slot_with_foreign_alternates_falls_back_to_a_fresh_clone(tmp_path):
     root, _, _ = _fixture_repo(tmp_path, committed_value=2)
     clean_clone_proof.prove(root, RUN_ID)
-    alternates = root / "scratch" / "checkout-reuse" / "ccp" / ".git" / "objects" / "info" / "alternates"
+    alternates = root / "scratch" / "checkout-reuse.noindex" / "ccp" / ".git" / "objects" / "info" / "alternates"
     alternates.write_text(str(tmp_path / "elsewhere" / ".git" / "objects") + "\n", encoding="utf-8")
 
     verdict = clean_clone_proof.prove(root, RUN_ID)

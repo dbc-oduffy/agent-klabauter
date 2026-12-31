@@ -1,4 +1,8 @@
-"""The foreign write and doctrine guards respect the active levels."""
+"""Level behaviour of the converted write-bump and doctrine-surface guards.
+
+The outside-repo bump is advisory-by-ruling (deny_registry.ADVISORY_BY_RULING): every guard level gives one
+allow-plus-context line. The foreign-repo bump and the doctrine-surface guard are registered denies.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ import pytest
 from coordinator_core import machine_profile
 from coordinator_core.bash_guards import (
     bump_foreign_repo_write as foreign,
+    bump_outside_repo_write as outside,
     guard_doctrine_surface_bash_write as doctrine,
 )
 from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RISK
@@ -26,26 +31,46 @@ def _foreign(monkeypatch, level: str, *, advisory: bool = False):
     return foreign._levelled_deny("bump-foreign-repo-write", _MESSAGE, advisory=advisory)
 
 
-def test_strict_returns_the_advisory_envelope_not_a_record(monkeypatch):
-    result = _foreign(monkeypatch, "strict", advisory=True)
+def _outside(monkeypatch, level: str):
+    _set_level(monkeypatch, level)
+    return outside._levelled_deny(
+        "bump-outside-repo-write",
+        _MESSAGE,
+        outside.apply_cross_repo_level,
+    )
+
+
+def _foreign_advice(monkeypatch, level: str):
+    return _foreign(monkeypatch, level, advisory=True)
+
+
+_BOTH = pytest.mark.parametrize("advice", [_outside, _foreign_advice])
+
+
+@_BOTH
+def test_strict_returns_the_advisory_envelope_not_a_record(monkeypatch, advice):
+    result = advice(monkeypatch, "strict")
     assert not isinstance(result, AlternativeRecord)
     hso = result["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow"
     assert hso["additionalContext"] == _ADVISORY
 
 
-def test_advisory_offers_no_override_key(monkeypatch):
-    hso = _foreign(monkeypatch, "strict", advisory=True)["hookSpecificOutput"]
+@_BOTH
+def test_advisory_offers_no_override_key(monkeypatch, advice):
+    hso = advice(monkeypatch, "strict")["hookSpecificOutput"]
     assert set(hso) == {"hookEventName", "additionalContext", "permissionDecision"}
 
 
-def test_off_level_still_returns_the_advisory(monkeypatch):
-    result = _foreign(monkeypatch, "off", advisory=True)
+@_BOTH
+def test_off_level_still_returns_the_advisory(monkeypatch, advice):
+    result = advice(monkeypatch, "off")
     assert result["hookSpecificOutput"]["additionalContext"] == _ADVISORY
 
 
-def test_warn_level_returns_the_advisory_envelope_not_a_record(monkeypatch):
-    result = _foreign(monkeypatch, "warn", advisory=True)
+@_BOTH
+def test_warn_level_returns_the_advisory_envelope_not_a_record(monkeypatch, advice):
+    result = advice(monkeypatch, "warn")
     assert isinstance(result, dict)
     hso = result["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow"

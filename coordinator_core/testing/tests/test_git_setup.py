@@ -137,7 +137,7 @@ def test_init_config_add_commit_start_no_process(tmp_path, modelled_only):
 @pytest.mark.parametrize(
     "setup, argv",
     [
-        ((".gitignore", b"x\n"), ["add", "."]),
+        ((".gitignore", b"!x\n"), ["add", "."]),
         ((".gitattributes", b"* text\n"), ["add", "."]),
         ((".git/hooks/pre-commit", b"#!/bin/sh\n"), ["commit", "-m", "x"]),
         ((".git/MERGE_HEAD", b"0" * 40), ["commit", "-m", "x"]),
@@ -433,3 +433,183 @@ def test_global_config_is_not_an_engine_checkout_write(tmp_path) -> None:
     env = _home(tmp_path / "home", "")
     git_setup.run(["git", "config", "--global", "user.name", "t"], cwd=git_setup._ENGINE_CHECKOUT, env=env, check=True)
     assert "name = t" in (tmp_path / "home" / ".gitconfig").read_text(encoding="utf-8")
+
+
+# --- reads: the answer and real git, on one repository in one state ---------
+
+_READS = [
+    ["ls-files"], ["ls-files", "-z"], ["ls-files", "-s"], ["ls-files", "-s", "-z", "--", "dir"], ["ls-files", "--", "a.txt", "none"],
+    ["ls-files", "-z", "--", "."], ["ls-files", "-s", "-z", "--", "none", "."], ["ls-tree", "-r", "HEAD", "."],
+    ["status", "--porcelain"], ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"],
+    ["status", "--porcelain", "-uno"], ["diff", "--cached", "--quiet"], ["diff", "--cached", "--name-only"],
+    ["diff", "--cached", "--name-status", "--no-renames", "-z"], ["rev-list", "--count", "HEAD"],
+    ["cat-file", "-t", "HEAD"], ["cat-file", "-p", "HEAD"], ["cat-file", "-p", "HEAD:dir/b.txt"], ["cat-file", "-s", "HEAD:a.txt"],
+    ["cat-file", "-e", "HEAD:a.txt"], ["cat-file", "blob", "HEAD:./dir/b.txt"],
+    ["rev-parse", "HEAD"], ["rev-parse", "HEAD~1"], ["rev-parse", "HEAD^{tree}"],
+    ["rev-parse", "HEAD:dir"], ["rev-parse", "--verify", "--quiet", "HEAD:none"], ["rev-parse", "--verify", "-q", "refs/heads/none"],
+    ["rev-parse", "--verify", "--quiet", "HEAD~1^{commit}"], ["rev-parse", "--abbrev-ref", "HEAD"], ["rev-parse", "main"],
+    ["rev-parse", "--show-toplevel", "--show-prefix"], ["rev-parse", "--is-inside-work-tree"], ["rev-parse", "--git-dir"],
+    ["config", "--get", "user.name"], ["config", "--get", "no.such"],
+    ["ls-tree", "-r", "HEAD"], ["ls-tree", "-r", "-z", "--name-only", "HEAD~1", "--", "dir"], ["show", "HEAD:dir/b.txt"],
+    ["hash-object", "a.txt"], ["hash-object", "-w", "--", "a.txt"],
+]
+
+
+def _changed(root: Path) -> None:
+    (root / "a.txt").write_bytes(b"changed\n")
+    (root / "new dir" / "deep").mkdir(parents=True)
+    (root / "new dir" / "deep" / "x").write_bytes(b"x\n")
+    (root / "dir" / "untracked").write_bytes(b"u\n")
+
+
+def _staged(root: Path) -> None:
+    (root / "a.txt").write_bytes(b"staged\n")
+    (root / "added.txt").write_bytes(b"new\n")
+    _git(root, "add", "a.txt", "added.txt")
+    (root / "added.txt").write_bytes(b"and changed\n")
+
+
+def _removed(root: Path) -> None:
+    (root / "dir" / "b.txt").unlink()
+
+
+def _removed_and_staged(root: Path) -> None:
+    _git(root, "rm", "-q", "dir/b.txt")
+
+
+_STATES = {"clean": lambda root: None, "changed": _changed, "staged": _staged, "removed": _removed, "staged_removal": _removed_and_staged}
+
+
+@pytest.mark.parametrize("state", list(_STATES))
+def test_a_read_answers_as_real_git_does(tmp_path, state) -> None:
+    root = tmp_path / "r"
+    root.mkdir()
+    env = {**os.environ, **_DATES}
+    (root / "dir").mkdir()
+    (root / "a.txt").write_bytes(b"a\n")
+    (root / "dir" / "b.txt").write_bytes(b"b\n")
+    for argv in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "gc.auto", "0"], ["add", "-A"],
+                 ["commit", "-q", "-m", "one"], ["commit", "-q", "--allow-empty", "-m", "two\n\nbody"]):
+        subprocess.run(["git", *argv], cwd=root, env=env, check=True)
+    _STATES[state](root)
+    unanswered = []
+    for argv in _READS:
+        ours = git_setup.answer(["git", *argv], cwd=root, env=env)
+        real = subprocess.run(["git", *argv], cwd=root, env=env, capture_output=True)
+        if ours is None:
+            unanswered.append(argv)
+        else:
+            assert ours == (real.returncode, real.stdout, real.stderr), argv
+    assert unanswered == ([["status", "--porcelain"]] if state == "changed" else [])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["status"], ["status", "--porcelain=v2"], ["status", "--porcelain", "--", "a.txt"], ["ls-files", "--others"], ["ls-files", "*.txt"],
+        ["diff"], ["diff", "--cached"], ["rev-list", "HEAD"], ["show", "HEAD"], ["show", "HEAD:none"], ["ls-tree", "HEAD"], ["hash-object", "--stdin"],
+        ["cat-file", "-p", "HEAD:"], ["cat-file", "-p", "HEAD:none"],
+        ["rev-parse", "none"], ["rev-parse", "HEAD@{0}"], ["rev-parse", "--verify", "--quiet", "abcdef1"],
+    ],
+)
+def test_an_unmodelled_read_is_left_to_git(tmp_path, argv) -> None:
+    root = tmp_path / "r"
+    env = {**os.environ, **_DATES}
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "a.txt").write_bytes(b"a\n")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "one"], cwd=root, env=env, check=True)
+    assert git_setup.answer(["git", *argv], cwd=root, env=env) is None
+
+
+_IGNORE = "# notes\n*.log\n/top\nbuild/\nname\nq?.txt\n"
+
+
+@pytest.mark.parametrize("setting", ["index.version=4", "core.splitIndex=true", "feature.manyFiles=true"])
+def test_an_index_of_another_form_is_written_by_git(tmp_path, setting) -> None:
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a").write_bytes(b"a")
+    assert git_setup.answer(["git", "-c", setting, "add", "a"], cwd=tmp_path) is None
+
+
+def test_ignore_rules_of_one_name_are_followed(tmp_path) -> None:
+    """The same files are tracked, staged and shown by the answers and by real git."""
+    trees = {}
+    for how, git in (("ours", git_setup.answer), ("real", None)):
+        root = tmp_path / how
+        root.mkdir()
+        env = {**os.environ, **_DATES}
+
+        def run(*argv):
+            if git is None:
+                done = subprocess.run(["git", *argv], cwd=root, env=env, capture_output=True)
+                return done.returncode, done.stdout, done.stderr
+            return git(["git", *argv], cwd=root, env=env)
+
+        run("init", "-q", "-b", "main")
+        (root / "a.log").write_bytes(b"tracked before the rule\n")
+        run("add", "a.log")
+        (root / ".gitignore").write_text(_IGNORE, encoding="utf-8")
+        for name in ("top", "sub/top", "b.log", "sub/c.log", "build/x", "sub/build/y", "sub/name/z", "sub/q1.txt", "kept/build.txt", "q.txt"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(name.encode())
+        (root / "sub" / ".gitignore").write_text("only-here\n", encoding="utf-8")
+        (root / "only-here").write_bytes(b"x")
+        (root / "sub" / "only-here").write_bytes(b"x")
+        (root / "a.log").write_bytes(b"changed\n")
+        trees[how] = [
+            run("status", "--porcelain"), run("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "sub"),
+            run("add", "sub/top"), run("add", "-A"), run("ls-files", "-s"), run("commit", "-qm", "one"), run("rev-parse", "HEAD"),
+            run("status", "--porcelain"),
+        ]
+    assert trees["ours"] == trees["real"]
+
+
+@pytest.mark.parametrize("line", ["!kept", "a/b", "**/x", "[ab]", "x\\ "])
+def test_other_ignore_rules_are_left_to_git(tmp_path, line) -> None:
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text(line + "\n", encoding="utf-8")
+    assert git_setup.answer(["git", "status", "--porcelain"], cwd=tmp_path) is None
+    assert git_setup.answer(["git", "add", "-A"], cwd=tmp_path) is None
+
+
+def test_adding_an_ignored_file_by_name_is_left_to_git(tmp_path) -> None:
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("build/\n", encoding="utf-8")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "x").write_bytes(b"x")
+    assert git_setup.answer(["git", "add", "build/x"], cwd=tmp_path) is None
+
+
+@pytest.mark.parametrize("inside", ["", ".git"])
+def test_outside_a_repository_the_answer_is_gits(tmp_path, inside) -> None:
+    """Also below a folder named `.git` that holds nothing."""
+    folder = tmp_path / "a" / "b"
+    folder.mkdir(parents=True)
+    if inside:
+        (tmp_path / "a" / inside).mkdir()
+    env = {**os.environ, "LC_ALL": "C"}
+    for argv in (["rev-parse", "--show-toplevel"], ["rev-parse", "HEAD"], ["add", "x"], ["config", "--get", "user.name"], ["config", "--get", "no.such"],
+                 ["ls-files", "-z", "--", "."], ["grep", "-n", "-F", "-e", "x", "--", "**/*.py"]):
+        real = subprocess.run(["git", *argv], cwd=folder, env=env, capture_output=True)
+        assert git_setup.answer(["git", *argv], cwd=folder, env=env) == (real.returncode, real.stdout, real.stderr), argv
+
+
+@pytest.mark.parametrize("where, answered", [("global", True), ("local", False), ("command", False)])
+def test_only_a_signature_the_test_asks_for_needs_git(tmp_path, where, answered) -> None:
+    env = _home(tmp_path / "home", "[commit]\n\tgpgsign = true\n[user]\n\tname = t\n\temail = t@x.test\n" if where == "global" else "")
+    env.update(_DATES)
+    root = tmp_path / "r"
+    git_setup.run(["git", "init", "-q", str(root)], env=env, check=True)
+    if where == "local":
+        git_setup.run(["git", "config", "commit.gpgsign", "true"], cwd=root, env=env, check=True)
+    options = ["-c", "commit.gpgsign=true"] if where == "command" else []
+    done = git_setup.answer(["git", *options, "commit", "-q", "--allow-empty", "-m", "x"], cwd=root, env=env)
+    assert done == ((0, b"", b"") if answered else None)
+
+
+def test_no_answer_writes_to_the_repository_whose_tests_run(tmp_path, monkeypatch) -> None:
+    git_setup.run(["git", "init", "-q", str(tmp_path / "r")], check=True)
+    monkeypatch.setattr(git_setup, "session_checkouts", {(tmp_path / "r").resolve()})
+    monkeypatch.setattr(git_setup, "_basetemps", lambda: [])
+    assert git_setup.answer(["git", "commit", "-q", "--allow-empty", "-m", "x"], cwd=tmp_path / "r") is None

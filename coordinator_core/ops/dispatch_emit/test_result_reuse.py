@@ -18,6 +18,7 @@ from coordinator_core.git import call_io_scope, git_state
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.js_test_runner import repo_node_id
 
 OP_NAME = "dispatch.test_result_reuse"
 STORE_FILE = "test-result-reuse.json"
@@ -150,6 +151,8 @@ def lookup(root, run_id: Optional[str], key: Optional[str], *, base_sha=_UNCHECK
         return None
     if base_sha is not _UNCHECKED and entry.get("base_sha") != base_sha:
         return None
+    if result.get("js_runner") and any(repo_node_id(str(i)) != str(i) for i in result.get("failing") or ()):
+        return None  # named before `repo_node_id`: no reader could match or rerun these ids
     if node_only and result.get("status") == "pass" and result.get("pytest_node_evidence") is None:
         return None
     return result

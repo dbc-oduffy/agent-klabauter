@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_index, git_state
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_state import RACY_WINDOW_NS, index_read_cache_scope, read_index, read_index_paths
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -204,9 +205,9 @@ def test_the_parse_counter_fails_when_the_scope_is_removed(tmp_path, monkeypatch
     from coordinator_core.benchmarks import stat_dirty_index_parse_scale as bench
 
     root = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / "a.py").write_text("x")
-    subprocess.run(["git", "-C", str(root), "add", "a.py"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-C", str(root), "add", "a.py"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     bench.inflate_index(root, 2_000)
     with tallying(monkeypatch, root) as tally:
         read_index_paths(root)

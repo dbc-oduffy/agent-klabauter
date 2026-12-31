@@ -24,11 +24,15 @@ RESOLVERS = frozenset({
     "publish_gate_state_base", "publish_transform_memo_base", "build_output_dir", "kind_dir_for",
     "round_root", "resolve_destination", "resolve_authorised_destination", "loose_home", "_transform_memo_dir",
 })
-HELPERS = frozenset({"ensure_root_entry", "ensure_claim", "mkdtemp_in", "temp_dir_in", "mark_root_child"})
+HELPERS = frozenset({
+    "ensure_root_entry", "ensure_claim", "mkdtemp_in", "temp_dir_in", "mark_root_child", "mkdtemp_for_clone",
+})
 _PREFILTER = re.compile("|".join(sorted(map(re.escape, ROOT_KEYS | KEY_NAMES | RESOLVERS))))
 
 READ_ONLY_OR_PATH_ONLY = {
     "coordinator/bin/unimatrix-relay.py": "reads run legs under the root; its mkdirs are socket and drop dirs",
+    "coordinator_core/bash_guards/_dc_rm.py": "guard: compares a target path with the root",
+    "coordinator_core/bash_guards/_rm_work_elsewhere.py": "guard: compares a target path with the root",
     "coordinator_core/bash_guards/destructive_rm_support.py": "guard: compares a target path with the root",
     "coordinator_core/bash_guards/guard_self_clone_into_repo.py": "guard: compares a clone destination with the root",
     "coordinator_core/group_em/low_disk.py": "reads free space at the root",
@@ -36,6 +40,8 @@ READ_ONLY_OR_PATH_ONLY = {
     "coordinator_core/hooks/_em_write_budget.py": "guard: classifies a hand-write target",
     "coordinator_core/ops/box_dir_census.py": "read-only census",
     "coordinator_core/ops/box_root_inventory.py": "read-only inventory",
+    "coordinator_core/ops/box_scratch_inputs.py": "read-only listing",
+    "coordinator_core/ops/cruft_sweep.py": "sweeps under the root; its mkdirs are its own lock and log",
     "coordinator_core/ops/dispatch_emit/artifact_outputs.py": "path-only: parses and resolves; delivery is elsewhere",
     "coordinator_core/ops/dispatch_emit/run_add_writes.py": "path check only; its mkdir is inside the repo run dir",
     "coordinator_core/ops/dispatch_emit/runtime_writes.py": "path-only: maps settings keys to roots",
@@ -43,8 +49,11 @@ READ_ONLY_OR_PATH_ONLY = {
     "coordinator_core/ops/reconcile_bind_conflict_paths.py": "checks that a checkout lies under the root",
     "coordinator_core/ops/scratch_delete.py": "deletes under the root; its mkdir is the repo tombstone dir",
     "coordinator_core/provenance/contract.py": "path-only: declares ephemeral roots",
+    "coordinator_core/scratch_reads.py": "read-only scan of file text",
     "coordinator_core/session/scratch_citations.py": "read-only citation check",
     "coordinator_core/warm/recovery_roots.py": "path check only",
+    "coordinator_core/write_guards/_drive_root.py": "guard: names the roots a refused write may go to",
+    "scripts/cloud_setup.py": "creates and registers the roots themselves, no entry in them",
 }
 
 

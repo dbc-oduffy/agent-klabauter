@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as tcl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -57,7 +58,7 @@ def test_an_attributed_row_does_not_serve_an_unrelated_item():
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

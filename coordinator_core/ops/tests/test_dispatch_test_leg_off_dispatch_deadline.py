@@ -54,6 +54,7 @@ def _call(root: Path, manifest: Path, sha: str) -> dict:
     return leg._test_leg({"plan_path": str(manifest), "run_base_sha": sha, "repo_root": str(root), "wait": True})
 
 
+@pytest.mark.deliberate_wall_clock(reason="the measurement sleeps past the backstop; the first answer must come before it")
 def test_a_long_measurement_returns_measuring_inside_the_backstop_then_the_judged_result(tmp_path, monkeypatch):
     root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
     manifest = _manifest(root, monkeypatch)

@@ -46,7 +46,7 @@ from coordinator_core.benchmarks import swap_continuous_caller as scc
 from coordinator_core.benchmarks import warm_pair_boot_process_time as boot
 from coordinator_core.benchmarks.submit_ask_hook_to_reply_legs import ENTRYPOINT, OP, _text_of, classify_outcome
 from coordinator_core.benchmarks.submit_engine_ask_process_budget import _payload, build_fixture, start_sizing_rel
-from coordinator_core.temp_layout import make_managed_temp_dir
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
 HOOK_TIMEOUT_ENV = "COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S"
 HOOK_TIMEOUT_KEY = "submit_engine_ask._CALLER_BUDGET_S"
@@ -324,6 +324,19 @@ def link_hook_entrypoint(source_root: Path, root: Path) -> None:
 
 
 @contextlib.contextmanager
+def _work_base(work_dir: Optional[Path], source_root: Path) -> Iterator[Path]:
+    """The caller's `work_dir`, kept; else a throwaway folder of `source_root`, removed on exit."""
+    if work_dir is not None:
+        yield work_dir.resolve()
+        return
+    base = mkdtemp_for_clone(source_root, prefix="ssc-").resolve()
+    try:
+        yield base
+    finally:
+        rmtree_or_raise(base, label="swap-submit-caller")
+
+
+@contextlib.contextmanager
 def fixture_engine(work_dir: Path, source_root: Path) -> Iterator["tuple[Path, Path]"]:
     """(engine root, submission repo): `scc.fixture_pair`'s answering pair plus the hook entrypoint and a
     git repo of fixture sizings beside it, all removed with the fixture tree."""
@@ -357,8 +370,7 @@ def run(
     submit caller across it. `caller_in_process` is for a unit test."""
     timeout_s = hook_timeout_s()
     source = source_root if source_root is not None else Path(__file__).resolve().parents[2]
-    base = (work_dir if work_dir is not None else make_managed_temp_dir("swap-submit-caller-")).resolve()
-    with fixture_settings_home(base), fixture_engine(base, source) as (root, repo):
+    with _work_base(work_dir, source) as base, fixture_settings_home(base), fixture_engine(base, source) as (root, repo):
         image = install_door(root, door)
         clock = scc.PhaseClock()
         dispatch = door_submit_dispatch(root, image, repo, timeout_s)

@@ -207,6 +207,7 @@ const REPO_ROOT = 'REPO';
 const _gate = {};
 let _execLaunched = 0;
 const _widenOf = {};
+const _contOf = {};
 const _manifest = %(manifest)s;
 const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => '';
 const _rowSidecar = () => '';

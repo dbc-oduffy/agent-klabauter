@@ -83,7 +83,7 @@ class _Harness:
         harness = self
 
         class _Mux:
-            def for_remote(self, remote, key=None):
+            def for_remote(self, remote, key=None, peer=None):
                 return self
 
             def subscribe(self, mode, payload):

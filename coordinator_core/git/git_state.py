@@ -45,7 +45,7 @@ from typing import Any, Dict, Iterator, NamedTuple, Optional, Sequence, Tuple, U
 
 from coordinator_core.git.call_io_scope import HEAD_NAMESPACE, memo, scope_open
 from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
-from coordinator_core.git.git_objects import _read_object, _retry_transient_read
+from coordinator_core.git.git_objects import _read_object, _retry_transient_read, read_objects
 from coordinator_core.git.run import run_git
 
 __all__ = [
@@ -896,32 +896,21 @@ def diff_commit_trees(
         return None
     common_dir = resolve_git_common_dir(repo)
     out: list = []
+    # (path, old tree, new tree) still to compare, one directory depth at a time: a depth is one batched read.
+    level: list = [] if old.tree == new.tree else [("", old.tree, new.tree)]
+    below: list = []
 
-    def load(sha: Optional[str]) -> Optional[Dict[str, Tuple[int, str]]]:
-        if sha is None:
-            return {}
-        res = _read_object(common_dir, sha)
-        if res is None or res[0] != "tree":
-            return None
-        return _parse_tree_entries(res[1])
-
-    def emit_side(path: str, mode: int, sha: str, added: bool) -> bool:
+    def emit_side(path: str, mode: int, sha: str, added: bool) -> None:
         if mode == _TREE_MODE:
-            return walk(path, None if added else sha, sha if added else None)
+            below.append((path, None if added else sha, sha if added else None))
+            return
         out.append(
             TreeChange("A", path, None, None, mode, sha)
             if added
             else TreeChange("D", path, mode, sha, None, None)
         )
-        return True
 
-    def walk(prefix: str, old_sha: Optional[str], new_sha: Optional[str]) -> bool:
-        if old_sha == new_sha:
-            return True
-        old_entries = load(old_sha)
-        new_entries = load(new_sha)
-        if old_entries is None or new_entries is None:
-            return False
+    def compare(prefix: str, old_entries: Dict[str, Tuple[int, str]], new_entries: Dict[str, Tuple[int, str]]) -> None:
         for name in old_entries.keys() | new_entries.keys():
             path = f"{prefix}/{name}" if prefix else name
             o = old_entries.get(name)
@@ -931,20 +920,27 @@ def diff_commit_trees(
             o_tree = o is not None and o[0] == _TREE_MODE
             n_tree = n is not None and n[0] == _TREE_MODE
             if o_tree and n_tree:
-                if not walk(path, o[1], n[1]):
-                    return False
+                if o[1] != n[1]:
+                    below.append((path, o[1], n[1]))
             elif o is not None and n is not None and not o_tree and not n_tree:
                 status = "T" if o[0] != n[0] else "M"
                 out.append(TreeChange(status, path, o[0], o[1], n[0], n[1]))
             else:
-                if o is not None and not emit_side(path, o[0], o[1], False):
-                    return False
-                if n is not None and not emit_side(path, n[0], n[1], True):
-                    return False
-        return True
+                if o is not None:
+                    emit_side(path, o[0], o[1], False)
+                if n is not None:
+                    emit_side(path, n[0], n[1], True)
 
-    if not walk("", old.tree, new.tree):
-        return None
+    while level:
+        read = read_objects(common_dir, [sha for _, *pair in level for sha in pair if sha is not None])
+        if any(obj is None or obj[0] != "tree" for obj in read.values()):
+            return None
+        for prefix, old_sha, new_sha in level:
+            sides = [_parse_tree_entries(read[sha.lower()][1]) if sha is not None else {} for sha in (old_sha, new_sha)]
+            if sides[0] is None or sides[1] is None:
+                return None
+            compare(prefix, sides[0], sides[1])
+        level, below = below, []
     out.sort(key=lambda c: c.path)
     return tuple(out)
 

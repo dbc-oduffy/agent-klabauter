@@ -24,7 +24,7 @@ import yaml
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
 from coordinator_core.hooks.tests.test_submit_engine_ask_mint_or_refuse import _decision, _mint
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, fan_launcher as fl
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, emission_receipt, fan_launcher as fl
 from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb, halt_resume_record as hrr, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
@@ -151,7 +151,9 @@ def test_a_stored_resume_script_is_recomposed_when_the_embedded_workflow_text_ch
     kept = record_dir(root, _HALTED_RUN) / hrb.COMPOSED_SCRIPT_FILE
     assert "blitz-v1" in kept.read_text(encoding="utf-8")
 
+    binding = emission_receipt._read_receipt(kept)["inventory_sha256"]
     kept.write_text("// stored bytes", encoding="utf-8")
+    assert emission_receipt._write_emission_receipt(kept, None, {}, extras={"inventory_sha256": binding})
     assert hrb.recompose_script(root, _HALTED_RUN) == ("// stored bytes", "")  # unchanged text: the stored bytes
 
     text["plan"] = _BLITZ_V2

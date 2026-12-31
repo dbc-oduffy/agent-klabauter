@@ -16,8 +16,8 @@ from typing import Any, Optional
 from coordinator_core.ops.dispatch_emit import docs_check_citations, rag_use
 from coordinator_core.rag_servers import SERVERS, TOOL_PREFIXES
 
-NO_EXAMPLE_RETRIEVAL_REPO_CALL = "no_example_retrieval_repo_call"
-EXAMPLE_RETRIEVAL_REPO_FAILED = "example_retrieval_repo_failed"
+NO_EXAMPLE_RETRIEVAL_REPO_CALL = "no_project_rag_call"
+EXAMPLE_RETRIEVAL_REPO_FAILED = "project_rag_failed"
 UNBACKED_CITATION = "unbacked_citation"
 NO_CITATION = "no_citation"
 TRANSCRIPT_UNREADABLE = "transcript_unreadable"

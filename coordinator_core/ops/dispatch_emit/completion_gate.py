@@ -14,6 +14,8 @@ from coordinator_core.ops.dispatch_emit.requirements_ledger import ORIGIN_PM_VER
 from coordinator_core.verify_coverage.contract import RED_VERDICTS, VERDICTS
 
 JUDGE_AGENT = "coordinator:exit-criterion-judge"
+#: Sizes whose roadmap run closes on its fan-out record, with no verify leg in the run.
+_ROADMAP_JUDGED_TSHIRTS = ("XL", "XXL")
 PM_VERBATIM_ORIGIN = ORIGIN_PM_VERBATIMS
 
 _STANDING = (STATUS_HALTED, STATUS_RESUMED)
@@ -83,6 +85,7 @@ def engine_run_summary(engine: Optional[dict]) -> Optional[dict]:
         return None
     out = {k: engine.get(k) for k in ("status", "reason", "exit_code")}
     out["output_tail"] = str(engine.get("output") or "")[-800:]
+    out.update({k: engine[k] for k in ("pending", "commit", "elapsed_secs") if k in engine})
     if engine.get("next"):
         out["next"] = engine["next"]
     return out
@@ -160,3 +163,16 @@ def completion_blockers(
     if not _text(criterion.get("observation")) or not tests_ok:
         blockers.append("not backed")
     return blockers
+
+
+def roadmap_gate(parent_sizing: object, inline_review: object) -> dict:
+    """``{"completion_gate": {"blockers": [...]}}`` for a landed fan-out record whose parent sizing document is XL or
+    XXL and whose prime criterion no judge has ruled met; ``{}`` otherwise. The fan-out itself stands: the plans it
+    fires are what the judge will rule on."""
+    estimate = parent_sizing.get("estimate") if isinstance(parent_sizing, dict) else None
+    if not isinstance(estimate, dict) or estimate.get("tshirt") not in _ROADMAP_JUDGED_TSHIRTS:
+        return {}
+    blockers = completion_blockers(
+        inline_review=inline_review if isinstance(inline_review, dict) else None, halt_marker=None
+    )
+    return {"completion_gate": {"blockers": blockers}} if blockers else {}

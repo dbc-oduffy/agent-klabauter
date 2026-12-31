@@ -8,6 +8,8 @@ import shlex
 import tempfile
 from typing import Mapping
 
+from coordinator_core.protected_rm_target import _brace_alternatives, _plain, _quote_pattern
+
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _PS_NAME = rf"(?:(?i:env):)?{_NAME}"
 _REFERENCE = re.compile(rf"\$(?:({_PS_NAME})|\{{({_PS_NAME})(:?[-?])?([^{{}}]*)\}})")
@@ -25,6 +27,10 @@ _DECLARATIONS = ("export", "local", "declare", "readonly", "typeset")
 _PASSES_NAMES = ("ls", "find", "get-item", "get-childitem", "gi", "gci", "dir", "echo", "printf", "write-output")
 
 
+class _LoopValues(list):
+    """Each pattern in the loop header is expanded before the loop variable is read."""
+
+
 class Bindings:
     """The values visible at this point in this command. Lists carry literal loop alternatives."""
 
@@ -32,6 +38,8 @@ class Bindings:
         self.env = os.environ if env is None else env
         self.values: dict[str, list[str]] = {}
         self.scopes: list[dict[str, list[str]]] = []
+        self.blocks: list[tuple[dict[str, list[str]], list[str] | None]] = []
+        self.filtered: dict[int, list[str]] = {}
         self.unknown = False
         self.remaining = _MAX_BYTES
 
@@ -70,12 +78,17 @@ class Bindings:
             prefix = word[pos:match.start()]
             if prefix.endswith("\x00"):
                 continue
+            quoted = prefix.endswith("\x00v")
+            if quoted:
+                prefix = prefix[:-2]
             if "$" in prefix:
                 return [_OPAQUE]
             name, braced, op, arg = match.groups()
             if arg and not op:
                 return [_OPAQUE]
             options = self._values(name or braced, ps)
+            if not ps and not isinstance(options, _LoopValues) and (quoted or any("\x00" in v for v in options)):
+                options = [_quote_pattern(_plain(v)) if quoted and _MISSING not in v else _plain(v) for v in options]
             if op:
                 # ${name:?} aborts the shell for a missing or empty value.
                 options = [arg if value == _MISSING or not value and op.startswith(":") else value
@@ -129,7 +142,23 @@ class Bindings:
 
     def remember(self, words: list[str], parts: list[list[str]], at: int,
                  separator: str, body: str, offset: int) -> None:
-        if separator == "(":
+        if separator == "{":
+            # A filter keeps the original items. A transforming stage does not.
+            stage = parts[at - 1][0].rsplit("\\", 1)[-1].lower()
+            items = self.filtered.get(at - 2)
+            if items is None:
+                source = self.source(parts[at - 2], True)
+                items = [v for path in source for v in self.expand(path, True)] if len(source) <= _LIMIT else []
+            if not items or len(items) > _LIMIT:
+                items = [_OPAQUE]
+            self.blocks.append((self.values, items if stage in ("where-object", "where", "?") else None))
+            self.values = self.values.copy() if len(self.blocks) <= _LIMIT else {}
+            self.values["$_"] = self.values["$psitem"] = items
+        elif separator == "}" and self.blocks:
+            self.values, filtered = self.blocks.pop()
+            if filtered is not None:
+                self.filtered[at] = filtered
+        elif separator == "(":
             self.scopes.append(self.values)
             self.values = self.values.copy() if len(self.scopes) <= _LIMIT else {}
         elif separator == ")" and self.scopes:
@@ -171,11 +200,17 @@ class Bindings:
                 self.values[name] = [_OPAQUE] if uncertain else self._assignment(value, parts, at)
 
     def _loop(self, name: str, items: list[str], ps: bool) -> None:
-        if not items or len(items) > _LIMIT or any(re.search(r"[\x60*?\[]", item) for item in items):
+        if not items or len(items) > _LIMIT or any("`" in item for item in items):
             self.values[name] = [_OPAQUE]
             return
-        options = [s for item in items for s in self.expand(item, ps)]
-        self.values[name] = options if len(options) <= _LIMIT else [_OPAQUE]
+        choices = items if ps else (alt for item in items for alt in _brace_alternatives(item))
+        options = _LoopValues()
+        for item in choices:
+            options.extend(self.expand(item, ps))
+            if len(options) > _LIMIT:
+                self.values[name] = [_OPAQUE]
+                return
+        self.values[name] = options
 
     def source(self, words: list[str], ps: bool) -> list[str]:
         """The names being streamed, or the directory whose entries are being enumerated."""
@@ -195,6 +230,8 @@ class Bindings:
         return [] if verb in ("echo", "printf") else [_OPAQUE]
 
     def paths(self, raw: str, ps: bool) -> list[str]:
+        if ps and self.blocks and raw.casefold() in ("$_.fullname", "$psitem.fullname"):
+            raw = "$_"
         values = self.expand(raw, ps)
         paths = []
         for path in values:

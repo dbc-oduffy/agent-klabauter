@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import push_restore_dirt_aside as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import dirt_aside, git_native
 from coordinator_core.ops.ceremony import push as push_mod
 
@@ -45,7 +46,7 @@ SHAPES = ["lf", "crlf", "mixed", "no-final-newline", "non-ascii", "not-utf-8"]
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, encoding="utf-8",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

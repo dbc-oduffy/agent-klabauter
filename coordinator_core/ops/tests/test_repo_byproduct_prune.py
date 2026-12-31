@@ -159,6 +159,30 @@ def test_end_to_end(tmp_path, monkeypatch):
     assert not (root / ".coordinator-local" / prune.INFLIGHT_NAME).exists()
 
 
+def test_copy_folders_survive_age_size_and_pytest_globs(tmp_path, monkeypatch):
+    _small_policy(monkeypatch, keep=0, cap=10)
+    root = _make_repo(tmp_path)
+    kept = [
+        _unit(root, "scratch/throwaway.noindex", 60, nbytes=5000),
+        _unit(root, "scratch/benchmark-clones", 60, nbytes=5000),
+        _unit(root, "scratch/throwaway.noindex/repo/pytest-of-u/pytest-1", 60, nbytes=5000),
+        _unit(root, "scratch/benchmark-clones/pytest-of-u/pytest-1", 60, nbytes=5000),
+    ]
+    gone = _unit(root, "scratch/old", 60, nbytes=5000)
+    inflight = root / ".coordinator-local" / prune.INFLIGHT_NAME
+    inflight.parent.mkdir(exist_ok=True)
+    inflight.write_text(
+        '[["scratch-top", "scratch/throwaway.noindex"], ["scratch-top", "scratch/benchmark-clones"]]',
+        encoding="utf-8",
+    )
+
+    result = prune.run_prune(str(root), now=time.time(), force=True)
+
+    assert result.get("error") is None, result
+    assert all(p.exists() for p in kept), result
+    assert not gone.exists(), result
+
+
 def test_quiet_repo_keeps_newest_when_everything_is_old(tmp_path, monkeypatch):
     _small_policy(monkeypatch)
     root = _make_repo(tmp_path)

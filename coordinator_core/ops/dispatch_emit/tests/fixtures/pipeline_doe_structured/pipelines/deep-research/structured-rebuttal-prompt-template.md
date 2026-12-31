@@ -10,6 +10,12 @@
 You are the continuation of verifier `verifier-{{item}}` on a structured deep research run for
 subject {{subject}}. You are a fresh agent picking up a returned verifier for the rebuttal round.
 
+**Research Rules (run first).** The plugin root below was fixed at emit: never resolve or substitute another. `<python>` is `python3`, else `python`.
+
+    <python> "<plugin-root>/pipelines/deep-research/research-rules-gate.py" brief --stage specialist --brief {{brief}}
+
+Printed rules are part of this brief; `rules: none` means none. If it does not run or errors, proceed without added rules and name the failure in your return.
+
 ## Your Inputs
 
 **Brief:** {{stage.brief-author.output}} — the research brief; your topic is the row whose id is `{{item}}`.

@@ -7,7 +7,8 @@ Inert unless `TEST_LEG_RESULTS` names a file.
 Lines: `{"k":"collected","ids":[...]}`, `{"k":"start","id","t"}`, `{"k":"done","id","outcome","dur","msg"}`
 (`dur` sums setup, call and teardown; `outcome` is passed, failed or skipped),
 `{"k":"missing","ids":[...]}` naming the requested node ids, as handed, that match no collected test,
-`{"k":"deselected","ids":[...]}` naming tests collected but dropped before the run, and
+`{"k":"deselected","ids":[...]}` naming tests collected but dropped before the run,
+`{"k":"unchecked","ids":[...]}` naming the requested ids nobody compared because parallel workers collect elsewhere, and
 `{"k":"touched","file","phase":"session"|"collect"|"run","paths":[...],"child":bool}`: what was opened or
 listed under the repo or engine root (`paths` repo-relative, engine-only ones absolute), and whether a child
 process started inside either. `file` is null outside a module's collection or a test.
@@ -97,6 +98,10 @@ def _missing(session) -> list[str]:
 def pytest_sessionstart(session) -> None:
     global _session
     _session = session
+    # Trap: with xdist this process collects nothing itself, so `pytest_collection_finish` never runs here.
+    asked = [a for a in map(str, session.config.args) if "::" in a]
+    if asked and session.config.pluginmanager.hasplugin("dsession"):
+        _emit({"k": "unchecked", "ids": asked})
 
 
 def pytest_itemcollected(item) -> None:

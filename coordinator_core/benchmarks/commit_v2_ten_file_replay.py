@@ -2,7 +2,7 @@
 
     python -m coordinator_core.benchmarks.commit_v2_ten_file_replay --json
 
-Clones `--repo` under `paths.scratch_root` (objects hard-linked), checks out `--base` on a scratch branch, stages the ten
+Clones `--repo` into its throwaway folder (objects hard-linked), checks out `--base` on a scratch branch, stages the ten
 files `--base..--target` changes, then runs the gate check (per-gate rows) and the real commit, each
 in its own fresh process. Nothing is written to `--repo`. `--door live` commits through the installed
 warm engine instead (no gate rows); `--engine-ref` runs the handler from an archive of that ref of
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable, cast
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
-from coordinator_core.benchmarks.commit_v2_dirty_tree_scaling import resolve_scratch_root
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.run import run_git
 from coordinator_core.ipc import DISPATCH_TIMEOUT_SECS
@@ -96,7 +96,7 @@ def _link_objects(source_git: Path, clone_git: Path) -> None:
                 continue
             except OSError as exc:
                 raise RuntimeError(
-                    f"cannot hard-link {objects} into {dest}: paths.scratch_root must be on the same volume ({exc})"
+                    f"cannot hard-link {objects} into {dest}: the destination must be on the same volume ({exc})"
                 ) from exc
     if (source_git / "shallow").exists():
         shutil.copyfile(source_git / "shallow", clone_git / "shallow")
@@ -194,14 +194,11 @@ def _remove_tree(path: Path, source_objects: Path) -> None:
 def run(args: argparse.Namespace) -> dict:
     """One replay; returns the report object `--json` prints."""
     from coordinator_core.session import core as session_core
-    from coordinator_core.temp_layout import mkdtemp_in
 
     source = Path(args.repo).resolve()
     paths = _changed_paths(source, args.base, args.target)
-    # Resolved before `fixture_settings_home`, which hides the configured scratch root.
-    scratch = resolve_scratch_root()
-    scratch.mkdir(parents=True, exist_ok=True)
-    work = mkdtemp_in("commit-v2-ten-file-", scratch)
+    # Minted before `fixture_settings_home`, which hides the configured scratch root.
+    work = mkdtemp_for_clone(source, prefix="cv2-")
     live = args.door == "live"
     try:
         clone = build_clone(source, work, args.base, args.target, paths)

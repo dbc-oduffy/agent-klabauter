@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.hooks.project_orientation  # noqa: F401 -- registers the op
+from coordinator_core.testing import git_setup
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops import deletion_log
 from coordinator_core.win_portability import no_console_creationflags
@@ -32,7 +33,7 @@ def repo(tmp_path):
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
         cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )

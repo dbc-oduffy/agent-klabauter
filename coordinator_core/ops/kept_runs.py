@@ -21,18 +21,19 @@ from typing import Iterable, Optional
 
 from coordinator_core import engine_failure, owner_mark
 from coordinator_core.git import repo_root as git_repo_root
+from coordinator_core.session import record_homes
+from coordinator_core.session_hub_path import hub_for_common
 
 LIST_REL = (".coordinator-local", "kept-runs.json")
 
 _RUN_HOMES = (
-    ("state", "warp"),
+    tuple(record_homes.home_rel("warp").split("/")),
     ("scratch", "warp"),
-    ("state", "run-evidence"),
+    tuple(record_homes.home_rel("run-evidence").split("/")),
     (".coordinator-local", "workflow-sidecars", "ask"),
 )
 _DISPATCH_REPORTS = (".coordinator-local", "subagent-share", "dispatch-reports")
 _SHARE = (".coordinator-local", "subagent-share")
-_HUB = (".coordinator-local", "coordinator-sessions")
 _SUFFIXES = (".workflow.mjs", ".emitted.json", ".jsonl", ".json", ".md")
 _DATE_TAIL = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -114,6 +115,7 @@ class _Repo:
         given = os.path.abspath(root)
         main = _main_root(given)
         self.main = main
+        self.hub = str(hub_for_common(Path(main, ".git")))
         self.bases = list(dict.fromkeys(os.path.realpath(p) for p in (main, given)))
         self.list_path = os.path.join(main, *LIST_REL)
         self.entries: list[str] = []
@@ -126,7 +128,7 @@ class _Repo:
         try:
             with open(self.list_path, "rb") as fh:
                 data = json.loads(fh.read().decode("utf-8-sig"))
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return
         except (OSError, ValueError) as exc:
             self.list_error = f"unreadable: {exc}"
@@ -175,7 +177,7 @@ class _Repo:
             for plan in _names(os.path.join(base, *_DISPATCH_REPORTS)):
                 known.add(plan)
                 known.update(n.split(".", 1)[0] for n in _names(os.path.join(base, *_DISPATCH_REPORTS, plan)))
-        fires_dir = os.path.join(self.main, *_HUB, "workflow-fires")
+        fires_dir = os.path.join(self.hub, "workflow-fires")
         records: dict[str, dict] = {}
         for name in _names(fires_dir):
             if name.endswith(".json"):
@@ -212,7 +214,7 @@ class _Repo:
         return kept
 
     def _belongings(self, kept: _Kept, run_id: str) -> None:
-        hub = os.path.join(self.main, *_HUB)
+        hub = self.hub
         for base in self.bases:
             candidates = [os.path.join(base, *parts, run_id) for parts in _RUN_HOMES]
             for record in candidates[:2]:
@@ -242,7 +244,7 @@ class _Repo:
 
     def session_folders(self, sid: str) -> list[str]:
         """The session's (or agent's) folders in the hub, live and archived."""
-        hub = os.path.join(self.main, *_HUB)
+        hub = self.hub
         found = [os.path.join(hub, sid), os.path.join(hub, ".agents", sid)]
         found += [
             os.path.join(hub, ".archive", name)
@@ -435,7 +437,7 @@ class KeptPass:
             return True
         if self._marked_for(repo, os.path.dirname(absolute), depth=3) or self._marked_for(repo, absolute, depth=1):
             return True
-        hub = os.path.normcase(os.path.realpath(os.path.join(repo.main, *_HUB)))
+        hub = os.path.normcase(os.path.realpath(repo.hub))
         share = os.path.normcase(os.path.realpath(os.path.join(repo.main, *_SHARE)))
         sids = {m for p in parts for m in _UUID.findall(p)}
         for home in (hub, os.path.join(hub, ".archive"), share):

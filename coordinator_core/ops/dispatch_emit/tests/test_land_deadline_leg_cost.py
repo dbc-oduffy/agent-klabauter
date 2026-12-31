@@ -8,6 +8,7 @@ import time
 import pytest
 
 from coordinator_core.git import call_io_scope, commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, land_deadline, land_run, run_lineage
 from coordinator_core.telemetry import spawn_counter
 
@@ -70,7 +71,7 @@ _PEERS = 200
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, creationflags=_NO_WINDOW,
     )

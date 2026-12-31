@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict
 
-from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES, POWERSHELL_TOOL_NAMES
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -165,7 +165,7 @@ def check(payload: Dict[str, Any]) -> Any:
             return None
         from coordinator_core.ops._spawn_ledger import detach_shape
 
-        powershell = payload.get("tool_name") == "PowerShell"
+        powershell = payload.get("tool_name") in POWERSHELL_TOOL_NAMES
         opaque = detach_shape(command, powershell=powershell) == "opaque"
         if not powershell and _codex_shell_may_be_powershell(payload, tool_input):
             either = detach_shape(command, powershell=True) == "opaque" or (opaque and _may_detach(command))

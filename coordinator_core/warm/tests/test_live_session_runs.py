@@ -248,3 +248,23 @@ def test_a_rearmed_run_with_a_live_fire_still_counts(rearmed, monkeypatch):
     monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda root, run_id: True)
     rearmed()
     assert _ids() == ["rearmed-run"]
+
+
+@pytest.mark.parametrize("minted_ago, submission, counted", [
+    (900, {"tool_use_id": json.dumps(["/repo", "ask-old"])}, False),
+    (30, {"tool_use_id": json.dumps(["/repo", "ask-old"])}, True),
+    (900, {"tool_use_id": "toolu_01abc"}, True),
+])
+def test_a_made_run_holds_no_roll_once_nothing_shows_a_start(runs, monkeypatch, minted_ago, submission, counted):
+    """A resume the engine made and nobody started, inside the fresh-activity window; one with a session's own call counts."""
+    from coordinator_core import warp_live
+
+    runs.add("made-run", stage="minted", ago=60)
+    record = {"run_id": "made-run", "session_id": SESSION, "script_path": "scratch/warp/made-run.workflow.mjs",
+              "minted_at": datetime.now(timezone.utc).timestamp() - minted_ago}
+    monkeypatch.setattr(run_token, "held_records", lambda r, **k: [record])
+    monkeypatch.setattr(warp_live, "_token_record", lambda root, run_id: record)
+    folder = runs.root / "scratch" / "warp" / "made-run"
+    folder.mkdir(parents=True)
+    (folder / "submission.json").write_text(json.dumps({"session_id": SESSION, **submission}), encoding="utf-8")
+    assert _ids() == (["made-run"] if counted else [])

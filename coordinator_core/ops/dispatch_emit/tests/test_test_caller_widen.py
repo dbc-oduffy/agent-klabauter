@@ -4,6 +4,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.test_caller_widen import widen_waves
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 from pathlib import Path
@@ -132,7 +133,7 @@ def test_failed_grep_widens_nothing() -> None:
 @pytest.mark.cadence
 def test_git_grep_pattern_finds_referencers_in_a_real_repo(tmp_path: Path) -> None:
     def git(*a) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *a],
             cwd=tmp_path,
             check=True,

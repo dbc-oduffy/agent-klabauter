@@ -9,12 +9,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import commit_v2_ten_file_replay as replay
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
@@ -36,7 +37,7 @@ def source(tmp_path: Path, monkeypatch):
     _git(repo, "config", "user.email", "t@t.example")
     _git(repo, "config", "user.name", "t")
     _git(repo, "config", "commit.gpgsign", "false")
-    monkeypatch.setattr(replay, "resolve_scratch_root", lambda: tmp_path / "scratch")
+    monkeypatch.setenv("COORDINATOR_SCRATCH_ROOT_PIN", str(tmp_path / "scratch"))
     return repo
 
 
@@ -71,7 +72,7 @@ def test_replay_commits_ten_files_and_leaves_the_source_untouched(source: Path, 
     assert all(set(r) == {"gate", "process_ms", "wall_ms", "spawns"} for r in result["gates"])
     assert all(r["wall_ms"] is not None for r in result["gates"])
     assert _state(source) == before
-    assert not list((tmp_path / "scratch").iterdir())
+    assert not list((tmp_path / "scratch" / "throwaway.noindex" / source.name).iterdir())
 
 
 def test_replay_refuses_a_set_that_is_not_ten(source: Path, tmp_path: Path):

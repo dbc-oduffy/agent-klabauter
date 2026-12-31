@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import run as git_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import merge_ancestry_release
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -23,7 +24,7 @@ Q = "src/other.py"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

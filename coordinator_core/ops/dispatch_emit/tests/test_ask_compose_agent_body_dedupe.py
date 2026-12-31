@@ -26,6 +26,14 @@ def _compose(monkeypatch, *, hoist: bool, shorten: bool = False) -> str:
         monkeypatch.setattr(ask_compose._script_rename, "shorten_identifiers", lambda s, _reserved: s)
         monkeypatch.setattr(ask_compose._script_minify, "minify_code", lambda s, _protected: s)
         monkeypatch.setattr(ask_compose, "_join_code_lines", lambda s: s)
+        # What the packed script names besides schemas and fragments is tested in test_ask_compose_shared_statements_and_helpers.py
+        # and test_ask_compose_raw_script_under_cap.py.
+        for name in ("_share_statements", "_share_gate_call", "_share_blitz_helpers"):
+            monkeypatch.setattr(ask_compose, name, lambda script: script)
+        monkeypatch.setattr(ask_compose, "_name_shared_paragraphs", lambda script, _literals: script)
+        # The packed form also spells the XS row's rules out whole.
+        for name in ("_PACKED_EXPRS", "_EARLY_PACKED_EXPRS", "_XS_RULE_CUTS"):
+            monkeypatch.setattr(ask_compose, name, ())
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)

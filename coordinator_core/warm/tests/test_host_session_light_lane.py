@@ -26,6 +26,7 @@ def test_handle_is_light_and_a_heavy_op_is_not() -> None:
     assert not server._is_light_mutating("host_session.other")
 
 
+@pytest.mark.deliberate_wall_clock(reason="the one worker is held; the light slot must answer inside the hook's budget")
 def test_handle_runs_on_a_light_slot_with_pool_size_one_and_the_worker_held(
     headroom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

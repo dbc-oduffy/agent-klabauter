@@ -232,9 +232,13 @@ function _memberResult(text, id) {
   const lines = String(text == null ? '' : text).split(/\\r?\\n/);
   const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
   const re = new RegExp('(?:^|[^\\\\w.\\\\-/])[*_`]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(DONE|PARTIAL|BLOCKED|CHECKPOINT)(?![\\\\w-])[*_`]*(.*)$', 'i');
+  // trap: only a line that names the member counts; a shared one would release the rows behind unfinished work.
+  const gate = new RegExp('^[\\\\s>*_`-]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(gate-blocker[*_`]*\\\\s*:.*)$', 'i');
+  const own = lines.map((l) => gate.exec(l)).find((m) => m);
+  const owed = own ? '\\n' + own[1].trim() : '';
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = re.exec(lines[i]);
-    if (m) return (m[1].toUpperCase() + ': ' + m[2].replace(/^[:\\s]+/, '').trim()).trim();
+    if (m) return (m[1].toUpperCase() + ': ' + m[2].replace(/^[:\\s]+/, '').trim()).trim() + (m[1].toUpperCase() === 'PARTIAL' ? owed : '');
   }
   const st = /^[\\s>*_`-]*(DONE|PARTIAL|BLOCKED|CHECKPOINT)(?:_WITH_CONCERNS)?[*_`]*\\s*:[*_`\\s]*(.*)$/i;
   const named = new RegExp('(?:^|[^\\\\w-])' + esc + '(?![\\\\w-])', 'i');
@@ -254,7 +258,8 @@ function _memberResult(text, id) {
 GROUP_HEADER_TAIL = (
     ". Do each one fully and separately, as if it were your only task. End your reply with exactly one "
     "line per assignment, in the form `<ID>: <STATUS> <one line>` (STATUS is DONE, PARTIAL or BLOCKED), "
-    "after all the work.\n\n"
+    "after all the work. Where a brief asks for a `gate-blocker:` line, give it once per assignment it holds for, "
+    "as a line of its own above those: `<ID>: gate-blocker: <kind>: <detail>`.\n\n"
 )
 
 

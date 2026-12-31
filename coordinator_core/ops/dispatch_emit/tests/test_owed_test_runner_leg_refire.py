@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _HARNESS = r"""
@@ -155,7 +156,7 @@ _REFIRE_ROWS = (
 def _halted_run_repo(tmp_path):
     root = tmp_path / "repo"
     (root / "docs" / "plans").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     (root / "docs" / "plans" / "p.md").write_text(
         f"---\ntitle: p\n---\n\n# p\n\n## Tasks\n\n```yaml plan-tasks\n{_REFIRE_ROWS}```\n",
         encoding="utf-8", newline="\n",

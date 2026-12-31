@@ -21,7 +21,7 @@ import threading
 from typing import Any, Callable
 from pathlib import Path
 
-from coordinator_core.agent_pipe import notice_ledger
+from coordinator_core.agent_pipe import notice_ledger, unreached
 
 FROM_IDENTITY = "workflow.fire"
 from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
@@ -29,6 +29,8 @@ from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCO
 _STOP_LABELS = {"parked": "Workflow parked", "handed_over": "Workflow handed over",
                 "waiting_for_answer": "Workflow waiting for an answer"}
 _NON_TERMINAL = ("pending", "running")
+#: Set when the recipient stayed out of reach for `completion.GIVE_UP_AFTER_S`: the notice is not tried again.
+GIVEN_UP_FIELD = "notify_given_up_at"
 
 
 def ensure_firer_binding(identity: str | None) -> bool:
@@ -125,6 +127,13 @@ def _text(record: dict, *, validation: bool = True) -> str:
     if record.get("execution_started") is None and record.get("execution_note"):
         return (f"workflow.fire reservation expired (execution-unknown): fire_id={record.get('fire_id')}. "
                 f"{record['execution_note']}")
+    if record.get("failure_subtype") == "login_required":
+        if record.get("run_id") in (record.get("unlanded_halt") or {}).get("runs", []):
+            return f"Run {record['run_id']} needs a Claude login. Sign in and resume it manually."
+        return f"The driver needs a Claude login. Check workflow.fire_status({record.get('fire_id')})."
+    if record.get("failure_subtype") == "no_terminal_envelope" and record.get("run_id"):
+        return (f"The driver of {record['run_id']} exited without a result. "
+                f"Check workflow.fire_status({record.get('fire_id')}).")
     text = (
         f"workflow.fire driver finished (driver-done, not run-completed): "
         f"fire_id={record.get('fire_id')} state={record.get('state')} "
@@ -439,9 +448,11 @@ def notify_terminal(record: dict) -> dict:
             return out
         out["notify_status"] = delivery.status
         if delivery.status in ("refused", "unroutable"):
+            unreached.record(target, delivery.status, delivery.reason)
             out["notify_error"] = f"{delivery.status}: {delivery.reason}"
             out.pop("notified_at", None)
         else:
+            unreached.record(target, delivery.status, None)
             out["notified_at"] = datetime.now(timezone.utc).isoformat()
             out.pop("notify_error", None)
         return out

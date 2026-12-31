@@ -228,6 +228,7 @@ def test_armed_spawns_stub_with_marker_env_and_propagates_exit_code(tmp_path, mo
     settings_bin.mkdir(parents=True)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
     monkeypatch.setattr(sys, "executable", sys.executable)
+    monkeypatch.setattr("coordinator_core.content_root.read_content_root", lambda: str(tmp_path / "no-plugin"))
 
     rc = launcher.main(["--cwd", str(project_dir), "--", "-p", "hello", "world"])
 
@@ -239,6 +240,18 @@ def test_armed_spawns_stub_with_marker_env_and_propagates_exit_code(tmp_path, mo
 
     captured = capfd.readouterr()
     assert captured.out == "stub-claude-stdout-marker\n"
+
+
+def test_the_child_loads_the_plugin_named_or_the_one_of_the_box(tmp_path, monkeypatch):
+    for name in ("coordinator", "hooks-module/watch", "hooks-module/module"):
+        (tmp_path / name / ".claude-plugin").mkdir(parents=True)
+        (tmp_path / name / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+    all_three = [word for name in ("hooks-module/watch", "hooks-module/module", "coordinator")
+                 for word in ("--plugin-dir", str(tmp_path / name))]
+    assert launcher._plugin_flags(tmp_path / "coordinator", ["-p", "x"]) == all_three
+    monkeypatch.setattr("coordinator_core.content_root.read_content_root", lambda: str(tmp_path))
+    assert launcher._plugin_flags(None, ["-p", "x"]) == all_three
+    assert launcher._plugin_flags(None, ["-p", "x", "--plugin-dir", "/mine"]) == []
 
 
 class _FakeSizingDirModule:

@@ -1586,8 +1586,9 @@ def _cwd_phase(targets: list[str], cwd: str, left, all_reds: dict, shown: dict,
     stderr, stdout = "\n".join(e for e, _ in _RAW if e), "".join(o for _, o in _RAW)
     if batch is not None:
         batch.setdefault("slow", []).extend(info["slow"])
-        batch.setdefault("missing", []).extend(info.get("missing", ()))
         batch.setdefault("outcomes", {}).update(info.get("outcomes", {}))
+        for key in ("missing", "unchecked"):
+            batch.setdefault(key, []).extend(info.get(key, ()))
     found = _reds(lines)
     kept, non = _split_not_a_test(list(found))
     red_non.extend(non)
@@ -1638,7 +1639,8 @@ def _rooted_phase(targets: list[str], run_cwd: str, left, all_reds: dict, shown:
         rc, lines, kept, stderr, stdout = _cwd_phase(rel_targets, str(rootdir), left, g_reds, g_shown, g_non, g_batch)
         if batch is not None:
             batch.setdefault("slow", []).extend(g_batch.get("slow", []))
-            batch.setdefault("missing", []).extend(prefix + n for n in g_batch.get("missing", ()))
+            for key in ("missing", "unchecked"):
+                batch.setdefault(key, []).extend(prefix + n for n in g_batch.get(key, ()))
             batch.setdefault("outcomes", {}).update(
                 {_repo_node_id(n, rootdir, tree): v for n, v in g_batch.get("outcomes", {}).items()})
         all_reds.update({prefix + n: v for n, v in g_reds.items()})
@@ -2189,6 +2191,8 @@ def _run_selected(targets: list[str], *, base_sha: Optional[str], head_sha: Opti
 
 #: Requested node ids that match no test in the tree: removed, renamed, or in a file that is gone.
 NOT_FOUND_KEY = "not_found_targets"
+#: Requested node ids this leg could not compare with what was collected (pytest ran with parallel workers).
+NOT_FOUND_UNCHECKED_KEY = "not_found_unchecked"
 
 
 def _requested_gone(result: dict, root: Path) -> list[str]:
@@ -2233,9 +2237,10 @@ def _run_retrying(targets: list[str], *, base_sha: Optional[str], head_sha: Opti
                                 head_sha=head_sha, base_export_out=base_export_out, budget_s=budget_s, cwd=cwd,
                                 touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
                                 declared_run=declared_run, removed=removed)
-    js_targets =[t for t in targets if not t.startswith("-") and jtr.is_js_target(t)]
+    js_targets = [t for t in targets if not t.startswith("-") and jtr.is_js_target(jtr.node_file(t))]
     if js_targets:
-        return _run_with_js(js_targets, [t for t in targets if t not in js_targets], base_sha=base_sha,
+        js_files = list(dict.fromkeys(jtr.node_file(t) for t in js_targets))
+        return _run_with_js(js_files, [t for t in targets if t not in js_targets], base_sha=base_sha,
                             head_sha=head_sha, base_export_out=base_export_out, budget_s=budget_s, cwd=cwd,
                             touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
                             declared_run=declared_run, removed=removed)
@@ -2297,7 +2302,9 @@ def _js_leg(result: dict, js_targets: list[str], cwd: str, budget_s: float, touc
             result["over_budget"] = True
             js_pass = False
             break
-        group_pass, message = _run_js_group(result, record, index, root, runner, rel_targets, left, touched)
+        prefix = root.resolve().relative_to(Path(cwd).resolve()).as_posix()
+        group_pass, message = _run_js_group(result, record, index, root, runner, rel_targets, left, touched,
+                                            prefix="" if prefix == "." else f"{prefix}/")
         js_pass = js_pass and group_pass
         infra = infra or message
     if infra and result.get("tests_run", 0) == tests_before:
@@ -2346,8 +2353,9 @@ def _js_groups(js_targets: list[str], cwd: Path) -> tuple[list[tuple[Path, dict,
 
 
 def _run_js_group(result: dict, record: dict, index: int, root: Path, declared: dict, rel_targets: list[str],
-                  budget_s: float, touched: Sequence[str]) -> tuple[bool, Optional[str]]:
-    """Run one package group through `jtr.run` from `root`, fold counts into `result`; `(passed, infra_message)`
+                  budget_s: float, touched: Sequence[str], prefix: str = "") -> tuple[bool, Optional[str]]:
+    """Run one package group through `jtr.run` from `root`, fold counts into `result` with each failing id as
+    `<prefix><file>::<title>`, the shape every reader splits a file from; `(passed, infra_message)`
     where `infra_message` is the `test_infra_failure` text when it exited non-zero with zero tests and a load error."""
     ran = jtr.run(declared["argv"], rel_targets, str(root), budget_s)
     kind = "vitest" if declared["kind"] == "other" and "vitest" in [jtr._tool_of(t) for t in ran["argv"]] else declared["kind"]
@@ -2359,7 +2367,8 @@ def _run_js_group(result: dict, record: dict, index: int, root: Path, declared: 
     if index == 0:
         record.update(group_record)
     record.setdefault("groups", []).append(group_record)
-    passed, failed, failing = parsed["passed"], parsed["failed"], list(parsed["failing"])
+    passed, failed = parsed["passed"], parsed["failed"]
+    failing = list(dict.fromkeys(jtr.repo_node_id(i, prefix) for i in parsed["failing"]))
     if not parsed["parsed"] and ran["rc"] == 0:
         passed = len(rel_targets)
         group_record["tests_run_is_target_count"] = True
@@ -3016,6 +3025,8 @@ def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[
         result["not_a_test"].extend(n for n in dict.fromkeys(red_non) if n not in result["not_a_test"])
         if batch.get("missing"):
             result[NOT_FOUND_KEY] = list(dict.fromkeys(batch["missing"]))
+        if batch.get("unchecked"):
+            result[NOT_FOUND_UNCHECKED_KEY] = list(dict.fromkeys(batch["unchecked"]))
         result["failing"] = list(reds)
         result["failing_detail"] = [{"node_id": n, "message": shown.get(n) or all_reds[n].strip()} for n in reds]
         if rc == 0 or (red_non and not reds and rc == 1):

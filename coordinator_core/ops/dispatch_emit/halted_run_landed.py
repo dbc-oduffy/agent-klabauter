@@ -349,14 +349,31 @@ def _record_wired_rejudge(
     return {"rejudge_record": rel}
 
 
-def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = None, *, strict: bool = False) -> list:
+def _changed_by_sha(root: Path, shas: list) -> dict:
+    """``{sha: casefolded paths it changed against a parent}``, less the paths that sha's
+    ``Checkpoint-Withheld:`` trailer names. One git spawn; an unreadable sha changes nothing."""
+    from coordinator_core.git.commit_walk import commit_meta
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit.checkpoint_stamp import checkpoint_withheld
+
+    out = _diff_by_sha(root, shas)
+    common = resolve_git_common_dir(root)
+    for sha, paths in out.items():
+        held = checkpoint_withheld((commit_meta(common, sha) or {}).get("message") or "")
+        paths -= {_tree_path(p).replace("\\", "/").casefold() for p in held}
+    return out
+
+
+def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = None, run_id: Optional[str] = None,
+                        *, strict: bool = False) -> list:
     """Ids of the *plan*'s spine rows the landing at *sha* (or any of *shas*) does not carry; ``[]`` when the plan reads no rows.
 
     A row is landed when its disposition is non-dispatchable, when it declares ``writes``/``writes_under``
     and *shas*, with the plan's checkpoints on HEAD's history that name the row, together changed every one of them,
-    or when an accepted ``em-discharge`` closes it. A row
-    declaring neither, with an open disposition, is unproven and counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before;
-    with ``strict`` it raises, and so does a plan whose rows cannot be located.
+    when an accepted ``em-discharge`` closes it, or when ``landed_run_rows.finished_rows`` credits it to *run_id*. A row
+    declaring neither, with an open disposition, is unproven and counts as unlanded. A path a sha's
+    ``Checkpoint-Withheld:`` trailer names is not changed by it. An unreadable plan or commit reports no rows, so the close behaves as before.
+    With ``strict`` an unreadable plan or commit raises, and so does a plan whose rows cannot be located.
     """
     from coordinator_core.frontmatter.body_blocks import LocateStatus
     from coordinator_core.ops.dispatch_emit.spine_read import DISPOSITION_ALIASES, NON_DISPATCHABLE_DISPOSITIONS
@@ -372,7 +389,9 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
             r for r in rows
             if DISPOSITION_ALIASES.get(r.get("disposition") or "open", r.get("disposition") or "open") not in NON_DISPATCHABLE_DISPOSITIONS
         ]
-        carried = _carried_paths(root, list(dict.fromkeys([sha, *(shas or [])]))) if pending else set()
+        # *sha* goes last: finished_rows reads an unchanged file's existence at the last one.
+        ordered = [*(s for s in dict.fromkeys(shas or []) if s != sha), sha]
+        carried = set().union(*_changed_by_sha(root, ordered).values()) if pending else set()
     except Exception:  # noqa: BLE001 -- an unreadable plan names no open rows
         if strict:
             raise
@@ -388,6 +407,14 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = 
     open_rows = [r for r in pending if not _holds(r, carried)]
     by_checkpoint = _checkpoint_carried(root, plan, plan_text, [str(r["id"]) for r in open_rows if r.get("writes") or r.get("writes_under")])
     unlanded = [str(r["id"]) for r in open_rows if not _holds(r, carried | by_checkpoint.get(str(r["id"]), set()))]
+    if unlanded and run_id:
+        from coordinator_core.ops.dispatch_emit.landed_run_rows import finished_rows
+
+        try:
+            done = finished_rows(root, run_id, plan_text, carried, ordered)
+        except Exception:  # noqa: BLE001 -- an unreadable run record credits nothing
+            done = {}
+        unlanded = [i for i in unlanded if i not in done]
     if unlanded:
         from coordinator_core.ops.dispatch_emit.spine_read import drop_em_discharged
 
@@ -412,10 +439,10 @@ def _checkpoint_carried(root: Path, plan: str, plan_text: str, row_ids: list) ->
         return {}
 
 
-def _close_inputs(root: Path, plan: str, sha: str, shas: Optional[list]) -> dict:
+def _close_inputs(root: Path, plan: str, sha: str, shas: Optional[list], run_id: Optional[str] = None) -> dict:
     """The close-job inputs the accepted record's evidence decides: ``landed_shas`` (when it names any) and ``incomplete`` (the unproven rows)."""
     full = [s for s in dict.fromkeys(shas or []) if isinstance(s, str) and _FULL_SHA.fullmatch(s)]
-    unproven = _unlanded_plan_rows(root, plan, sha, full)
+    unproven = _unlanded_plan_rows(root, plan, sha, full, run_id)
     return {**({"landed_shas": full} if full else {}), **({"incomplete": unproven} if unproven else {})}
 
 
@@ -459,7 +486,7 @@ def _queue_close(
             queued = tuple(leg for leg in CLOSE_LEGS if leg != "review-stamp")
             settled = {"review-stamp": run_close.review_skipped("no-review-outcome")}
             inputs = None
-        evidence = _close_inputs(root, plan, sha, shas)
+        evidence = _close_inputs(root, plan, sha, shas, run_id)
         if evidence:
             inputs = {**(inputs or {}), **evidence}
         # This job carries no criterion, so the flip reads the engine's result from its inputs.
@@ -703,7 +730,7 @@ def _refresh_close_evidence(root: Path, stem: str, shas: Optional[list], legs: d
     full = _reachable_shas(root, shas)
     if not full or not isinstance(plan, str) or not isinstance(terminal, str):
         return [], []
-    evidence = _close_inputs(root, plan, terminal, full)
+    evidence = _close_inputs(root, plan, terminal, full, run_close.bare_run_id(stem))
     held = record.get("inputs") if isinstance(record.get("inputs"), dict) else {}
     unproven = list(evidence.get("incomplete") or [])
     if all(held.get(k) == evidence.get(k) for k in ("landed_shas", "incomplete")):
@@ -2487,15 +2514,29 @@ def _in_landed_history(root: Path, cp_shas: list, shas: list) -> set:
     return set(cp_shas) - {line.strip() for line in done.stdout.splitlines()}
 
 
-def _carried_paths(root: Path, shas: list) -> set:
-    """Casefolded paths any of *shas* changed against a parent. One git spawn."""
+def _diff_by_sha(root: Path, shas: list) -> dict:
+    """``{sha: casefolded paths it changed against a parent}``. One git spawn; a failed read is all-empty."""
     from coordinator_core.git.run import run_git
 
+    out: dict = {s: set() for s in shas}
     done = run_git(
-        ["-c", "core.quotepath=off", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-m", "--root"],
+        ["-c", "core.quotepath=off", "diff-tree", "--stdin", "--format=%x01%H", "--name-only", "-r", "-m", "--root"],
         cwd=str(root), input=("\n".join(shas) + "\n").encode("utf-8"),
     )
-    return {n.strip().casefold() for n in done.stdout.splitlines() if n.strip()} if done.returncode == 0 else set()
+    if done.returncode != 0:
+        return out
+    current: set = set()
+    for line in done.stdout.split("\n"):
+        if line.startswith("\x01"):
+            current = out.setdefault(line[1:41], set())
+        elif line.strip():
+            current.add(line.strip().casefold())
+    return out
+
+
+def _carried_paths(root: Path, shas: list) -> set:
+    """Casefolded paths any of *shas* changed against a parent. One git spawn."""
+    return set().union(*_diff_by_sha(root, shas).values())
 
 
 def _chain_off_head_problem(

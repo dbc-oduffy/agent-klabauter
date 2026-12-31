@@ -550,7 +550,15 @@ GENERATES_EXTERNAL = True
 # and `worker_session_id`; `completion-receipt` gains optional `usage`
 # {tokens, agents, usd}. None is in `required[]`; `session_id` is unchanged. Pure
 # addition.
-CONTRACT_VERSION = "4.17.0"
+#
+# MINOR bump 4.17.0 -> 4.18.0: `delivery-verdict-summary` holds every record kind under
+# `state/delivery-verdicts/`: it gains required `kind` and required, nullable `tests` and
+# `supersedes`, and `delivery`, `criterion` and `delivery.verdict` become nullable (MINOR under
+# D46: the emitted required set growing is not the MAJOR test). `workflow-run` gains optional
+# `scope` (`repo` | `machine`). `review-trail.workstream` gains a description; its shape is
+# unchanged. Expected red window: `ops/emit/tests/test_vendor_pin_version_consistency.py` and
+# `test_committed_emit_drift.py` until DoE regenerates the bundle at 4.18.0 and agent-klabauter re-vendors.
+CONTRACT_VERSION = "4.18.0"
 
 # ---------------------------------------------------------------------------
 # ProvenanceEnvelope conditional injection — ported verbatim from

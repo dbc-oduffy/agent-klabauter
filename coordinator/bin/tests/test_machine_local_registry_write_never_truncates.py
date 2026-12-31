@@ -25,7 +25,7 @@ def _load_impl():
 def _registry_text(n: int = 40) -> str:
     lines = ["schema = 1", "", "[repos]"]
     lines += [f"repo_{i} = '/some/path/{i}'" for i in range(n)]
-    lines += ["", "[example_retrieval_repo]", "serve_root = '/srv/rag'", "band = 'ue'", ""]
+    lines += ["", "[project_rag]", "serve_root = '/srv/rag'", "band = 'ue'", ""]
     return "\n".join(lines)
 
 
@@ -67,7 +67,7 @@ def test_truncated_content_is_refused_and_original_bytes_survive(reg, capsys):
     path = reg / "registry.local.toml"
     before = path.read_bytes()
     text = before.decode("utf-8")
-    cut = text.index("[example_retrieval_repo]")
+    cut = text.index("[project_rag]")
     assert mod._write_registry_file(str(path), text[:cut], False) != 0
     rc = mod._write_registry_file(str(path), text[:949], False)
     assert rc != 0

@@ -704,8 +704,9 @@ def _deny_text(paths: tuple[str, ...]) -> str:
         if hit is not None:
             name = "AGENTS.md" if hit.replace("\\", "/").rsplit("/", 1)[-1] == "AGENTS.md" else "CLAUDE.md"
             return (
-                f"{name} edit in a fired run, with PM approval. Use instead: `{GRANT_CLI_COMMAND}` "
-                f"from the repo that holds the {name}, then workflow.revise. "
+                f"{name} edit in a fired run: with the PM's approval run "
+                f"`{GRANT_CLI_COMMAND}` from the repo that holds the {name}, then send the edit "
+                "through workflow.revise. "
                 f"Commit via: `{COMMIT_ROUTE}`."
             )
     except Exception:

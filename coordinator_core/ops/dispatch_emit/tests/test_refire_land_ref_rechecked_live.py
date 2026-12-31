@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ask_spool import record as spool
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import unlanded_ask, upstream_behind
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -23,7 +24,7 @@ STALE = "land ref main is 2 ahead of and 3 behind origin/main and has unique loc
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
         cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()

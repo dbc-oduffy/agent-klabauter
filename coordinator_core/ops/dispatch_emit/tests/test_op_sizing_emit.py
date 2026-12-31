@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, cli
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
 from coordinator_core.session.record_homes import home_dir, record_path
 from coordinator_core.win_portability import no_console_creationflags
@@ -108,7 +109,7 @@ def test_writes_without_ask_is_a_usage_error(repo, capsys: pytest.CaptureFixture
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_accepted_m_receipt_carries_batons_and_uncommitted_and_planblitz_args(repo, capsys: pytest.CaptureFixture[str]) -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, "M")
     assert _emit(repo) == 0
     out = capsys.readouterr().out
@@ -161,7 +162,7 @@ def test_blitz_call_carries_a_nonempty_provision_sidecar_cli(repo, capsys: pytes
     from coordinator_core.ops.dispatch_emit import plan_blitz_args
 
     monkeypatch.setattr(plan_blitz_args, "_default_sidecar_cli", lambda *a, **k: "/x/provision-sidecar")
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, "M")
     assert _emit(repo) == 0
     out = capsys.readouterr().out
@@ -176,7 +177,7 @@ def test_unresolvable_sidecar_cli_refuses_at_emit_and_writes_nothing(repo, capsy
     from coordinator_core.ops.dispatch_emit import plan_blitz_args
 
     monkeypatch.setattr(plan_blitz_args, "_default_sidecar_cli", lambda *a, **k: None)
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, "M")
     assert _emit(repo) != 0
     assert "provisionSidecarCli" in capsys.readouterr().err

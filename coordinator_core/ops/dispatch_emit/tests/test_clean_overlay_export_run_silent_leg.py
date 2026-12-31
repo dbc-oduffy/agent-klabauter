@@ -101,6 +101,7 @@ sys.exit(cov.main(["--run-id", "r", "--repo-root", sys.argv[1], "--export-run", 
 """
 
 
+@pytest.mark.deliberate_wall_clock(reason="a phase hangs; the budget must end it")
 def test_a_hang_before_the_spawn_is_named_with_its_phase_within_the_budget(monkeypatch, tmp_path: Path) -> None:
     _record(tmp_path)
     env = {**os.environ, PRESPAWN_ENV: "1"}

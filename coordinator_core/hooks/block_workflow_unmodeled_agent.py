@@ -18,9 +18,13 @@ output.
 
 Behavior: the handler never denies. `pin_agent_tiers` routes every `agent()` call's options
 through an emitted `__agentTier` function that sets `model` from the agentType's definition
-frontmatter (`agent_tier_table`), else sonnet, overwriting any `model:` the script passes. The
+frontmatter (`agent_tier_table`), else sonnet, overwriting any `model:` the script passes. An
+exact privately admitted engine ask snapshot preserves its compiler-selected S plan sites;
+generic prewrapped inputs are pinned from the current definition table. The
 handler returns a silent `rewrite_input` (no additionalContext) with the full pinned script (a
-`scriptPath` launch becomes an inline `script`); an already-pinned script returns `no_advisory()`.
+`scriptPath` launch becomes an inline `script`); an already-pinned generic script returns
+`no_advisory()`. The Workflow fan-in restores an admitted path only after final byte and
+admission verification. Expired or colliding admission records use definition tiers.
 
 ADAPTATION, ONE PATH-RESOLUTION SITE: `_agents_dir` (source:
 `Path(__file__).resolve().parents[2] / "agents"`), a doctrine-plane asset this engine does not
@@ -466,7 +470,7 @@ def _key_here(buf: str, mask: "bytearray", j: int, key: str) -> bool:
     )
 
 
-def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
+def _scan_agent_call_options(buf: str, mask: "bytearray", *, wrapped_options=False) -> "list[dict]":
     """One record per `agent(` call: close paren, depth-1 options-object `{` (or None),
     whether a second argument exists, and the direct model/agentType/label values."""
     n = len(buf)
@@ -482,6 +486,7 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
             continue
         depth = 0
         brace = 0
+        option_depth = 1
         past_prompt = False
         rec = {
             "options_open": None, "other_second_arg": False, "model": None,
@@ -502,12 +507,12 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
                     rec["close"] = j
                     break
             elif ch == "{":
-                if depth == 1:
+                if depth == option_depth:
                     if brace == 0 and past_prompt and rec["options_open"] is None:
                         rec["options_open"] = j
                     brace += 1
             elif ch == "}":
-                if depth == 1:
+                if depth == option_depth:
                     brace -= 1
             elif ch == "," and depth == 1 and brace == 0:
                 if not past_prompt:
@@ -516,8 +521,10 @@ def _scan_agent_call_options(buf: str, mask: "bytearray") -> "list[dict]":
             elif ch in " \t\r\n":
                 pass
             elif past_prompt and depth == 1 and brace == 0 and rec["options_open"] is None:
+                if wrapped_options and not rec["other_second_arg"] and buf.startswith(f"{AGENT_TIER_FN}(", j):
+                    option_depth = 2
                 rec["other_second_arg"] = True
-            elif depth == 1 and brace == 1 and rec["options_open"] is not None:
+            elif depth == option_depth and brace == 1 and rec["options_open"] is not None:
                 key = keys.get(ch)
                 if key and _key_here(buf, mask, j, key):
                     start, end, lit, text = _literal_after_key(buf, mask, j, len(key), n)
@@ -546,7 +553,7 @@ DEFAULT_AGENT_TIER, DEFAULT_AGENT_MODEL = _resolve_claude(FALLBACK_TIER)
 #: PM-held key whose value names the one model every agent gets.
 FORCED_MODEL_KEY = "COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD"
 FORCEABLE_MODELS = frozenset({"haiku", "sonnet", "opus"})
-_TIER_FN_LINE = re.compile(r"\nfunction " + re.escape(AGENT_TIER_FN) + r"\(o\)\{[^\n]*\}\n")
+_TIER_FN_DECL = re.compile(r"\bfunction\s+" + re.escape(AGENT_TIER_FN) + r"\s*\([^)]*\)\s*\{")
 _CLAUDE_ALIAS_TIER = {alias: n for n, alias in CLAUDE_ALIASES.items()}
 
 
@@ -582,7 +589,7 @@ def plugin_role_resolutions(script: str, *, home: object = None) -> "dict[str, d
     try:
         string_mask, comment_mask = _scan_masks(script)
         mask = bytearray((int.from_bytes(string_mask, "big") | int.from_bytes(comment_mask, "big")).to_bytes(len(script), "big"))
-        records = _scan_agent_call_options(script, mask)
+        records = _scan_agent_call_options(script, mask, wrapped_options=True)
     except Exception:
         return out
     coordinator = _COORDINATOR_AGENT_TYPE_PREFIX.rstrip(":")
@@ -634,46 +641,121 @@ def pin_agent_tiers(
     session model picks it. ``forced`` (the PM key's value) replaces any emitted tier function with one
     returning that model and its claude-column tier.
     """
+    pinned, wrapped, _ = _pin_agent_tiers(script, table, forced, compact_table=False)
+    return pinned, wrapped
+
+
+def _wrapper_bounds(script, mask, start, close):
+    depth = 0
+    extra = None
+    for at in range(start, close):
+        if mask[at]:
+            continue
+        c = script[at]
+        if c in "([{":
+            depth += 1
+        elif c == ")" and depth == 0:
+            return extra, at
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0 and extra is None:
+            extra = at
+    return None, None
+
+
+def _helper_spans(script, mask):
+    for match in _TIER_FN_DECL.finditer(script):
+        if mask[match.start()]:
+            continue
+        depth = 1
+        for at in range(match.end(), len(script)):
+            if mask[at]:
+                continue
+            if script[at] == "{":
+                depth += 1
+            elif script[at] == "}":
+                depth -= 1
+                if depth == 0:
+                    start = match.start() - int(match.start() > 0 and script[match.start() - 1] == "\n")
+                    end = at + 1 + int(script[at + 1:at + 2] == "\n")
+                    yield start, end
+                    break
+
+
+def _pin_agent_tiers(script, table, forced=None, *, marker=None, size_argument="2", admitted=False, compact_table=True):
+    from coordinator_core.ops.dispatch_emit.small_ask_lane import S_PLAN_AUTHOR_ROLE, S_PLAN_AUTHOR_SITES
+
     string_mask, comment_mask = _scan_masks(script)
     mask = bytearray((int.from_bytes(string_mask, "big") | int.from_bytes(comment_mask, "big")).to_bytes(len(script), "big"))
-    edits: "list[tuple[int, str]]" = []
+    calls = _scan_agent_call_options(script, mask)
+    selected = {}
+    if marker is not None:
+        for rec in calls:
+            if rec["comma"] is None:
+                continue
+            at = rec["comma"] + 1
+            while at < rec["close"] and script[at].isspace():
+                at += 1
+            if comment_mask[at] and script.startswith(marker, at) and rec["agent_type"] == S_PLAN_AUTHOR_ROLE:
+                selected[at] = rec["label"]
+        if len(selected) != len(S_PLAN_AUTHOR_SITES) or set(selected.values()) != S_PLAN_AUTHOR_SITES:
+            selected.clear()
+    edits: "list[tuple[int, int, str]]" = []
     wrapped = 0
-    for rec in _scan_agent_call_options(script, mask):
+    for rec in calls:
         close = rec["close"]
         if rec["comma"] is None:
-            edits.append((close, f", {AGENT_TIER_FN}({{}})"))
+            edits.append((close, close, f", {AGENT_TIER_FN}({{}})"))
             wrapped += 1
             continue
         arg = rec["comma"] + 1
+        while arg < close and script[arg].isspace():
+            arg += 1
+        selected_at = arg in selected
+        if selected_at:
+            edits.append((arg, arg + len(marker), ""))
         while arg < close and (script[arg].isspace() or comment_mask[arg]):
             arg += 1
         if script.startswith(f"{AGENT_TIER_FN}(", arg):
-            continue
-        edits.append((close, f"{AGENT_TIER_FN}({{}})" if arg == close else ")"))
+            extra, wrapper_close = _wrapper_bounds(script, mask, arg + len(AGENT_TIER_FN) + 1, close)
+            if wrapper_close is not None and not script[wrapper_close + 1:close].strip():
+                if extra is not None and (not admitted or forced is not None):
+                    edits.append((extra, wrapper_close, ""))
+                continue
+        suffix = f",{size_argument})" if selected_at and forced is None else ")"
+        edits.append((close, close, f"{AGENT_TIER_FN}({{}})" if arg == close else suffix))
         if arg != close:
-            edits.append((arg, f"{AGENT_TIER_FN}("))
+            edits.append((arg, arg, f"{AGENT_TIER_FN}("))
         wrapped += 1
+    # Replace the emitted function even when every call arrived prewrapped.
+    for start, end in _helper_spans(script, mask):
+        edits.append((start, end, ""))
     if edits:
         parts = []
         cursor = 0
         # trap: insertions at the same offset used to be prepended to one another.
-        for at, text in sorted(reversed(edits), key=lambda edit: edit[0]):
+        for at, end, text in sorted(reversed(edits), key=lambda edit: edit[0]):
             parts.extend((script[cursor:at], text))
-            cursor = at
+            cursor = end
         parts.append(script[cursor:])
         script = "".join(parts)
     if not edits and AGENT_TIER_FN not in script:
-        return script, 0
-    head = f"\nfunction {AGENT_TIER_FN}(o){{const t=(o&&typeof o==='object')?o:{{}};"
+        return script, 0, frozenset()
+    allow_mid = bool(selected or admitted) and forced is None
+    arg_spec = "o,s" if allow_mid else "o"
+    head = f"\nfunction {AGENT_TIER_FN}({arg_spec}){{const t=(o&&typeof o==='object')?o:{{}};"
     if forced is not None:
         forced_tier = _CLAUDE_ALIAS_TIER.get(forced, DEFAULT_AGENT_TIER)
-        script = _TIER_FN_LINE.sub("\n", script) + f"{head}return {{...t,model:'{forced}',tier:{forced_tier}}};}}\n"
-    elif f"function {AGENT_TIER_FN}(" not in script:
+        script += f"{head}return {{...t,model:'{forced}',tier:{forced_tier}}};}}\n"
+    else:
         default = {"tier": DEFAULT_AGENT_TIER, "model": DEFAULT_AGENT_MODEL}
-        tiers = json.dumps({k: v for k, v in table.items() if v != default}, sort_keys=True)
+        entries = {k: v for k, v in table.items() if v != default}
+        tiers = json.dumps(entries, sort_keys=True, separators=(",", ":") if compact_table else None)
         fallback = json.dumps(default, sort_keys=True, separators=(",", ":"))
+        if allow_mid:
+            head += "if(s===2)return {...t,tier:2};"
         script += f"{head}const e=({tiers})[t.agentType]??{fallback};return {{...t,model:e.model,tier:e.tier}};}}\n"
-    return script, wrapped
+    return script, wrapped, frozenset(selected.values())
 
 
 @register_op("hooks.block_workflow_unmodeled_agent")
@@ -693,14 +775,28 @@ def _handler(params: dict, repo_root=None) -> dict:
     if not isinstance(tool_input, Mapping):
         tool_input = {}
 
+    from coordinator_core.hooks.allow_emitted_workflow_fire import (
+        RECEIPT_SCRIPT_SNAPSHOT_KEY, receipt_script_snapshot, resolve_script_path,
+    )
+    from coordinator_core.ops.dispatch_emit.script_tier_admission import admitted_snapshot
+
+    snapshot = receipt_script_snapshot(params)
+    if RECEIPT_SCRIPT_SNAPSHOT_KEY not in params:
+        snapshot = admitted_snapshot(params, repo_root)
     script = tool_input.get("script", "") or ""
+    if snapshot is not None:
+        try:
+            script = snapshot.content.decode("utf-8")
+        except UnicodeDecodeError:
+            snapshot = None
 
     if not script:
         script_path = tool_input.get("scriptPath", "") or ""
         if not script_path:
             return no_advisory()
         try:
-            if not os.path.isfile(script_path):
+            script_path = resolve_script_path(script_path, params.get("cwd"))
+            if not script_path.is_file():
                 return no_advisory()
             with open(script_path, "r", encoding="utf-8", errors="replace") as fh:
                 script = fh.read(1_000_000)
@@ -714,8 +810,12 @@ def _handler(params: dict, repo_root=None) -> dict:
     for agent_type, r in roles.items():
         if r["outcome"] == "resolved":
             table[agent_type] = {"tier": r["tier"], "model": r["model"]}
-    new_script, _ = pin_agent_tiers(script, table, forced)
-    if new_script == script:
+    default = {"tier": DEFAULT_AGENT_TIER, "model": DEFAULT_AGENT_MODEL}
+    legacy = json.dumps({k: v for k, v in table.items() if v != default}, sort_keys=True)
+    compact_table = snapshot is not None or f"const e=({legacy})" not in script
+    new_script, _, _ = _pin_agent_tiers(script, table, forced, admitted=snapshot is not None,
+                                       compact_table=compact_table)
+    if new_script == script and snapshot is None and not (tool_input.get("script") and tool_input.get("scriptPath")):
         return no_advisory()
 
     new_input = {k: v for k, v in tool_input.items() if k != "scriptPath"}

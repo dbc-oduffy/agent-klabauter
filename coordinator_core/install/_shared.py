@@ -428,14 +428,14 @@ def ml_replace_registry(
             reg_dir = str(settings_home() / "machine-local")
         target = os.path.join(reg_dir, "registry.toml" if global_ else "registry.local.toml")
         from coordinator_core import machine_local_spawn
+        from coordinator_core.shared_read import read_bytes_shared
 
         env = dict(os.environ)
         env["MACHINE_LOCAL_REGISTRY_DIR"] = reg_dir
         reason = "machine-local replace made no attempt"
         for _ in range(_REPLACE_ATTEMPTS):
             try:
-                with open(target, "rb") as f:
-                    old_bytes = f.read()
+                old_bytes = read_bytes_shared(target)
                 expect = hashlib.sha256(old_bytes).hexdigest()
                 old_text = old_bytes.decode("utf-8")
             except FileNotFoundError:

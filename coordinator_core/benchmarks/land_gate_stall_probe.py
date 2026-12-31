@@ -12,7 +12,7 @@ window, `coordinator_core.ipc.DISPATCH_TIMEOUT_SECS`). One JSON row per gate:
 
     python coordinator_core/benchmarks/land_gate_stall_probe.py [--json] [--stall-secs S] [--window-secs W]
 
-Exit 0 once both rows were measured. The fixture lives under `<repo>/scratch/` with its settings home
+Exit 0 once both rows were measured. The fixture lives in the throwaway folder with its settings home
 pinned inside it, and is removed on exit.
 """
 
@@ -193,9 +193,13 @@ def main(argv: list) -> int:
     os.environ.pop("CLAUDE_SESSION_ID", None)
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     window = args.window_secs if args.window_secs is not None else _default_window()
-    scratch = _REPO / "scratch"
-    scratch.mkdir(exist_ok=True)
-    rows = [measure(gate, scratch, args.stall_secs, window, args.load_secs) for gate in GATES]
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    scratch = mkdtemp_for_clone(_REPO, prefix="lgsp-run-")
+    try:
+        rows = [measure(gate, scratch, args.stall_secs, window, args.load_secs) for gate in GATES]
+    finally:
+        rmtree_or_raise(scratch, label="land-gate-stall-probe")
     print(json.dumps([asdict(r) for r in rows], indent=1))
     return 0
 

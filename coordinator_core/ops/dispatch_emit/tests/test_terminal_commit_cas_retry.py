@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as git_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.git import ref_cas_retry
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
@@ -35,7 +36,7 @@ def _peer_commit(repo, rel: str, text: str) -> str:
     _write(repo, rel, text)
     env = {**os.environ, "GIT_INDEX_FILE": str(repo / ".git" / "peer-index")}
     for args in (["read-tree", "HEAD"], ["add", "--", rel], ["commit", "-q", "-m", f"peer {rel}"]):
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(repo), env=env, check=True, capture_output=True, **no_console_creationflags()
         )
     return _git(repo, "rev-parse", "HEAD").strip()

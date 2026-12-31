@@ -89,11 +89,11 @@ def test_a_halted_ask_run_predecessor_yields_a_fresh_warp_run_on_its_base(repo, 
 def test_a_halted_ask_run_without_a_base_falls_back_to_head(repo, composed) -> None:
     _halt(repo, ASK, None)
     reply = _fire(repo)
-    assert composed == [None]
+    assert composed == [HEAD]
     assert op._recorded_run_base(repo, reply["run_id"]) == HEAD
 
 
 def test_a_fresh_fire_composes_against_head(repo, composed) -> None:
     reply = _fire(repo)
-    assert composed == [None]
+    assert composed == [HEAD]
     assert op._recorded_run_base(repo, reply["run_id"]) == HEAD

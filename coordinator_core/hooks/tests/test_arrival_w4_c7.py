@@ -9,7 +9,6 @@ from coordinator_core.hooks import (
     guard_handoff_summary_cap_on_write,
     guard_phantom_staged_deletion_precommit,
     guard_posix_invocation_doctrine_write,
-    guard_repo_setup_claude_home_refusal,
     guard_test_tree_git_fixture_spawn,
     nudge_plan_test_surface_tier,
     phantom_staged_deletion,
@@ -24,7 +23,6 @@ _OP_MODULES = {
     "guard_posix_invocation_doctrine_write": guard_posix_invocation_doctrine_write,
     "guard_test_tree_git_fixture_spawn": guard_test_tree_git_fixture_spawn,
     "guard_handoff_summary_cap_on_write": guard_handoff_summary_cap_on_write,
-    "guard_repo_setup_claude_home_refusal": guard_repo_setup_claude_home_refusal,
     "nudge_plan_test_surface_tier": nudge_plan_test_surface_tier,
 }
 
@@ -72,7 +70,8 @@ def test_preuse_write_dispatch_fails_open_on_engine_exception(monkeypatch: pytes
 
     monkeypatch.setattr(preuse_write_dispatch, "evaluate", _raise)
     result = preuse_write_dispatch._handler({"tool_name": "Write", "tool_input": {}})
-    assert result == {}
+    assert "permissionDecision" not in result["hookSpecificOutput"]
+    assert result["systemMessage"] == "coordinator: the Write guards did not finish; allowed, not evaluated."
 
 
 def test_posix_invocation_detect_positive_hit() -> None:
@@ -142,29 +141,6 @@ def test_handoff_summary_cap_guard_allows_short_summary(tmp_path: Path) -> None:
 def test_handoff_summary_cap_guard_allows_wrong_tool() -> None:
     result = guard_handoff_summary_cap_on_write._handler({"tool_name": "Read", "tool_input": {}})
     assert result == {}
-
-
-def test_repo_setup_claude_home_refusal_allows_wrong_tool() -> None:
-    result = guard_repo_setup_claude_home_refusal._handler({"tool_name": "Read", "tool_input": {}})
-    assert result == {}
-
-
-def test_repo_setup_claude_home_refusal_denies_through_the_wrapped_envelope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    result = guard_repo_setup_claude_home_refusal._handler(
-        {
-            "payload": {
-                "tool_name": "Bash",
-                "tool_input": {
-                    "command": "python3 -m coordinator_core.install.scaffold_structure"
-                },
-                "cwd": str(tmp_path),
-            }
-        }
-    )
-    hso = result["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow"
-    assert hso["additionalContext"].startswith("Advisory: ")
 
 
 def test_plan_test_surface_tier_allows_wrong_tool() -> None:

@@ -11,10 +11,8 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -96,7 +94,9 @@ def _seed_native_claims(roots: list, declared: list) -> int:
 
 def run_once(paths: int, repos: int, live_sessions: bool = False) -> dict:
     """Declare ``paths`` files over ``repos`` repos (caller sits in repo 0) and measure the recorder."""
-    scratch = Path(tempfile.mkdtemp(prefix="declared-touch-bench-"))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    scratch = mkdtemp_for_clone(_REPO_ROOT, prefix="declared-touch-bench-")
     saved_env = {k: os.environ.get(k) for k in _SESSION_ENV}
     try:
         roots = []
@@ -152,7 +152,7 @@ def run_once(paths: int, repos: int, live_sessions: bool = False) -> dict:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        shutil.rmtree(scratch, ignore_errors=True)
+        rmtree_or_raise(scratch, label="declared-touch-bench")
 
 
 def format_result(result: dict) -> str:

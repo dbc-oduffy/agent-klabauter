@@ -796,3 +796,17 @@ def test_a_patched_loader_is_never_served_from_the_memo(tmp_path: Path, fresh_me
     first = hrr.workflow_text_sha256()
     text["v"] = "two"
     assert hrr.workflow_text_sha256() != first
+
+
+def test_two_readers_at_once_both_get_a_healthy_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "f.bin").write_bytes(b"x")
+    began, gate = threading.Event(), threading.Event()
+    monkeypatch.setattr(hrr, "_read_file", lambda p: (began.set(), gate.wait(5), b"x")[2])
+    said: list = []
+    first = threading.Thread(target=lambda: said.append(hrr.bounded_read(tmp_path / "f.bin", 5000)))
+    first.start()
+    assert began.wait(5)
+    threading.Timer(0.05, gate.set).start()
+    assert hrr.bounded_read(tmp_path / "f.bin", 5000) == b"x"
+    first.join(5)
+    assert said == [b"x"]

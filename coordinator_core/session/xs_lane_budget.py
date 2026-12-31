@@ -2,7 +2,7 @@
 
 The record lives at `<session hub>/<sid>/xs-lane.json` (`session_hub_path.hub_for_common`) as
 `{kind: xs|residue, base_sha, state: open|spent, paths: [repo-relative]}`. The count is its own file
-beside it, `code-edits.json` as `{count, engine_id}`, so counting never opens a lane.
+beside it, `code-edits.json` as `{count, engine_id, paused_until}`, so counting never opens a lane.
 """
 
 from __future__ import annotations
@@ -10,14 +10,16 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Callable, NamedTuple, Optional
 
 #: The EM's by-hand budget. The engine's own XS diff limit is `ops.dispatch_emit.xs_diff_budget`'s.
 BUDGET_FILES = 3
 BUDGET_LINES = 150
-#: PM ruling: an EM code edit is never limited; every CONSECUTIVE_LIMITth one without an engine
-#: submission carries a reminder.
-CONSECUTIVE_LIMIT = 10
+#: PM ruling 2026-12-24 (DR-607): a reminder after a run of code edits without an engine submission, then
+#: a pause that ends by itself. The PM left the numbers open; these are engineering choices.
+REMIND_AT = 5
+PAUSE_AT = 10
+PAUSE_S = 600.0
 
 KIND_XS = "xs"
 KIND_RESIDUE = "residue"
@@ -105,10 +107,22 @@ def open_xs_lane(repo_root, sid: str, base_sha: str) -> bool:
     )
 
 
-def count_code_edit(repo_root, sid: str, engine_id: Optional[str]) -> int:
-    """Count one code edit and return the edits since the session last used the engine. `engine_id`
-    names its latest engine submission or fire (None: none known); a new one restarts the count. An
-    unreadable record counts from zero. Hook calls of one session do not overlap, so no lock."""
+class CodeEdit(NamedTuple):
+    """`count`: edits since the last engine submission or pause; `pause_left`: seconds of pause left, 0 when
+    the edit may go ahead."""
+
+    count: int
+    pause_left: float = 0.0
+
+
+def count_code_edit(
+    repo_root, sid: str, engine_id: Optional[str], now: float, exempt: Callable[[], bool]
+) -> CodeEdit:
+    """Count one code edit made at `now` (epoch seconds). `engine_id` names the session's latest engine
+    submission or fire (None: none known); a new one ends a pause and restarts the count, and so does
+    the pause's own end. `exempt` is asked only when a pause would start or hold: True restarts the
+    count instead. An edit refused by a running pause neither counts nor prolongs it. An unreadable
+    record counts from zero. Hook calls of one session do not overlap, so no lock."""
     path = lane_path(repo_root, sid).with_name(_EDITS_FILENAME)
     try:
         rec = json.loads(path.read_text(encoding="utf-8"))
@@ -118,15 +132,28 @@ def count_code_edit(repo_root, sid: str, engine_id: Optional[str]) -> int:
     count = rec.get("count")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         count = 0
+    until = rec.get("paused_until")
+    if not isinstance(until, (int, float)) or isinstance(until, bool):
+        until = None
     seen = rec.get("engine_id")
     if engine_id is not None and engine_id != seen:
-        count, seen = 0, engine_id
+        count, seen, until = 0, engine_id, None
+    if until is not None:
+        # A clock set back would otherwise stretch the pause.
+        if now < until <= now + PAUSE_S and not exempt():
+            return CodeEdit(count, until - now)
+        count, until = 0, None
     count += 1
+    if count >= PAUSE_AT:
+        if exempt():
+            count = 0
+        else:
+            until = now + PAUSE_S
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"count": count, "engine_id": seen}), encoding="utf-8")
+    tmp.write_text(json.dumps({"count": count, "engine_id": seen, "paused_until": until}), encoding="utf-8")
     os.replace(tmp, path)
-    return count
+    return CodeEdit(count, 0.0 if until is None else until - now)
 
 
 def touched_s_or_larger(sid: str, repo_root) -> bool:

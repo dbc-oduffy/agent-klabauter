@@ -48,10 +48,11 @@ def _load_publish_module():
 publish = _load_publish_module()
 publish._bootstrap_engine()
 from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW
     ).stdout
 

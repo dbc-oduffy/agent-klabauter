@@ -203,7 +203,7 @@ def _door(tmp_path_factory):
 def _dead_engine_wait(door, tmp_path, runtime_base, *, hook=False, caller=None):
     root = _make_stub_engine_root(tmp_path)
     (root / "coordinator" / "bin" / "coordinator-invoke.py").write_text(_ECHO_COLD, encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k != _WAIT_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in (_WAIT_ENV, "COORDINATOR_WARM")}
     env.update(COORDINATOR_DOOR_ENGINE_ROOT=str(root), COORDINATOR_WARM_RUNTIME_BASE=str(runtime_base))
     if caller is not None:
         env[_WAIT_ENV] = caller
@@ -235,7 +235,7 @@ def test_dead_engine_hook_cold_child_is_not_handed_the_budget(_door, tmp_path, r
         f"    'permissionDecision': 'allow', 'permissionDecisionReason': repr(os.environ.get({_WAIT_ENV!r}))}}}}))\n",
         encoding="utf-8",
     )
-    env = {k: v for k, v in os.environ.items() if k != _WAIT_ENV}
+    env = {k: v for k, v in os.environ.items() if k not in (_WAIT_ENV, "COORDINATOR_WARM")}
     env.update(
         COORDINATOR_DOOR_ENGINE_ROOT=str(root),
         COORDINATOR_WARM_RUNTIME_BASE=str(runtime_base),

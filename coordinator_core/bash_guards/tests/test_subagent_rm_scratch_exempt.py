@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 
 import pytest
 
@@ -282,7 +283,9 @@ def test_python_c_wrapper_scratch_link_escape_denied(machine_scratch, tmp_path) 
     assert _any_deny(_run_no_cwd(_wrap(f"import os; os.system('{RM} -rf {link.as_posix()}/victim')")))
 
 
-def test_temp_exemption_stops_at_machine_scratch_root(repo, machine_scratch, tmp_path) -> None:
+def test_temp_exemption_stops_at_machine_scratch_root(repo, machine_scratch, tmp_path, monkeypatch) -> None:
+    # A basetemp the caller chose may lie outside the box's temp folder.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path.parent))
     for run in (_run_no_cwd, lambda c: _run(c, repo)):
         assert _any_deny(run(f"{RM} -rf {machine_scratch.as_posix()}"))
         assert not _any_deny(run(f"{RM} -rf {machine_scratch.as_posix()}/proj/x"))

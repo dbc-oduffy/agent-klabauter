@@ -29,7 +29,7 @@ def test_nudge_is_one_line_with_every_path_and_no_override_key():
         {"path": "b/two.ts", "kind": "contested", "text": "contested: two"},
     ]
     out = machine_profile.apply_guard_level(
-        "validate-commit", _deny(_format_batched_scope_denial(entries))
+        "some-guard-xyz", _deny(_format_batched_scope_denial(entries))
     )
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "\n" not in ctx

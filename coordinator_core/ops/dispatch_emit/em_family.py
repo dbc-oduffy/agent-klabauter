@@ -2,7 +2,7 @@
 
 `em_family(repo_root)` names the backend family of the EM session that is emitting or submitting;
 `family_model(family, agent_type, pin)` is the one model an emitted step of that family may carry.
-Neither takes an opt-in: an agent-file pin outside the family never survives, and a caller names no family.
+The engine's scoped S plan-author selection uses the numbered mid tier; other off-family pins follow the definition.
 """
 
 from __future__ import annotations
@@ -224,11 +224,16 @@ def family_model(family: str, agent_type: str, pin: Optional[str] = None) -> str
 
     `pin` (a table or agent-file model) is honoured only when it is a model of `family` per model-tiers.json,
     and for claude only when it is one of CLAUDE_EMITTABLE; otherwise `model_for_agent(family, agent_type)`,
-    with claude's fable and mythos tiers capped to `opus`. Raises ValueError for an unknown family."""
+    with claude's fable and mythos tiers capped to `opus`. The internally selected S planner's admitted Sonnet
+    pin resolves to tier 2 in its family. Raises ValueError for an unknown family."""
     from coordinator_core.agent_pipe.model_tiers import model_for_agent
+    from coordinator_core.ops.dispatch_emit.small_ask_lane import s_plan_author_model_for_family
 
     if family not in BACKENDS:
         raise ValueError(f"unknown family {family!r}; known: {', '.join(BACKENDS)}")
+    selected = s_plan_author_model_for_family(family, agent_type, pin)
+    if selected is not None:
+        return selected
     pinned = pin.strip().lower() if isinstance(pin, str) else ""
     if family == "claude":
         if pinned in CLAUDE_EMITTABLE:

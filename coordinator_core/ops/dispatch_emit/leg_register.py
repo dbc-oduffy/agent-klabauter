@@ -141,6 +141,11 @@ REGISTER: tuple[LegDecl, ...] = (
         "revises the plan against its review; spawned only when a pull's review found the plan unsaveable (PIVOT, ABORT, premise-failure REJECTED)",
         _TIER_AUTHORS_PLAN,
     ),
+    _earns(
+        "ask", "plan-apply-last-round",
+        "applies the last plan review round's findings in place once the size's round cap is spent, or on a refire that keeps its plan; no review",
+        _TIER_AUTHORS_PLAN,
+    ),
     _earns("ask", "plan-prep-repair", "edits the refused plan in place against the gate's findings", _TIER_AUTHORS_PLAN),
     _earns("ask", "plan-patch", "applies a pulled plan's mechanical readiness repairs in place when its review did not find it unsaveable; no re-plan, no second blitz", _TIER_AUTHORS_PLAN),
     _earns(

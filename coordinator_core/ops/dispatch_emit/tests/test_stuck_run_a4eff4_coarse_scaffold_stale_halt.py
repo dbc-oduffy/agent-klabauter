@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
 PATH = "tests/big.py"
@@ -34,7 +35,7 @@ def repo(tmp_path, monkeypatch):
     (root / "tests").mkdir(parents=True)
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
                               **no_console_creationflags()).stdout.decode().strip()
 
     git("init", "-q")

@@ -15,7 +15,7 @@ _FOREIGN_LABEL_PREFIXES = ("commit:wave-", "verify:", "review:", "seam:wave-", "
 _LABEL_RE = re.compile(r"label:\s*(['\"])(.*?)\1")
 _RUN_ID = "run-1"
 #: The one-line status re-asks, by label and the words that say they do no work.
-_STATUS_REASKS = {"lost-reply-reask:": "Do no new work.", "status-reask:": "no new work is owed"}
+_STATUS_REASKS = {"lost-reply-reask:": "Do no new work.", "status-reask:": "Do no new work."}
 
 
 def _with_shared_clause(raw: str, script: str) -> str:

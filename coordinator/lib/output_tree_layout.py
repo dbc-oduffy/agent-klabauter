@@ -67,7 +67,7 @@ LAYOUT: tuple[tuple[str, str, str, str], ...] = (
     ),
     *_rows(
         SHARD_NONE, "looked up by digest, id or run",
-        *_state("em-context", "pm-rulings", "pm-flags", "review-claims", "symbol-knowledge"),
+        *_state("em-context", "pm-rulings", "pm-flags", "red-set", "review-claims", "symbol-knowledge"),
     ),
     *_rows(
         SHARD_NONE, "one long-lived record per id",
@@ -79,8 +79,9 @@ LAYOUT: tuple[tuple[str, str, str, str], ...] = (
     ),
     *_rows(
         SHARD_NONE, "keyed by profile, session or run, or pinned by its writer",
-        *_state("queue-grind", "records", "review-trail", "review-slices", "review-sidecars", "subagent-share"),
+        *_state("goal-blitz", "queue-grind", "records", "review-trail", "review-slices", "review-sidecars", "subagent-share"),
     ),
+    *_rows(SHARD_NONE, "one file per month, written by distill", *_state("distillation-log")),
     *_rows(SHARD_NONE, "current weeks only; closed weeks move to the archive", *_state("week-changelog")),
     *_rows(
         SHARD_NONE, "fixed files at known names",

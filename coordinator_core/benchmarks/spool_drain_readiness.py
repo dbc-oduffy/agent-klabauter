@@ -451,10 +451,10 @@ def measure_engine(*, cold_boot: bool = False, idle_probe_s: float = DEFAULT_IDL
     from coordinator_core.benchmarks.submit_engine_ask_process_budget import (
         _git, _payload, build_fixture, start_sizing_rel,
     )
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     source_root = Path(__file__).resolve().parents[2]
-    scratch = make_managed_temp_dir(prefix="spool-drain-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="spool-drain-")
     try:
         repo = scratch / "repo"
         repo.mkdir()
@@ -511,9 +511,9 @@ def main() -> int:
     args = ap.parse_args()
     if args.inproc:
         from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-        from coordinator_core.temp_layout import make_managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        scratch = make_managed_temp_dir(prefix="spool-drain-inproc-")
+        scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="spool-drain-inproc-")
         try:
             make_checkout(scratch / "repo")
             with fixture_settings_home(scratch):

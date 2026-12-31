@@ -153,6 +153,7 @@ def test_local_only_makes_no_remote_call(home: Path, monkeypatch: pytest.MonkeyP
     assert calls == [] and [b["box_id"] for b in out["boxes"]] == [out["local_box_id"]]
 
 
+@pytest.mark.deliberate_wall_clock(reason="far boxes hang; the answer must come at their timeout")
 def test_fleet_fanout_keeps_every_far_box_with_a_reason(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed(home, monkeypatch, [_proc(700)], [])
     answered = {"box_id": "far-ok", "state": "ok", "sampled_at": 1.0, "flagged": 1, "unavailable": {},

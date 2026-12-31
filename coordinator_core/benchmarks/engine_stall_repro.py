@@ -38,7 +38,7 @@ from coordinator_core import atomic_append  # noqa: E402
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise  # noqa: E402
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed  # noqa: E402
 from coordinator_core.telemetry import log_rotation  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: E402
 
 #: The per-scenario caller-hold bar (plan acceptance 1).
 BAR_MS = 300.0
@@ -340,7 +340,7 @@ def measure(guard_secs: float = GUARD_SECS, scenarios: "tuple[str, ...]" = SCENA
     """Run each scenario in its own tmp dir; one record per scenario, in order. Never raises on a hold."""
     out: list[dict] = []
     for name in scenarios:
-        tmp = make_managed_temp_dir(prefix="engine-stall-repro-")
+        tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="engine-stall-repro-")
         try:
             out.append(_RUNNERS[name](tmp, guard_secs))
         finally:

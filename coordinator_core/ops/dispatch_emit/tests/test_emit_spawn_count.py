@@ -34,12 +34,12 @@ def test_plan_route_spawns_exactly_the_budgeted_count(tmp_path: Path, monkeypatc
     assert len(spawns) == _budget()["plan_route_gitignore_filter"], [s.argv for s in spawns]
 
 
-def test_review_only_route_spawns_exactly_the_budgeted_terminal_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_review_only_route_spawns_exactly_the_budgeted_terminal_pin(tmp_path: Path, tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit.emit import emit_script
     from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
     from coordinator_core.ops.dispatch_emit.tests.test_review_only_emit import _real_repo
 
-    repo, base, _ = _real_repo(tmp_path)
+    repo, base, _ = _real_repo(tmp_path, tmp_path_factory)
 
     with _count_spawns_attributed(monkeypatch) as spawns:
         emit_script(

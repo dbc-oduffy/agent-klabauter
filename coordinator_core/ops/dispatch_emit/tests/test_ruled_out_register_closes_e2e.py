@@ -12,13 +12,24 @@ import pytest
 import yaml
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.ceremony import close_background
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import (
+    declare_spine_write,
+    finished_falsifier_jobs,
+)
 from coordinator_core.ops.dispatch_emit.tests.test_met_judge_reaches_close_legs_e2e import _run_close_job
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished_falsifier_jobs(monkeypatch)
+
 
 OTHER_RUN = "ask-20990101T000000-aaaaaa"
 OPEN_TRAILER = "Requirement-Open: R1 withheld by out-of-scope ruling"
@@ -69,6 +80,7 @@ def _closing_fixture(tmp_path, monkeypatch, ruling_run) -> tuple[Path, str]:
     driver._git(repo, "commit", "-q", "-m", "claimed baton delivers this run", "--", driver.BATON_REL)
     record = repo / "state" / "warp" / driver.ASK_RUN
     record.mkdir(parents=True, exist_ok=True)
+    declare_spine_write(repo / driver.ASK_PLAN_REL)
     (record / "falsifier.json").write_text(json.dumps({
         "run_id": driver.ASK_RUN, "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
         "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
@@ -291,7 +303,7 @@ def test_registered_revision_and_landing_compare_public_caller(
         "print(json.dumps({'summary':True,'pass':ok,'failing':[] if ok else ['R1']}))\n"
         "sys.exit(0 if ok else 1)\n"
     )
-    subprocess.run(["git", "add", "--", "grade_check.py"], cwd=repo, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "add", "--", "grade_check.py"], cwd=repo, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     claim = (
         "Sparse alignment must return 15."
         if field == "wrong-claim"
@@ -362,7 +374,7 @@ def test_registered_revision_and_landing_compare_public_caller(
             ["git", "clone", "-q", "--no-local", str(repo), str(checkout)], check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "checkout", "-q", "--detach", result["sha"]],
             cwd=checkout,
             check=True,

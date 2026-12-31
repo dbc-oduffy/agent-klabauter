@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.completion_receipts import model
+from coordinator_core.testing import git_setup
 from coordinator_core.completion_receipts.store import ReceiptWriteError
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
@@ -29,7 +30,7 @@ _REVIEWED = reviewed()
 
 
 def _git(args, cwd, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=check,
         **no_console_creationflags(),
     ).stdout

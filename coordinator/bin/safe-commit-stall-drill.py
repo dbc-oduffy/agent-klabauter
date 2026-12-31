@@ -70,8 +70,8 @@ def _kill_drill() -> Any:
 
 
 def scratch_base(kill) -> Path:
-    """`<paths.scratch_root>/safe-commit-stall-drill`; refuses naming the key when it is unset."""
-    return kill.scratch_base().parent / "safe-commit-stall-drill"
+    """A fresh folder under the throwaway folder; refuses naming `paths.scratch_root` when it is unset."""
+    return kill.scratch_base("safe-commit-stall-drill-")
 
 
 def make_repo(base: Path, kill, dirty: int) -> Path:

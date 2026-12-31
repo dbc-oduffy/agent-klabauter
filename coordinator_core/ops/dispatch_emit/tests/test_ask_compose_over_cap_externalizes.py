@@ -114,6 +114,8 @@ def test_cap_between_the_two_floors_steps_to_the_lower_floor(_production_inputs,
     cap = _bytes(high_script) - 1
     assert _bytes(low_script) <= cap
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
+    # The near-cap spill would shrink this script further; the floor step is what is pinned here.
+    monkeypatch.setattr(ask_compose, "_NEAR_CAP_BYTES", 0)
 
     sink: dict = {}
     script = _compose_shape(sink)

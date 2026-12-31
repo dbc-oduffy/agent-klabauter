@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_register_ship_in_run import (  # noqa: F401
     _PLAN, _SID, _SIZING, _git, _row, _sizing_text, repo,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -49,7 +50,6 @@ def _fire(repo, report: str, bug_text: str, *, incomplete=("X1",), ask: str = ""
     (repo / "r.md").write_text(report, encoding="utf-8")
     _git(["add", "."], repo)
     _git(["commit", "-q", "-m", "shape"], repo)
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     request = CommitRequest(
         chunks=(ChunkCommit(id="X1", title="t", paths=("a.py",), report="r.md"),), plan_path=_PLAN
     )
@@ -61,6 +61,7 @@ def _fire(repo, report: str, bug_text: str, *, incomplete=("X1",), ask: str = ""
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    journaled_write(repo, RUN, "a.py", "a\n")
     (repo / "run.mjs").write_text(
         f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n", encoding="utf-8"
     )

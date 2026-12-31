@@ -333,6 +333,8 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
         muse.chmod(0o700)
     env = {**os.environ, "MUSE_SESSION_ID": sid, "MUSE_THREAD_ID": sid,
            "XDG_DATA_HOME": str(tmp_path / "data"), "PATH": str(bindir)}
+    for key in ("COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE"):
+        env.pop(key, None)
     del env["COORDINATOR_SETTINGS_HOME"]
 
     # trap: the hook command is bash/pwsh-neutral (single-quoted words); cmd.exe, which shell=True runs on
@@ -354,7 +356,8 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     fire("SessionStart")
     owner = settings / "unimatrix" / "muse-legs" / f"{sid}.json"
     row = json.loads(owner.read_bytes())
-    owner.with_suffix(".queue").write_text(json.dumps({**row, "text": "private-nonce", "from": "test"}))
+    owner.with_suffix(".queue").write_text(json.dumps(
+        {**row, "id": "bb001122-3344-4567-8abc-0123456789ab", "text": "private-nonce", "from": "test"}))
     assert "private-nonce" in json.loads(fire("UserPromptSubmit"))["hookSpecificOutput"]["additionalContext"]
     fire("SessionEnd")
     assert not owner.exists()
@@ -394,6 +397,51 @@ def test_muse_guard_group_is_written_once_beside_the_workflow_handler_and_remove
     assert str(dest) in command and "--engine-root" not in command
     assert ui.seed_muse_hooks(path, dest, uninstall=True) == "removed"
     assert json.loads(path.read_text()) == original
+
+
+def _aliased_settings(tmp_path):
+    """The new settings home, the legacy name linked to it, and a folder of somebody else's."""
+    home = tmp_path / "home"
+    dest = home / ".agent-coordinator-settings" / "unimatrix"
+    dest.mkdir(parents=True)
+    alias = home / ui.LEGACY_SETTINGS_DIRNAME
+    try:
+        alias.symlink_to(dest.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not create links")
+    separate = tmp_path / "other" / "settings" / "unimatrix"
+    separate.mkdir(parents=True)
+    return dest, alias / "unimatrix", separate
+
+
+def test_muse_rows_written_under_the_legacy_settings_name_are_replaced_not_doubled(tmp_path):
+    dest, legacy, separate = _aliased_settings(tmp_path)
+    (dest / ui.MUSE_DRAIN).write_text("")
+    path = tmp_path / "settings.json"
+
+    def row(root, script, *args):
+        return {"matcher": "", "hooks": [{"type": "command", "command": ui._hook_command(root, script, *args)}]}
+
+    foreign = row(separate, ui.MUSE_DRAIN)
+    path.write_text(json.dumps({"hooks": {
+        "UserPromptSubmit": [foreign, row(legacy, ui.MUSE_DRAIN, "--settings-home", str(legacy.parent))],
+        "PreToolUse": [row(legacy, ui.GUARD_SCRIPT, "--host", "muse")]}}))
+    assert ui.seed_muse_hooks(path, dest) == "written"
+    hooks = json.loads(path.read_text())["hooks"]
+    assert ui.LEGACY_SETTINGS_DIRNAME not in json.dumps(hooks["PreToolUse"])
+    assert [len(hooks[e]) for e in ("PreToolUse", "UserPromptSubmit", "PostToolUse")] == [1, 2, 1]
+    assert foreign in hooks["UserPromptSubmit"]
+    assert ui.seed_muse_hooks(path, dest) == "present"
+
+
+def test_codex_owns_a_handler_written_under_the_legacy_settings_name(tmp_path):
+    dest, legacy, separate = _aliased_settings(tmp_path)
+    for root, owned in ((dest, True), (legacy, True), (separate, False)):
+        for command in (ui._hook_command(root, ui.GUARD_SCRIPT, "--host", "codex"),
+                        ui._neutral_command([sys.executable, root / ui.HOOK_RUNNER_SCRIPT, "--event", "PreToolUse",
+                                             "--", root / ui.GUARD_SCRIPT, "--host", "codex"])):
+            script = ui._codex_handler_script({"type": "command", "command": command}, dest)
+            assert (script == ui.GUARD_SCRIPT) is owned, command
 
 
 def test_muse_hooks_preserve_foreign_same_name_and_reject_malformed(tmp_path):
@@ -1100,6 +1148,9 @@ def _make_source(plugin: Path) -> Path:
     """A flat published plugin source: skills/live-peers, the peer-doctrine template and standing doctrine."""
     (plugin / "skills" / "live-peers").mkdir(parents=True, exist_ok=True)
     (plugin / "skills" / "live-peers" / "SKILL.md").write_text("---\nname: live-peers\n---\n", encoding="utf-8")
+    core = plugin / "skills" / "codex-core-skills.txt"
+    if not core.exists():
+        core.write_text("live-peers\n", encoding="utf-8")
     template = plugin / "templates" / "unimatrix" / "peer-doctrine.md"
     template.parent.mkdir(parents=True, exist_ok=True)
     if not template.exists():
@@ -1206,39 +1257,40 @@ def _codex_toml_beside(hp):
     return hp.with_name("config.toml")
 
 
-def test_runtime_status_names_the_server_constant_when_written_and_ready(runtime_box):
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
+def test_runtime_status_names_the_servers_when_written_and_ready(runtime_box):
     root, hp = runtime_box
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP written" in out.getvalue()
+    assert "Codex runtime: this-repo and reference-library MCP written" in out.getvalue()
     assert "Codex runtime ready" in out.getvalue()
 
 
-def test_runtime_status_names_the_server_constant_when_entry_present(runtime_box):
+def _codex_entries(base):
+    return "".join(f'[mcp_servers.{n}]\nurl = "{base}/{n}"\n' for n in ("this-repo", "reference-library"))
+
+
+def test_runtime_status_names_the_servers_when_entries_present(runtime_box):
     from coordinator_core.install import host_install_codex
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
     root, hp = runtime_box
     _codex_toml_beside(hp).parent.mkdir(parents=True, exist_ok=True)
     url = host_install_codex.expected_url(os.environ)
-    _codex_toml_beside(hp).write_text(f'[mcp_servers.{MCP_SERVER_NAME}]\nurl = "{url}"\n', encoding="utf-8")
+    _codex_toml_beside(hp).write_text(_codex_entries(url), encoding="utf-8")
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP present" in out.getvalue()
+    assert "Codex runtime: this-repo and reference-library MCP present" in out.getvalue()
 
 
-def test_runtime_status_names_the_server_constant_when_entry_is_operator_owned(runtime_box):
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
+def test_runtime_status_names_the_servers_when_entries_are_operator_owned(runtime_box):
     root, hp = runtime_box
     _codex_toml_beside(hp).parent.mkdir(parents=True, exist_ok=True)
-    foreign = f'[mcp_servers.{MCP_SERVER_NAME}]\nurl = "http://operator.invalid:1/mcp"\n'
+    foreign = _codex_entries("http://operator.invalid:1/mcp")
     _codex_toml_beside(hp).write_text(foreign, encoding="utf-8")
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     text = out.getvalue()
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP drift" in text
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}" in text
-    assert f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" in text
+    assert "Codex runtime: this-repo and reference-library MCP drift" in text
+    assert "Codex runtime: this-repo and reference-library MCP entries are operator-owned and left as found; confirm they reach example-retrieval-repo" in text
+    assert "Codex runtime enrolled; this-repo and reference-library MCP entries unverified" in text
     config = _codex_toml_beside(hp).read_text(encoding="utf-8")
     assert foreign in config and "coordinator-managed mcp_servers.project-rag" not in config
 
@@ -1261,8 +1313,10 @@ def test_runtime_enrolled_config_bytes_are_the_managed_block_on_the_operator_tex
     )
     assert block == (
         "# >>> coordinator-managed mcp_servers.project-rag >>>\n"
-        "[mcp_servers.project-rag]\n"
-        'url = "http://127.0.0.1:8767/mcp"\n'
+        "[mcp_servers.this-repo]\n"
+        'url = "http://127.0.0.1:8767/mcp/this-repo"\n'
+        "[mcp_servers.reference-library]\n"
+        'url = "http://127.0.0.1:8767/mcp/reference-library"\n'
         "# <<< coordinator-managed mcp_servers.project-rag <<<\n"
     )
 
@@ -1398,12 +1452,12 @@ def test_runtime_enrollment_leaves_unprovable_foreign_hook_and_live_foreign_mcp_
     live = root / "live-launcher"
     live.parent.mkdir(parents=True, exist_ok=True)
     live.write_text("x")
-    body = f'[mcp_servers."project-rag"]\ncommand = {json.dumps(str(live))}\nargs = []\n'
+    body = f'[mcp_servers."this-repo"]\ncommand = {json.dumps(str(live))}\nargs = []\n'
     config.write_text(body, encoding="utf-8")
 
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
-    assert out.getvalue().rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified")
+    assert out.getvalue().rstrip().endswith("Codex runtime enrolled; this-repo and reference-library MCP entries unverified")
     assert "mcp=drift" in out.getvalue() and "not overwritten" in out.getvalue()
     assert foreign in json.loads(hp.read_text())["hooks"]["SessionStart"]
     assert body in config.read_text()
@@ -1417,13 +1471,13 @@ def test_strict_host_reports_completed_operations_on_apply_repeat_and_failure(ru
     assert hooks.exists()
     assert "hooks=created" in out.getvalue()
     assert "exec rule created" in out.getvalue()
-    assert "example-retrieval-repo MCP written" in out.getvalue()
+    assert "this-repo and reference-library MCP written" in out.getvalue()
 
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     assert "hooks=present" in out.getvalue()
     assert "exec rule present" in out.getvalue()
-    assert "example-retrieval-repo MCP current" in out.getvalue()
+    assert "this-repo and reference-library MCP current" in out.getvalue()
 
     hooks.unlink()
     monkeypatch.setattr(ui, "trust_codex_hook", lambda *a, **kw: (False, "trust failed"))
@@ -1695,7 +1749,7 @@ def test_runtime_enrollment_uses_selected_homes_and_leaves_defaults(runtime_box,
     assert ui.enroll_codex_runtime(root, consent=True) == 0
     assert copied == [Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "unimatrix"]
     assert hp.is_file()
-    assert "[mcp_servers.project-rag]" in hp.with_name("config.toml").read_text()
+    assert "[mcp_servers.this-repo]" in hp.with_name("config.toml").read_text()
     assert sentinel.read_bytes() == b'model = "default-home-sentinel"\n'
     assert list(default.iterdir()) == [sentinel]
     assert settings_sentinel.read_bytes() == b"unchanged"
@@ -3752,7 +3806,9 @@ def test_without_plugin_root_the_engine_tree_warns_and_skips(monkeypatch, tmp_pa
     _engine_tree_and_plugin(monkeypatch, tmp_path)
     home, rc, out = _default_install(monkeypatch, tmp_path, ("--install", "--hosts", "codex,agy"))
     assert rc == 7 and "WARN: codex coordinator doctrine not installed" in out
-    assert "PARTIAL INSTALL: not installed: codex coordinator doctrine, agy coordinator doctrine" in out
+    assert ("PARTIAL INSTALL: not installed: agy plugin tree, codex coordinator doctrine, agy coordinator doctrine, "
+            "host skills\n") in out
+    assert "WARN: agy plugin tree not written: core skills list unreadable" in out and "repair the selected --plugin-root" in out
     assert not (home / ".codex" / "AGENTS.md").exists() or "coordinator-doctrine" not in (
         home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
 
@@ -6561,6 +6617,8 @@ def test_grok_enrollment_after_the_planner_install_reconciles_once_and_a_repeat_
 @pytest.fixture()
 def agy_box(tmp_path, monkeypatch, native_plugins):
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -7432,6 +7490,7 @@ def _muse_vibe_box(monkeypatch, tmp_path):
     plugin = tmp_path / "plugin"
     (plugin / "skills" / "live-peers").mkdir(parents=True)
     (plugin / "skills" / "live-peers" / "SKILL.md").write_text("---\nname: live-peers\n---\n# live peers\n", encoding="utf-8")
+    (plugin / "skills" / "codex-core-skills.txt").write_text("live-peers\n", encoding="utf-8")
     (plugin / "templates" / "unimatrix").mkdir(parents=True)
     (plugin / "templates" / "unimatrix" / "peer-doctrine.md").write_text("peer {SEND} {INVOKE} {SKILLS_ROOT}\n", encoding="utf-8")
     (plugin / "commands").mkdir()
@@ -7904,14 +7963,25 @@ def test_codex_enrollment_replaces_dead_foreign_example_retrieval_repo_entry(run
     assert list(cfg.parent.glob("config.toml.bak-*"))
 
 
-def test_codex_enrollment_leaves_live_foreign_example_retrieval_repo_entry_and_reports(runtime_box):
+def test_codex_enrollment_keeps_a_live_foreign_example_retrieval_repo_entry_and_reports_it(runtime_box):
     root, _ = runtime_box
     original = '[mcp_servers."project-rag"]\nurl = "http://elsewhere:1/mcp"\n'
     cfg = _codex_config(root.parent, original)
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     text = out.getvalue()
-    assert text.rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified") and "not overwritten" in text
+    assert text.rstrip().endswith("Codex runtime ready") and "example-retrieval-repo entry left in place" in text
+    assert original in cfg.read_text() and "[mcp_servers.this-repo]" in cfg.read_text()
+
+
+def test_codex_enrollment_leaves_a_live_foreign_this_repo_entry_and_reports(runtime_box):
+    root, _ = runtime_box
+    original = '[mcp_servers."this-repo"]\nurl = "http://elsewhere:1/mcp"\n'
+    cfg = _codex_config(root.parent, original)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert text.rstrip().endswith("Codex runtime enrolled; this-repo and reference-library MCP entries unverified") and "not overwritten" in text
     assert "Codex runtime ready" not in text
     assert original in cfg.read_text() and not list(cfg.parent.glob("config.toml.bak-*"))
 

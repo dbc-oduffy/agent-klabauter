@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_check, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import _run_written, plan_tree_eviction
 from coordinator_core.session import core, touch_record
 
@@ -24,11 +25,11 @@ REC = f"state/warp/{RUN_A}"
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel in (A_FILE, B_FILE):
         (root / rel).write_text("X = 0\n", encoding="utf-8")
-    subprocess.run(["git", "add", A_FILE, B_FILE], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run(
+    git_setup.run(["git", "add", A_FILE, B_FILE], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

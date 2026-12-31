@@ -53,7 +53,6 @@ def test_a_non_manifest_plan_with_a_plan_id_has_a_receipt_home_under_the_scratch
     written = job.write_receipt(plan, tmp_path, _receipt())
     assert written and all(p.is_file() for p in written)
     assert job.read_receipt(plan, tmp_path) == _receipt()
-    assert job.claim_receipt(plan, tmp_path, _receipt(job_id="other")) is False
 
 
 def test_unknown_state_and_missing_field_are_refused(tmp_path):
@@ -65,35 +64,6 @@ def test_unknown_state_and_missing_field_are_refused(tmp_path):
     with pytest.raises(ValueError, match="verdict"):
         job.write_receipt(plan, tmp_path, bad)
     assert job.read_receipt(plan, tmp_path) is None
-
-
-def test_claim_is_exclusive_and_mirrors_the_record_dir(tmp_path):
-    plan = _manifest(tmp_path)
-    assert job.claim_receipt(plan, tmp_path, _receipt()) is True
-    assert job.claim_receipt(plan, tmp_path, _receipt(job_id="other")) is False
-    assert job.read_receipt(plan, tmp_path)["job_id"] == "j"
-    assert all(p.is_file() for p in job.receipt_paths(plan, tmp_path))
-
-
-def test_claim_refuses_non_started_state_and_planless_run(tmp_path):
-    plan = _manifest(tmp_path)
-    with pytest.raises(ValueError, match="started"):
-        job.claim_receipt(plan, tmp_path, _receipt(state="done"))
-    loose = tmp_path / "plan.md"
-    loose.write_text("x", encoding="utf-8")
-    assert job.claim_receipt(loose, tmp_path, _receipt()) is False
-
-
-def test_set_pid_writes_only_while_started(tmp_path):
-    plan = _manifest(tmp_path)
-    assert job.set_pid(plan, tmp_path, 7) is False
-    job.claim_receipt(plan, tmp_path, _receipt(pid=0))
-    assert job.set_pid(plan, tmp_path, 7) is True
-    assert job.read_receipt(plan, tmp_path)["pid"] == 7
-    job.write_receipt(plan, tmp_path, _receipt(state="done", pid=0, ended_at="t1", verdict="APPROVED"))
-    assert job.set_pid(plan, tmp_path, 9) is False
-    done = job.read_receipt(plan, tmp_path)
-    assert (done["state"], done["pid"]) == ("done", 0)
 
 
 def test_job_id_is_stable_per_plan_and_sha():

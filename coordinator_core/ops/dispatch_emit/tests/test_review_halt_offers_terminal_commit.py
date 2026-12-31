@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import checkpoint_reds, terminal_commit, terminal_commit_refusals
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.wake_digest import TERMINAL_COMMIT_CLI_HELPER_JS
 from coordinator_core.win_portability import no_console_creationflags
@@ -25,7 +26,7 @@ _GETTER = "this.next_action.kind === 'terminal_commit' ? _terminalCommitCli(this
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

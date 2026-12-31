@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
@@ -23,7 +24,7 @@ REWRITTEN = b"A\nb\nc\nd\ne\nF\n"
 
 
 def _git(root, *args, data=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, input=data,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()

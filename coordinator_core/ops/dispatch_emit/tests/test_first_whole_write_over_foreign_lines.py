@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import land_run, own_edit_journal, shell_edit_window
+from coordinator_core.ops.dispatch_emit import land_run, own_edit_journal, shell_edit_window, stage_dirt_snapshot
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests import test_terminal_commit_two_runs_one_file as two
@@ -178,3 +178,79 @@ def test_a_clean_file_is_journaled_whole(tmp_path, monkeypatch):
     root = _seeded(tmp_path, monkeypatch, BODY.encode())
 
     assert shell_edit_window.whole_write_entries(root, RUN_B, P, BODY.replace(*B_LINE)) is None
+
+
+NEW = "pkg/new.py"
+
+
+def _new_file_repo(tmp_path, monkeypatch, *, at_stage: bytes | None, baseline: bool = True):
+    """The two-run repo where B declares NEW, which HEAD lacks; `at_stage` is what stood there at B's stage."""
+    root = two._build(tmp_path, monkeypatch, withheld=False, kept=False, write=False)
+    if at_stage is not None:
+        (root / NEW).write_bytes(at_stage)
+    two._declare(root, RUN_B, (NEW,), two.wb.capture(root, [NEW]) if baseline else None)
+    if baseline:
+        stage_dirt_snapshot.write_snapshot(root, record_dir(root, RUN_B))
+    return root
+
+
+def _land_new(root, monkeypatch) -> dict:
+    monkeypatch.setattr(two, "P", NEW)
+    monkeypatch.setitem(globals(), "P", NEW)
+    return _land(root, monkeypatch)
+
+
+def _in_head(root) -> bool:
+    return bool(two._git(["ls-tree", "HEAD", "--", NEW], root).strip())
+
+
+@pytest.mark.parametrize("origin", ["at-stage", "halted-run-later", "no-stage-record"])
+def test_a_new_file_of_another_writer_never_lands_with_bs_whole_write(tmp_path, monkeypatch, origin):
+    root = _new_file_repo(tmp_path, monkeypatch, at_stage=BODY.encode() if origin == "at-stage" else None, baseline=origin != "no-stage-record")
+    if origin == "halted-run-later":
+        _write_whole(root, RUN_A, NEW, BODY)
+    (root / NEW).write_bytes(BODY.encode())
+    _write_whole(root, RUN_B, NEW, BODY.replace(*B_LINE))
+
+    out = _land_new(root, monkeypatch)
+
+    assert out["committed"] is False and not _in_head(root), out
+    assert NEW in out["unlanded_paths"] and '"accept_blobs"' in out["error"], out
+    assert "not declared by the run" not in out["error"], out
+    assert (root / NEW).read_bytes().decode() == BODY.replace(*B_LINE)
+
+
+@pytest.mark.parametrize("before", [None, BODY.encode()], ids=["absent", "made-by-the-runs-own-shell"])
+def test_a_file_that_came_after_the_stage_and_nobody_else_names_lands_whole(tmp_path, monkeypatch, before):
+    root = _new_file_repo(tmp_path, monkeypatch, at_stage=None)
+    if before is not None:
+        (root / NEW).write_bytes(before)
+    _write_whole(root, RUN_B, NEW, BODY.replace(*B_LINE))
+
+    out = _land_new(root, monkeypatch)
+
+    assert out["committed"] is True and _in_head(root), out
+    assert two._git(["show", f"HEAD:{NEW}"], root).splitlines() == BODY.replace(*B_LINE).splitlines()
+
+
+def test_a_resumed_run_keeps_the_new_file_its_predecessor_wrote(tmp_path, monkeypatch):
+    root = _new_file_repo(tmp_path, monkeypatch, at_stage=None)
+    _write_whole(root, RUN_A, NEW, BODY)
+    two._declare(root, RUN_B, (NEW,), two.wb.capture(root, [NEW]))
+    (record_dir(root, RUN_B) / "run.json").write_text(json.dumps({"run_id": RUN_B, "resumed_from": RUN_A}), encoding="utf-8")
+    _write_whole(root, RUN_B, NEW, BODY.replace(*B_LINE))
+
+    assert shell_edit_window.run_image(root, RUN_B, NEW)[0] == BODY.replace(*B_LINE)
+
+
+def test_the_refusal_names_a_new_file_the_run_never_declared(tmp_path, monkeypatch):
+    """A file the run's shell command made and no record names is not told apart from another writer's."""
+    root = _new_file_repo(tmp_path, monkeypatch, at_stage=None)
+    two._declare(root, RUN_B, (two.Q,), two.wb.capture(root, [two.Q]))
+    (root / NEW).write_bytes(BODY.encode())
+    _write_whole(root, RUN_B, NEW, BODY.replace(*B_LINE))
+
+    out = _land_new(root, monkeypatch)
+
+    assert out["committed"] is False and not _in_head(root), out
+    assert f"{NEW}: new and not declared by the run" in out["error"] and '"accept_blobs"' in out["error"], out

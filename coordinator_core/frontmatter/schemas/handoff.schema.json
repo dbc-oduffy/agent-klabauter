@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://coordinator.local/schemas/handoff.schema.json",
   "x-schema-name": "handoff",
-  "x-schema-version": "11.8.0",
-  "x-bump-class": "top-level-array-additive",
-  "x-bump-note": "11.7.1 -> 11.8.0 declares the optional owned_workflow_runs array, preserving committed text entries and structured rows with no verified resume call. Project Agent-Klabauter re-vendors before production adoption. Prior bumps: coordinator/schemas/SCHEMA-BUMP-HISTORY.md \u00a7 handoff.schema.json.",
+  "x-schema-version": "11.11.0",
+  "x-bump-class": "enum-value-additive",
+  "x-bump-note": "11.10.0 -> 11.11.0 (enum-value-additive) adds the producer.typed_command vocabulary member `roll-call` (session), the coordinator verb the roll-call skill introduced (66 verbs -> 67 verbs); no existing member, group, or required entry changed. Every document valid under 11.10.0 still validates. Project Agent-Klabauter re-vendors 11.11.0. Prior bumps: coordinator/schemas/SCHEMA-BUMP-HISTORY.md \u00a7 handoff.schema.json.",
   "applies_to": "state/handoffs/**/*.md",
   "kinds": [
     "session-handoff",
@@ -59,6 +59,9 @@
         "group": "session"
       },
       "cloud-spawn": {
+        "group": "execution"
+      },
+      "cloud-workers": {
         "group": "execution"
       },
       "code-health": {
@@ -165,6 +168,9 @@
       },
       "roadmap-planning": {
         "group": "planning"
+      },
+      "roll-call": {
+        "group": "session"
       },
       "setup": {
         "group": "setup"
@@ -576,6 +582,19 @@
     "reconcile_disposition_reason": {
       "type": "string",
       "description": "Free-text justification paired with reconcile_disposition -- read by coordinator_core/ops/handoff_reconcile.py's `_check_conservation` (D1 assertion) via the module-level `_DISPOSITION_REASON_FIELD` constant. Both fields must be non-empty for `_has_recorded_disposition` to clear a D1 conservation violation. Optional; no cross-field validation coupling to reconcile_disposition is enforced at the schema level -- see that field's description."
+    },
+    "gate_holder": {
+      "type": "string",
+      "description": "Who holds the external gate; `baton.awaiting_gate_recheck` addresses it."
+    },
+    "split_into": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "On a gated seed: the batons `baton.seed_split` minted for its unblocked part."
+    },
+    "split_from": {
+      "type": "string",
+      "description": "On a baton minted by `baton.seed_split`: the seed it was split from."
     },
     "gate_evidence": {
       "type": "object",

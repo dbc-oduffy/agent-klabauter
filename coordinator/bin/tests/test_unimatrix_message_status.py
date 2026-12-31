@@ -287,14 +287,91 @@ def test_muse_custody_furthest_state_wins_and_lookup_ranks_it(home):
     assert ms.muse_custody(MUSE_MID, home)["state"] == "in-model"
     got = ms.lookup(MUSE_MID, home)
     assert "muse" not in observed_state.NO_RECEIPT_FAMILIES
-    assert (got["state"], got["route"]) == ("seen", "muse")
+    assert (got["state"], got["route"]) == ("queued", "muse")
+    assert "handed to Muse adapter" in ms.describe(got)
 
 
-def test_muse_in_model_reads_seen_and_queued_custody_is_not_seen(home):
+def test_muse_legacy_custody_is_only_handoff(home):
     _custody(home, "queued")
     assert ms.lookup(MUSE_MID, home)["state"] == "queued"
     _custody(home, "in-model")
-    assert ms.lookup(MUSE_MID, home)["state"] == "seen"
+    assert ms.lookup(MUSE_MID, home)["state"] == "queued"
+    assert _verdict(home, MUSE_MID) == "pending"
+
+
+@pytest.mark.parametrize("stage,words", [
+    (observed_state.MUSE_SHOWN_TO_MODEL, "shown to model"),
+    (observed_state.MUSE_INBOX_READ, "read from Muse inbox"),
+])
+def test_muse_receipts_require_exact_destination_and_outrank_later_handoff(home, stage, words):
+    generation = "pid=123;start=456"
+    custody = _custody(home, "queued")
+    custody.write_text(json.dumps({"id": MUSE_MID, "session": SID, "generation": generation}))
+    _deliveries(home, [{"msg_id": MUSE_MID, "ok": True, "observed": "queued"}])
+    write = observed_state.write_muse_receipt
+    assert write(MUSE_MID, SID, "wrong", stage, home)
+    assert write(MUSE_MID, "wrong", generation, stage, home)
+    assert write("other-id", SID, generation, stage, home)
+    assert _verdict(home, MUSE_MID) == "pending"
+    assert write(MUSE_MID, SID, generation, observed_state.MUSE_HANDED_TO_ADAPTER, home)
+    got = ms.lookup(MUSE_MID, home)
+    assert "handed to Muse adapter" in ms.describe(got)
+    assert _verdict(home, MUSE_MID) == "pending"
+    assert write(MUSE_MID, SID, generation, stage, home)
+    assert write(MUSE_MID, SID, generation, observed_state.MUSE_HANDED_TO_ADAPTER, home)
+    _custody(home, "delivered").write_text(custody.read_text())
+    verdict, got = ms.delivery_verdict(MUSE_MID, home)
+    assert verdict == "delivered" and got["detail"]["stage"] == stage
+    assert words in ms.describe(got) and MUSE_MID in ms.describe(got)
+    assert got["detail"]["generation"] == generation
+
+
+def test_muse_expired_custody_requires_correlated_receipt_pair(home):
+    generation = "pid=123;start=456"
+    write = observed_state.write_muse_receipt
+    assert write(MUSE_MID, SID, generation, observed_state.MUSE_SHOWN_TO_MODEL, home)
+    assert _verdict(home, MUSE_MID) == "pending"
+    assert write(MUSE_MID, SID, generation, observed_state.MUSE_HANDED_TO_ADAPTER, home)
+    assert _verdict(home, MUSE_MID) == "delivered"
+
+
+def test_muse_unreadable_custody_cannot_establish_destination(home):
+    custody = _custody(home, "queued")
+    custody.write_text("{", encoding="utf-8")
+    write = observed_state.write_muse_receipt
+    assert write(MUSE_MID, SID, "old", observed_state.MUSE_HANDED_TO_ADAPTER, home)
+    assert write(MUSE_MID, SID, "old", observed_state.MUSE_SHOWN_TO_MODEL, home)
+    assert _verdict(home, MUSE_MID) == "pending"
+
+
+@pytest.mark.parametrize("legacy_custody", [True, False])
+def test_muse_existing_custody_must_correlate_typed_receipts(home, legacy_custody):
+    custody = _custody(home, "queued")
+    if legacy_custody:
+        custody.write_text(json.dumps({"id": MUSE_MID, "pid": 123, "proc_start": "456"}))
+    write = observed_state.write_muse_receipt
+    for stage in (observed_state.MUSE_HANDED_TO_ADAPTER, observed_state.MUSE_SHOWN_TO_MODEL):
+        assert write(MUSE_MID, SID, "pid=123;start=OLD", stage, home)
+    assert _verdict(home, MUSE_MID) == "pending"
+    for stage in (observed_state.MUSE_HANDED_TO_ADAPTER, observed_state.MUSE_SHOWN_TO_MODEL):
+        assert write(MUSE_MID, SID, "pid=123;start=456", stage, home)
+    assert _verdict(home, MUSE_MID) == ("delivered" if legacy_custody else "pending")
+
+
+def test_muse_legacy_seen_and_ambiguous_claim_do_not_prove_model_input(home):
+    assert observed_state.write_seen(MUSE_MID, "muse", SID, home)
+    _custody(home, "claimed")
+    got = ms.lookup(MUSE_MID, home)
+    assert "handed to Muse adapter" in ms.describe(got)
+    assert _verdict(home, MUSE_MID) == "pending"
+
+
+def test_far_muse_acceptance_without_receiver_receipt_remains_pending(home):
+    _deliveries(home, [{"msg_id": MUSE_MID, "box": "far", "side": "mirror-out",
+                        "vendor": "muse", "ok": True, "observed": "handed"}])
+    verdict, got = ms.delivery_verdict(MUSE_MID, home)
+    assert verdict == "pending"
+    assert "seen not observable from this box" in ms.describe(got)
 
 
 def test_message_status_no_longer_imports_delivery_words():
@@ -420,6 +497,14 @@ def test_verdict_after_ack_handed_is_delivered_and_failed_is_lost(home):
     _after_ack(home, [{"at": 1, "msg_id": "a1", "event": "turn-ok"}])
     assert _verdict(home, "a1") == "delivered"
     _after_ack(home, [{"at": 1, "msg_id": "a2", "event": "turn-failed", "error": "boom"}])
+    assert _verdict(home, "a2") == "lost"
+
+
+def test_verdict_muse_after_ack_admission_is_pending_and_refusal_is_lost(home):
+    _after_ack(home, [{"at": 1, "msg_id": "a1", "event": "turn-ok", "vendor": "muse", "target": SID},
+                      {"at": 1, "msg_id": "a2", "event": "turn-failed", "vendor": "muse", "error": "not enrolled"}])
+    assert _verdict(home, "a1") == "pending"
+    assert "receiver observation unknown" in ms.describe(ms.lookup("a1", home))
     assert _verdict(home, "a2") == "lost"
 
 

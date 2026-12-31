@@ -41,12 +41,12 @@ def test_commit_paths_reads_the_config_stack_once_for_many_crlf_paths(tmp_path, 
         (root / name).write_bytes(b"a\r\nb\r\nc\r\n")
 
     reads: list = []
-    orig = content_hash._repo_autocrlf_true_uncached
+    orig = content_hash._autocrlf_setting_uncached
 
     def counting(r):
         reads.append(r)
         return orig(r)
 
-    monkeypatch.setattr(content_hash, "_repo_autocrlf_true_uncached", counting)
+    monkeypatch.setattr(content_hash, "_autocrlf_setting_uncached", counting)
     commit.commit_paths(root, names, "autocrlf once")
     assert len(reads) == 1, (len(reads), N_PATHS)

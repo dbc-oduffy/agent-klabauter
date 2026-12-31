@@ -48,6 +48,7 @@ from coordinator_core.git.git_state import (  # noqa: E402
     format_publish_trailers,
     format_source_sha_suffix,
 )
+from coordinator_core.testing import git_setup
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +60,7 @@ def _fresh_engine_toplevel_key():
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
@@ -209,7 +210,7 @@ def test_baseline_shape_refuses_no_upstream_but_not_dirt(tmp_path, monkeypatch):
 def _pushed_content(tmp_path: Path) -> "tuple[Path, str]":
     """Content repo whose HEAD is pushed to an upstream; returns (work tree, pushed sha)."""
     bare = tmp_path / "content-remote.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(bare)],
         check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -436,7 +437,7 @@ def _engine_pin(world: _World, monkeypatch):
 
 def _push_engine_upstream(world: _World, tmp_path: Path) -> None:
     bare = tmp_path / "engine-remote.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(bare)],
         check=True,
         capture_output=True,

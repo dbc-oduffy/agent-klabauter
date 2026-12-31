@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import run_scratch
+from coordinator_core.testing import git_setup
 from coordinator_core.install.runtime_ignore_apply import apply_runtime_ignore
 from coordinator_core.ipc import dispatch_message, get_op_handler
 from coordinator_core.ops import cache_caps, cruft_sweep, prune_claude_temp
@@ -37,7 +38,7 @@ AGE_SECONDS = 90 * 86400
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

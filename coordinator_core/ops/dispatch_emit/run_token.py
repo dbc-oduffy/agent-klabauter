@@ -1075,6 +1075,60 @@ def bind_resume_token(
     return token if escrow(repo_root, run_id, token) else None
 
 
+def _retry_key(session_id: str, digest: str) -> str:
+    return "workflow-retry-" + _digest(json.dumps([session_id, digest]))
+
+
+def _keep_refused(repo_root: Path, run_id: str, record: dict) -> bool:
+    """Index the original private escrow by owner and ask. The index contains no token."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    if not escrowed(repo_root, run_id):
+        return False
+    key = _retry_key(record["session_id"], record["ask_sha256"])
+    hint = _record_path(repo_root, key, escrow=True)
+    if hint is None:
+        return False
+    try:
+        atomic_write_bytes(hint, json.dumps(record, sort_keys=True).encode(), preserve_mode=False)
+        return True
+    except OSError:
+        return False
+
+
+def _retry_expired(record: dict, now: float) -> bool:
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit.abandoned_runs import TOKENLESS_QUIET_SECONDS
+
+    minted = record.get("minted_at")
+    sid = record.get("session_id")
+    if not sid or type(minted) not in (float, int) or not 0 <= now - minted < TOKENLESS_QUIET_SECONDS:
+        return True
+    exited = warp_live._codex_owner_exited(sid, minted)
+    return warp_live._owner_exited(sid, None) if exited is None else exited
+
+
+def refused_workflow(repo_root: Path, session_id: str, digest: str) -> Optional[tuple[dict, str]]:
+    """Private to an explicit retry. A hint cannot admit a stale, replaced or differently retired run."""
+    record = _read_rec(repo_root, _retry_key(session_id, digest), escrow=True)
+    if not record or record.get("session_id") != session_id or record.get("ask_sha256") != digest:
+        return None
+    rid = record.get("run_id")
+    if not is_ask_run_id(rid) or _retry_expired(record, time.time()):
+        return None
+    retired = _read_rec(repo_root, rid, retired=True) or {}
+    cause = retired.get("retired_cause") or {}
+    if (not isinstance(cause, dict) or cause.get("reason") != "workflow-refused"
+            or any(retired.get(k) != record.get(k) for k in _RECEIPT_KEYS + _RETIRED_IDENTITY_KEYS if k != _PRIOR)
+            or any(_present(repo_root, rid, **kind) for kind in ({}, {"claimed": True}, {"spent": True}, {"halted": True}))):
+        return None
+    token = (_read_rec(repo_root, rid, escrow=True) or {}).get("token")
+    if (isinstance(token, str) and TOKEN_RE.fullmatch(token)
+            and _matches(record, rid, token, record.get("script_path"), repo_root)):
+        return record, token
+    return None
+
+
 def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
     """Unlink escrow files older than `TTL_SECONDS` (a run that died without consume/discard);
     return the count. Age is the escrow's own `minted_at`, else file mtime. Never raises. Sweeps the
@@ -1093,7 +1147,20 @@ def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
         if kept.holds(path):
             continue
         try:
-            minted = (_read(path) or {}).get("minted_at")
+            item = _read(path) or {}
+            if (path.name.startswith("workflow-retry-") and not is_unreadable(item)
+                    and item.get("ask_sha256") and item.get("session_id")
+                    and path.stem == _retry_key(item["session_id"], item["ask_sha256"])):
+                if _retry_expired(item, time.time() if now is None else now):
+                    rid = item.get("run_id")
+                    if is_ask_run_id(rid) and not _present(repo_root, rid):
+                        token = (_read_rec(repo_root, rid, escrow=True) or {}).get("token")
+                        if isinstance(token, str) and TOKEN_RE.fullmatch(token) and _digest(token) == item.get("sha256"):
+                            _unlink_both(repo_root, rid, escrow=True)
+                    path.unlink()
+                    removed += 1
+                continue
+            minted = item.get("minted_at")
             stamp = minted if isinstance(minted, (int, float)) else path.stat().st_mtime
             if stamp < cutoff:
                 path.unlink()
@@ -1974,7 +2041,8 @@ def _settled_record(repo_root: Path, run_id: str, **kind: bool) -> Optional[dict
 
 
 def consume(
-    repo_root: Path, run_id: str, *, landed: Optional[dict] = None, retired_cause: Optional[dict] = None
+    repo_root: Path, run_id: str, *, landed: Optional[dict] = None, retired_cause: Optional[dict] = None,
+    refused_workflow: bool = False,
 ) -> None:
     """Remove the run's live and claimed records (the commit landed, or the run ended); a
     missing record is already consumed, and nothing is left for `release` to restore.
@@ -2002,9 +2070,12 @@ def consume(
                 atomic_write_bytes(spent, json.dumps(receipt, sort_keys=True).encode("utf-8"), preserve_mode=False)
             except OSError:  # the commit already landed; a missing receipt only costs the repeat-call answer
                 pass
+    keep = (refused_workflow and landed is None and not claimed and record is not None
+            and _keep_refused(repo_root, run_id, record))
     for claimed in (False, True):
         _unlink_both(repo_root, run_id, claimed=claimed)
-    _unlink_both(repo_root, run_id, escrow=True)
+    if not keep:
+        _unlink_both(repo_root, run_id, escrow=True)
     _index("index_remove", repo_root, run_id)
     _wake_stage_waiters(repo_root, run_id)
 

@@ -16,8 +16,6 @@ import time
 from pathlib import Path
 
 BIN_DIR = Path(__file__).resolve().parent
-if str(BIN_DIR) not in sys.path:
-    sys.path.insert(0, str(BIN_DIR))
 
 from _unimatrix import proc as _proc  # noqa: E402
 from _unimatrix import paths as _paths  # noqa: E402

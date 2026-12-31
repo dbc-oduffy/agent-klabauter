@@ -387,7 +387,7 @@ def test_relay_release_unlinks_only_its_own_socket_inode(tmp_path):
     assert not sock.exists() and not entry.exists()
     sock.write_text("successor")
     entry.write_text("e")
-    relay.release(str(sock), ino + 1, [str(entry)])
+    relay.release(str(sock), sock.stat().st_ino + 1, [str(entry)])
     assert sock.exists() and not entry.exists()
 
 

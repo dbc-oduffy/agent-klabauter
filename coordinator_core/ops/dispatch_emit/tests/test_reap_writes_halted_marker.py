@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import abandoned_runs as ar
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run, run_token
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ PRIOR = {"status": "halted", "halted": "run_failed", "sizing_rel": None, "reason
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
+    return git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
                           **no_console_creationflags()).stdout
 
 

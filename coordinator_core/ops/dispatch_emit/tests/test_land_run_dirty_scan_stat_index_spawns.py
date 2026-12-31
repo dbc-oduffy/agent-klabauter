@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_index
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

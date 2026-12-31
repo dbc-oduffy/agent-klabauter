@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, peer_hunk_gate, run_token
 from pathlib import Path
 
@@ -250,7 +251,7 @@ def _twelve_halted_runs(root) -> tuple:
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args, stdin: str = ""):
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, input=stdin,
             capture_output=True, text=True, check=True, **no_console_creationflags(),
         ).stdout.strip()

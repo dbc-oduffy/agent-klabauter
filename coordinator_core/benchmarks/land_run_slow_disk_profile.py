@@ -758,9 +758,9 @@ def main(argv: list) -> int:
     )
     args = ap.parse_args(argv)
     if args.dir is None:
-        from coordinator_core.temp_layout import make_managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        workdir = make_managed_temp_dir(prefix="lrsd-")
+        workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrsd-")
     else:
         from coordinator_core.temp_layout import mkdtemp_in
         workdir = mkdtemp_in("lrsd-", args.dir)

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses, halt_tree_evict as hte, halted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
@@ -33,7 +34,7 @@ TEST_SRC = b"from src.m import VALUE\n\n\ndef test_value():\n    assert VALUE ==
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -78,7 +79,7 @@ def test_an_evicted_new_module_with_no_withheld_delta_is_restored_to_its_union_i
 def test_an_evicted_tracked_path_with_no_recoverable_image_is_skipped_with_its_reason_never_left_silent(world: Path) -> None:
     out = hte.restore_own_delta(world, record_dir(world, RUN), RUN)
 
-    assert out[SHARED]["status"] == "skipped" and out[SHARED]["reason"].startswith("refire-own-delta-refused: ")
+    assert out[SHARED]["status"] == "skipped" and out[SHARED]["reason"] == "missing-own-delta"
     assert (world / SHARED).read_bytes() == b"shared = 1\n"
 
 

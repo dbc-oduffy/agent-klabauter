@@ -62,8 +62,9 @@ def _prompt(emitted, targets=SELECTORS, paths=SPECIAL):
     start = script.index("_verifyTest = await ") + len("_verifyTest = await ")
     end = script.index("; if (_rpcRefusal(", start)
     call = script[start:end]
+    shared = "|".join(e[0] for e in (*ask_compose._SHARED_EXPRS, *ask_compose._PACKED_EXPRS, *ask_compose._EARLY_PACKED_EXPRS))
     defs = "\n".join(line for line in script.splitlines()
-                     if re.match(r"const (_PFC?\d+|_W\d+|_RUNID|_briefPrecedenceTail|_readStagedPrompt|_batchTargets|_agentRead|_agentHead\d*)\s*=", line))
+                     if re.match(rf"const (_PFC?\d+|_W\d+|_RUNID|_briefPrecedenceTail|_readStagedPrompt|_batchTargets|_agentRead|_agentHead\d*|{shared})\s*=", line))
     fn_start = script.index("function _agentDefsClause() {")
     fn_end = script.index("\n}", fn_start) + 2
     program = (

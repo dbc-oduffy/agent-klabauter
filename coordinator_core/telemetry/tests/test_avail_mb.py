@@ -25,6 +25,16 @@ def test_avail_mb_never_raises(monkeypatch):
     assert host_sampler.avail_mb() == (None, None)
 
 
+@pytest.mark.skipif(host_sampler.sys.platform != "linux", reason="needs Linux: the reader opens /proc/meminfo")
+@pytest.mark.parametrize("text, expected", [
+    ("MemTotal: 4096 kB\nMemAvailable: 1024 kB\n", (3, 1, 4)), ("MemTotal: 4096 kB\n", (None, None, None))])
+def test_the_linux_reader_takes_memavailable_and_knows_no_other_figure(monkeypatch, tmp_path, text, expected):
+    (tmp_path / "meminfo").write_text(text, encoding="utf-8")
+    real_open = open
+    monkeypatch.setattr(host_sampler, "open", lambda _p, *a, **k: real_open(tmp_path / "meminfo", *a, **k), raising=False)
+    assert host_sampler._posix_memory_mb() == expected
+
+
 def test_host_probe_and_read_load_route_through_the_one_reader(monkeypatch):
     monkeypatch.setattr(host_sampler, "_memory_triple", lambda platform=None: (1, 2, 3))
     assert hp._memory_tuple() == (1, 2, 3)

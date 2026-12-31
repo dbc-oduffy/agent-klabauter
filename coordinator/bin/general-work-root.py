@@ -19,6 +19,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
+INSTALL_CLASS = True  # registers the general-work checkout; see door_install.declared_install_class
+
 _REGISTRY_KEY = "repos.agent_coordinator"
 # trap: repos.coordinator_claude is the retired name of the agent-coordinator key; it stays a fallback
 # for a box that never re-registered. repos.content_root answers where the machine-local CLI knows a

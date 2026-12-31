@@ -81,6 +81,16 @@ def setup_mod():
     return _load_setup_module()
 
 
+@pytest.fixture
+def published_engine(setup_mod, monkeypatch):
+    """A box with a published engine, whatever this one has: main() refuses without one."""
+    root = str(_SETUP_PY_PATH.parent.parent)
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)  # main() refuses to register over a dispatch override
+    monkeypatch.setattr(
+        setup_mod._engine_root_module(), "coordinator_engine_root_with_class", lambda: (root, "resolved-engine")
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_pin_relaunch(setup_mod, monkeypatch):
     # main() re-execs under the example-retrieval-repo pin when it differs from sys.executable; that
@@ -1070,6 +1080,7 @@ def test_flag_pair_violation_accept_only(setup_mod):
     assert setup_mod.main(["--accept-missing-deps-risk"]) == setup_mod.EXIT_FLAG_PAIR_VIOLATION
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_check_mode_returns_run_check_exit_code_before_flag_pair_gate(setup_mod, monkeypatch):
     monkeypatch.setattr(setup_mod, "run_check", lambda root, **kw: 7)
     assert setup_mod.main(["--check"]) == 7
@@ -1139,6 +1150,7 @@ def test_run_preflight_advisory_failure_still_exits_zero(setup_mod, monkeypatch)
     assert setup_mod.run_preflight() == 0
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_register_only_does_not_provision_dependencies(setup_mod, monkeypatch, tmp_path):
     """`--register-only` is registration + verification; PROVISIONING is neither.
 
@@ -1231,6 +1243,7 @@ def test_main_deps_only_fails_when_deps_land_in_another_interpreter(setup_mod, m
     assert "FAIL [deps]" in err and other in err
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_without_register_only_still_provisions(setup_mod, monkeypatch, tmp_path):
     """The skip is scoped to the flag — an ordinary run must still provision."""
     calls = []
@@ -1249,6 +1262,7 @@ def test_main_without_register_only_still_provisions(setup_mod, monkeypatch, tmp
     ("identity", "expected"),
     [("engine-authoring", False), ("engine-mirror", True), (None, False)],
 )
+@pytest.mark.usefixtures("published_engine")
 def test_main_only_the_published_checkout_installs_the_engine(setup_mod, monkeypatch, identity, expected, tmp_path):
     """PM ruling, regressed repeatedly: a dev-tree run must never editable-
     install itself into the box's shared interpreters. Pins the identity ->
@@ -4592,6 +4606,7 @@ def test_run_check_author_prints_fleet_fail_line_and_exits_1(setup_mod, monkeypa
     assert calls == [(root / "coordinator" / "bin", sys.executable, False)]
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_skip_fleet_test_env_flag_reaches_run_check_and_needs_check(setup_mod, monkeypatch, capsys):
     from coordinator_core.install import setup_check
 
@@ -4628,6 +4643,7 @@ def test_run_check_consumer_prints_no_fleet_line_and_skips_the_walk(setup_mod, m
     assert calls == []
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_install_warns_never_fails_on_author_fleet_fail_with_install_true(setup_mod, monkeypatch, tmp_path, capsys):
     from coordinator_core import machine_profile as mp
     from coordinator_core.install import fleet_test_env, setup_check
@@ -4669,6 +4685,7 @@ def test_statusline_absence_passes_but_a_stale_or_unresolvable_command_still_fai
     assert not setup_mod.statusline_absence_is_not_a_fail([other])[0].ok
 
 
+@pytest.mark.usefixtures("published_engine")
 def test_main_register_only_exits_nonzero_when_forwarders_missing(setup_mod, monkeypatch, tmp_path):
     """Registration alone cannot vouch for the box: a missing forwarder member fails the run."""
     _stub_settings_home(setup_mod, monkeypatch, tmp_path)

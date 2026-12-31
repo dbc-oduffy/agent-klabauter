@@ -1,8 +1,8 @@
 """Platform rewrites keep the command and the audience-specific advice."""
 
 from __future__ import annotations
-from coordinator_core.bash_guards import _platform_verdict, multiprobe_banner_rewrite
-from coordinator_core.guard_messages.alternative_record import AlternativeRecord, Audience, Override
+from coordinator_core.bash_guards import _platform_verdict, guard_grep_via_bash, multiprobe_banner_rewrite
+from coordinator_core.guard_messages.alternative_record import AlternativeRecord, Audience, EscalationRoute, Override
 from coordinator_core.guard_messages.render import render
 
 _NOTE = "OVERRIDE-POINTER-SENTINEL"
@@ -65,3 +65,19 @@ def test_platform_verdict_for_shape_still_renders_a_dict_for_the_em():
     ctx = _text(out)
     assert "shape-x" in ctx and "the outlet" in ctx and "outlet()" in ctx
     assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+def test_grep_guard_advises_with_an_env_scoped_override_the_subagent_never_sees():
+    record = guard_grep_via_bash.check(_payload("grep -Pn TODO src/"), host_is_windows=False)
+    assert isinstance(record, AlternativeRecord)
+    assert record.verdict_kind == "advisory"
+    env_var = "COORDINATOR_OVERRIDE_GREP_VIA_BASH_GUARD"
+    assert [m.env_var for m in record.members if isinstance(m, Override)] == [env_var]
+    em = _text(render(record, Audience.EM, override_note=_NOTE))
+    assert em == record.em_text
+    assert "guard-override-keys.md" in em
+    subagent = _text(render(record, Audience.SUBAGENT, override_note=_NOTE))
+    assert _NOTE not in subagent and env_var not in subagent
+    assert any(isinstance(m, EscalationRoute) for m in record.members)
+    assert "needs authorizing" in subagent
+    assert guard_grep_via_bash.check(_payload("grep -rn TODO src/"), host_is_windows=False) is None

@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.sizing_fire import resumable_plan
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
@@ -20,7 +21,7 @@ SPINE = f"state/warp/{RUN}/gate.spine.md"
 
 
 def _git(repo, *a):
-    subprocess.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _fixture(repo, *, halted=None, manifest_rows=({"id": "X1"},)):

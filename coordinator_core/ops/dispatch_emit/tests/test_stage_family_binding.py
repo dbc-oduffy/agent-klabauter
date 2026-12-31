@@ -50,12 +50,13 @@ def test_retired_key_names_the_replacement():
         sfb.from_sizing({"stage_family_binding": "somewhere/else.yaml"})
 
 
-def test_grok_role_brief_carries_sign_in_and_binding_does_not_override_it():
+def test_grok_role_brief_carries_sign_in_and_binding_does_not_override_it(monkeypatch):
     """The binding names the family; sign-in locators stay on the stage-family child env."""
     binding = sfb.from_sizing({"stage_families": {"scout": "grok"}})
     assert binding.roles["scout"] == "grok"
     brief = stage_family.runner_brief(binding.roles["scout"], "scout", "p.md", "scratch/x")
     assert stage_family.SIGN_IN_LINE in brief
+    monkeypatch.setenv("GROK_HOME", r"C:\Users\box\.grok")  # caller-forwarded: a child takes the caller's value
     child = grok._build_env(
         {"USERPROFILE": r"C:\Users\box", "GROK_HOME": r"C:\Users\box\.grok", "XAI_API_KEY": "secret"},
         windows=True,

@@ -49,11 +49,9 @@ behind a drain-armed idle gate:
      `coordinator_core.lifecycle._compute_core_version()` re-hashes only
      when the stamp moved. No git spawn after boot.
 
-Deliberately NOT `resolve_engine_sha()` per request: that is a
-`git rev-parse` at ~5-15ms, and paying a subprocess per request to avoid a
-subprocess per request is self-defeating. `ServerVersionState` resolves it
-ONCE at construction (server boot) for the human-readable sha carried in
-`build_skew_response`'s error payload.
+`ServerVersionState` resolves `resolve_engine_sha()` ONCE at construction
+(server boot), for the human-readable sha carried in `build_skew_response`'s
+error payload; no request reads it anew.
 
 NEGATIVE SPEC -- does an `engine.target` flip (C3's box-wide fact in the
 machine-local registry) evict a running server? A flip that changes WHICH

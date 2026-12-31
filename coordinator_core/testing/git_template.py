@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -40,10 +41,15 @@ _PATH_VALUE = re.compile(
 )
 _ABSOLUTE = re.compile(rb'[ \t]*"?(?:[A-Za-z]:[\\/]|/|\\{4})')
 _CONDITIONAL_INCLUDE = re.compile(rb"\[[ \t]*includeif\b", re.IGNORECASE)
+_SHORT_RUN_TEMP = re.compile(r"cc-\d+-[0-9a-f]{8}")
+# Read from the environment: `tempfile.tempdir` is redirected to a per-run managed dir under pytest, which would
+# neither share the template across processes nor pass the leftover check. Bound at import: a test may move its Temp.
+_TEMP = next((os.environ[k] for k in ("TMPDIR", "TEMP", "TMP") if os.environ.get(k)), None)
 _loaded: dict[str, list[tuple[str, str]]] = {}
 _which: dict[tuple[str, str], str | None] = {}
 _versions: dict[str, str] = {}
 _basetemps: set[Path] = set()
+building = threading.local()  # `.now` while a template build starts git: once per box, for no test in particular
 # Bound at import: tests patch these globals, and a build inside such a test must not reach the fake.
 _real_which = shutil.which
 _real_popen = subprocess.Popen
@@ -65,18 +71,16 @@ def git_template_session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[P
 
 
 def _parent() -> Path:
-    # Read from the environment: `tempfile.tempdir` is redirected to a per-run managed dir under
-    # pytest, which would neither share the template across processes nor pass the leftover check.
-    base = next((os.environ[k] for k in ("TMPDIR", "TEMP", "TMP") if os.environ.get(k)), None)
-    if base is None:
-        base = tempfile.gettempdir() if os.name == "nt" else "/tmp"
+    base = _TEMP or (tempfile.gettempdir() if os.name == "nt" else "/tmp")
     owner = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
     return _outside_run_temp(Path(base)) / f"agent-klabauter-git-template{owner}"
 
 
 def _outside_run_temp(base: Path) -> Path:
-    """`base`, or the Temp root above `coordinator/<repo>/run-temp/` when `base` sits in a run's Temp."""
+    """`base`, or the Temp root above a run's Temp (either layout of `fs_containment`) when `base` sits in one."""
     for path in (base, *base.parents):
+        if _SHORT_RUN_TEMP.fullmatch(path.parent.name):
+            return _outside_run_temp(path.parents[1])
         if path.parent.name == "run-temp" and path.parent.parent.parent.name == "coordinator":
             return _outside_run_temp(path.parents[3])
     return base
@@ -84,16 +88,21 @@ def _outside_run_temp(base: Path) -> Path:
 
 def _git(git_exe: str, args: list[str], env: Mapping[str, str], cwd: Path | None = None) -> str:
     argv = ["git", *args]
-    with _real_popen(
-        argv,
-        cwd=cwd,
-        env={k: v for k, v in env.items() if not k.upper().startswith("GIT_") or _BUILD_ENV.match(k)},
-        executable=git_exe,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ) as proc:
+    building.now = True
+    try:
+        proc = _real_popen(
+            argv,
+            cwd=cwd,
+            env={k: v for k, v in env.items() if not k.upper().startswith("GIT_") or _BUILD_ENV.match(k)},
+            executable=git_exe,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    finally:
+        building.now = False
+    with proc:
         out, err = proc.communicate()
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, argv, out, err)

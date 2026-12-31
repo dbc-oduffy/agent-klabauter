@@ -1,5 +1,5 @@
 """Door test: an EM main-thread session with no live engine run gets no engine-ask text, nag or deny,
-except the reminder on every tenth code edit.
+except the reminder on the fifth code edit in a row and the pause from the tenth.
 
 Ops run through `python -m coordinator_core.invoke` with COORDINATOR_WARM=0, so this tree answers.
 Two controls stay green: the live-run advisory and the size-stage write judgement.
@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import launch_records
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.support import turn_intent
 from coordinator_core.host_hooks import session_context
 
@@ -28,7 +29,7 @@ RUN_ID = "ask-20261016T000000-abcdef"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         cwd=root, check=True, capture_output=True, creationflags=_NO_WINDOW,
     )
@@ -122,7 +123,7 @@ def _result(envelope: dict, what: str) -> object:
     return envelope["result"]
 
 
-def test_write_door_reminds_on_the_tenth_hand_edit_only(door: Door) -> None:
+def test_write_door_reminds_on_the_fifth_hand_edit_and_pauses_from_the_tenth(door: Door) -> None:
     for i in range(12):
         path = door.root / "pkg" / f"mod{i}.py"
         old = f"VALUE_{i} = 0\n"
@@ -132,9 +133,13 @@ def test_write_door_reminds_on_the_tenth_hand_edit_only(door: Door) -> None:
             tool_input={"file_path": str(path), "old_string": old, "new_string": new},
         )
         answer = _result(door.invoke("hooks.preuse_write_dispatch", payload), "write")
-        if i == 9:
-            text = json.dumps(answer)
-            assert "Code edits: 10 in a row without an engine submission" in text, text
+        text = json.dumps(answer)
+        if i >= 9:
+            assert "Code edits paused: 10 in a row without an engine submission" in text, text
+            assert '"permissionDecision": "deny"' in text, text
+            continue
+        if i == 4:
+            assert "Code edits: 5 in a row without an engine submission" in text, text
             assert "permissionDecision" not in text, text
         else:
             _assert_silent(answer, f"edit {i}")

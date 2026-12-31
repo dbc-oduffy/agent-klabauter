@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import minted_run
+from coordinator_core.ops.dispatch_emit import minted_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.minted_run import RUN_SCRIPT_SUFFIX
 from coordinator_core.session.caller_env import bind_caller_env
@@ -46,8 +46,10 @@ def test_direct_start_reply_routes_the_script_it_names(repo: Path) -> None:
     params = out["fire_params"]
     assert params["script_path"] == out["script_path"]
     assert params["expected"] == _sha(out["script_path"])
-    assert params["args"]["runToken"]
-    assert params["args"]["repoRoot"] == repo.as_posix()
+    assert params["args"] == {"repoRoot": repo.as_posix()}
+    token = run_token.escrowed(repo, RUN)
+    assert token in Path(out["script_path"]).read_text(encoding="utf-8")
+    assert token not in json.dumps(out)
 
 
 def test_reader_start_reply_routes_the_run_script(repo: Path) -> None:
@@ -57,7 +59,7 @@ def test_reader_start_reply_routes_the_run_script(repo: Path) -> None:
     params = out["fire_params"]
     assert Path(params["script_path"]) == (repo / SCRIPT).resolve()
     assert params["expected"] == _sha(params["script_path"])
-    assert params["args"] == out["fire_args"]
+    assert params["args"] == out["fire_args"] and params["args"]["runToken"]
 
 
 def test_refused_start_carries_no_fire_params(repo: Path) -> None:
@@ -95,5 +97,5 @@ def test_start_handoff_offers_takeover_only_for_an_ended_owner(repo, monkeypatch
         assert "takeover" not in params and params["backend"] == "codex"
     else:
         assert params["takeover"] is True and "backend" not in params
-    assert params["run_id"] == RUN and params["args"]["runToken"]
+    assert params["run_id"] == RUN and run_token.escrowed(repo, RUN) not in json.dumps(reply)
     assert ledger.route_from_lineage(repo, RUN) == route

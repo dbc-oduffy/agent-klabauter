@@ -155,7 +155,8 @@ def test_dispatch_emit_has_its_own_system(real_atlas: RecordedAtlas, relpath: st
 
 def test_mapped_path_prefixes_cover_every_rule_without_nesting(real_atlas: RecordedAtlas) -> None:
     assert mapped_path_prefixes(real_atlas) == (
-        ".github/scripts", "bin", "coordinator", "coordinator_core", "drive_root_write_guard.py", "scripts",
+        ".github/scripts", "bin", "coordinator", "coordinator_core", "crates", "drive_root_write_guard.py", "hooks-module",
+        "proof", "scripts",
     )
 
 

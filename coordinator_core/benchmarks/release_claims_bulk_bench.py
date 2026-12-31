@@ -192,9 +192,14 @@ def _repo(tmp: str) -> Path:
 
 
 def _scratch(parent: Optional[str]) -> str:
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    """A fresh fixture dir under `parent` when given, else in the throwaway folder; `_cleanup` removes it."""
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    from coordinator_core.temp_layout import mkdtemp_in
 
-    return str(make_managed_temp_dir(prefix="release-claims-bench-"))
+    if parent is not None:
+        Path(parent).mkdir(parents=True, exist_ok=True)
+        return str(mkdtemp_in("release-claims-bench-", parent))
+    return str(mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="release-claims-bench-"))
 
 
 def _cleanup(tmp: str) -> None:
@@ -357,7 +362,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--claims", type=int, default=2000)
     ap.add_argument("--remedy-cap", type=int, default=0, help="run at most this many per-path calls and extrapolate (0: all)")
-    ap.add_argument("--scratch-dir", default=None, help="parent for the throwaway repos (default: system temp)")
+    ap.add_argument("--scratch-dir", default=None, help="parent for the throwaway repos (default: the throwaway folder)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 

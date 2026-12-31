@@ -160,7 +160,8 @@ def test_bounded_receiver_at_expiry(allocation, monkeypatch, case):
 
     receiver, params, caller = allocation
     primary = receiver()
-    boot, now = contract.boot_clock()
+    # The real clock is read on macOS only; every reading below is the stub's.
+    boot, now = str(uuid.uuid4()), 1
     expires = now + 1
     current = now
     approval = contract.IssuedDeadline("fixture", contract.request_digest(params), boot, expires)

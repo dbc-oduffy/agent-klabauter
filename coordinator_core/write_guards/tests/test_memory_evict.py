@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from coordinator_core.ops import queue_append
 from coordinator_core.write_guards._memory_evict import evict_oldest
 
 
@@ -19,6 +20,7 @@ def _isolated_lessons(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     root = tmp_path / "lessons-root"
     root.mkdir()
     monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(root))
+    monkeypatch.setattr(queue_append, "_lesson_temp_roots", lambda: [str(tmp_path)])
     return root
 
 

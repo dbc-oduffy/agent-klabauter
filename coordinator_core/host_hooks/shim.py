@@ -26,6 +26,7 @@ from coordinator_core.host_hooks.contract import (
     HOST_MUSE,
     HOSTS,
     HostEvent,
+    adapter_for as _adapter,
     neutral_fallback,
 )
 
@@ -38,30 +39,6 @@ LATE_VERDICT_WALL_SECS = 0.30
 ENGINE_METHOD = "warm_guard.evaluate"
 
 _SESSION_ENV = "COORDINATOR_SESSION_ID"
-
-
-def _adapter(host: str) -> Any:
-    if host == HOST_CODEX:
-        from coordinator_core.host_hooks.codex_adapter import CodexAdapter
-
-        return CodexAdapter()
-    if host == HOST_GROK:
-        from coordinator_core.host_hooks.grok_adapter import GrokAdapter
-
-        return GrokAdapter()
-    if host == HOST_AGY:
-        from coordinator_core.host_hooks.agy_adapter import AgyAdapter
-
-        return AgyAdapter()
-    if host == HOST_MUSE:
-        from coordinator_core.host_hooks.muse_adapter import MuseAdapter
-
-        return MuseAdapter()
-    if host == HOST_MISTRAL:
-        from coordinator_core.host_hooks.mistral_adapter import MistralAdapter
-
-        return MistralAdapter()
-    raise ValueError("unknown host: %r" % (host,))
 
 
 def _ensure_launch_anchor(event: HostEvent) -> None:
@@ -126,8 +103,6 @@ def _record_engine_unreachable(event: HostEvent, engine_event: Mapping[str, Any]
     try:
         if event.event != "PreToolUse" or event.tool_name not in _RECORDED_WRITE_TOOLS or not event.session_id or not event.cwd:
             return
-        if _is_worker_event(engine_event):
-            return
         if event.tool_name in _SHELL_TOOLS:
             from coordinator_core.host_hooks import cold_chain
 
@@ -135,6 +110,8 @@ def _record_engine_unreachable(event: HostEvent, engine_event: Mapping[str, Any]
             command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
             if not isinstance(command, str) or not any(m in command for m in cold_chain._SHELL_WRITE_MARKS):
                 return
+        if _is_worker_event(engine_event):
+            return
         from coordinator_core.session.engine_route_state import record_engine_unreachable
         from coordinator_core.subagent_sandbox.engine import resolve_git_root_cheap
 
@@ -258,6 +235,10 @@ def _verdict(response: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(response, dict) or "error" in response:
         return None
     result = response.get("result")
+    if response.get("_no_verdict") and isinstance(result, dict):
+        body = result.get("hookSpecificOutput") or result
+        if not isinstance(body, dict) or "deny" not in (body.get("permissionDecision"), body.get("decision")):
+            return None
     return result if isinstance(result, dict) else None
 
 
@@ -350,7 +331,7 @@ def _merged(result: Any) -> Optional[Dict[str, Any]]:
 #: The last `decide`'s evaluation, one dict: route, guards_evaluated, verdicts (ordered [{"guard", "verdict"}]),
 #: chain, backstop_class. Read only through `take_evaluation`, which a caller clears before `run`: a bare read
 #: would see a previous or timed-out call's.
-_evaluation: list = []
+_evaluation = threading.local()
 
 CHAIN_FULL = "full"
 CHAIN_BACKSTOP_ONLY = "backstop-only"
@@ -371,16 +352,14 @@ def take_evaluation() -> Optional[Dict[str, Any]]:
     backstop classifiers also reach (`_BACKSTOP_CLASS_GUARDS`); it never changes chain. On the warm route
     the denier is not reported, so it is true iff the engine denied and a class guard was in reach.
     """
-    taken = _evaluation[0] if _evaluation else None
-    del _evaluation[:]
-    return taken
+    return _evaluation.__dict__.pop("last", None)
 
 
 def _note(route: str, verdicts: Optional[list] = None, backstop_class: bool = False) -> None:
     rows = [{"guard": str(g), "verdict": str(v)} for g, v in (verdicts or [])]
     reached = any(not r["guard"].startswith("backstop") for r in rows)
-    _evaluation[:] = [{"route": route, "guards_evaluated": [r["guard"] for r in rows], "verdicts": rows,
-                       "chain": CHAIN_FULL if reached else CHAIN_BACKSTOP_ONLY, "backstop_class": backstop_class}]
+    _evaluation.last = {"route": route, "guards_evaluated": [r["guard"] for r in rows], "verdicts": rows,
+                        "chain": CHAIN_FULL if reached else CHAIN_BACKSTOP_ONLY, "backstop_class": backstop_class}
 
 
 def _chain_trace(event: HostEvent, engine_event: Mapping[str, Any], answer: Any) -> list:
@@ -482,16 +461,25 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     with step_trace.step("backstop"):
         from coordinator_core.host_hooks import backstop
 
+        step_trace.push_checks(False)
         denied = backstop.match(event)
     rows = [("backstop", "allow" if denied is None else "deny")]
+    checked = backstop.take_trace()
+    push_judged = backstop.push_judged(checked)
+    step_trace.push_checks(push_judged)
     if denied is not None:
-        rows += [("backstop:%s" % g, v) for g, v in backstop.take_trace() if v == "deny"]
+        rows += [("backstop:%s" % g, v) for g, v in checked if v == "deny"]
     _note("cold", rows, denied is not None)
     if denied is not None:
         _log_fail_open(host, event, "hook_timeout" if timed_out else "cold_run", "backstop answered, no engine verdict",
                        "backstop", started)
         return _render(adapter, event, denied)
-    late = _verdict(_late_response()) if timed_out else None
+    # The engine's late answer still wins; the chain only uses the time it is waited for.
+    chained = timed_out and (event.tool_name in _SHELL_TOOLS or event.tool_name == "apply_patch")
+    cold = _cold_verdict(event, engine_event) if chained else None
+    if timed_out:
+        response = _late_response()
+    late = _verdict(response) if timed_out else None
     if late is not None:
         return _warm_answer(host, adapter, event, engine_event, late)
     kind, cause = _degrade_kind(timed_out)
@@ -507,9 +495,30 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
         _log_fail_open(host, event, kind, cause, "cold", started)
         return _render(adapter, event, nudged)
-    cold = _cold_verdict(event, engine_event)
+    if not chained:
+        cold = _cold_verdict(event, engine_event)
+    closed = False
+    if event.tool_name in _SHELL_TOOLS:
+        if not cold:
+            marked = response.get("_no_verdict") if isinstance(response, dict) else None
+            if marked in ("late", "worker-lost"):
+                step_trace.unanswered(marked)
+            elif cold is None:
+                step_trace.unanswered("broken")
+            command = engine_event["tool_input"].get("command")
+            if isinstance(command, str) and ("branch" in command or "push" in command
+                                             or backstop.possible_split_git_word(command, "branch", "push")):
+                from coordinator_core.host_hooks.host_commands import forms, host_refusal
+
+                matched = forms(command, event.tool_name == "PowerShell")
+                reason = host_refusal(matched, engine_event.get("env"), push_judged=push_judged, cold_ran=True)
+                if reason:
+                    closed = True
+                    cold = {"decision": "deny", "reason": reason}
     if cold is not None:
         trace = _chain_trace(event, engine_event, cold)
+        if closed:
+            trace.append(("backstop:closed-list", "deny"))
         denier = next((g for g, v in trace if v == "deny"), None)
         _note("cold", [("backstop", "allow")] + trace, denier in _BACKSTOP_CLASS_GUARDS)
     if cold:
@@ -566,6 +575,7 @@ def run(host: str, stdin_text: str) -> Dict[str, Any]:
             payload = {}
         return decide(host, payload)
     except Exception:  # noqa: BLE001 -- the shim always answers
+        step_trace.unanswered("broken")
         return neutral_fallback(host) if host in HOSTS else {}
 
 

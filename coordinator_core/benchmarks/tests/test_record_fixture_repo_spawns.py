@@ -1,14 +1,14 @@
-"""`record_fixture_repo` builds a record-only repo in the OS temp dir: no clone, no alternates."""
+"""`record_fixture_repo` builds a record-only repo in the throwaway folder: no clone, no alternates."""
 
 from __future__ import annotations
 
 import subprocess
-import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
+from coordinator_core import run_scratch, temp_layout
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
 from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.isolated_clone import record_fixture_repo
@@ -17,6 +17,10 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+
+@pytest.fixture(autouse=True)
+def _scratch_under_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path / "box"))
 
 def _git(root: Path, *args: str) -> str:
     return git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, creationflags=NO_WINDOW).stdout.decode()
@@ -34,8 +38,7 @@ def test_fixture_holds_only_the_given_paths_with_no_alternates_outside_scratch(t
     src = _source(tmp_path)
     with record_fixture_repo(src, ["docs/d.md", "absent.md"], prefix="rfr-test", label="t") as repo:
         assert not (repo / ".git" / "objects" / "info" / "alternates").exists()
-        assert (src / "scratch" / "benchmark-clones") not in repo.parents
-        assert Path(tempfile.gettempdir()).resolve() in repo.resolve().parents
+        assert temp_layout.throwaway_dir(src).resolve() in repo.resolve().parents
         assert _git(repo, "ls-files").split() == ["docs/d.md"]
         assert _git(repo, "rev-list", "--count", "HEAD").strip() == "1"
         assert not (repo / "other.py").exists()

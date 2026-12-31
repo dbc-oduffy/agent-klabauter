@@ -134,6 +134,8 @@ def carried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     sid = "11111111-2222-3333-4444-555555555555"
     sdir = repo / ".coordinator-local" / "coordinator-sessions" / sid
     sdir.mkdir(parents=True)
+    # On a cloud box the suite needs no grant, so none would be minted.
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: sid)
     monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(sdir))
     monkeypatch.setattr(core, "ensure_session", lambda s, cwd=None: str(sdir))

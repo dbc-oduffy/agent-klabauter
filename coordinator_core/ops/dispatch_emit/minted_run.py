@@ -25,7 +25,8 @@ re-emitted unchanged. It re-mints the token bound to the rewritten script under 
 The reap holds a run younger than its quiet window, so a fresh abandon replies ``landed_sha: null`` and
 ``note`` names the reap's skip reason; the halt marker still blocks any start.
 A ``start`` reply also carries ``fire_params``, the ``workflow.fire`` route (``script_path``, ``expected`` sha256,
-``executor``, ``backend``, ``args``, ``run_id``) for the script it names.
+``executor``, ``backend``, ``args``, ``run_id``) for the script it names. The reply shows the run token only when the named
+script is started top-level and must be given it.
 
 ``start`` does not start the run. Every successful start-shaped reply (also ``refresh`` and ``recompose``) carries
 ``started: false``, a ``message`` saying so, and ``next_action`` (``kind``, ``command``), the one starting call:
@@ -70,7 +71,10 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Iterable, Iterator, Optional
+
+if TYPE_CHECKING:
+    from coordinator_core.warp_live import WorkflowRetry
 
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
@@ -705,15 +709,17 @@ def _never_fired_resume_script(repo_root: Path, run_id: str) -> Optional[str]:
 
 
 def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = True, check_engine: bool = True,
-               initial_only: bool = False) -> dict:
+               initial_only: bool = False, retry: Optional[WorkflowRetry] = None) -> dict:
     """``fire_args`` and ``script_path`` of the run's own script, waiting up to ``SCRIPT_WAIT_SECS`` for an emit still
     writing it. Carries ``runToken``: the escrowed token, else one minted and escrowed here.
     A predicate caller passes ``wait=False, mint=False``: no sleep, no token write, the escrowed token only.
     Initial-only admission uses the initial script and its escrowed token. Only a launcher child's token is escrowed at
     emit; for any other run whose fresh, unclaimed record names that script the reply carries no ``runToken`` and
     ``_start`` mints it once the caller holds the start."""
-    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit import run_hold, run_token
 
+    if run_hold.blocks_launch(repo_root, run_id):
+        return reply(run_id, ACTION_START, refusal=run_hold.release_hint(run_id))
     script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
     if not initial_only:
         script_rel = _never_fired_resume_script(repo_root, run_id) or script_rel
@@ -748,6 +754,10 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
     if initial_only:
         token = run_token.escrowed(repo_root, run_id)
         live = run_token._read_rec(repo_root, run_id) or {}
+        if not live and retry:
+            parked = retry.retired(repo_root, run_id)
+            if parked:
+                live, token = parked
         if token:
             admitted = run_token._matches(live, run_id, token, script_rel, repo_root)
         else:
@@ -948,7 +958,8 @@ def _start_initial(repo_root: Path, run_id: str, *, dry_run: bool) -> dict:
     return _start(repo_root, run_id, wait=False, initial_caller=sid)
 
 
-def _release_initial_claim(repo_root: Path, run_id: str, before: bytes, claimed: bytes) -> bool:
+def _release_initial_claim(repo_root: Path, run_id: str, before: bytes, claimed: bytes, *,
+                           grant: dict | None = None, previous: dict | None = None) -> bool:
     """Undo this start's driver record after a failed mint: True when ``run-stage.json`` is back at ``before``.
     Nothing is written unless the file still holds exactly ``claimed`` and no halt, fire or native handoff exists.
     Trap: a ``staged`` run left with a driver and no token has no working call at all."""
@@ -965,24 +976,46 @@ def _release_initial_claim(repo_root: Path, run_id: str, before: bytes, claimed:
                     or staged_stall.fire_records_for_run(repo_root, run_id)
                     or staged_stall.native_handoff_attached(repo_root, run_id)):
                 return False
+            if grant is not None:
+                from coordinator_core.ask_spool import handoff_watch
+                from coordinator_core.ops.dispatch_emit import handoff_start
+
+                if handoff_start.recovery(rd) != grant:
+                    return False
+                handoff_watch.withdraw_owner(repo_root, run_id, grant)
+                if previous:
+                    atomic_write_bytes(rd / handoff_start.RECOVERY, json.dumps(previous).encode("utf-8"), preserve_mode=False)
+                else:
+                    (rd / handoff_start.RECOVERY).unlink(missing_ok=True)
             atomic_write_bytes(rd / RUN_STAGE_FILE, before)
             return True
     except (RunStageLockTimeout, OSError, ValueError):
         return False
 
 
-def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool = True,
-           initial_caller: Optional[str] = None) -> dict:
+def _without_token(fire_args: Optional[dict]) -> dict:
+    """``fire_args`` for a reply a session reads: the reply lands in its transcript, and the token is the run's own."""
+    return {key: value for key, value in (fire_args or {}).items() if key != "runToken"}
+
+
+def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool = True, require_minted: bool = False,
+           initial_caller: Optional[str] = None, retry: Optional[WorkflowRetry] = None) -> dict:
     """The stage-loop start script for the run: ``script_path`` is that script, ``run_script`` the run's own,
     and ``fire_params`` the ``workflow.fire`` route for the script actually fired.
     A run whose script (or staged twin) holds its own ``workflow()`` reader is the start script itself, fired with ``fire_args``.
     Trap: firing a launcher-child ``run_script`` directly ends at ``stage_pending`` with nothing starting the staged twin."""
     from coordinator_core.hooks.submit_engine_ask import write_direct_start_script
+    from coordinator_core.ops.dispatch_emit import handoff_start
 
     refused = _no_criterion_refusal(repo_root, run_id, ACTION_START)
     if refused is not None:
         return refused
-    args = start_args(repo_root, run_id, wait=wait, check_engine=not recomposed, initial_only=initial_caller is not None)
+    if initial_caller is None and (taken := handoff_start.start_taken(repo_root, run_id)):
+        return reply(run_id, ACTION_START, refusal=taken)
+    rd = record_dir(repo_root, run_id)
+    was_minted = require_minted or (initial_caller is None and is_minted_only(rd))
+    args = start_args(repo_root, run_id, wait=wait, check_engine=not recomposed, initial_only=initial_caller is not None,
+                      **({"retry": retry} if retry else {}))
     if not args["ok"]:
         if initial_caller is None and not recomposed and str(args.get("refusal") or "").startswith(REFUSAL_STALE_ENGINE):
             return _recompose(repo_root, run_id, False)
@@ -997,14 +1030,37 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
         try:
             rd = record_dir(repo_root, run_id)
             with run_stage_section(rd):
-                observed = _unfired_run_reply(repo_root, run_id, None, caller_sid=initial_caller) or {}
+                previous = handoff_start.recovery(rd)
+                if handoff_start.busy(previous):
+                    return _initial_refusal(run_id)
+                observed = _unfired_run_reply(repo_root, run_id, None, caller_sid=initial_caller,
+                                              retry=retry) or {}
                 if observed.get("state") != "never_started":
                     return _initial_refusal(run_id)
                 held = args["fire_args"].get("runToken")
-                if held is not None and run_token.escrowed(repo_root, run_id) != held:
+                parked = retry.retired(repo_root, run_id) if retry else None
+                if parked and held != parked[1]:
+                    return _initial_refusal(run_id)
+                if not parked and held is not None and run_token.escrowed(repo_root, run_id) != held:
                     return _initial_refusal(run_id)
                 before = (rd / RUN_STAGE_FILE).read_bytes()
                 claimed = record_driver_session_at(rd, initial_caller, initial_only=True).read_bytes()
+                if retry:
+                    from coordinator_core import warp_live
+
+                    if parked and not _restore_token(repo_root, run_id, parked[0], None):
+                        _release_initial_claim(repo_root, run_id, before, claimed)
+                        return _initial_refusal(run_id)
+                    try:
+                        warp_live.record_retry(repo_root, run_id, retry.tool_use_id, retry.transcript)
+                    except OSError:
+                        _release_initial_claim(repo_root, run_id, before, claimed)
+                        return _initial_refusal(run_id)
+                try:
+                    grant = handoff_start.record_owner(repo_root, run_id, caller, initial=True)
+                except (OSError, ValueError):
+                    _release_initial_claim(repo_root, run_id, before, claimed)
+                    return _initial_refusal(run_id)
         except RunStageLockTimeout as exc:
             return reply(run_id, ACTION_START, refusal=f"{REFUSAL_INITIAL_ONLY}: {exc}")
         except (OSError, ValueError):
@@ -1016,7 +1072,8 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
                 token = run_token.bind_resume_token(repo_root, run_id, args["script_path"])
             except run_token.TokenUnreadable:
                 token = None
-            if token is None and not _release_initial_claim(repo_root, run_id, before, claimed):
+            if token is None and not _release_initial_claim(repo_root, run_id, before, claimed,
+                                                            grant=grant, previous=previous):
                 return _initial_refusal(run_id)
             if (rd / HALTED_FILE).exists():
                 return _initial_refusal(run_id)
@@ -1026,17 +1083,33 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
                     f'{{"run_id":"{run_id}","action":"{ACTION_START}","initial_only":true}}'))
             args["fire_args"]["runToken"] = token
     else:
-        caller = _record_caller_as_driver(repo_root, run_id)
+        from coordinator_core.ops.dispatch_emit import run_hold
+
+        try:
+            with run_stage_section(rd):
+                if run_hold.blocks_launch(repo_root, run_id):
+                    return reply(run_id, ACTION_START, refusal=run_hold.release_hint(run_id))
+                if was_minted and not is_minted_only(rd):
+                    return reply(run_id, ACTION_START, refusal=f"Run {run_id} changed before start. Check its status.")
+                if taken := handoff_start.start_taken(repo_root, run_id):
+                    return reply(run_id, ACTION_START, refusal=taken)
+                caller = _record_caller_as_driver(repo_root, run_id)
+                handoff_start.record_owner(repo_root, run_id, caller)
+        except OSError:
+            return reply(run_id, ACTION_START, refusal=f"Could not record a start for {run_id}. Check its status.")
     reader = reader_script_rel(repo_root, run_id, args["script_path"])
+    shown = args["fire_args"]
     if reader is not None:
+        # trap: a script started top-level reads its token from `args` alone, so here the caller must see it.
         out = reply(run_id, ACTION_START, fire_args=args["fire_args"], script_path=str(Path(repo_root).resolve() / reader))
         out["run_script"] = args["script_path"]
     else:
         script = write_direct_start_script(repo_root, run_id, args["script_path"], args["fire_args"])
         out = reply(run_id, ACTION_START, script_path=str(Path(script).resolve()))
         out["run_script"] = args["script_path"]
-    no_route = attach_fire_params(out, repo_root, run_id, args["fire_args"])
-    _mark_not_started(out, run_id, _script_start_call(out, run_id, args["fire_args"], no_route))
+        shown = _without_token(shown)
+    no_route = attach_fire_params(out, repo_root, run_id, shown)
+    _mark_not_started(out, run_id, _script_start_call(out, run_id, shown, no_route))
     return halt_resume_record.hand_out(out, run_dir, caller)
 
 
@@ -1051,7 +1124,7 @@ def _start_dry_run(repo_root: Path, run_id: str) -> dict:
         return args
     from coordinator_core.ops.workflow_fire import native_route
 
-    out = reply(run_id, ACTION_START, fire_args=args["fire_args"], script_path=args["script_path"],
+    out = reply(run_id, ACTION_START, fire_args=_without_token(args["fire_args"]), script_path=args["script_path"],
                 note="dry_run: nothing written; a real start writes the start script and may mint the run token")
     out["started"] = False
     out["next_action"] = {"kind": "minted-run-start", "command": native_route.minted_start_command(run_id)}
@@ -1749,18 +1822,21 @@ def _never_fired_launcher(root: Path, run_id: str) -> Optional[str]:
         return None
 
 
-def _parent_records(root: Path, run_id: str, contract) -> Iterator[tuple]:
-    """``(record_path, raw, ParentRecord, SiblingRun)`` for each readable parent record listing ``run_id``."""
-    warp = root / Path(contract.parent_record_rel("x")).parents[1]
-    for path in sorted(warp.glob("*/parent.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            parent = contract.ParentRecord.from_json(data)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-        for run in parent.runs:
-            if run.run_id == run_id:
-                yield path, data, parent, run
+def _parent_record(root: Path, run_id: str, contract) -> Optional[tuple]:
+    """``(record_path, raw, ParentRecord, SiblingRun)`` of the readable parent record listing ``run_id``, else None."""
+    from coordinator_core.ops.dispatch_emit import sibling_status
+
+    parent_id = sibling_status._parent_of_run(root, run_id)
+    if parent_id is None:
+        return None
+    path = root / contract.parent_record_rel(parent_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        parent = contract.ParentRecord.from_json(data)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    run = next((r for r in parent.runs if r.run_id == run_id), None)
+    return None if run is None else (path, data, parent, run)
 
 
 def _released_run(root: Path, run_id: str) -> Optional[tuple]:
@@ -1779,19 +1855,22 @@ def _released_run(root: Path, run_id: str) -> Optional[tuple]:
             return None
         if not isinstance(status, dict):
             return None
-    for path, data, parent, run in _parent_records(root, run_id, contract):
-        found = (path, data, parent.parent_id, run.slice_sizing)
-        halted_here = (status or {}).get("reason") == ABANDON_REASON or run.hold_reason == ABANDON_REASON
-        if halted_here and (status or {}).get("status", run.status) == contract.STATUS_HALTED:
-            return ("abandoned", *found)
-        try:
-            statuses, view = run_close.release_view(root, parent)
-        except (OSError, ValueError, KeyError):
-            continue
-        # ``released`` names sizings, so a same-sizing run that is not waiting must not match.
-        waiting = statuses.get(run_id) in (contract.STATUS_AFTER, contract.STATUS_QUEUED)
-        if waiting and run.slice_sizing and fire_command(run.slice_sizing) in view["released"]:
-            return ("released", *found)
+    record = _parent_record(root, run_id, contract)
+    if record is None:
+        return None
+    path, data, parent, run = record
+    found = (path, data, parent.parent_id, run.slice_sizing)
+    halted_here = (status or {}).get("reason") == ABANDON_REASON or run.hold_reason == ABANDON_REASON
+    if halted_here and (status or {}).get("status", run.status) == contract.STATUS_HALTED:
+        return ("abandoned", *found)
+    try:
+        statuses, view = run_close.release_view(root, parent)
+    except (OSError, ValueError, KeyError):
+        return None
+    # ``released`` names sizings, so a same-sizing run that is not waiting must not match.
+    waiting = statuses.get(run_id) in (contract.STATUS_AFTER, contract.STATUS_QUEUED)
+    if waiting and run.slice_sizing and fire_command(run.slice_sizing) in view["released"]:
+        return ("released", *found)
     return None
 
 
@@ -1909,6 +1988,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return reply(run_id, None, refusal=f"{REFUSAL_BAD_PARAMS}: action must be one of {', '.join(ACTIONS)}")
     # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`, not the worktree root.
     root = main_worktree_root(Path(repo_root))
+    if action in (ACTION_START, ACTION_REFRESH, ACTION_RECOMPOSE):
+        from coordinator_core.ops.dispatch_emit import run_hold
+
+        if run_hold.blocks_launch(root, run_id):
+            return reply(run_id, action, refusal=run_hold.release_hint(run_id))
     if initial_only:
         return _start_initial(root, run_id, dry_run=bool(p.get("dry_run")))
     run_dir = root / RECORD_DIR_ROOT / run_id
@@ -1944,7 +2028,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _resume_in_place(root, run_id, action)
     never_fired = (_never_fired_launcher(root, run_id) or "") if action == ACTION_START and not revived else ""
     unfired = action == ACTION_START and not revived and not never_fired and staged_unfired(root, run_id)
-    if not (revived or revivable or never_fired or unfired or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
+    minted_only = is_minted_only(run_dir)
+    if not (revived or revivable or never_fired or unfired or minted_only or (starting and is_unstarted_mint_halt(run_dir))
             or _failed_before_staging(run_dir)
             or (action == ACTION_ABANDON and _abandonable_halt(root, run_dir, run_id, bool(p.get("dry_run"))))):
         from coordinator_core.ops.dispatch_emit.run_exit import working_exit
@@ -1961,7 +2046,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if action == ACTION_START and dry_run:
         return _start_dry_run(root, run_id)
     if action == ACTION_START:
-        out = _start(root, run_id)
+        out = _start(root, run_id, require_minted=minted_only)
         why = ("staged_unfired: no fire record, handoff or driver holds this staged run" if unfired
                else f"launcher_never_fired {never_fired}" if never_fired else None)
         if why and out.get("ok"):

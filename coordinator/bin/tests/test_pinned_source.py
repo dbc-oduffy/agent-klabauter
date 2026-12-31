@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from ._git_template import copy_repo, template_repo
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
 
@@ -41,7 +42,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, creationflags=_NO_WINDOW
     ).stdout.strip()
 

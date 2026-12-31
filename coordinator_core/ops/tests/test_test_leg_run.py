@@ -41,6 +41,11 @@ def _view(argv) -> list[str]:
     return [*argv[:at - 1], "-m", "pytest", *argv[at + 2:], *ids]
 
 
+def _is_pytest_probe(argv) -> bool:
+    """True for the one `import pytest` check an interpreter gets before its answer is kept."""
+    return list(argv)[1:] == ["-c", "import pytest"]
+
+
 def _spawns(monkeypatch) -> list[list[str]]:
     seen: list[list[str]] = []
     real = subprocess.run
@@ -428,7 +433,11 @@ def test_xfailed_and_xpassed_summary_counts_are_completed_tests(repo, tmp_path, 
 
 
 def test_pytest_usage_error_retains_stderr_in_test_receipt(repo, tmp_path, monkeypatch):
+    real = subprocess.run
+
     def usage_error(*args, **kwargs):
+        if _is_pytest_probe(args[0]):
+            return real(*args, **kwargs)
         return tlr.subprocess.CompletedProcess(args[0], 4, "", "ERROR: fixture conftest could not be loaded\n")
 
     monkeypatch.setattr(tlr.subprocess, "run", usage_error)
@@ -593,7 +602,8 @@ def test_a_reds_list_over_32k_chars_settles_with_no_id_on_argv(repo, monkeypatch
     real = subprocess.run
 
     def watch(argv, *a, **kw):
-        argvs.append(list(argv))
+        if not _is_pytest_probe(argv):
+            argvs.append(list(argv))
         return real(argv, *a, **kw)
 
     measured: list[list[str]] = []
@@ -1294,7 +1304,7 @@ def test_ts_only_leg_with_a_failing_spec_is_red_with_the_spec_id(repo, tmp_path,
     _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_FAIL, rc=1)
     _, data = _main(["--", SPEC], tmp_path / "o.json")
     assert data["status_after"] == "fail" and data["status"] == "fail"
-    assert data["failing"] == ["scripts/a.test.ts > suite > does a thing"]
+    assert data["failing"] == ["scripts/a.test.ts::suite > does a thing"]
     assert data["tests_run"] == 9 and data["tests_failed"] == 1
 
 
@@ -1319,7 +1329,7 @@ def test_mixed_py_and_ts_targets_run_both_halves_and_sum_the_counts(repo, tmp_pa
 def test_mixed_leg_is_red_when_only_the_js_half_fails(repo, tmp_path, monkeypatch):
     _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_FAIL, rc=1)
     _, data = _main(["--", PASS_ID, SPEC], tmp_path / "o.json")
-    assert data["status_after"] == "fail" and data["failing"] == ["scripts/a.test.ts > suite > does a thing"]
+    assert data["status_after"] == "fail" and data["failing"] == ["scripts/a.test.ts::suite > does a thing"]
 
 
 def test_mixed_leg_is_red_when_only_the_python_half_fails(repo, tmp_path, monkeypatch):
@@ -1395,7 +1405,7 @@ def test_real_two_spec_fixture_scopes_the_leg_to_the_targeted_spec(two_spec_repo
     assert ok["failing"] == [] and ok["js_runner"]["argv"][-1] == "src/ok.test.ts"
     _, bad = _main(["--", "src/bad.test.ts"], tmp_path / "bad.json")
     assert bad["status_after"] == "fail" and bad["tests_run"] == 1
-    assert bad["failing"] == ["src/bad.test.ts > breaks"]
+    assert bad["failing"] == ["src/bad.test.ts::breaks"]
 
 
 def _junit(holder: Path, name: str, body: str) -> None:

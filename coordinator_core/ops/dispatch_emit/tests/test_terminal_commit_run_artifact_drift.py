@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import warp_run_deliverable
 from coordinator_core.ops.review_mint import wave_bookkeeping
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
@@ -17,6 +18,7 @@ from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.session import touch_record
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -28,7 +30,7 @@ OTHER = "state/sizings/other.yaml"
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )
@@ -71,9 +73,9 @@ def _fire(tmp_path, monkeypatch, *, drift: set) -> tuple:
             content_hash=_sha("seed\n"), kind="w", timestamp=1.0 + i,
         )
     for rel in declared:
-        _write(repo, rel, "drifted\n" if rel in drift else "seed\n")
+        journaled_write(repo, RUN, rel, "drifted\n" if rel in drift else "seed\n")
     if "foo.py" not in drift:
-        _write(repo, "foo.py", "seed\n# edit\n")
+        journaled_write(repo, RUN, "foo.py", "seed\n# edit\n")
         touch_record.append_event(
             touch_record.sink_path(session_dir_for(repo / ".git", SID)),
             session_id=SID, agent_id=None, verb="T", path="foo.py",
@@ -81,7 +83,7 @@ def _fire(tmp_path, monkeypatch, *, drift: set) -> tuple:
         )
     for rel in (OWN, OTHER):
         if rel not in drift:
-            _write(repo, rel, "seed\nown edit\n")
+            journaled_write(repo, RUN, rel, "seed\nown edit\n")
             touch_record.append_event(
                 touch_record.sink_path(session_dir_for(repo / ".git", SID)),
                 session_id=SID, agent_id=None, verb="T", path=rel,

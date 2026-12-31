@@ -45,6 +45,8 @@ import argparse
 import sys
 from pathlib import Path
 
+INSTALL_CLASS = False  # stops the engine, writes no install state; see door_install.declared_install_class
+
 _BIN_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _BIN_DIR.parent.parent
 

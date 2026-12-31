@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, halted_record_ledger, halted_run, kept_work, row_returns
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
@@ -112,7 +113,7 @@ def _checkpoint(repo, owed: str | None):
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*a):
-        subprocess.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
     trailers = f"Checkpoint-Plan: {PLAN_REL}" + (f"\nCheckpoint-Gate-Owed: {owed}" if owed else "")
     git("init", "-q")

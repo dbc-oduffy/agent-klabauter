@@ -113,6 +113,8 @@ def test_compute_only_op_retries_on_the_replacement_not_in_process(ctx, tmp_path
     monkeypatch.setattr(
         server, "_run_dispatch", lambda *a, **k: pytest.fail("ran in the accept process after a worker loss")
     )
+    # Where the retry runs is under test, not how fast this box starts a pool.
+    monkeypatch.setattr(server, "_HEAL_RETRY_WAIT_SECS", 120.0)
     out = ctx._pool_dispatch(
         _frame(["ping"], 1, entrypoint="coordinator-invoke", die_marker=str(tmp_path / "died"))
     )

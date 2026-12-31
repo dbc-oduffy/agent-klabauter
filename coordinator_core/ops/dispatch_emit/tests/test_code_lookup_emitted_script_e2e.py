@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.sizing_assemble as sa
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _rag_serving
 from coordinator_core.hooks import event_dispatch as ed
 from coordinator_core.ops import research_rerun_emit_op
@@ -25,10 +26,10 @@ from coordinator_core.session import record_homes
 _ENGINE = "engine_corpus_only"
 _KEY = "repos.fixture"
 _FORBIDDEN = (
-    "Code lookup: example-retrieval-repo first", "Cadence: ", "example-retrieval-repo repo key", _KEY, "EXAMPLE-RETRIEVAL-REPO-FIRST",
+    "Code lookup: example-retrieval-repo first", "Cadence: ", "example-retrieval-repo repo key", _KEY, "PROJECT-RAG-FIRST",
     "rag-prefetch", "zed:probe", "pre-planning-research", "end-of-run-research",
 )
-_COLLECTOR = "python -m example_retrieval_repo_ue_addon.research_belts collect --calls calls.json --out envelopes.json"
+_COLLECTOR = "python -m project_rag_ue_addon.research_belts collect --calls calls.json --out envelopes.json"
 
 _NODE = """
 const src = require('fs').readFileSync(process.argv[2], 'utf8').replace(/^export const meta/m, 'const meta');
@@ -43,7 +44,7 @@ new AsyncFunction('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'work
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
         cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

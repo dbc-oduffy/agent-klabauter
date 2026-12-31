@@ -834,7 +834,7 @@ def build_decisions(permission_mode: str | None = None, *, track: str | None = N
         ),
         Decision(
             "agy_runtime", extra_prompt("agy_runtime"),
-            "enrol seeds the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and example-retrieval-repo MCP; no binary is downloaded. Running the install is the consent; skip records the host as an operator skip.",
+            "enrol seeds the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and project-rag MCP; no binary is downloaded. Running the install is the consent; skip records the host as an operator skip.",
             ("enrol", "skip"), "enrol", "optional",
         ),
         Decision(
@@ -1788,7 +1788,7 @@ def _is_rag_server(name: str) -> bool:
 
 
 def dangling_rag_mcp() -> list[str]:
-    """One line per example-retrieval-repo MCP registration whose command or absolute argument path is absent
+    """One line per project-rag MCP registration whose command or absolute argument path is absent
     on this box (a bare command is resolved on PATH). Covers Claude's JSON configs and Grok's
     `config.toml` (user and cwd). Reads config files only: no spawn, no network."""
     home = Path(os.environ.get("CLAUDE_HOME") or Path.home())
@@ -1914,12 +1914,12 @@ def step_registry_hygiene(ctx: Ctx) -> StepResult:
     if retired:
         notes.append("retired legacy plugin registrations: " + "; ".join(retired))
     if rag:
-        notes.append("dangling example-retrieval-repo MCP: " + "; ".join(rag))
+        notes.append("dangling project-rag MCP: " + "; ".join(rag))
     if absent and not _authoring_tree_exists():
         notes.append("no authoring tree on this box")
-    follow_up = "remove or repair the dangling example-retrieval-repo MCP registration" if rag else ""
+    follow_up = "remove or repair the dangling project-rag MCP registration" if rag else ""
     if not notes:
-        return StepResult(INHERITED, "registry paths and example-retrieval-repo MCP registration resolve")
+        return StepResult(INHERITED, "registry paths and project-rag MCP registration resolve")
     return StepResult(RAN if repointed or pruned or pointers or retired else INHERITED, "; ".join(notes), follow_up)
 
 
@@ -3889,14 +3889,14 @@ def _main(argv: list[str] | None = None) -> int:
         try:
             written = register_engine(engine_root_arg, args.engine_target)
         except (OSError, ValueError, ImportError) as exc:
-            text = f"engine registration failed: {exc}"
             try:
                 engine_failure = _installer_helper("engine_failure")
-            except (OSError, ImportError) as why:
-                text += f" ({why})"
+            except (OSError, ImportError):
+                engine_failure = None
+            if engine_failure is not None and engine_failure.is_engine_failure(exc):
+                text = engine_failure.message("coordinator_install", exc, effect=engine_failure.EFFECT_NOT_RUN)
             else:
-                if engine_failure.is_engine_failure(exc):
-                    text = engine_failure.message("coordinator_install", exc, effect=engine_failure.EFFECT_NOT_RUN)
+                text = f"engine registration failed: {exc}"
             print(json.dumps({"error": text}), file=sys.stderr)
             return 2
         print("registered " + ", ".join(written), file=sys.stderr)

@@ -1010,6 +1010,21 @@ def test_a_leg_started_directly_counts_as_a_start_and_is_not_a_hosted_answer(mod
     assert "direct:not_started" in why
 
 
+def test_a_refusal_the_engine_makes_advice_is_looked_for_in_its_context(mod):
+    from coordinator_core.hooks import plugin_script_legs as legs
+
+    leg = "guard-python-syntax-on-write"
+    case = {"payload": {"tool_input": {"file_path": "coordinator/x.py"}}, "expect": "deny"}
+    script = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "x.py is unparseable, so it cannot land."}}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(legs, "run_script_leg", lambda *_a: script)
+        engine = legs._python_syntax({"hook_event_name": "PreToolUse", "tool_name": "Write", **case["payload"]})
+    row = {"script_leg_guard_python_syntax_on_write": "done"}
+    assert mod.judge_script_leg(leg, case, script, engine, row) == (None, "deny")
+    assert "context differs or is missing" in mod.judge_script_leg(leg, case, script, {}, row)[0]
+    assert "refuses what is advice" in mod.judge_script_leg(leg, case, script, script, row)[0]
+
+
 def test_a_dropped_rewrite_is_explained_and_doubled_caps_are_not(mod):
     case = {"payload": {"tool_input": {"command": "python x.py"}}}
 

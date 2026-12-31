@@ -32,6 +32,7 @@ from coordinator_core import run_scratch
 from coordinator_core._settings_home import settings_home
 from coordinator_core.ambient_tool_path import child_env
 from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.claude_plugin_flags import registered_plugin_flags
 from coordinator_core.git.run import run_git
 from coordinator_core.group_em import box_transport, leg_placement, run_delta
 from coordinator_core.ops import test_leg_remote as tlr
@@ -426,7 +427,8 @@ def _wrap(jdir: Path) -> int:
         leg, schema = spec["leg"], spec.get("schema")
         mode, tools = _TOOLS[leg]
         cli = spec["cli"]
-        cmd = [*([cli] if isinstance(cli, str) else cli), "-p", "--output-format", "json", "--permission-mode", mode, "--allowedTools", tools]
+        cmd = [*([cli] if isinstance(cli, str) else cli), "-p", "--output-format", "json", "--permission-mode", mode, "--allowedTools", tools,
+               *registered_plugin_flags()]
         if spec.get("model"):
             cmd += ["--model", str(spec["model"])]
         if schema:

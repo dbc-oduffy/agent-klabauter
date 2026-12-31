@@ -58,6 +58,24 @@ def test_new_test_path_uses_an_existing_tests_dir(tmp_path: Path) -> None:
     assert list(row.writes) == ["pkg/my-tool.py", "pkg/tests/test_my_tool.py"]
 
 
+def test_an_existing_test_file_joins_writes_and_is_not_called_new(tmp_path: Path) -> None:
+    test = tmp_path / "repo" / "pkg" / "tests" / "test_x.py"
+    test.parent.mkdir(parents=True)
+    test.write_text("", encoding="utf-8")
+    row = _mint(tmp_path, ["pkg/x.py"], repo_root=tmp_path / "repo")
+    assert list(row.writes) == ["pkg/x.py", "pkg/tests/test_x.py"]
+    assert "Test file: pkg/tests/test_x.py" in row.body
+    assert "still create" not in row.body
+
+
+def test_a_refire_still_asks_for_the_test_file_its_first_run_never_created(tmp_path: Path) -> None:
+    (tmp_path / "repo" / "pkg").mkdir(parents=True)
+    first = _mint(tmp_path, ["pkg/x.py"], repo_root=tmp_path / "repo")
+    again = _mint(tmp_path, list(first.writes), repo_root=tmp_path / "repo")
+    assert "After xs_none, still create pkg/test_x.py" in again.body
+    assert again.body == first.body
+
+
 def test_excluded_test_path_is_not_added(tmp_path: Path) -> None:
     sizing = {**SIZING, "intent": "Fix the thing, do not touch pkg/test_x.py"}
     row = _mint(tmp_path, ["pkg/x.py"], sizing=sizing)

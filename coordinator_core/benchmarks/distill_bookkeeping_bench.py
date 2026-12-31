@@ -28,9 +28,9 @@ from typing import Any, Callable, Optional
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.git.run import run_git
 from coordinator_core.telemetry import spawn_counter
-from coordinator_core.temp_layout import managed_temp_dir
 
 OP = "distill.bookkeeping"
 BASE_SHA = "cd95f8ea49"
@@ -258,14 +258,16 @@ def run_bench() -> dict:
         report.update({"verdict": "fail", "failed": ["ripgrep (rg) not installed; spec archive cannot run"]})
         return report
     rows, failed = [], []
-    with managed_temp_dir(prefix="distill-bookkeeping-bench-") as tmp:
-        base = Path(tmp)
+    base = mkdtemp_for_clone(repo_root(), prefix="distill-bookkeeping-bench-")
+    try:
         measure_leg("composite", base / "warmup")
         for name in LEGS:
             row = measure_leg(name, base / name)
             row["failed"] = verdict(row)
             failed.extend(f"{name}: {f}" for f in row["failed"])
             rows.append(row)
+    finally:
+        rmtree_or_raise(base, label="distill-bookkeeping-bench")
     composite = next(r for r in rows if r["leg"] == "composite")
     report.update(
         {"process_ms_bar": PROCESS_MS_BAR, "rows": rows, "tokens": token_model(composite),

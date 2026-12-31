@@ -40,6 +40,7 @@ from coordinator_core.bash_guards import _dc_git_probe
 from coordinator_core.bash_guards._command_tokenizer import (
     _skip_wrapper_own_argv,
     exceeds_tokenizable_ceiling as _bt_exceeds_tokenizable_ceiling,
+    split_unquoted_newlines as _bt_split_unquoted_newlines,
     tokenize_full_command as _bt_tokenize_full_command,
 )
 from coordinator_core.bash_guards._dc_git_probe import (
@@ -60,10 +61,12 @@ from coordinator_core.bash_guards._dc_git_shared import (
 from coordinator_core.bash_guards._dc_shell_text import (
     _RM_WRAPPER_WORDS,
     _heredoc_shell_payloads,
-    _join_backslash_newlines,
     _restore_protected_quotes,
     _shell_c_unwrap_payloads,
+    joined_lines,
+    split_command_lines,
     substituted_commands,
+    without_heredoc_text,
     _split_segments,
     _strip_heredoc_bodies,
     _strip_heredoc_bodies_for_prose_scan,
@@ -90,6 +93,7 @@ from coordinator_core.bash_guards._rewrite_support import (
     _override,
     _ready,
 )
+from coordinator_core.bash_guards._tool_names import POWERSHELL_TOOL_NAMES
 from coordinator_core.bash_guards.block_subagent_destructive_action import (
     _normalize_executable_basename,
     _normalize_windows_argv0_head_path_with_spaces,
@@ -917,7 +921,7 @@ def _substitution_questions(
 ) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
     """Each command `cmd` runs in a substitution, with the payload to judge it by: a `cd` that opens `cmd` holds in it,
     a `cd` inside it ends with it."""
-    if (payload or {}).get("tool_name") == "PowerShell":
+    if (payload or {}).get("tool_name") in POWERSHELL_TOOL_NAMES:
         return []
     inner = substituted_commands(cmd)
     cwd = _bt_leading_cd_prefix_cwd(cmd, (payload or {}).get("cwd") or None) if inner else None
@@ -964,6 +968,66 @@ def _glue_git_dir_operand_span(m: "re.Match[str]") -> str:
     return flag + gap + quote + re.sub(r"[ \t\n]", "_", span) + quote
 
 
+_FORCE_PUSH = re.compile(r"(--force([^-=]|$)|(^|\s)-[a-zA-Z]*f[a-zA-Z]*(\s|$)|(^|[\s\"'])\+\S+)")
+
+
+def _forced_branch_delete(text: str) -> bool:
+    return bool(
+        re.search(r"(^|\s)-[a-zA-Z]*D[a-zA-Z]*(\s|$)", text)
+        or (re.search(r"((^|\s)-[a-zA-Z]*d[a-zA-Z]*(\s|$)|--delete)", text)
+            and re.search(r"((^|\s)-[a-zA-Z]*f[a-zA-Z]*(\s|$)|--force)", text))
+    )
+
+
+def _remote_orphan(cmd: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.bash_guards._remote_git import remote_git_commands
+
+    for verb, args in remote_git_commands(cmd):
+        flags = args[:args.index("--")] if "--" in args else args
+        if verb == "push" and (any(_FORCE_PUSH.fullmatch(arg) for arg in flags)
+                               or any(arg.startswith("+") and len(arg) > 1 for arg in args)):
+            message = ("Use git push --force-with-lease on the remote box to avoid overwriting "
+                       "commits made since your last fetch.")
+            offer = _offer("git push <remote> <branch> --force-with-lease", "the remote and branch")
+        elif verb == "branch" and _forced_branch_delete(" ".join(
+            arg for arg in flags if arg in ("--delete", "--force") or re.fullmatch(r"-[a-zA-Z]+", arg)
+        )):
+            message = ("Use git branch -d on the remote box because we cannot verify here "
+                       "that the branch's commits are kept elsewhere.")
+            offer = _offer("git branch -d <branch>", "the branch on the remote box")
+        else:
+            continue
+        return _alt_record(
+            "deny", "destructive-git-orphan", message, (offer,), _ORPHAN_ENV, **_ORPHAN_KW, em_text=message,
+        )
+    return None
+
+
+def _remote_work_loss(cmd: str, verb: str) -> Optional[Dict[str, Any]]:
+    """The refusal of a `git reset --hard` or `git clean` that ssh runs: the tree it would empty cannot be read here."""
+    from coordinator_core.bash_guards._remote_git import remote_git_commands
+
+    for found, args in remote_git_commands(cmd):
+        flags = args[:args.index("--")] if "--" in args else args
+        if found != verb:
+            continue
+        if verb == "reset" and "--hard" in flags:
+            message = ("Run git status on the remote box and commit what it shows, then use git reset --keep <ref> "
+                       "or a session on that box. Its uncommitted changes cannot be seen from here.")
+            return _alt_record(
+                "deny", "destructive-git-revert", message,
+                (_offer("git reset --keep <ref>", "the ref on the remote box"),), _REVERT_ENV, **_REVERT_KW, em_text=message,
+            )
+        if verb == "clean" and not any(f == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", f) for f in flags):
+            message = ("Run git clean -n on the remote box and commit what is needed, then delete the rest by name "
+                       "or use a session on that box. Its untracked files cannot be seen from here.")
+            return _alt_record(
+                "deny", "destructive-git-clean", message,
+                (_offer("git clean -nd [your flags]", "your flags"),), _CLEAN_ENV, **_CLEAN_KW, em_text=message,
+            )
+    return None
+
+
 def check_destructive_git_orphan(
     cmd: str,
     session_id: str = "",
@@ -987,9 +1051,14 @@ def check_destructive_git_orphan(
     if not cmd:
         return None
     cmd = _crlf_strip(cmd)
-    cmd = _join_backslash_newlines(cmd)
+    cmd = joined_lines(cmd, (payload or {}).get("tool_name"))
     if _override("COORDINATOR_ALLOW_ORPHAN", payload=payload):
         return None
+    has_ssh = "ssh" in cmd.lower()
+    if has_ssh:
+        remote = _remote_orphan(cmd)
+        if remote is not None:
+            return remote
 
     # BX-13 (2026-08-17, confirmed live bypass -- guard-bypass-triage
     # Finding 1): captured BEFORE the heredoc/quoted-span stripping below,
@@ -1015,7 +1084,7 @@ def check_destructive_git_orphan(
     # `_strip_heredoc_bodies_for_prose_scan`'s own docstring for the
     # shell-fed-vs-prose discriminator (CHECK 2/3 fix, cross-repo memo
     # 2026-07-2x heredoc-body-prose-false-positive).
-    cmd = _strip_heredoc_bodies_for_prose_scan(cmd)
+    cmd = _strip_heredoc_bodies_for_prose_scan(without_heredoc_text(cmd, scripts=True))
     # Comments run AFTER heredoc-body stripping (so a `#` inside a body the
     # pass above discarded is never consulted) and BEFORE
     # `_strip_ws_quoted_spans` (which would otherwise delete the quoted
@@ -1067,7 +1136,7 @@ def check_destructive_git_orphan(
         cmd, "destructive-git-orphan", payload
     ) or []
 
-    _orphan_bash_segments = list(_split_segments(cmd))
+    _orphan_bash_segments = split_command_lines(cmd)
     _orphan_payload_cwd = (payload or {}).get("cwd") or None
     # Precomputed ONCE, not re-walked per git segment: `_bt_cd_chain_cwds_
     # by_segment` is a single forward pass, so a many-segment command stays
@@ -1079,7 +1148,12 @@ def check_destructive_git_orphan(
         _orphan_bash_segments, _orphan_payload_cwd
     )
     for _seg_idx, seg in enumerate(_orphan_bash_segments + _orphan_ps_segments):
-        if not seg.strip():
+        if has_ssh:
+            from coordinator_core.bash_guards._remote_git import local_segment
+
+            seg = local_segment(seg)
+        seg = _without_subshell_parens(seg)
+        if not seg:
             continue
         # `_word_present`, not a raw scan: the quote-split verb class reaches
         # this gate too -- see that helper's docstring for the widening contract.
@@ -1284,10 +1358,7 @@ def check_destructive_git_orphan(
         else:
             _is_push_candidate = _seg_has_git_push_argv(seg_check2)
         if _is_push_candidate:
-            _force_m = re.search(
-                r"(--force([^-=]|$)|(^|\s)-[a-zA-Z]*f[a-zA-Z]*(\s|$)|(^|[\s\"'])\+\S+)",
-                _seg_forcing_form_scan_text(seg_check2),
-            )
+            _force_m = _FORCE_PUSH.search(_seg_forcing_form_scan_text(seg_check2))
             if _force_m:
                 _force_tok = _force_m.group(0).strip(" \t\"'") or "--force"
                 return _alt_record(
@@ -1315,15 +1386,7 @@ def check_destructive_git_orphan(
 
         # CHECK 3 -- force-delete branch
         if re.search(r"\bbranch\b", seg):
-            force_delete = False
-            if re.search(r"(^|\s)-[a-zA-Z]*D[a-zA-Z]*(\s|$)", seg):
-                force_delete = True
-            if (
-                re.search(r"((^|\s)-[a-zA-Z]*d[a-zA-Z]*(\s|$)|--delete)", seg)
-                and re.search(r"((^|\s)-[a-zA-Z]*f[a-zA-Z]*(\s|$)|--force)", seg)
-            ):
-                force_delete = True
-            if force_delete:
+            if _forced_branch_delete(seg):
                 # F0-b: memoized -- `git_cwd` is the only input (a fixed
                 # "is this a repo" probe), so it is loop-invariant across
                 # every force-delete segment sharing the same -C/cwd, unlike
@@ -1445,6 +1508,29 @@ def _local_branch_names(
 # 4. check_destructive_git_clean -- block-destructive-git-clean.sh
 # ---------------------------------------------------------------------------
 
+_PS_HERE_STRING_RE = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
+
+
+def _split_lines(cmd: str, payload: Optional[Dict[str, Any]]) -> str:
+    """`cmd` with `;` for each line break outside quotes. A backslash at a PowerShell line end belongs to a path."""
+    if (payload or {}).get("tool_name") in POWERSHELL_TOOL_NAMES:
+        cmd = _PS_HERE_STRING_RE.sub("''", cmd.replace("\\\n", "/\n"))
+    return _bt_split_unquoted_newlines(cmd)
+
+
+def _without_subshell_parens(seg: str) -> str:
+    """`seg` without the `(` that opens a subshell before it and the `)` that closes one behind it."""
+    seg = seg.strip().lstrip("( \t")
+    while seg.endswith(")") and seg.count(")") > seg.count("("):
+        seg = seg[:-1].rstrip()
+    return seg
+
+
+#: What a command can follow on the same line: a keyword, a function's name, `case x in` and the pattern of its arm.
+_SHELL_LEAD_RE = re.compile(
+    r"^(?:(?:if|then|elif|else|while|until|do|case\s+\S+\s+in)\s+|(?:function\s+)?[\w.-]+\s*\(\)\s*|[^\s()'\"`$]+\)\s*)"
+)
+
 _GC_CLEAN_CMD_RE = re.compile(
     r"^\s*((sudo|command|time|exec|nice|nohup|ionice|timeout|stdbuf|which|type)\s+|"
     r"env\s+(\S+=\S*\s+)*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(/\S*/)?git(\s+(-C\s+\S+|"
@@ -1524,6 +1610,8 @@ def _gc_is_clean_segment(seg: str, corroborating_cmd: Optional[str] = None) -> b
             s = s[1:]
         elif s.startswith("\\"):
             s = s[1:]
+        else:
+            s = _SHELL_LEAD_RE.sub("", s)
     probe = s.replace("'", "").replace('"', "")
     # Bundled `-c` (2026-07-29, EM-run second-pass integration, confirmed
     # live): `sh -ic '...'` behaves as `sh -i -c '...'`, so an exact `-c`
@@ -1551,8 +1639,12 @@ def check_destructive_git_clean(
     if not cmd:
         return None
     cmd = _crlf_strip(cmd)
-    cmd = _join_backslash_newlines(cmd)
-    cmd = _strip_heredoc_bodies(cmd)
+    cmd = joined_lines(cmd, (payload or {}).get("tool_name"))
+    if "ssh" in cmd.lower() and "clean" in cmd and not _override("COORDINATOR_OVERRIDE_GIT_CLEAN", payload=payload):
+        remote = _remote_work_loss(cmd, "clean")
+        if remote is not None:
+            return remote
+    cmd = without_heredoc_text(cmd)
 
     # C3: see `_ps_git_bypass_segments` docstring -- git's own argv is
     # unchanged across dialects, so the gap closed here is the anti-bypass
@@ -1590,6 +1682,7 @@ def check_destructive_git_clean(
             _clean_oracle_memo[key] = cached
         return cached
 
+    cmd = _split_lines(cmd, payload)
     _gc_bash_segments = list(_split_segments(cmd))
     for _gc_idx, seg in enumerate(_gc_bash_segments + _gc_ps_segments):
         if not seg.strip():
@@ -1875,6 +1968,8 @@ def _gr_is_revert_segment(seg: str) -> str:
             s = s[1:]
         elif s.startswith("\\"):
             s = s[1:]
+        else:
+            s = _SHELL_LEAD_RE.sub("", s)
     probe = s.replace("'", "").replace('"', "")
 
     # Bundled `-c` (2026-07-29, EM-run second-pass integration, confirmed
@@ -1953,7 +2048,11 @@ def _check_destructive_git_revert_full(
     if not cmd:
         return None, None
     cmd = _crlf_strip(cmd)
-    cmd = _join_backslash_newlines(cmd)
+    cmd = joined_lines(cmd, (hook_payload or {}).get("tool_name"))
+    if "ssh" in cmd.lower() and "reset" in cmd and not _override("COORDINATOR_OVERRIDE_GIT_REVERT", payload=hook_payload):
+        remote = _remote_work_loss(cmd, "reset")
+        if remote is not None:
+            return remote, None
     # Judged before the gates below: the command around it may not name git, or be dropped with a heredoc body.
     nested_advisory = None
     for _inner, _inner_payload in _substitution_questions(cmd, hook_payload):
@@ -1962,7 +2061,7 @@ def _check_destructive_git_revert_full(
             return deny_result, None
         nested_advisory = nested_advisory or advisory_result
         cmd = cmd.replace("$(" + _inner + ")", "$(:)")
-    cmd = _strip_heredoc_bodies(cmd)
+    cmd = without_heredoc_text(cmd)
     # Dialect-aware Start-Process expansion (C8,
     # pln-the-destructive-core-learns-the-she): this entry's `matchers`
     # already declares `COMMAND_TOOL_NAMES` (dispatch.py) but the regex
@@ -1986,7 +2085,16 @@ def _check_destructive_git_revert_full(
     if _gr_dialect is Dialect.POWERSHELL:
         _gr_ps_tokens = tokenize_command(cmd, _gr_dialect, guard_name="destructive-git-revert")
         if _gr_ps_tokens is not None:
+            # A comment comes as one token; an apostrophe in it would open a quote below.
+            _gr_ps_tokens = [
+                t for t, after in zip(_gr_ps_tokens, [*_gr_ps_tokens[1:], ";"])
+                if not (t.startswith("#") and after == ";")
+            ]
             cmd = " ".join(expand_start_process_invocations(_gr_ps_tokens))
+        else:
+            cmd = _split_lines(cmd, hook_payload)
+    else:
+        cmd = _split_lines(cmd, hook_payload)
     # 2026-07-28): normalize a
     # head-position Windows-exe/case-varied git spelling to the bare `git`
     # token BEFORE verb resolution -- see `_normalize_git_exe_head_to_bare`
@@ -2104,7 +2212,8 @@ def _check_destructive_git_revert_full(
     _peers: Dict[str, Any] = {}
 
     for seg in _split_segments(cmd):
-        if not seg.strip():
+        seg = _without_subshell_parens(seg)
+        if not seg:
             continue
         verb = _gr_is_revert_segment(seg)
         if not verb:
@@ -2126,7 +2235,7 @@ def _check_destructive_git_revert_full(
         # destructive_action` adopted for its own mention-vs-invocation
         # false positives -- and skip the segment when it does not hold up.
         if verb not in _verb_invocation_confirmed:
-            _verb_invocation_confirmed[verb] = _command_really_invokes(cmd, verb)
+            _verb_invocation_confirmed[verb] = _command_really_invokes(_GC_GROUPING_CHARS_RE.sub(r" \1 ", cmd), verb)
         if not _verb_invocation_confirmed[verb]:
             continue
 
@@ -2685,7 +2794,8 @@ def check_destructive_git_revert_advisory(
 
 
 _CWD_GUARD_NAME = "guard_move_from_inside_cwd"
-_CWD_PREFILTER = re.compile(r"(?i)\b(rm|rmdir|rd|del|erase|ri|remove-item)\b")
+_CWD_PREFILTER = re.compile(r"(?i)\b(mv|move|move-item|mi|rm|rmdir|rd|del|erase|ri|remove-item)\b")
+_CWD_MOVE_HEADS = frozenset({"mv", "move", "move-item", "mi"})
 _CWD_REMOVE_HEADS = frozenset({"rm", "rmdir", "rd", "del", "erase", "ri", "remove-item"})
 _CWD_CD_HEADS = frozenset({"cd", "chdir", "set-location", "sl"})
 _CWD_NON_LITERAL = re.compile(r"[*?\[\]$`(){}<>|;&,~]|^%")
@@ -2694,11 +2804,12 @@ _CWD_PS_VALUE_FLAGS = frozenset(
     {"-destination", "-filter", "-include", "-exclude", "-credential", "-pathtype"}
 )
 
-_CWD_MESSAGE = "The shell cwd `{cwd}` is inside `{src}`. Windows cannot remove it."
+_CWD_MESSAGE = "The shell cwd `{cwd}` is inside `{src}`. Windows cannot {verb} it."
 
 
-def _cwd_warning(msg: str) -> Any:
-    command = "cd <a directory outside the one being removed>"
+def _cwd_warning(cwd: str, src: str, removing: bool) -> Any:
+    msg = _CWD_MESSAGE.format(cwd=cwd, src=src, verb="remove" if removing else "move")
+    command = f"cd <a directory outside the one being {'removed' if removing else 'moved'}>"
     return _alt_record(
         "advisory", "move-from-inside-cwd", msg,
         (_offer(command, "the directory"),),
@@ -2738,7 +2849,27 @@ def _cwd_bash_remove_sources(args: List[str]) -> List[str]:
     return out
 
 
-def _cwd_ps_sources(args: List[str]) -> List[str]:
+def _cwd_bash_move_sources(args: List[str]) -> List[str]:
+    positional: List[str] = []
+    target_dir_flag = skip_next = ended = False
+    for tok in args:
+        if skip_next:
+            skip_next = False
+        elif not ended and tok == "--":
+            ended = True
+        elif not ended and tok.startswith("-") and len(tok) > 1:
+            if tok in ("-t", "--target-directory"):
+                target_dir_flag = skip_next = True
+            elif tok.startswith("--target-directory=") or (tok.startswith("-t") and not tok.startswith("--")):
+                target_dir_flag = True
+            elif tok in ("-S", "--suffix"):
+                skip_next = True
+        else:
+            positional.append(tok)
+    return positional if target_dir_flag else positional[:-1]
+
+
+def _cwd_ps_sources(args: List[str], all_positional: bool) -> List[str]:
     named: List[str] = []
     positional: List[str] = []
     i = 0
@@ -2757,10 +2888,10 @@ def _cwd_ps_sources(args: List[str]) -> List[str]:
             i += 1
     if named:
         return named
-    return positional
+    return positional if all_positional else positional[:1]
 
 
-def check_removal_from_cwd(
+def check_move_from_inside_cwd(
     cmd: str,
     session_id: str = "",
     payload: Optional[Dict[str, Any]] = None,
@@ -2792,14 +2923,18 @@ def check_removal_from_cwd(
             lit = _cwd_literal(target, powershell) if target else None
             effective = _cwd_resolve(effective, lit) if (lit and effective) else None
             continue
-        if head not in _CWD_REMOVE_HEADS or effective is None:
+        removing = head in _CWD_REMOVE_HEADS
+        if not (removing or head in _CWD_MOVE_HEADS) or effective is None:
             continue
-        sources = _cwd_ps_sources(args) if powershell else _cwd_bash_remove_sources(args)
+        if powershell:
+            sources = _cwd_ps_sources(args, all_positional=removing)
+        else:
+            sources = _cwd_bash_remove_sources(args) if removing else _cwd_bash_move_sources(args)
         for operand in sources:
             lit = _cwd_literal(operand, powershell)
             if lit is None:
                 continue
             src = _cwd_resolve(effective, lit)
             if _cwd_inside(effective, src):
-                return _cwd_warning(_CWD_MESSAGE.format(cwd=effective, src=src))
+                return _cwd_warning(effective, src, removing)
     return None

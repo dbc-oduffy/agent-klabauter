@@ -38,6 +38,7 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.fleet.archive_plans import _is_claim_live, _primary_for_sidecar
 from coordinator_core.ops.records_off_switch import prune_held
 from coordinator_core.run_plan_state import LANDED, OPEN, UNREADABLE, UNRESOLVABLE, run_plan_state
+from coordinator_core.session import record_homes
 from coordinator_core.session.output_tree_layout import is_month_dir, locate
 
 _LOG = logging.getLogger(__name__)
@@ -261,7 +262,7 @@ class _RunList:
 
                 self.opened = kept_runs.open_pass(self.root, "prune_emitted")
             named = [
-                self.root / "state" / "warp" / run_id
+                self.root / record_homes.home_rel("warp") / run_id
                 for f in files if f.name.endswith(_STATE_RECEIPT_SUFFIX)
                 for run_id in _receipt_run_ids(f)
             ]

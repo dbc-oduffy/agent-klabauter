@@ -475,24 +475,11 @@ class TestBlockApprovalSentinelCreation:
         )
 
 
-class TestBlockWorktreeSentinelCreation:
-
-    def test_bypass_matrix(self):
-        base = "touch .coordinator-override-worktree-guard"
-        _assert_bypass_resistant(
-            _decision,
-            base,
-            fires="advisory",  # block-worktree-sentinel-creation: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403)
-            extra_shapes=_nice_bare_numeric_shape(base),
-        )
-
-
 class TestCheckRawPidLiveness:
-    """Not identity-gated (fires with or without `agent_id`)."""
+    """Advice, with or without an `agent_id`."""
 
     def test_bypass_matrix_ps(self):
         flag = "-" + "p"
-        # check-raw-pid-liveness: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403)
         _assert_bypass_resistant(_decision, "ps %s 1234" % flag, fires="advisory")
 
     def test_bypass_matrix_kill(self):

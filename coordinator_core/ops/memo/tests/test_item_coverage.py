@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from coordinator_core.frontmatter.primitives import split_frontmatter
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.memo.item_coverage import (
     Coverage,
     memo_items,
@@ -52,7 +53,7 @@ def _memo_text(body: str = _BODY, status: str = "open") -> str:
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         env=_ENV, **no_console_creationflags(),
     ).stdout

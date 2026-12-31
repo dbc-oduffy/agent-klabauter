@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.dispatch_emit as _pkg
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit import pipeline_compose
 from coordinator_core.ops.dispatch_emit.code_lookup import CODE_LOOKUP_MARK
@@ -23,7 +24,7 @@ class _Admitted:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=root, check=True,
         capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -98,7 +99,7 @@ def test_without_the_setting_nothing_is_passed_or_reported(repo, composed):
 @pytest.mark.parametrize("repo_value,param", [
     (None, "nonsense"),
     ("nonsense", None),
-    (_ENGINE, "example_retrieval_repo_first"),
+    (_ENGINE, "project_rag_first"),
 ])
 def test_a_bad_value_is_an_error_reply_and_writes_nothing(repo, composed, repo_value, param):
     if repo_value:
@@ -183,7 +184,7 @@ def test_a_ue_repo_with_no_belt_installed_emits_and_names_each_owed_slot_skipped
     assert all(_ENGINE in b["reason"] for b in belts)
 
 
-@pytest.mark.parametrize("extra", [{}, {"code_lookup": "example_retrieval_repo_first"}])
+@pytest.mark.parametrize("extra", [{}, {"code_lookup": "project_rag_first"}])
 def test_a_ue_repo_with_no_belt_installed_is_still_refused_without_the_mode(unbelted, composed, extra):
     reply = _emit(unbelted, **extra)
 

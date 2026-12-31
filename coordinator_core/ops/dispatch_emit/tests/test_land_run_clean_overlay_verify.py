@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
@@ -51,7 +52,7 @@ _READER_SRC = (
 def _repo(tmp_path, *, data: str = "ok\n"):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     _write(root, READER, _READER_SRC)
     _write(root, "t/data.txt", data)
     _git(root, "add", "-A")
@@ -183,8 +184,8 @@ def test_a_pin_held_only_in_a_machine_local_concern_file_reaches_a_verdict(tmp_p
     reg = tmp_path / "machine-local"
     reg.mkdir()
     (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
-    (reg / "example_retrieval_repo.local.toml").write_text(
-        f"[example_retrieval_repo]\npython = '{sys.executable}'\n", encoding="utf-8"
+    (reg / "project_rag.local.toml").write_text(
+        f"[project_rag]\npython = '{sys.executable}'\n", encoding="utf-8"
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
     (root / "coordinator.local.md").write_text(
@@ -209,7 +210,7 @@ def test_a_machine_local_pin_missing_from_every_layer_stays_an_environment_defec
 
     out = cov.verify(root, "run1", head, [READER])
 
-    assert out.verdict == cov.ENV_DEFECT and "example_retrieval_repo.python" in out.detail, out
+    assert out.verdict == cov.ENV_DEFECT and "project_rag.python" in out.detail, out
 
 
 def test_overlay_runs_under_sys_executable_when_no_pin_is_declared(tmp_path, monkeypatch):

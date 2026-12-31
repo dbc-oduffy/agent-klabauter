@@ -44,7 +44,7 @@ from coordinator_core.benchmarks.engine_stall_repro import (  # noqa: E402
 )
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise  # noqa: E402
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: E402
 
 ENVELOPES = 200
 DISTINCT_ROOTS = 3
@@ -280,7 +280,7 @@ def measure(
     """Run both legs and the isolation spike in one tmp dir; one record. Never raises on a hold."""
     from coordinator_core.benchmarks import fixture_settings_home
 
-    tmp = make_managed_temp_dir(prefix="hot-path-fs-probe-")
+    tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="hot-path-fs-probe-")
     settings_scope = fixture_settings_home(tmp)
     settings_scope.start()
     try:

@@ -84,5 +84,7 @@ def box_id(raw, ip_hosts=None) -> str:
 
 
 def local_box() -> str:
-    """This box's id: box_id of the hostname."""
-    return box_id(socket.gethostname())
+    """This box's id: box_id of the hostname, or the label its door gives a cloud session."""
+    from _unimatrix import cloud_door
+
+    return cloud_door.label() or box_id(socket.gethostname())

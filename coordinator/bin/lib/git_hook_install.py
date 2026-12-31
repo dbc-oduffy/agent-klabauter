@@ -96,6 +96,7 @@ from coordinator_core.py_probe_sh import baked_python_lines
 from coordinator_core.launchable import resolve_launchable
 from coordinator_core.content_root import POINTER_NAME as _CONTENT_ROOT_POINTER
 from coordinator_core.content_root import _LEGACY_POINTER as _LEGACY_ROOT_POINTER
+from coordinator_core.install.hook_plane_verdict import coordinator_cache_segment
 from coordinator_core.machine_resolver import merged_flat_registry as _merged_flat_registry
 
 GENERATES = []
@@ -540,7 +541,9 @@ def _resolve_klabauter_bin_sh(script_name: str) -> Optional[str]:
 #
 # Gen 23: the plugin-cache rung reads only the agent-coordinator market and
 # compares versions as numbers; a gen-22 body reads the retired market.
-_HOOK_GEN_STAMP = 23
+#
+# Gen 24: that rung reads the marketplace the box registered, by the same version order.
+_HOOK_GEN_STAMP = 24
 
 
 def _hook_gen_stamp_line() -> str:
@@ -593,19 +596,21 @@ _INDEX_ARG_SH = '${GIT_INDEX_FILE:+"--git-index-file=$GIT_INDEX_FILE"}'
 
 
 # Highest version wins, compared as numbers (0.1.10 beats 0.1.9). Builtins only: no spawn on the commit path.
-_CACHE_ROOT_PROBE = (
-    '_cb=""; _ca=0; _ci=0; _cp=0\n'
-    'for _d in "$HOME"/.claude/plugins/cache/agent-coordinator/coordinator/*/bin; do\n'
-    '[ -d "$_d" ] || continue\n'
-    '_v="${_d%/bin}"; _v="${_v##*/}"\n'
-    'case "$_v" in ""|*[!0-9.]*|.*|*.|*..*|*.*.*.*) continue ;; esac\n'
-    '_a="${_v%%.*}"; _r="${_v#"$_a"}"; _r="${_r#.}"; _i="${_r%%.*}"; '
-    '_p="${_r#"$_i"}"; _p="${_p#.}"; _i="${_i:-0}"; _p="${_p:-0}"\n'
-    'if [ "$_a" -gt "$_ca" ] || { [ "$_a" -eq "$_ca" ] && { [ "$_i" -gt "$_ci" ] || '
-    '{ [ "$_i" -eq "$_ci" ] && [ "$_p" -ge "$_cp" ]; }; }; }; then '
-    '_cb="$_d"; _ca="$_a"; _ci="$_i"; _cp="$_p"; fi\n'
-    'done\n'
-)
+def _cache_root_probe() -> str:
+    segment = coordinator_cache_segment(os.path.join(os.path.expanduser("~"), ".claude"))
+    return (
+        '_cb=""; _ca=0; _ci=0; _cp=0\n'
+        f'for _d in "$HOME"/.claude/plugins/cache/{segment}/coordinator/*/bin; do\n'
+        '[ -d "$_d" ] || continue\n'
+        '_v="${_d%/bin}"; _v="${_v##*/}"\n'
+        'case "$_v" in ""|*[!0-9.]*|.*|*.|*..*|*.*.*.*) continue ;; esac\n'
+        '_a="${_v%%.*}"; _r="${_v#"$_a"}"; _r="${_r#.}"; _i="${_r%%.*}"; '
+        '_p="${_r#"$_i"}"; _p="${_p#.}"; _i="${_i:-0}"; _p="${_p:-0}"\n'
+        'if [ "$_a" -gt "$_ca" ] || { [ "$_a" -eq "$_ca" ] && { [ "$_i" -gt "$_ci" ] || '
+        '{ [ "$_i" -eq "$_ci" ] && [ "$_p" -ge "$_cp" ]; }; }; }; then '
+        '_cb="$_d"; _ca="$_a"; _ci="$_i"; _cp="$_p"; fi\n'
+        'done\n'
+    )
 
 
 def _shim_body(
@@ -816,7 +821,7 @@ def _shim_body(
         f'_native "$_fwd" && {forward}\n'
         f'SCRIPT="{settings_home_script}"\n'
         '_s0="$SCRIPT"\n'
-        + _CACHE_ROOT_PROBE
+        + _cache_root_probe()
         + f'_have_py "$SCRIPT" || SCRIPT="$_cb/{script_name}"\n'
         f'_have_py "$SCRIPT" || SCRIPT="$_cb/{script_name}.py"\n'
         f'_have_py "$SCRIPT" || SCRIPT="{coord_bin_sh}/{script_name}"\n'
@@ -929,7 +934,7 @@ def _append_block(
         + baked_python_lines("_PY") + "\n"
         f'_T="{settings_home_script}"\n'
         '_t0="$_T"\n'
-        + _CACHE_ROOT_PROBE
+        + _cache_root_probe()
         + f'_have_py "$_T" || _T="$_cb/{script_name}"; '
         f'_have_py "$_T" || _T="$_cb/{script_name}.py"; '
         f'_have_py "$_T" || _T="{coord_bin_sh}/{script_name}"; '

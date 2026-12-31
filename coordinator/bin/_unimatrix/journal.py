@@ -10,6 +10,8 @@ from pathlib import Path
 from _unimatrix.transport import lock_file
 
 KEEP = 500
+REPLACE_ATTEMPTS = 5
+REPLACE_BACKOFF_SECONDS = 0.02
 LOCK_WAIT_SECONDS = 0.45
 
 
@@ -31,20 +33,21 @@ def _stamp(stat):
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
 
 
-def _replace(path, rows, data):
+def replace(path, rows, data):
+    """Publish `rows` then `data` as the whole of `path`, atomically and owner-only; a failure leaves the old file and no temp."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as out:
             out.writelines(rows)
             out.write(data)
-        for attempt in range(4):
+        for attempt in range(REPLACE_ATTEMPTS):
             try:
                 os.replace(tmp, path)
                 return
-            except PermissionError:
-                if attempt == 3:
+            except PermissionError:  # a reader holding the target open blocks the replace on some systems
+                if attempt == REPLACE_ATTEMPTS - 1:
                     raise
-                time.sleep(.01)
+                time.sleep(REPLACE_BACKOFF_SECONDS * (attempt + 1))
     finally:
         Path(tmp).unlink(missing_ok=True)
 
@@ -95,7 +98,7 @@ def append(path, row, keep=KEEP):
                 stamp = _stamp(os.fstat(fd))
                 count += 1
         if compact is not None:
-            _replace(path, compact, data)
+            replace(path, compact, data)
             stamp, count = _stamp(path.stat()), len(compact) + 1
         try:
             guard.seek(1)

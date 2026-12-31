@@ -16,7 +16,7 @@ stall_ms, retry_safe, attribution}`.
 run's chunk (one row, at `WITHHELD_RUN_DIRS` run dirs unless `--run-dirs` is given). `--stall-ms M` blocks
 the first halt-path file read M ms (in-process monkeypatch of the read primitives, never in prod code);
 `reply_returned` is true when the call answered a dict before that stall ended. Exit 2 when any row is
-over `BAR_MS`, else 0. The fixture lives under `<repo>/scratch/` and is removed on exit; the
+over `BAR_MS`, else 0. The fixture lives in the throwaway folder and is removed on exit; the
 settings home is pinned inside it.
 """
 
@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Generator
+from typing import Generator, Optional
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -333,16 +333,16 @@ def measure(root: Path, params: dict, run_dirs: int, *, attribute: bool = False,
     return row
 
 
-def profile_run_dirs(run_dirs: int, scratch: Path, *, attribute: bool, withheld_paths: int = 0,
+def profile_run_dirs(run_dirs: int, scratch: Optional[Path] = None, *, attribute: bool, withheld_paths: int = 0,
                      stall_ms: int = 0) -> HaltRow:
-    """Build a fixture of `run_dirs` stale dirs under `scratch`, warm the engine on a tiny one, then
-    measure one halt land on the real one (the warm-up never stalls)."""
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+    """Build a fixture of `run_dirs` stale dirs under `scratch` (default: the throwaway folder), warm the
+    engine on a tiny one, then measure one halt land on the real one (the warm-up never stalls)."""
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
     from coordinator_core.temp_layout import mkdtemp_in
 
     row = HaltRow(AXIS, run_dirs)
     for count, measured in ((WARMUP_RUN_DIRS, False), (run_dirs, True)):
-        workdir = mkdtemp_in("lrhp-", scratch)
+        workdir = mkdtemp_for_clone(_REPO, prefix="lrhp-") if scratch is None else mkdtemp_in("lrhp-", scratch)
         try:
             with fixture_settings_home(workdir):
                 root, _run_id, params = build_fixture(workdir, count, withheld_paths if measured else 0)
@@ -369,11 +369,9 @@ def main(argv: list) -> int:
     os.environ["COORDINATOR_SESSION_ID"] = SELF
     os.environ.pop("CLAUDE_SESSION_ID", None)
     os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-    scratch = _REPO / "scratch"
-    scratch.mkdir(exist_ok=True)
     shaped = args.withheld_paths is not None or args.stall_ms > 0
     sizes = args.run_dirs or ((WITHHELD_RUN_DIRS,) if shaped else DEFAULT_RUN_DIRS)
-    rows = [profile_run_dirs(n, scratch, attribute=args.attribute, withheld_paths=args.withheld_paths or 0,
+    rows = [profile_run_dirs(n, attribute=args.attribute, withheld_paths=args.withheld_paths or 0,
                              stall_ms=args.stall_ms) for n in sizes]
     print(json.dumps([asdict(r) for r in rows], indent=1))
     over = [r for r in rows if r.process_time_ms > BAR_MS]

@@ -27,6 +27,15 @@ from pathlib import Path
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Imported here: that module imports this one's `_run_close_job` users.
+    from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import finished_falsifier_jobs
+
+    finished_falsifier_jobs(monkeypatch)
+
+
+
 def _judged(falsifier_verdict: str) -> dict:
     """The d50b82 judge shape, run through the engine's post-hoc verdict rules."""
     node = shutil.which("node")
@@ -63,10 +72,12 @@ def _review(judged: dict) -> dict:
 
 
 def _record_how(repo, how: str) -> None:
-    """Name *how* as the plan's falsifier and commit it, as a plan leg would."""
+    """Name *how* as the plan's falsifier and commit it, as a plan leg would.
+
+    The spine row declares its write, so the result binds to that blob and not to HEAD."""
     plan = repo / driver.PLAN_REL
     plan.write_text(
-        plan.read_text(encoding="utf-8").replace(
+        plan.read_text(encoding="utf-8").replace("  surface: a.py\n", "  surface: a.py\n  writes: [a.py]\n", 1).replace(
             "  text: a.py exists\n", f"  text: a.py exists\n  falsifier:\n    how: '`{how}`'\n", 1
         ),
         encoding="utf-8",

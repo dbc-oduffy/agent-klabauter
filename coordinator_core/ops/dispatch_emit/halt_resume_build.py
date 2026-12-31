@@ -131,6 +131,7 @@ def _compose_kwargs(
     *, session_id, run_base, stop_after,
 ) -> dict:
     """The `compose_ask_script` keyword arguments of a halted run's resume script; ``fragments`` is its staged-body sink."""
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import is_remote_venue
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.dispatch_emit.emit import resolve_agent_type_host
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
@@ -157,6 +158,7 @@ def _compose_kwargs(
         ),
         baton=ask_sizing.get("baton"),
         accept_pending=bool(ask_sizing.get("accept_pending")),
+        cross_repo_approved=is_remote_venue(),
         in_run_commit=True,
         resume_script=True,
         review_only=sizing_scope(root, sizing_rel) == REVIEW_ONLY_SCOPE,
@@ -251,6 +253,7 @@ def build(root, run_id: str) -> Optional[dict]:
 
 def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
     from coordinator_core.ops.dispatch_emit.ask_gate import orphan_lookup_notes
     from coordinator_core.ops.dispatch_emit.op import _write_staged_prompt
     from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
@@ -297,6 +300,7 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
         if old_sha is None and not target.is_symlink():
             with contextlib.suppress(OSError):
                 old_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        admission.invalidate(target)
         target.unlink(missing_ok=True)
 
     def make_record(rel: Optional[str], inventory, new_sha: Optional[str] = None) -> dict:
@@ -333,7 +337,7 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
         from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
         from coordinator_core.ops.dispatch_emit.requirements_ledger import write_late_leg_witness
 
-        delivered = record = None
+        delivered = compiled = record = None
         for attempt in range(2):
             try:
                 if delivered is None:
@@ -348,7 +352,8 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
                         except asp.StagedBodyRefused as exc:
                             raise exc from ValueError("fresh composition returned no staged bodies")
                     inventory = asp.manifest_of(fragments)
-                    delivered = deliver_script(script).encode("utf-8")
+                    compiled = deliver_script(script)
+                    delivered = compiled.encode("utf-8")
                     if not delivered.strip():
                         delivered = None
                         raise ValueError("fresh composition returned an empty resume script")
@@ -366,6 +371,7 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
                     atomic_write_bytes(target, delivered)
                     if target.read_bytes() != delivered:
                         raise asp.StagedBodyRefused(target.name, "changed")
+                    admission.publish(target, compiled, delivered)
                     write_late_leg_witness(rd, script_carries_late_leg(stop_after))
                     script_sha = hashlib.sha256(delivered).hexdigest()
                     receipt = _write_emission_receipt(

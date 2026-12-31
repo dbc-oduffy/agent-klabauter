@@ -41,6 +41,11 @@ def _save(path: Path, value: dict) -> None:
 def _save_record(path: Path, record: dict) -> None:
     from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
 
+    if record.get('request_generation') and record.get('state') == 'exited':
+        from coordinator_core.ops.workflow_fire.latest_run_state import retain_landed_revision
+
+        retain_landed_revision(record)
+
     def publish() -> bytes:
         try:
             existing = json.loads(path.read_bytes())
@@ -336,10 +341,17 @@ def _publish_owned_fire(record: dict, repo: Path, fire_id: str, run_id: str | No
         record['registration_generation'] = owner.generation
     if not run_id:
         return
+    handled = False
     try:
-        from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+        from coordinator_core.ops.dispatch_emit.ask_contract import publish_request_fire, stamp_run_fire
 
-        stamp_run_fire(repo, run_id, fire_id, owner.generation if owner is not None else None)
+        if owner is not None:
+            generation, handled = publish_request_fire(repo, run_id, fire_id, owner,
+                                                       record.get('reservation_order', record.get('reserved_at')))
+            if generation is not None:
+                record['request_generation'] = generation
+        if not handled:
+            stamp_run_fire(repo, run_id, fire_id, owner.generation if owner is not None else None)
     except Exception:  # noqa: BLE001
         pass
     if owner is None:
@@ -2030,6 +2042,9 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     return receipt
 
 
+_OPEN_CRITERION = ('not_met', 'indeterminate', 'not_run', 'unstructured')
+
+
 def _landed_verify_indeterminate(result, landing) -> str | None:
     """The verify-class halt reason when the product committed and the result's halt is tests-not-run,
     criterion indeterminate/not_run, or a manifest with no test target; None for any other halt or no commit."""
@@ -2037,6 +2052,7 @@ def _landed_verify_indeterminate(result, landing) -> str | None:
         return None
     if not isinstance(result, dict):
         return None
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
     from coordinator_core.ops.dispatch_emit.ask_compose import HALT_TESTS_NOT_RUN
 
     halted = result.get('halted')
@@ -2044,6 +2060,8 @@ def _landed_verify_indeterminate(result, landing) -> str | None:
         halted = halted.get('halted')
     if halted == HALT_TESTS_NOT_RUN:
         return HALT_TESTS_NOT_RUN
+    if landing.get('criterion_status') in _OPEN_CRITERION and failed_fire_halt.landed_whole({'landing': landing}, result):
+        return 'criterion_status ' + landing['criterion_status']
     if result.get('criterion_status') in ('indeterminate', 'not_run'):
         return 'criterion_status ' + result['criterion_status']
     manifest = result.get('manifest')
@@ -2172,6 +2190,10 @@ def _halt_failed_fire(record: dict, result, error: str, driven: list | None = No
     from coordinator_core.ops.dispatch_emit import failed_fire_halt, returned_halt
 
     try:
+        landed = failed_fire_halt.landed_whole(record, result)
+        if landed:
+            record['halt_skipped'] = f'the run landed whole at {landed}'
+            return
         ids = failed_fire_halt.failed_run_ids(result, record.get('script_path'))
         if not ids and isinstance(record.get('run_id'), str):
             ids.append(record['run_id'])
@@ -2181,6 +2203,8 @@ def _halt_failed_fire(record: dict, result, error: str, driven: list | None = No
         commits: dict = {}
         cause = failed_fire_halt.stage_pending_cause(result)
         named = {'halted': failed_fire_halt.HALT_STAGE_PENDING_UNRESOLVED} if cause else {}
+        if record.get('started_at'):
+            named['started_at'] = record['started_at']
         repo = Path(record['repo_root'])
         reason = f'{error}: {cause}' if cause else error
         outcome = record.get('halt_commit_outcome') or {}
@@ -3036,9 +3060,9 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                     artifacts=artifacts / 'terminal', timeout=remaining, record=record)
             else:
                 landing = terminal_runner(result, str(script), Path(record['repo_root']))
+        record.update(landing=landing)  # before the deadline check: a landing that ran late has landed all the same
         if bound is not None:
             bound.remaining_ns()
-        record.update(landing=landing)
         landing_failure = _result_failure(landing, landing=True)
         from coordinator_core.ops.dispatch_emit import returned_halt
 
@@ -3068,7 +3092,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                           exit_code=1, error=failure)
             _halt_failed_fire(record, result, failure, driven_runs)
         elif failure:
-            unverified = None if landing_failure else _landed_verify_indeterminate(result, landing)
+            open_criterion = 'engine criterion is ' + str((landing or {}).get('criterion_status'))
+            unverified = _landed_verify_indeterminate(result, landing) if landing_failure in (None, open_criterion) else None
             if unverified is None:
                 raise RuntimeError(failure)
             record.update(exit_code=LANDED_VERIFY_INDETERMINATE_EXIT, outcome=LANDED_VERIFY_INDETERMINATE,

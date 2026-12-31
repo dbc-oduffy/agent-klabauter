@@ -11,7 +11,9 @@ mismatch/session-mismatch cases this module withholds its allow on.
 CENTRAL INVARIANT (unchanged from source): auto-approval has exactly ONE
 path, and it is the receipt verifying — `<script>.emitted.json` must exist,
 parse, carry a `sha256`, and that digest must equal the sha256 of the
-script's bytes on disk right now. Every other input (inline `script`, a
+script's bytes. For an admitted path rewritten inline, both receipt guards
+use the same immutable snapshot held by the Workflow chain. Otherwise the
+digest is of the file on disk. Every other input (caller inline `script`, a
 saved `name`, a missing/malformed/stale receipt, an unreadable file, an
 unexpected exception) returns `no_advisory()`, which falls through to the
 human prompt that happens today.
@@ -55,6 +57,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -62,6 +65,30 @@ from coordinator_core._hook_envelope import allow_advisory, context_only, no_adv
 from coordinator_core.ipc import register_op
 
 HAND_ROLLED_WARNING = "Hand-rolled Workflow, no receipt. Emit it: `emit-dispatch-workflow --plan <plan>`."
+RECEIPT_SCRIPT_SNAPSHOT_KEY = "_receipt_script_snapshot"
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptScriptSnapshot:
+    """Path and exact bytes for receipt checks on the admitted inline handoff.
+
+    The Workflow chain attaches this only after private admission verifies,
+    and keeps it across the tier rewrite. The path locates the existing receipt.
+    """
+
+    path: Path
+    content: bytes
+    sha256: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "content", bytes(self.content))
+        object.__setattr__(self, "sha256", hashlib.sha256(self.content).hexdigest())
+
+
+def receipt_script_snapshot(params: dict) -> Optional[ReceiptScriptSnapshot]:
+    """Recover the chain's in-process value; JSON payloads cannot construct it."""
+    snapshot = params.get(RECEIPT_SCRIPT_SNAPSHOT_KEY)
+    return snapshot if isinstance(snapshot, ReceiptScriptSnapshot) else None
 
 
 def _session_id(params: dict) -> "str | None":
@@ -130,12 +157,16 @@ def _is_hand_rolled(params: dict) -> bool:
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, Mapping):
         return False
-    if tool_input.get("script"):
-        return True
-    script_path = tool_input.get("scriptPath")
-    if not script_path:
-        return False
-    script = resolve_script_path(script_path, params.get("cwd"))
+    snapshot = receipt_script_snapshot(params)
+    if snapshot is not None:
+        script = snapshot.path
+    else:
+        if tool_input.get("script"):
+            return True
+        script_path = tool_input.get("scriptPath")
+        if not script_path:
+            return False
+        script = resolve_script_path(script_path, params.get("cwd"))
     if _is_shipped_workflow(script, params):
         return False
     return not script.with_name(script.name + ".emitted.json").is_file()
@@ -148,13 +179,16 @@ def _decide(params: dict) -> Optional[str]:
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, Mapping):
         return None
-    script_path = tool_input.get("scriptPath")
-    if not script_path:
-        return None
-
-    script = resolve_script_path(script_path, params.get("cwd"))
-    if not script.is_file():
-        return None
+    snapshot = receipt_script_snapshot(params)
+    if snapshot is not None:
+        script = snapshot.path
+    else:
+        script_path = tool_input.get("scriptPath")
+        if not script_path:
+            return None
+        script = resolve_script_path(script_path, params.get("cwd"))
+        if not script.is_file():
+            return None
 
     receipt_path = script.with_name(script.name + ".emitted.json")
     if not receipt_path.is_file():
@@ -165,7 +199,10 @@ def _decide(params: dict) -> Optional[str]:
     if not recorded_sha:
         return None
 
-    if hashlib.sha256(script.read_bytes()).hexdigest() != recorded_sha:
+    actual_sha = (
+        snapshot.sha256 if snapshot is not None else hashlib.sha256(script.read_bytes()).hexdigest()
+    )
+    if actual_sha != recorded_sha:
         return None
 
     recorded_session = receipt.get("session_id")

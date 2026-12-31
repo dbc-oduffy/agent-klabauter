@@ -51,6 +51,11 @@ def _literal_texts(script: str) -> list[str]:
 
 def test_hoisting_leaves_every_runtime_prompt_identical(monkeypatch: pytest.MonkeyPatch) -> None:
     plain = _largest(monkeypatch, hoist=False)
+    # The packed shares move code, not prompt text; without them the two scripts differ by the hoist alone.
+    monkeypatch.setattr(ask_compose, "_PACKED_EXPRS", ())
+    monkeypatch.setattr(ask_compose, "_EARLY_PACKED_EXPRS", ())
+    for share in ("_share_statements", "_share_gate_call", "_share_blitz_helpers"):
+        monkeypatch.setattr(ask_compose, share, lambda script: script)
     hoisted = _largest(monkeypatch, hoist=True, shorten=False)
     assert "const _PF0 = '" in hoisted and "const _PF" not in plain
     # Hoisting also strips code indentation, which is not a run-time string.

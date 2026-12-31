@@ -384,6 +384,7 @@ each key affects only its own check.
 | `COORDINATOR_OVERRIDE_PUSH_DELETE` | `block-empty-source-push` (deleting a merged remote branch: use the `consolidate-assemble` `delete-only` directive, which refuses a tip not an ancestor of HEAD; this key is for a delete that route does not cover) | `bash_guards/block_empty_source_push.py` |
 | `COORDINATOR_OVERRIDE_PATHSPEC_DIVERGENCE` | `validate-commit` (`check_staged_pathspec_divergence`) | `bash_guards/commit_tripwires.py` |
 | `COORDINATOR_ALLOW_CD_PREFIX` | `offer-git-c` (`check_offer_git_c`) | `bash_guards/guard_offer_git_c.py` |
+| `COORDINATOR_ALLOW_TRAILING_AMPERSAND` | `trailing-background-ampersand` (`check_trailing_background_ampersand`) | `bash_guards/guard_trailing_background_ampersand.py` |
 | `COORDINATOR_OVERRIDE_CLAUDEMD_BUDGET` | `validate-commit` (`check_validate_commit`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_OVERRIDE_REGISTRATION_QUAD` | `validate-commit` (`check_validate_commit`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_DISABLE_INPROCESS_SEARCH` | `inprocess-search` | `bash_guards/guard_inprocess_search.py` |
@@ -395,6 +396,7 @@ each key affects only its own check.
 | `COORDINATOR_ALLOW_MULTIPROBE_BANNER` | `multiprobe-banner-rewrite` (`check_multiprobe_banner_rewrite`) | `bash_guards/dispatch_checks.py` |
 | `COORDINATOR_ALLOW_HEAD_TAIL_PLUMBING` | `head-tail-plumbing-rewrite` (`check_head_tail_plumbing_rewrite`) | `bash_guards/guard_head_tail_rewrite.py` |
 | `COORDINATOR_ALLOW_INVOKE_ARGV_PARAMS` | `offer-invoke-params-stdin` (`check_offer_invoke_params_stdin`) | `bash_guards/guard_offer_invoke_params_stdin.py` |
+| `COORDINATOR_OVERRIDE_GREP_VIA_BASH_GUARD` | `grep-via-bash` (advisory-only leg, `check`) | `bash_guards/guard_grep_via_bash.py` |
 | `COORDINATOR_OVERRIDE_TEST_SUITE_INVOCATION` | `check-test-suite-invocation` | `bash_guards/check_test_suite_invocation.py` |
 | `COORDINATOR_ALLOW_HEAVY_IDENTITY` | `guard-heavy-command-admission` identity leg | `bash_guards/guard_heavy_command_admission.py` |
 | `COORDINATOR_ALLOW_HEAVY_BOX_HOLD` | `guard-heavy-command-admission` box-hold leg | `bash_guards/guard_heavy_command_admission.py` |
@@ -402,7 +404,7 @@ each key affects only its own check.
 | `COORDINATOR_ALLOW_HEAVY_SESSION_CAP` | `guard-heavy-command-admission` session-cap leg | `bash_guards/guard_heavy_command_admission.py` |
 | `COORDINATOR_ALLOW_KILL_BY_PORT_OR_TREE` | `deny-kill-by-port-or-tree` | `bash_guards/block_kill_by_port_or_tree.py` |
 | `COORDINATOR_ALLOW_CODEX_EXEC_WITHOUT_UNELEVATED_SANDBOX` (win32 only) | `guard-codex-exec-windows-sandbox` | `bash_guards/guard_codex_exec_windows_sandbox.py` |
-| `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL` (Bash leg) | `block-dev-repo-sentinel-removal`, `block-dev-repo-sentinel-removal-advisory` | `bash_guards/block_dev_repo_sentinel_removal.py` |
+| `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL` (Bash leg) | `block-dev-repo-sentinel-removal` | `bash_guards/block_dev_repo_sentinel_removal.py` |
 | `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL` (Write/Edit leg) | `block-dev-repo-sentinel-write` | `write_guards/block_dev_repo_sentinel_write.py` |
 | `COORDINATOR_OVERRIDE_CONFINED_AGENT_WRITE` | `block-confined-agent-write` | `write_guards/block_confined_agent_write.py` |
 | `COORDINATOR_OVERRIDE_CLAUDE_MD_WRITE` | `block-unauthorized-claude-md-write` | `write_guards/block_unauthorized_claude_md_write.py` |
@@ -452,9 +454,11 @@ operator-facing (marked as such).
 | `COORDINATOR_OVERRIDE_LEGACY_MONOLITH` | legacy-monolith-completion-append tripwire | `coordinator_core/ops/check_no_monolith_completion_append.py` | Exempts a matched line from the no-monolith-append tripwire scan — the literal string is an in-file exemption marker, not an env var the check reads at runtime |
 | `COORDINATOR_OVERRIDE_MEMO_ACTION_CLAIM` | memo action-claim liveness guard | `coordinator_core/archive_stamp.py` | Lets an agent action a memo held by a DIFFERENT live session's claim, instead of refusing |
 | `COORDINATOR_OVERRIDE_MEMO_ADDRESSEE` | memo addressee gate | `coordinator_core/pickup_assemble/__init__.py` | Cross-seat override: proceeds past an addressee-gate mismatch (memo's `to:` doesn't match the resolved addressee) instead of refusing |
+| `COORDINATOR_OVERRIDE_SUBAGENT_GRANT_RECORD_WRITE` | `block-subagent-grant-record-write` | `coordinator_core/write_guards/block_subagent_grant_record_write.py` | Rare-use escape hatch permitting a direct Write/Edit/MultiEdit/NotebookEdit to a subagent grant-record file that this guard otherwise blocks |
+| `COORDINATOR_OVERRIDE_POWERSHELL_VIA_BASH_GUARD` | `powershell-via-bash` | `coordinator_core/bash_guards/guard_powershell_via_bash.py` | Bypasses the guard entirely for a Bash call invoking a `powershell`/`pwsh` binary |
+| `COORDINATOR_OVERRIDE_FSIZE_CAP` | shell-init `ulimit -f` cap emitter | `bin/shell-init-guard.py` | Not a guard bypass but a sizing knob: sets the shell's file-size ulimit cap (GiB, or `unlimited`) instead of the 8 GiB default. Read when `install-shell-init-guard-seam` runs and baked into the rc block, so set it and run the installer again to change the cap; setting it in a live shell does nothing. `ulimit -S -f unlimited` lifts the cap in one shell |
 | `COORDINATOR_OVERRIDE_ILLEGAL_FILENAME` | Commit path check | `coordinator_core/ops/ceremony/commit_path_legality.py` | The commit check still reads this key after retirement of the tool guards. |
 | `COORDINATOR_OVERRIDE_WIKI_MIRROR` | Wiki sync | `coordinator_core/ops/sync_plugin_wiki.py` | Suppresses the single-tree refusal and warns instead. |
-| `COORDINATOR_OVERRIDE_FSIZE_CAP` | shell-init `ulimit -f` cap emitter | `bin/shell-init-guard.py` | Not a guard bypass but a sizing knob: sets the shell's file-size ulimit cap (GiB, or `unlimited`) instead of the 8 GiB default — DR-047 cross-repo seam with DoE's `~/.bashrc` |
 
 Excluded from the table above (found by the sweep, deliberately not rostered):
 
@@ -508,7 +512,6 @@ here is the defect the register lint (B8/AC-5) catches.
 |---|---|---|
 | `COORDINATOR-OVERRIDE-UNENUMERATED-AGENT-TYPE` | `hooks/block_unenumerated_agent_type.py` | A `COORDINATOR-OVERRIDE-UNENUMERATED-AGENT-TYPE: <reason>` line, own line, non-empty reason, read off the dispatch prompt (`tool_input`, never `dispatched-agents.txt`) — short-circuits the unenumerated-`subagent_type` hard deny before the roster lookup runs. Not disclosed in the rendered deny text (2026-08-13): this marker is agent-writable bypass text the denied dispatcher pastes into its own next prompt, so announcing it in the deny message would hand the bypass to the agent in the same breath the guard refused it. |
 | `COORDINATOR-OVERRIDE-DISPATCH-SUITE-GUARD` | `coordinator/hooks/scripts/block-dispatch-suite-invocation.py` (coordinator-content-repo, peer repo — not present under `coordinator_core/` in this repo) | Same pattern, named in `block_unenumerated_agent_type.py`'s own docstring as the precedent this module's marker reuses ("no new pattern per PM constraint"): a `COORDINATOR-OVERRIDE-DISPATCH-SUITE-GUARD: <reason>` line short-circuits that guard's own dispatch-suite-invocation deny. |
-| `.COORDINATOR-OVERRIDE-WORKTREE-GUARD` | `coordinator_core/write_guards/block_worktree_sentinel_write.py` (case-folded basename match; also referenced by `coordinator_core/bash_guards/block_worktree_sentinel_creation.py`'s sibling Bash-leg guard) | An ordinary dotfile sentinel — `_SENTINEL_NAME = ".coordinator-override-worktree-guard"` — whose presence (case-insensitively matched by basename, Windows-safe) short-circuits the guard that otherwise blocks a Write/Edit into the worktree-sentinel path. Same `XREPO_MARKER_IS_ORDINARY_FILE` posture as the cross-repo write markers above: an ordinary file, no identity gating, no expiry — this table adds it to the registry, it does not harden the mechanism. |
 
 Members are resolved by grepping `coordinator_core/` for the literal marker
 text, not guessed from a guard's name — see this table's own spec backlink

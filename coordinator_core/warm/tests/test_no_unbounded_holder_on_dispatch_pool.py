@@ -144,6 +144,7 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/ask_compose.py::_answered_commissions_halt_reusable::glob': 1,
     'ops/dispatch_emit/ask_fanout.py::_in_a_parent_record::glob': 1,
     'ops/dispatch_emit/ask_gate.py::_credit_split_predecessors::glob': 1,
+    'ops/dispatch_emit/ask_roadmap.py::roadmap_round_state::glob': 1,
     'ops/dispatch_emit/ask_route_witness.py::_split_siblings::glob': 1,
     'ops/dispatch_emit/ask_staged_prompts.py::_read_manifest::glob': 1,
     'ops/dispatch_emit/clean_overlay_verify.py::_expand_dirs::os.walk': 1,
@@ -152,11 +153,11 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/clean_overlay_verify.py::_watched::wait': 1,
     'ops/dispatch_emit/cli.py::_lane_inventories::glob': 1,
     'ops/dispatch_emit/compose_size_probe.py::measure_ada_launcher_child::glob': 2,
-    'ops/dispatch_emit/emit.py::_plugin_agent_types::glob': 1,
     'ops/dispatch_emit/family_invoke_record.py::read::glob': 1,
     'ops/dispatch_emit/halt_pauses.py::_restore_record_files::rglob': 1,
     'ops/dispatch_emit/halt_pauses.py::_snapshot_record_files::rglob': 1,
     'ops/dispatch_emit/halted_record_ledger.py::_xs_spine_halt::glob': 1,
+    'ops/dispatch_emit/hand_edit_record.py::_files_under::os.walk': 1,
     'ops/dispatch_emit/land_credited.py::_differing_unfiltered::os.walk': 1,
     'ops/dispatch_emit/land_leg_record.py::attempts::glob': 1,
     'ops/dispatch_emit/ledger_recovery.py::_snap_files::os.walk': 1,
@@ -166,21 +167,24 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/minted_run.py::reader_script_rel::glob': 1,
     'ops/dispatch_emit/objective_calibrate.py::_materialise::wait': 1,
     'ops/dispatch_emit/op.py::_research_route_setup::rglob': 1,
-    'ops/dispatch_emit/owed_leg_queue.py::open_owed_legs::glob': 1,
+    'ops/dispatch_emit/owed_leg_queue.py::_leg_files::glob': 1,
     'ops/dispatch_emit/pending_oracle.py::open_flags::glob': 1,
     'ops/dispatch_emit/pipeline_manifest.py::load_manifest::rglob': 1,
-    'ops/dispatch_emit/pipeline_run.py::newest_run_for_sizing::glob': 1,
     'ops/dispatch_emit/pipeline_run.py::stage_mailboxes::glob': 1,
     'ops/dispatch_emit/plan_linked_handoffs.py::_plan_files::glob': 1,
     'ops/dispatch_emit/plan_linked_handoffs.py::_plan_id_index::glob': 1,
     'ops/dispatch_emit/plan_linked_handoffs.py::linked_handoffs::glob': 1,
+    'ops/dispatch_emit/plan_review_rounds.py::_trail_rounds::glob': 1,
     'ops/dispatch_emit/post_commit_observation.py::_observations::glob': 1,
+    'ops/dispatch_emit/rag_health.py::basis_records_outage::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_emit_receipt_witness::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_parent_lists_run::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_recorded_emit_params::glob': 2,
+    'ops/dispatch_emit/requirements_ledger.py::_rulings_section::glob': 1,
     'ops/dispatch_emit/requirements_ledger.py::_sizing_path::rglob': 1,
     'ops/dispatch_emit/research_belts.py::_holds::glob': 1,
     'ops/dispatch_emit/research_leg_answer_route.py::_hash_dir::glob': 1,
+    'ops/dispatch_emit/research_resume.py::_emitted::glob': 1,
     'ops/dispatch_emit/resume_gate.py::_transcript_mtime::glob': 1,
     'ops/dispatch_emit/retest_targeted.py::_run_argv::wait': 1,
     'ops/dispatch_emit/reverify_delivery.py::_bookkeeping_record::glob': 1,
@@ -191,6 +195,7 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/run_token.py::sweep_expired_escrows::glob': 1,
     'ops/dispatch_emit/sibling_status.py::_parent_of_run::glob': 1,
     'ops/dispatch_emit/stage_ancestry.py::find::glob': 1,
+    'ops/dispatch_emit/stage_bound_plan_op.py::_BoundAmend._files::rglob': 1,
     'ops/dispatch_emit/stage_preview_op.py::_stable_listing::rglob': 1,
     'ops/dispatch_emit/stage_wait_status.py::_flag_of::glob': 1,
     'ops/dispatch_emit/terminal_commit_closeout.py::_seam_sidecars::glob': 1,
@@ -203,10 +208,15 @@ RATCHET: dict[str, int] = {
     'ops/dispatch_emit/verdict_supersession.py::latest_tests_record::glob': 1,
     'warm/client.py::_stall_dump_sentence::glob': 1,
     'warm/dispatch_fence.py::_sweep_stale::glob': 1,
+    'warm/foreign_hook_child.py::Host._submit::wait': 1,
+    'warm/foreign_hook_host.py::_running::glob': 1,
+    'warm/foreign_hook_host.py::result::glob': 1,
     'warm/hang_restart.py::_box_io_saturated::glob': 1,
     'warm/hang_restart.py::_recent_dumps::glob': 1,
     'warm/hang_restart.py::_window_io_held::glob': 1,
     'warm/push_sweep_order.py::no_upstream_and_no_new_commits::rglob': 1,
+    'warm/roll_request.py::_sweep::glob': 1,
+    'warm/roll_request.py::serve::glob': 1,
     'warm/server.py::_ServerContext.serve_forever::wait': 1,
     'warm/server.py::_ServerContext.serve_forever_unix::wait': 1,
     'warm/server.py::_collect_worker_stacks::glob': 1,
@@ -216,19 +226,44 @@ RATCHET: dict[str, int] = {
     'warm/transport_registry.py::_iter_scan_files::rglob': 1,
 }
 
-# A walk of one folder of one run's own record cannot grow with the number of runs; each such entry states why.
+# Why a ratcheted walk or wait stays bounded: one run's own folder cannot grow with the number of runs, a cap ends it,
+# or it runs outside the pool.
 BOUNDS: dict[str, str] = {
     'ops/dispatch_emit/ask_compose.py::_answered_commissions_halt_reusable::glob':
         "that run's pre-planning folder, one subfolder per research provider; needed to reuse answered research on a refire",
+    'ops/dispatch_emit/ask_roadmap.py::roadmap_round_state::glob':
+        "top level of that run's folder, one trail per review round; needed to number the next trail past every one it holds",
     'ops/dispatch_emit/ask_staged_prompts.py::_read_manifest::glob':
         "that run's prompts folder, read only when its manifest is empty; needed to refuse staged prompts nothing vouches for",
+    'ops/dispatch_emit/hand_edit_record.py::_files_under::os.walk':
+        "stops past FOLDER_LISTING_CAP files and answers None; needed to name what a hand edit of one folder touched",
+    'ops/dispatch_emit/plan_review_rounds.py::_trail_rounds::glob':
+        "one review trail of that run, one pointer per plan and reviewer; needed to count the rounds a plan used",
+    'ops/dispatch_emit/rag_health.py::basis_records_outage::glob':
+        "that run's pre-planning folder, one subfolder per provider; needed so a recorded outage is researched again",
     'ops/dispatch_emit/requirements_ledger.py::_emit_receipt_witness::glob':
         "top level of that run's record; the caller of an --only-incomplete emit picks the script name, so no fixed path exists; "
         "needed to let the emitting session revise its run",
+    'ops/dispatch_emit/requirements_ledger.py::_rulings_section::glob':
+        "the rulings register's verbatim folder, one file per month whatever the number of runs; names only, to say older months exist",
     'ops/dispatch_emit/research_leg_answer_route.py::_hash_dir::glob':
         "that run's answers, one file per question it asked; needed to see whether an answer landed since the last halt",
+    'ops/dispatch_emit/research_resume.py::_emitted::glob':
+        "top level of the run folder, one receipt per pipeline run and no file opened; needed to find a newer run of the same origin",
     'ops/dispatch_emit/stage_ancestry.py::find::glob':
         "that run's retained snapshots, only for a sha prefix under 12 characters",
+    'ops/dispatch_emit/stage_bound_plan_op.py::_BoundAmend._files::rglob':
+        "that run's record folder and script folder; needed to put them back whole when the bound stage fails",
+    'warm/foreign_hook_child.py::Host._submit::wait':
+        "not on the pool: a connection thread of the plugin-hook child process, which ends itself when a script passes its timeout",
+    'warm/foreign_hook_host.py::_running::glob':
+        "one record per live plugin-hook child of this engine; the same read removes the records of dead ones",
+    'warm/foreign_hook_host.py::result::glob':
+        "the live plugin-hook children of one repository; needed to ask each for a ticket whose holder is not recorded",
+    'warm/roll_request.py::_sweep::glob':
+        "not on the pool: the engine roll command; the folder keeps one day of roll requests, and this walk is what ends them",
+    'warm/roll_request.py::serve::glob':
+        "not on the pool: the engine roll command, over the roll requests nobody has taken yet",
 }
 
 

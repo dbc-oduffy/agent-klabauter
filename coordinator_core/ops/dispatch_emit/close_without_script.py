@@ -504,8 +504,15 @@ def _pay(
     reply: dict = {**base}
     reply["criterion_status"] = gated["status"]
     minted = already or _holds_valid_stamp(worktree_root, plan_rel, plan_fm, terminal_sha, gated["status"])
+    # No plan governs a minted XS spine: a passing falsifier pays its close legs with no stamp.
+    unstamped_ok = (
+        judged == "met" and bool(engine_run) and engine_run["status"] == "pass"
+        and tc._close_kind(plan_text) == ("xs-s-run", False)
+    )
     if minted:
         reply["review_stamp"] = "minted"
+    elif unstamped_ok:
+        reply.update(review_stamp="not-applicable", review_stamp_refusal="no plan governs this run")
     else:
         refusal = _stamp_refusal(worktree_root, review_path, review, plan_id, plan_rel, judged)
         if refusal is None:
@@ -527,7 +534,7 @@ def _pay(
 
     entry_paths: list = []
     entry_result = entry_state
-    if not entry_paid and not minted:
+    if not entry_paid and not (minted or unstamped_ok):
         entry_result = tc._leg("failed", "review stamp refused; no completion entry written")
     elif not entry_paid:
         try:
@@ -542,7 +549,7 @@ def _pay(
     ship_paths: list = []
     ship_saved: dict = {}
     ship_result = None
-    if batons and not ship_paid and minted and judged == "met":
+    if batons and not ship_paid and (minted or unstamped_ok) and judged == "met":
         from coordinator_core.ops.dispatch_emit.run_close_baton_ship import ship_delivered, split_delivered
 
         ship_saved = {

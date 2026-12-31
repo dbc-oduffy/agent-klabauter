@@ -41,11 +41,14 @@ RUN = {
 }
 VERDICT = {
     "path": "state/delivery-verdicts/2026-10/a.md",
+    "kind": "delivery-verdict",
     "observed_at": "2026-10-24T01:00:00Z",
     "plan_id": "pln-x-6b5214",
     "head_sha": "4ba0507e609b3b251bba89c61a54e2902ffc9a46",
     "recorded_at": "2026-10-03T21:13:23.358699Z",
     "session_id": "",
+    "supersedes": "state/runs/r.md",
+    "tests": {"status": "pass", "run": 3, "failed": 0, "skipped": True, "sidecar": None},
     "delivery": {"verdict": "PASS", "unbacked": [{"claim": "c", "anchor": "a"}]},
     "criterion": {"status": "indeterminate", "observation": "o", "sidecar": None},
     "foreign_claims": [],
@@ -88,6 +91,19 @@ def test_registered_and_round_trips(name) -> None:
     assert model.model_validate(parsed.model_dump(by_alias=True)) == parsed
 
 
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"kind": "criterion-rejudge", "delivery": None, "tests": None, "supersedes": None},
+        {"kind": "tests-reverify", "delivery": None, "criterion": None, "head_sha": None, "supersedes": None},
+        {"delivery": {"verdict": None, "unbacked": []}},
+    ],
+)
+def test_verdict_blocks_a_record_kind_lacks_are_null(patch) -> None:
+    parsed = DeliveryVerdictSummary.model_validate({**VERDICT, **patch})
+    assert parsed.model_dump(include=set(patch)) == patch
+
+
 def test_fenceless_ruling_all_optional_keys_null() -> None:
     r = RulingSummary.model_validate(RULING_FENCELESS)
     assert r.title is None and r.from_ is None and r.pm_must_see is None
@@ -106,6 +122,8 @@ def test_extra_key_refused(name) -> None:
         (SizingSummary, SIZING, {"resolution": "bogus"}),
         (WorkflowRun, RUN, {"stage": "bogus"}),
         (WorkflowRun, RUN, {"started_at": "yesterday"}),
+        (WorkflowRun, RUN, {"scope": "bogus"}),
+        (DeliveryVerdictSummary, VERDICT, {"kind": "bogus"}),
     ],
 )
 def test_invalid_refused(model, fixture, patch) -> None:
@@ -144,6 +162,15 @@ def test_workflow_run_c8_fields_accepted_and_session_id_kept() -> None:
     run = WorkflowRun.model_validate(row)
     assert (run.fire_id, run.parent_run_id, run.worker_session_id) == ("f1", "p1", "w1")
     assert run.session_id == RUN["session_id"]
+
+
+def test_workflow_run_scope_is_optional_and_closed(tmp_path: Path) -> None:
+    assert WorkflowRun.model_validate(RUN).scope is None
+    assert WorkflowRun.model_validate({**RUN, "scope": "machine"}).scope == "machine"
+    emit_schemas({"workflow-run": WorkflowRun}, out_dir=tmp_path)
+    doc = json.loads((tmp_path / "workflow-run.schema.json").read_text(encoding="utf-8"))
+    assert doc["properties"]["scope"] == {"type": "string", "enum": ["repo", "machine"]}
+    assert "scope" not in doc["required"]
 
 
 def test_workflow_run_c8_fields_emitted_non_required(tmp_path: Path) -> None:

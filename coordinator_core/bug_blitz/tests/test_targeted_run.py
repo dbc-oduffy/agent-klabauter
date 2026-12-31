@@ -303,3 +303,19 @@ def test_record_carries_head_sha_outside_a_clone_even_for_nothing_to_run(repo) -
     rec = targeted_run.run(repo, repo / "empty.yaml")
     assert rec.outcome == "nothing-to-run"
     assert rec.base_sha == head
+
+
+def test_runnerless_names_files_only_when_every_file_lacks_a_runner(tmp_path, monkeypatch):
+    asked = []
+
+    def head(root, files):
+        asked.append(files[0])
+        return ("pytest", ["py"]) if files[0].endswith(".py") else None
+
+    monkeypatch.setattr(targeted_run, "head_for", head)
+    assert targeted_run.runnerless(tmp_path, ["a.ts", "src/b.tsx"]) == ["a.ts", "src/b.tsx"]
+    assert targeted_run.runnerless(tmp_path, ["a.ts", "b.py", "c.py"]) == []
+    assert asked == ["a.ts", "a.ts", "b.py"]
+    for other in ("c.cpp", "docs", ""):
+        assert targeted_run.runnerless(tmp_path, ["a.ts", other]) == []
+        assert targeted_run.runnerless(tmp_path, [other, "a.ts"]) == []

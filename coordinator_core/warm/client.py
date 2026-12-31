@@ -661,10 +661,7 @@ def engine_token() -> str:
     the predecessor is still draining.
 
     Delegates to `skew.compute_client_token()`: sha1 over `(mtime_ns, size)`
-    of `.git/HEAD` and of the ref it names. Two stats, no subprocess -- the
-    client never pays `resolve_engine_sha()` (a `git rev-parse` at ~5-15ms),
-    because paying a subprocess per call to avoid a subprocess per call is
-    self-defeating. Server-side dirty detection is a separate axis and is
+    of `.git/HEAD` and of the ref it names. Two stats, no subprocess. Server-side dirty detection is a separate axis and is
     NOT computed here.
 
     Import direction is client -> skew inside this function body only
@@ -3184,14 +3181,12 @@ def _cli_installed_record() -> "Path | None":
     """The installed door's owner-SID record under the home `_settings_home.settings_home()` picks;
     None where that raises ValueError. Strips nothing. Mirrored in both session bridges."""
     try:
-        claude_home = os.environ.get("CLAUDE_HOME", "")
-        if claude_home:
-            trimmed = claude_home.rstrip("/\\")
+        base: "Path | None" = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+        if os.environ.get("CLAUDE_HOME"):
+            trimmed = os.environ["CLAUDE_HOME"].rstrip("/\\")
             leaf = trimmed[max(trimmed.rfind("/"), trimmed.rfind("\\")) + 1:]
-            refused = leaf.casefold() == ".claude" or not Path(claude_home).root
-            base = None if refused else Path(claude_home)
-        else:
-            base = Path.home()
+            if leaf.casefold() == ".claude" or not base.root:
+                base = None
         override = os.environ.get("COORDINATOR_SETTINGS_HOME", "")
         if override:
             home = Path(override)

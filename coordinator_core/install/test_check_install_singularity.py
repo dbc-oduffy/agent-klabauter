@@ -392,6 +392,81 @@ def test_doe_authoring_tree_with_marketplace_fallback(home, tmp_path, monkeypatc
     assert "accidental split" in text
 
 
+def _register_marketplace(home, name: str, **entry) -> Path:
+    plugins = home["fake_home"] / ".claude" / "plugins"
+    location = plugins / "marketplaces" / name
+    (location / ".claude-plugin").mkdir(parents=True)
+    (location / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": name, "plugins": [{"name": "coordinator", "source": "./"}]}), encoding="utf-8"
+    )
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({name: {"installLocation": str(location), **entry}}), encoding="utf-8"
+    )
+    return location
+
+
+def _doe_beside_cache(home, tmp_path, monkeypatch, market: str) -> None:
+    import shutil
+
+    shutil.rmtree(home["flat_path"])
+    cache = _make_tree(home["flat_path"].parent / "cache" / market / "coordinator" / "0.1.20")
+    doe = _make_tree(tmp_path / "doe")
+    (doe / ".git").mkdir()
+    (doe / ".coordinator-dev-repo").touch()
+    home["reg_file"].write_text(
+        f'[plugin.mirrors.agent-coordinator]\nlive_path = "{doe.as_posix()}"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(cache))
+
+
+def test_doe_authoring_tree_with_the_registered_marketplace_cache(home, tmp_path, monkeypatch):
+    _register_marketplace(home, "agent-coordinator")
+    _doe_beside_cache(home, tmp_path, monkeypatch, "agent-coordinator")
+
+    rc, text = _run()
+
+    assert rc == 0, text
+    assert "marketplace fallback" in text
+
+
+def test_doe_authoring_tree_with_a_cache_of_another_marketplace_is_a_split(home, tmp_path, monkeypatch):
+    _register_marketplace(home, "agent-coordinator")
+    _doe_beside_cache(home, tmp_path, monkeypatch, "someone-elses-market")
+
+    rc, text = _run()
+
+    assert rc == 1, text
+    assert "accidental split" in text
+
+
+def test_doe_authoring_tree_with_a_cache_and_no_readable_registration(home, tmp_path, monkeypatch):
+    _doe_beside_cache(home, tmp_path, monkeypatch, "agent-coordinator")
+
+    rc, text = _run()
+
+    assert rc == 0, text
+    assert "marketplace fallback" in text
+
+
+def test_settings_disagreement_names_the_registered_marketplace(home, tmp_path):
+    other = _make_tree(tmp_path / "other" / "my-coordinator")
+    location = _register_marketplace(
+        home, "my-coordinator", source={"source": "directory", "path": str(other)}
+    )
+    home["settings_json"].write_text(
+        json.dumps({"extraKnownMarketplaces": {
+            "my-coordinator": {"source": {"source": "directory", "path": str(location)}}
+        }}),
+        encoding="utf-8",
+    )
+
+    rc, text = _run()
+
+    assert rc == 1, text
+    assert "disagree on the my-coordinator marketplace path" in text
+    assert "coordinator-claude marketplace" not in text
+
+
 # ===========================================================================
 # Stale cache live_path and the guide-prescribed clone CLAUDE_PLUGIN_ROOT.
 # Every named tree exists on disk with a plugin.json: an absent tree is never

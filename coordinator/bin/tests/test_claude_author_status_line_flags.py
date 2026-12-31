@@ -66,13 +66,16 @@ def box(tmp_path, monkeypatch):
     return made
 
 
-def test_our_own_command_is_emptied(box, launcher):
+@pytest.mark.parametrize("before", ["", "exec "])
+def test_our_own_command_is_emptied(box, launcher, before):
+    box.user_settings(statusLine=_line(before + box.ours))
     assert launcher._status_line_flags(str(box.plugin), []) == ["--settings", str(box.off)]
     assert json.loads(box.off.read_text(encoding="utf-8")) == {"statusLine": _line("")}
 
 
 @pytest.mark.parametrize("command", [
-    "~/my-line.sh", "statusline", "/usr/local/bin/statusline claude", "{ours} | tee log", "{ours} --theme dark", "",
+    "~/my-line.sh", "statusline", "/usr/local/bin/statusline claude", "{ours} | tee log", "{ours} --theme dark", "", "exec ",
+    "exec ~/my-line.sh", "exec {ours} --theme dark",
 ])
 def test_a_users_own_command_is_left_alone(box, launcher, command):
     box.user_settings(statusLine=_line(command.replace("{ours}", box.ours)))

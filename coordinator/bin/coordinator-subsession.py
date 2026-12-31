@@ -75,6 +75,14 @@ def _path_with_settings_bin(env: dict) -> str:
     return augmented_path(env, candidates=[str(settings_home() / "bin")])
 
 
+def _plugin_flags(plugin_dir: "Path | None", passthrough: list) -> list:
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from coordinator_core.claude_plugin_flags import plugin_dir_flags, registered_plugin_flags
+
+    return plugin_dir_flags(plugin_dir) if plugin_dir is not None else registered_plugin_flags(passthrough)
+
+
 def _no_console_passthrough_kw() -> dict:
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
@@ -535,10 +543,7 @@ def main(argv: "list | None" = None) -> int:
         print("refused: claude-binary-unresolvable: CLAUDE_BIN unset and 'claude' not on PATH", file=sys.stderr)
         return 3
 
-    cmd = [claude_bin]
-    if plugin_dir is not None:
-        cmd += ["--plugin-dir", str(plugin_dir)]
-    cmd += list(passthrough)
+    cmd = [claude_bin, *_plugin_flags(plugin_dir, passthrough), *passthrough]
 
     fidelity_report_path = Path(opts["fidelity_report"]) if opts["fidelity_report"] else None
     snapshot = None

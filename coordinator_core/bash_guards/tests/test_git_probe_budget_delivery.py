@@ -179,11 +179,11 @@ def test_unarmed_budget_never_declines_a_probe(monkeypatch) -> None:
 
 def test_dispatch_finishes_and_delivers_when_git_is_slow(monkeypatch, capsys) -> None:
     # Below one slow spawn, so the first probe exhausts the budget and the next is declined:
-    # the chain's probe count is not what this pins (blanket-add root resolution spawns none).
+    # the chain's probe count is not what this pins. A bare commit asks git twice, the sweep shape only once.
     monkeypatch.setattr(dispatch_checks._dc_git_probe, "_GIT_PROBE_BUDGET_SECONDS", 0.1)
     spawned = _install_slow_git(monkeypatch, per_spawn_seconds=0.15)
 
-    out = dispatch.evaluate_payload_json(_payload(_SWEEP_SHAPE_CMD))
+    out = dispatch.evaluate_payload_json(_payload("git commit -q -m subject"))
 
     declined = [
         line
@@ -194,7 +194,7 @@ def test_dispatch_finishes_and_delivers_when_git_is_slow(monkeypatch, capsys) ->
         "no probe was declined -- the chain spent its whole budget in "
         "subprocesses, which is what the harness cancels a hook for"
     )
-    assert isinstance(out, dict), "the chain produced no envelope for the sweep shape"
+    assert isinstance(out, dict), "the chain produced no envelope for the bare commit"
     assert out["hookSpecificOutput"]["permissionDecision"] in ("allow", "deny")
     assert dispatch_checks._git_probe_deadline.get() is None, "budget left armed"
     assert spawned, "the fake git was never reached; the shape stopped matching"

@@ -32,12 +32,9 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
-_bin_dir = os.path.dirname(os.path.abspath(__file__))
-if _bin_dir not in sys.path:
-    sys.path.insert(0, _bin_dir)
-import lib  # noqa: E402,F401 — bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
-import engine_failure  # noqa: E402
+import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+from cc_invoke import require_dispatch_engine_on_path
+import engine_failure
 
 _TOP_FRAMES = 15  # frames printed by --profile
 

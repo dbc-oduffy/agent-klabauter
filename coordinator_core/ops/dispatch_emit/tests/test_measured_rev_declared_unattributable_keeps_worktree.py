@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import measured_rev, own_edit_journal, sibling_claims
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.spawns_process
 
@@ -21,7 +22,7 @@ HEAD_LINES = "A = 1\nB = 2\nC = 3\nD = 4\nE = 5\nF = 6\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                          capture_output=True, check=True, text=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()

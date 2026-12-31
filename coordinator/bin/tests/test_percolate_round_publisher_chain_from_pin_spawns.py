@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ._git_template import copy_repo, template_repo
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -31,7 +32,7 @@ _LOADER = "coordinator/bin/lib/pinned_source.py"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *args],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

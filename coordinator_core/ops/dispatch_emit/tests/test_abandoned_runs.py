@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -235,6 +236,7 @@ def test_dry_run_commits_nothing(repo):
 
 
 MID_AGE = ar.QUIET_SECONDS + 300
+DEAD_AGE = ar.TOKENLESS_QUIET_SECONDS + 600
 assert MID_AGE < run_token.TTL_SECONDS
 
 FOO_SIZING = "state/sizings/foo.yaml"
@@ -946,7 +948,7 @@ def test_minted_never_fired_run_with_clean_record_files_is_reaped(bare):
     assert out["reaped"] == [MINTED]
     assert out["committed_sha"] == _git(["rev-parse", "HEAD"], bare).strip()
     assert _committed_names(bare) == {f"state/run-evidence/2026-10/{MINTED}/outcome.json"} | _kept(MINTED, "halted.json")
-    assert json.loads((bare / f"state/run-evidence/2026-10/{MINTED}/outcome.json").read_text())["state"] == "abandoned"
+    assert json.loads((bare / f"state/run-evidence/2026-10/{MINTED}/outcome.json").read_text())["state"] == "halted"
 
 
 def test_minted_run_with_a_live_token_is_not_reaped(bare):
@@ -1064,7 +1066,7 @@ def test_terminal_runs_do_not_taint_the_abandoned_ones_in_one_reap(bare):
 
     assert set(out["reaped"]) == {LANDED, STALE}
     read = lambda r: json.loads((bare / ar.run_artifacts.outcome_locate(bare, r)).read_text(encoding="utf-8"))
-    assert read(LANDED)["state"] == "landed" and read(STALE)["state"] == "abandoned"
+    assert read(LANDED)["state"] == "landed" and read(STALE)["state"] == "halted"
     body = _git(["log", "-1", "--format=%B"], bare)
     assert STALE in body.splitlines()[0] and LANDED not in body.splitlines()[0]
 
@@ -1102,13 +1104,13 @@ def test_staged_run_whose_sizing_shipped_is_not_abandoned(bare, suffix):
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_staged_run_whose_sizing_is_unshipped_stays_abandoned(bare):
+def test_staged_run_whose_sizing_is_unshipped_reads_halted_so_it_can_resume(bare):
     _real_shape(bare, status="routed", sizing_run_id=REAL + ".workflow")
 
     _reap(bare)
 
     outcome = json.loads((bare / ar.run_artifacts.outcome_locate(bare, REAL)).read_text(encoding="utf-8"))
-    assert outcome["state"] == "abandoned"
+    assert outcome["state"] == "halted" and outcome[ar.REAPED_AT_FIELD]
 
 
 @pytest.mark.spawns_process
@@ -1227,8 +1229,22 @@ def test_a_reaped_run_with_its_own_halt_stays_halted_and_restartable(bare, statu
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 @pytest.mark.parametrize("kind", ["abandoned", "abandoned_at_minted", None])
-def test_a_reaped_run_with_no_halt_of_its_own_reads_abandoned(bare, kind):
-    assert _halt_marked(bare, status="halted", halted=kind)["state"] == "abandoned"
+def test_a_run_the_engine_found_dead_reads_halted_never_abandoned(bare, kind):
+    from coordinator_core.ops.dispatch_emit import pause_resume, unlanded_ask
+
+    pause_resume.stamp_retest_since(bare, time.time() - 2 * MID_AGE)
+    died = datetime.fromtimestamp(time.time() - MID_AGE, timezone.utc).isoformat()
+    outcome = _halt_marked(bare, status="halted", halted=kind, last_signal_at=died)
+    assert outcome["state"] == "halted" and outcome[ar.REAPED_AT_FIELD]
+    assert unlanded_ask._fresh_stop(bare, FOO_OLD, {}) is None
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_run_its_em_abandoned_reads_abandoned(bare):
+    from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
+
+    assert _halt_marked(bare, status="halted", halted="abandoned", reason=ABANDON_REASON)["state"] == "abandoned"
 
 
 @pytest.mark.spawns_process
@@ -1240,3 +1256,45 @@ def test_a_reaped_halted_run_with_a_newer_file_is_judged_again(bare):
     at = outcome.stat().st_mtime
     assert ar._already_reaped(bare, FOO_OLD, None, set()) and ar._already_reaped(bare, FOO_OLD, at, set())
     assert not ar._already_reaped(bare, FOO_OLD, at + 1, set())
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("cutoff_age,stop", [(DEAD_AGE / 2, "abandoned"), (2 * DEAD_AGE, None)], ids=["died-before", "died-after"])
+def test_a_reaped_run_restarts_by_when_it_died_not_by_when_it_was_reaped(bare, cutoff_age, stop):
+    # trap: the marker's own `halted_at` is the reap, always after the cut-off: every old dead run would restart.
+    from coordinator_core.ops.dispatch_emit import pause_resume, unlanded_ask
+
+    now = time.time()
+    pause_resume.stamp_retest_since(bare, now - cutoff_age)
+    _record(bare, FOO_OLD, age=DEAD_AGE)
+    assert not (bare / "state" / "warp" / FOO_OLD / "halted.json").exists()
+
+    assert _reap(bare)["reaped"] == [FOO_OLD]
+
+    marker = json.loads((bare / "state" / "warp" / FOO_OLD / "halted.json").read_text(encoding="utf-8"))
+    assert pause_resume._epoch(marker["halted_at"]) >= now - 1
+    assert abs(pause_resume._epoch(marker["last_signal_at"]) - (now - DEAD_AGE)) < 60
+    assert unlanded_ask._fresh_stop(bare, FOO_OLD, {}) == stop
+
+
+def test_the_last_sign_of_life_is_the_later_of_stage_stamp_and_record_file(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run, pause_resume
+
+    def signal(name, stage, file_age):
+        rec = tmp_path / name
+        rec.mkdir()
+        if stage is not None:
+            stamp = datetime.fromtimestamp(now - stage, timezone.utc).isoformat()
+            (rec / "run-stage.json").write_text(json.dumps({"stage": "executing", "last_activity_at": stamp}), encoding="utf-8")
+        if file_age is not None:
+            (rec / "run.json").write_text("{}", encoding="utf-8")
+            os.utime(rec / "run.json", (now - file_age,) * 2)
+        halted_run.write_halt_marker(rec, halted="abandoned_at_minted", sizing_rel=None, reason="found dead")
+        return pause_resume._epoch(json.loads((rec / "halted.json").read_text(encoding="utf-8")).get("last_signal_at"))
+
+    now = time.time()
+    assert abs(signal("stage", 500, 9000) - (now - 500)) < 2
+    assert abs(signal("file", 9000, 500) - (now - 500)) < 2
+    assert abs(signal("fresh-file-old-stamp", 9000, None) - (now - 9000)) < 2
+    assert signal("none", None, None) is None

@@ -42,7 +42,7 @@ def test_mutating_set_is_the_documented_verb_list():
 
 
 def _hold(mod, lock: Path) -> int:
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
     assert mod._try_os_lock(fd)
     return fd
 
@@ -97,7 +97,7 @@ def test_while_held_both_protocols_see_the_lock(mod, tmp_path):
     with mod._registry_write_lock():
         assert old.read_text(encoding="utf-8") == str(os.getpid())
         with pytest.raises(FileExistsError):
-            os.close(os.open(old, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            os.close(os.open(old, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
         fd = os.open(old, os.O_RDWR)
         try:
             assert not mod._try_os_lock(fd)

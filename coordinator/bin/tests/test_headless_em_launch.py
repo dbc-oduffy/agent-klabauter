@@ -683,6 +683,24 @@ def test_claude_new_session_is_created_under_the_reported_id(platform, name, cap
     assert json.loads(out.out) == {"name": name, "id": _UID[:8], "session_id": _UID}
 
 
+def test_claude_session_loads_the_box_plugin_unless_the_caller_names_one_or_the_job_keeps_its_own(tmp_path, monkeypatch, capsys) -> None:
+    for name in ("coordinator", "hooks-module/watch", "hooks-module/module"):
+        (tmp_path / "clone" / name / ".claude-plugin").mkdir(parents=True)
+        (tmp_path / "clone" / name / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("coordinator_core.content_root.read_content_root", lambda: str(tmp_path / "clone"))
+
+    def folders(argv) -> list[str]:
+        return [value for flag, value in zip(argv, argv[1:]) if flag == "--plugin-dir"]
+
+    _, seen, _ = _bg("linux", capsys)
+    assert folders(seen[-1][0]) == [str(tmp_path / "clone" / p) for p in ("hooks-module/watch", "hooks-module/module", "coordinator")]
+    _, seen, _ = _bg("linux", capsys, extra=["--plugin-dir", "/mine"])
+    assert folders(seen[-1][0]) == ["/mine"]
+    _job(_UID)
+    _, seen, _ = _bg("linux", capsys, resume=_UID)
+    assert seen[-1][0][1:] == ["--bg", "--resume", _UID]
+
+
 @pytest.mark.parametrize("name", [None, "fleet-a"])
 @pytest.mark.parametrize("value", [_UID, _UID[:8], "fleet-a"])
 def test_claude_resume_of_a_stopped_bg_session_passes_no_flags(value, name, capsys) -> None:

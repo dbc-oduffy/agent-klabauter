@@ -176,6 +176,12 @@ def refresh_installs(clone: Path) -> dict:
         )
     except Exception as exc:  # noqa: BLE001
         out["unimatrix"] = f"error: {type(exc).__name__}: {exc}"
+    try:
+        router = klabauter_freshness_apply.settle_router(clone, home)
+        if router is not None:
+            out["router"] = router
+    except Exception as exc:  # noqa: BLE001
+        out["router"] = f"error: {type(exc).__name__}: {exc}"
     try:  # without the job no pass moves the box links to the new code
         job = klabauter_freshness_apply.ensure_link_job(clone, home)
         if job is not None:
@@ -471,6 +477,9 @@ def _run_roll(clone: Path, now: bool) -> dict:
                 outcome="front_door_unanswered",
                 reason=f"the engine is level but its front door did not answer in {FRONT_DOOR_WAIT_SECS:g}s",
             )
+        router = str((payload.get("installs") or {}).get("router") or "")
+        if payload["ok"] and router.startswith("error"):
+            payload.update(ok=False, outcome="router_not_ours", reason=f"the engine is level but its messages are not: {router}")
     head = skew.read_engine_source_head_bytes(clone) or b""
     payload["source_head"] = head.decode("utf-8", "replace").strip()
     try:

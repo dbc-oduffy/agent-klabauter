@@ -135,7 +135,7 @@ Group-EM's send-cooldown's job, not this module's writer's.
 SATURATION: every poll form (`--once`, `--until-event`, the held loop) judges this box and every
 fleet-snapshot box through `_saturation_tick` and emits one `SATURATION box=...` line, naming the
 heaviest processes with session@repo, when a box's busy streak reaches `box.saturation_ticks`. The
-tick makes no ssh call and the G-EM decides any kill. A fired line for the local Windows box also
+tick makes no ssh call for it, and the line stops nothing. A fired line for the local Windows box also
 carries a `storm:` segment from `proc_storm.sample`, which holds that tick for its window.
 
 PROCESS-LOAD: on Windows, both tick forms check one `process_load` workload unit, or one part of it,
@@ -2375,7 +2375,7 @@ def _stdin_python_tick(
         prev = _load_prev_record(repo_root).get("orphans")
         prev = prev if isinstance(prev, dict) else {}
         live = {f"{r.pid}:{r.ctime}" for r in census}
-        record = {k: True for k in prev if k in live}
+        record = {k: v for k, v in prev.items() if k in live}
         for hit in orphan_reap.reap_stdin_python(census, _host_primitives()):
             key = f"{hit['pid']}:{hit['ctime']}"
             record[key] = True
@@ -2397,9 +2397,57 @@ def _stdin_python_tick(
                     box_send.send(box_registry.local_box_id(), owner, line)
                 except Exception:
                     pass
+        _waiting_shell_lines(emit, census, record)
         return record
     except Exception:
         return None
+
+
+_WAITING_SHELL_REPEAT_S = 86400.0
+
+
+def _shell_facts(pid: int) -> tuple:
+    """`(cpu seconds, folder, command)` of `pid`, "?" for each that cannot be read."""
+    import psutil
+
+    facts = []
+    for read in (
+        lambda p: round(sum(p.cpu_times()[:2])), lambda p: p.cwd(), lambda p: " ".join(" ".join(p.cmdline()).split()),
+    ):
+        try:
+            facts.append(read(psutil.Process(pid)))
+        except (psutil.Error, OSError):
+            facts.append("?")
+    return tuple(facts)
+
+
+def _waiting_shell_lines(emit: Callable[[str], None], census: Any, record: dict) -> None:
+    """One `WAITING-SHELL` line a day per shell `orphan_reap.waiting_shells` finds; `record` keeps when.
+    Ends none, and sends the line nowhere: a command line can hold a secret, so it stays in this output. Never raises."""
+    try:
+        _emit_waiting_shells(emit, census, record)
+    except Exception:
+        pass
+
+
+def _emit_waiting_shells(emit: Callable[[str], None], census: Any, record: dict) -> None:
+    from coordinator_core.bash_guards._host_probe import ctime_units_per_second
+    from coordinator_core.box_memory import orphan_reap, pressure
+
+    clock, now = time.time(), pressure.now_ctime()
+    for row, parent in orphan_reap.waiting_shells(census, now):
+        key = f"{row.pid}:{row.ctime}"
+        told = record.get(key)
+        if isinstance(told, float) and 0 <= clock - told < _WAITING_SHELL_REPEAT_S:
+            continue
+        record[key] = float(clock)
+        cpu, folder, command = _shell_facts(row.pid)
+        hours = (now - row.ctime) / ctime_units_per_second() / 3600
+        emit(
+            f"WAITING-SHELL pid={row.pid} age_h={hours:.0f} cpu_s={cpu} parent={parent} folder={ascii(folder)} "
+            f"command_end={ascii(command[-80:])}: no working child in this sample. A live session may still wait for "
+            "it: ask before ending it."
+        )
 
 
 def _held_runs_tick(repo_root: str, emit: Callable[[str], None]) -> None:

@@ -1440,14 +1440,39 @@ def _argv_list_elts(
     return None
 
 
-def _is_fixed_interpreter_expr(expr: ast.expr) -> bool:
+def _interpreter_names(func_defs: Mapping, relpath: str, fn: ast.AST | None) -> frozenset[str]:
+    """Names `fn` binds once, to a call of a function of the same file that returns `sys.executable`
+    on some path: such a function answers which interpreter to start, so the name holds one."""
+    if fn is None:
+        return frozenset()
+    bound: dict[str, int] = {}
+    found: set[str] = set()
+    for node in _walk(fn):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound[node.id] = bound.get(node.id, 0) + 1
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+            continue
+        if not (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)):
+            continue
+        chooser = func_defs.get((relpath, node.value.func.id))
+        if chooser is not None and any(
+            isinstance(sub, ast.Return) and sub.value is not None and _is_fixed_interpreter_expr(sub.value)
+            for sub in _walk(chooser)
+        ):
+            found.add(node.targets[0].id)
+    return frozenset(name for name in found if bound[name] == 1 and name not in _func_params(fn))
+
+
+def _is_fixed_interpreter_expr(expr: ast.expr, interpreters: frozenset[str] = frozenset()) -> bool:
     """True for `sys.executable` -- the one program name in this tree that is FIXED while the
-    thing actually being run varies.
+    thing actually being run varies -- and for a name in `interpreters` (`_interpreter_names`).
 
     Deliberately just this. A parameter named `interpreter` might hold a fixed interpreter or
     might be the very thing varying per iteration, and a suppressor that guessed would silence
     a real fan-out over interpreters. `sys.executable` is unambiguous: it is this process's own
     interpreter, constant for the run."""
+    if isinstance(expr, ast.Name):
+        return expr.id in interpreters
     return (
         isinstance(expr, ast.Attribute)
         and expr.attr == "executable"
@@ -1457,7 +1482,7 @@ def _is_fixed_interpreter_expr(expr: ast.expr) -> bool:
 
 
 def _program_identity_expr(
-    argv_arg: ast.expr, bindings: dict[str, ast.expr] | None = None
+    argv_arg: ast.expr, bindings: dict[str, ast.expr] | None = None, interpreters: frozenset[str] = frozenset()
 ) -> ast.expr | None:
     """The expression that names WHICH PROGRAM this spawn runs -- argv[0] normally, but argv[1]
     when argv[0] is a fixed interpreter.
@@ -1477,7 +1502,7 @@ def _program_identity_expr(
     if not elts:
         return _argv0_expr(argv_arg, bindings)
     head = elts[0]
-    if not _is_fixed_interpreter_expr(head):
+    if not _is_fixed_interpreter_expr(head, interpreters):
         return head
     if len(elts) < 2:
         return None
@@ -1489,7 +1514,8 @@ def _program_identity_expr(
 
 
 def _program_identity_varies_with_loop_target(
-    call: ast.Call, tainted: frozenset[str], bindings: dict[str, ast.expr] | None = None
+    call: ast.Call, tainted: frozenset[str], bindings: dict[str, ast.expr] | None = None,
+    interpreters: frozenset[str] = frozenset(),
 ) -> bool:
     """DISCRIMINATOR 11 -- a different PROGRAM each iteration, read at the slot that actually
     names the program.
@@ -1505,7 +1531,7 @@ def _program_identity_varies_with_loop_target(
     discriminator 6 already shipped once."""
     if not tainted or not call.args:
         return False
-    identity = _program_identity_expr(call.args[0], bindings)
+    identity = _program_identity_expr(call.args[0], bindings, interpreters)
     if identity is None:
         return False
     return bool(_names_in(identity) & tainted)
@@ -2551,6 +2577,36 @@ def _summarise(record: _FileRecord) -> _FileSummary:
     )
 
 
+_HARNESS_PACKAGE = "coordinator_core.testing"
+
+
+def _runner_key(relpath: str, name: str) -> str:
+    """The key of a runner in `runner_shaped_funcs`: its bare name, or `coordinator_core.testing:<name>`
+    for one of the test harness (`_is_runner_shaped`)."""
+    in_harness = _relpath_to_module(relpath).startswith(_HARNESS_PACKAGE + ".")
+    return f"{_HARNESS_PACKAGE}:{name}" if in_harness else name
+
+
+def _is_runner_shaped(index: _FuncIndex, relpath: str, call: ast.Call, callee: str, scope_fns: list) -> bool:
+    """Route e knows a runner by its bare name only. The harness stands in for `subprocess` and so has
+    a `run` and a `call`. In a file with no `from` import of the harness, a method of that name
+    (`ws.call("thread/read", ...)`) and a function that stands in the calling one are others; a bare
+    name bound any other way (`run = runner or _run_grok`) can be a spawner and counts."""
+    if callee in index.runner_shaped_funcs:
+        return True
+    if f"{_HARNESS_PACKAGE}:{callee}" not in index.runner_shaped_funcs:
+        return False
+    imported = index.resolved_imports_by_file.get(relpath, {})
+    if any(f"{module}.{orig}".startswith(_HARNESS_PACKAGE) for pairs in imported.values() for orig, module in pairs):
+        return True
+    return isinstance(call.func, ast.Name) and not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == callee
+        for fn in scope_fns
+        for node in _walk(fn)
+        if node is not fn
+    )
+
+
 def _merge_summaries(summaries: list[_FileSummary]) -> _FuncIndex:
     """The cross-file half of the old `_build_func_index`: merges `summaries` IN DISCOVERY ORDER
     (which is what keeps `runner_shaped_funcs` first-writer-wins by bare name), resolves
@@ -2583,8 +2639,8 @@ def _merge_summaries(summaries: list[_FileSummary]) -> _FuncIndex:
                 index.same_module_direct_spawn[(relpath, name)] = True
                 if func.verb_gated is not None:
                     index.verb_gated_spawn_verbs[(relpath, name)] = frozenset(func.verb_gated)
-            if func.runner_param is not None and name not in index.runner_shaped_funcs:
-                index.runner_shaped_funcs[name] = func.runner_param
+            if func.runner_param is not None:
+                index.runner_shaped_funcs.setdefault(_runner_key(relpath, name), func.runner_param)
 
     for summary in summaries:
         for name, methods, called in summary.objects:
@@ -5202,6 +5258,7 @@ def _file_verdicts(
             node,
             loop_visitor.call_loop_taint.get(key, frozenset()),
             loop_visitor.call_argv0_bindings.get(key),
+            _interpreter_names(index.func_defs, relpath, index.func_defs.get((relpath, enclosing))),
         ):
             continue
         # Discriminator 8: argv0 varies with the loop target ACROSS ONE HELPER HOP -- the
@@ -5381,7 +5438,7 @@ def _file_verdicts(
             # argument position 0) and THIS call passes an argv-shaped argument.
             if (
                 route is None
-                and callee in index.runner_shaped_funcs
+                and _is_runner_shaped(index, relpath, node, callee, scope_fns)
                 and _call_arg_is_argv_shaped(node, 0)
                 and not _calls_inprocess_object(index, relpath, node, scope_fns)
             ):
@@ -6216,6 +6273,7 @@ _DISCRIMINATOR_PINS: dict[str, tuple[str, ...]] = {
         "test_discriminator_argv_binding_declines_shlex_split_of_a_non_tainted_command",
         "test_discriminator_argv_binding_declines_a_non_shlex_call_rhs",
     ),
+    "_interpreter_names": ("test_discriminator_chosen_interpreter_declines_another_program",),
     "_argv0_varies_through_helper": (
         "test_discriminator_argv0_through_helper_declines_a_constant_program",
         "test_discriminator_argv0_through_helper_declines_an_unfilled_slot",
@@ -7034,6 +7092,25 @@ def test_the_idle_tick_gate_is_no_per_item_spawn() -> None:
     assert not [s for s in sites if s[0] == "coordinator_core/ops/dispatch_emit/stranded_wait.py"]
 
 
+@pytest.mark.parametrize("caller, reported", [
+    ("async def check(ws, items):\n    for item in items:\n        await ws.call('thread/read', {'id': item})\n", []),
+    ("from coordinator_core.testing import git_setup\n\ndef check(items):\n    for item in items:\n"
+     "        git_setup.call(['git', 'show', item])\n", ["call"]),
+    ("def check(items):\n    def call(name):\n        return name\n    for item in items:\n        call(f'a {item}')\n", []),
+    ("def check(items, runner):\n    call = runner\n    for item in items:\n        call(['git', 'show', item])\n", ["call"]),
+], ids=["method", "from-import", "nested-function", "bound-name"])
+def test_route_e_tells_a_runner_of_the_test_harness_from_another_function_of_its_name(
+    tmp_path: Path, caller: str, reported: list
+) -> None:
+    harness = tmp_path / "coordinator_core" / "testing"
+    harness.mkdir(parents=True)
+    (harness / "git_setup.py").write_text(
+        "import subprocess\n\ndef call(argv):\n    return subprocess.run(argv).returncode\n", encoding="utf-8")
+    (tmp_path / "caller.py").write_text(caller, encoding="utf-8")
+    sites = [v for v in find_unbatched_per_item_spawns((tmp_path,)) if v.path.endswith("caller.py")]
+    assert [v.callee for v in sites] == reported
+
+
 def test_route_e_negative_argument_not_argv_shaped(tmp_path: Path) -> None:
     """Negative control that survives AC11: route e reads the call site's argument SHAPE, and a
     bare `Name` is not statically an argv. Conservative by construction -- see
@@ -7659,6 +7736,49 @@ def test_discriminator_program_identity_behind_a_fixed_interpreter_not_flagged(t
         encoding="utf-8",
     )
     assert find_unbatched_per_item_spawns((tmp_path,)) == []
+
+
+_CHOOSER_SRC = (
+    "import shutil\n"
+    "import subprocess\n"
+    "import sys\n"
+    "\n"
+    "def _chosen():\n"
+    "    for name in ('python3', 'python'):\n"
+    "        if shutil.which(name):\n"
+    "            return shutil.which(name)\n"
+    "    return {fallback}\n"
+    "\n"
+    "def run_all(scripts):\n"
+    "    program = _chosen()\n"
+    "    for script in scripts:\n"
+    "{rebind}"
+    "        subprocess.run({argv})\n"
+)
+
+
+def _chooser_sites(tmp_path: Path, fallback: str, rebind: str, argv: str) -> list[tuple[str, str]]:
+    (tmp_path / "chosen.py").write_text(
+        _CHOOSER_SRC.format(fallback=fallback, rebind=rebind, argv=argv), encoding="utf-8")
+    return [(site.enclosing, site.callee) for site in find_unbatched_per_item_spawns((tmp_path,))]
+
+
+def test_discriminator_program_identity_looks_past_a_chosen_interpreter(tmp_path: Path) -> None:
+    """Discriminator 11 looks past an interpreter that a function of the same file chose, too."""
+    assert _chooser_sites(tmp_path, "sys.executable", "", "[program, script]") == []
+
+
+@pytest.mark.parametrize("fallback, rebind, argv", [
+    ("'git'", "", "[program, script]"),
+    ("sys.executable", "", "[program, '-m', script]"),
+    ("sys.executable", "", "[program, 'tool.py', script]"),
+    ("sys.executable", "        program = 'git'\n", "[program, script]"),
+], ids=["no-interpreter", "flag", "fixed-script", "rebound"])
+def test_discriminator_chosen_interpreter_declines_another_program(
+    tmp_path: Path, fallback: str, rebind: str, argv: str
+) -> None:
+    violations = _chooser_sites(tmp_path, fallback, rebind, argv)
+    assert violations == [("run_all", "run")]
 
 
 def test_discriminator_program_identity_declines_behind_an_interpreter_flag(tmp_path: Path) -> None:

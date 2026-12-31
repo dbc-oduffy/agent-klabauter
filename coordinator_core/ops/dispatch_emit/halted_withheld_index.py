@@ -1251,6 +1251,7 @@ def _stale_after_days_raw() -> object:
 
     try:
         from coordinator_core._settings_home import settings_home
+        from coordinator_core.shared_read import read_bytes_shared
 
         mdir = settings_home() / "machine-local"
     except Exception:  # noqa: BLE001 -- no settings home: the default horizon applies
@@ -1259,7 +1260,7 @@ def _stale_after_days_raw() -> object:
     section, _, leaf = STALE_AFTER_DAYS_KEY.partition(".")
     for fname in ("registry.toml", "registry.local.toml"):
         try:
-            data = tomllib.loads((mdir / fname).read_text(encoding="utf-8"))
+            data = tomllib.loads(read_bytes_shared(mdir / fname).decode("utf-8"))
         except (OSError, ValueError):
             continue
         nested = data.get(section)

@@ -1,7 +1,11 @@
 """Pure native-tool projections; no resident engine, subprocess or fleet writes."""
+import logging
+
+import pytest
+
 from coordinator_core.host_hooks.codex_adapter import CodexAdapter
 from coordinator_core.host_hooks.codex_tools import patch_events
-from coordinator_core.host_hooks import backstop, tool_policy
+from coordinator_core.host_hooks import backstop, codex_tools, tool_policy
 from coordinator_core.host_hooks.contract import HostEvent
 
 
@@ -28,7 +32,7 @@ def test_ambiguous_patch_checks_path_without_fabricating_body(tmp_path):
     (tmp_path / "CLAUDE.md").write_text("same\nsame\n", encoding="utf-8")
     events, warnings = patch_events(_patch("*** Begin Patch\n*** Update File: CLAUDE.md\n@@\n-same\n+new\n*** End Patch", str(tmp_path)))
     assert events[0]["tool_input"] == {"file_path": str(tmp_path / "CLAUDE.md")}
-    assert warnings
+    assert not warnings
 
 
 def test_native_patch_command_never_reaches_shell_backstop(monkeypatch):
@@ -93,3 +97,43 @@ def test_patch_events_share_the_whole_patch_projection(tmp_path):
     assert [p["file_path"] for p in events[0]["patch_projections"]] == [str(tmp_path / "x.py"), str(tmp_path / "y.py")]
     single, _ = patch_events(_patch("*** Begin Patch\n" + x + "*** End Patch", str(tmp_path)))
     assert "patch_projections" not in single[0]
+
+
+@pytest.mark.parametrize("body", [
+    "*** Update File: inventory.md\n@@\n+- one more line",
+    "*** Update File: inventory.md\n@@\n-same\n+new",
+    "*** Delete File: inventory.md",
+])
+def test_a_body_that_could_not_be_worked_out_is_logged_and_not_told_to_the_model(tmp_path, monkeypatch, caplog, body):
+    """Seen on 25 December: a research worker took the note on its append for a refusal and ended its run after 25 minutes."""
+    from coordinator_core.write_guards import engine
+    checked = []
+    monkeypatch.setattr(engine, "evaluate", lambda payload, **kwargs: checked.append(payload["tool_input"]["file_path"]) or {})
+    (tmp_path / "inventory.md").write_text("same\nsame\n", encoding="utf-8")
+    with caplog.at_level(logging.INFO, logger="coordinator_core.host_hooks.codex_tools"):
+        assert tool_policy.evaluate(_patch(f"*** Begin Patch\n{body}\n*** End Patch", str(tmp_path))) == {}
+    assert checked == [str(tmp_path / "inventory.md")]
+    assert "inventory.md" in caplog.text
+
+
+@pytest.mark.parametrize("patch", [
+    "x" * (codex_tools.MAX_PATCH + 1),
+    "*** Update File: a.txt",
+    "*** Begin Patch\n*** Rename File: a.txt\n*** End Patch",
+    "*** Begin Patch\n*** Update File: a.txt\n@@\n+x\n*** End Patch",
+    "*** Begin Patch\n" + "".join(f"*** Delete File: /x/{i}.txt\n" for i in range(codex_tools.MAX_TARGETS + 1)) + "*** End Patch",
+])
+def test_a_note_on_what_was_not_checked_says_first_that_the_patch_is_allowed(monkeypatch, patch):
+    from coordinator_core.write_guards import engine
+    monkeypatch.setattr(engine, "evaluate", lambda payload, **kwargs: {})
+    out = tool_policy.evaluate(_patch(patch))
+    assert set(out) == {"additionalContext"} and out["additionalContext"].startswith("Allowed. ")
+
+
+def test_an_append_to_a_refused_path_is_still_refused(tmp_path, monkeypatch):
+    from coordinator_core.write_guards import engine
+    monkeypatch.setattr(engine, "evaluate", lambda payload, **kwargs: {
+        "hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": payload["tool_input"]["file_path"]}})
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    out = tool_policy.evaluate(_patch("*** Begin Patch\n*** Update File: a.txt\n@@\n+y\n*** End Patch", str(tmp_path)))
+    assert out == {"permissionDecision": "deny", "permissionDecisionReason": str(tmp_path / "a.txt")}

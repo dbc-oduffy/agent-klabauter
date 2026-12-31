@@ -284,6 +284,10 @@ class TestProcessBudget:
 
 
 class TestHandler:
+    @pytest.fixture(autouse=True)
+    def _publishing_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_PUBLISHING", "on")
+
     def test_non_list_paths_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="paths"):
             asyncio.run(mod._percolate_run_identity_check({"dest": str(tmp_path), "paths": "a.txt"}))

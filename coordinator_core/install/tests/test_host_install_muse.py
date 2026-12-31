@@ -77,6 +77,16 @@ def test_existing_tui_and_tools_keys_survive_in_order(tmp_path: Path) -> None:
     assert list(doc)[:5] == list(seed)
 
 
+def test_repairs_preseed_without_schema_version(tmp_path: Path) -> None:
+    mcp = {"project-rag": {"command": "/example/project-rag-mcp", "args": []}}
+    _seed(tmp_path, {"mcpServers": mcp})
+
+    assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
+    current = json.loads(_file(tmp_path).read_text())
+    assert current["schema_version"] == 1
+    assert current["mcpServers"] == mcp
+
+
 def test_second_run_reports_current_and_leaves_bytes_identical(tmp_path: Path) -> None:
     him.apply(tmp_path, _env(tmp_path))
     first = _file(tmp_path).read_bytes()
@@ -162,7 +172,7 @@ def test_held_lock_skips_and_writes_nothing(tmp_path: Path) -> None:
 
     _file(tmp_path).parent.mkdir(parents=True)
     lock = _file(tmp_path).parent / him.LOCK_FILE
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
     try:
         assert _try_lock(fd)
         r = him.apply(tmp_path, _env(tmp_path))
@@ -207,6 +217,16 @@ def test_a_stale_owned_hook_is_replaced_not_duplicated_and_verify_names_the_even
     assert him.verify(tmp_path, _env(tmp_path)) == ["hooks.SessionEnd"]
     assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
     assert [h["command"] for h in _handlers(tmp_path, "SessionEnd")] == [him.hook_command("SessionEnd")]
+
+
+def test_a_registry_row_written_under_the_modules_old_name_is_replaced_not_doubled(tmp_path: Path) -> None:
+    old = {"type": "command", "command": him.hook_command("SessionStart").replace("host_session_registry", "external_registry")}
+    assert old["command"] != him.hook_command("SessionStart")
+    _seed(tmp_path, {"hooks": {"SessionStart": [{"matcher": "", "hooks": [old]}]}})
+    him.apply(tmp_path, _env(tmp_path))
+    commands = [h["command"] for h in _handlers(tmp_path, "SessionStart")]
+    assert old["command"] not in commands
+    assert commands.count(him.hook_command("SessionStart")) == 1
 
 
 def test_a_near_miss_foreign_handler_survives_apply(tmp_path: Path) -> None:
@@ -297,7 +317,7 @@ def test_a_stale_host_guard_group_is_replaced_not_duplicated(tmp_path: Path) -> 
 
 
 def test_the_host_guard_matcher_covers_the_muse_shell_and_edit_tools_and_names_the_guard_script(tmp_path: Path) -> None:
-    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch", "subagent_spawn", "send_session_message", "list_peer_sessions"}
+    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch", "spawn_agent", "subagent", "subagent_spawn", "send_session_message", "list_peer_sessions"}
     assert him.GUARD_HOOK_SCRIPT == "unimatrix-host-guard.py"
     him.apply(tmp_path, _env(tmp_path))
     assert [g["matcher"] for g in _guard_groups(tmp_path)] == [him.GUARD_HOOK_MATCHER]

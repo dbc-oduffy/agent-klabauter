@@ -89,6 +89,7 @@ import tempfile
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Every test here invokes each fixed CLI as a REAL subprocess with
 # PYTHONPATH unset -- an in-process import cannot reproduce the
@@ -226,13 +227,13 @@ def test_age_sweep_lessons_apply_path_imports_coordinator_core() -> None:
         os.makedirs(lessons_dir, exist_ok=True)
         with open(os.path.join(lessons_dir, "aged-entry.yaml"), "w", encoding="utf-8") as fh:
             fh.write("scope: universal\ncreated: 2020-01-01\ntext: probe entry\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "init", "-q", scratch],
             check=True,
             env=env,
             **no_console_creationflags(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", scratch, "add", "state/lessons/aged-entry.yaml"],
             check=True,
             env=env,
@@ -240,7 +241,7 @@ def test_age_sweep_lessons_apply_path_imports_coordinator_core() -> None:
         )
         # The moved source must exist in HEAD, as a real aged lesson does:
         # `git commit -- <old path>` rejects a path git has never committed.
-        subprocess.run(
+        git_setup.run(
             [
                 "git", "-C", scratch, "-c", "user.name=probe",
                 "-c", "user.email=probe@example.invalid", "commit", "-q",
@@ -924,6 +925,7 @@ _RESOLVER_FAMILY_BY_FILE = {
     "vibe-status-companion.py": frozenset({"env_first"}),
     "cadence-push-job.py": frozenset({"env_first"}),
     "check-dispatch-event-parity.py": frozenset({"env_first"}),
+    "claude-ue-bootstrap.py": frozenset({"env_first"}),
     "check-doctrine-citations.py": frozenset({"env_first"}),
     "measure-codex-hook-budget.py": frozenset({"env_first"}),
     "measure-refire-submit-legs.py": frozenset({"env_first"}),

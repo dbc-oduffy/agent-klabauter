@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
 
@@ -40,7 +41,7 @@ _GIT_ENV = {
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

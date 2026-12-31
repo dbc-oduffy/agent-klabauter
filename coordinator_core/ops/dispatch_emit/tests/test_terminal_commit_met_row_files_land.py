@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -20,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, Commi
 from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import met_row_files
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -30,7 +32,7 @@ _SETTER = "coordinator/bin/setter.py"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -78,7 +80,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def _stage(repo: Path, paths: tuple = ("a.py",)) -> None:
-    _write(repo, "a.py", "a\n")
+    journaled_write(repo, RUN, "a.py", "a\n")
     _write(repo, "reports/C1.md", "DONE: wired\n")
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=paths, report="reports/C1.md"),))
     _write(repo, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
@@ -108,7 +110,7 @@ def _met(**fields) -> dict:
 
 def test_met_row_file_left_dirty_refuses_and_names_it(repo):
     _stage(repo)
-    _write(repo, _SETTER, "new\n")
+    journaled_write(repo, RUN, _SETTER, "new\n")
     out = _call(repo, _met(root_read=_SETTER))
     assert out.get("refused") == terminal_commit.POST_COMMIT_PATH_UNLANDED, out
     assert out.get("unlanded") == [_SETTER], out
@@ -118,14 +120,14 @@ def test_met_row_file_left_dirty_refuses_and_names_it(repo):
 
 def test_met_row_file_cited_by_met_by_refuses_too(repo):
     _stage(repo)
-    _write(repo, _SETTER, "new\n")
+    journaled_write(repo, RUN, _SETTER, "new\n")
     out = _call(repo, _met(met_by=f"edited {_SETTER}"))
     assert out.get("refused") == terminal_commit.POST_COMMIT_PATH_UNLANDED, out
 
 
 def test_met_row_file_in_the_landed_set_commits(repo):
     _stage(repo, ("a.py", _SETTER))
-    _write(repo, _SETTER, "new\n")
+    journaled_write(repo, RUN, _SETTER, "new\n")
     out = _call(repo, _met(root_read=_SETTER), ("a.py", _SETTER))
     assert out["committed"] is True, out
     assert _SETTER in _git(repo, "log", "--name-only", "--format=")
@@ -140,7 +142,7 @@ def test_met_row_naming_a_clean_file_does_not_refuse(repo):
 def test_gitignored_and_machine_local_paths_never_ride_the_commit(repo):
     ignored = "scratch/gen/f.txt"
     local = ".coordinator-local/gen/r.md"
-    _write(repo, "a.py", "a\n")
+    journaled_write(repo, RUN, "a.py", "a\n")
     _write(repo, ignored, "x\n")
     _write(repo, local, "r\n")
     _write(repo, "reports/C1.md", f"DONE: wired\ncreated-under-prefix: {ignored}\ncreated-under-prefix: {local}\n")

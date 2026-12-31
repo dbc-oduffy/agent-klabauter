@@ -249,6 +249,49 @@ def test_unimatrix_roll_pass_spawns_no_process_of_its_own(monkeypatch, box):
     apply._run_unimatrix(box[0], box[1], None)
 
 
+_OURS = {"pid": 5, "program": "unimatrix-peer-router.py", "ours": True}
+_NATIVE = {"pid": 7, "program": "the native engine's server", "ours": False}
+_NOBODY = {"pid": None, "program": None, "ours": False}
+_SILENT = {"pid": 9, "program": "unknown", "ours": False}
+
+
+@pytest.mark.parametrize("holders, recorded, want, restarts", [
+    ([_OURS], True, "pid 5, unimatrix-peer-router.py", 0),
+    ([_NATIVE, _OURS], True, "pid 5, unimatrix-peer-router.py", 1),
+    ([_NATIVE, _NATIVE], True, "error: routed by pid 7, the native engine's server, not by unimatrix-peer-router.py", 1),
+    ([_NOBODY, _OURS], True, "pid 5, unimatrix-peer-router.py", 1),
+    ([_NOBODY], False, None, 0),
+    ([_SILENT] * 3, True, "error: routed by pid 9, unknown, not by unimatrix-peer-router.py", 0),
+    ([_SILENT, _OURS], True, "pid 5, unimatrix-peer-router.py", 0),
+    ([_SILENT, _SILENT, _NATIVE, _SILENT, _OURS], True, "pid 5, unimatrix-peer-router.py", 1),
+    ([{}], True, None, 0),
+])
+def test_an_install_takes_the_routing_back_once_and_names_who_has_it(monkeypatch, box, holders, recorded, want, restarts) -> None:
+    dest = _dest(box)
+    (dest / "router").mkdir(parents=True)
+    if recorded:
+        (dest / "router" / "router.pid.json").write_text("{}", encoding="utf-8")
+    left, asked = list(holders), []
+    installer = SimpleNamespace(
+        installed_router_holder=lambda d: left.pop(0), restart_installed_router=lambda d, say: asked.append(d)
+    )
+    monkeypatch.setattr(apply, "_load_unimatrix_installer", lambda checkout: installer)
+    monkeypatch.setattr(apply, "ROUTER_ASK_PAUSES_S", (0.0, 0.0))
+    assert apply.settle_router(*box) == want
+    assert len(asked) == restarts and left == []
+
+
+def test_a_box_with_unimatrix_off_is_not_asked_who_routes(monkeypatch, box) -> None:
+    def never(checkout) -> None:
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(apply, "_load_unimatrix_installer", never)
+    assert apply.settle_router(*box) is None
+    _dest(box).mkdir()
+    (_dest(box) / "DISABLED").write_text("", encoding="utf-8")
+    assert apply.settle_router(*box) is None
+
+
 def _verify_fixture(box, *, send_dest="send\n", router_dest="router\n", launcher_stamp="abc123"):
     import json
 

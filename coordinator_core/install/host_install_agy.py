@@ -1,10 +1,11 @@
-"""agy writer: one example-retrieval-repo mcpServers entry in mcp_config.json.
+"""agy writer: the this-repo and reference-library mcpServers entries in mcp_config.json.
 
-apply() reads and writes one config file: the JSON-merged example-retrieval-repo entry in
+apply() reads and writes one config file: the two JSON-merged entries in
 HostPlan.config_path. It never writes agy's hooks.json (wiring is DoE's). Other servers and top-level keys are preserved
-(values and order; whitespace is re-serialised). An existing example-retrieval-repo entry is never overwritten:
-equal to ours, or project-rag's own `project-rag-mcp` stdio launcher, it is current, otherwise
-drift. The one exception is an entry holding only our address under `url`, a key agy does not read: it moves to `serverUrl`. A config that is unreadable or not a JSON object, or
+(values and order; whitespace is re-serialised). An existing entry of either name is never overwritten:
+equal to ours, or project-rag's own `project-rag-mcp --server <name>` stdio launcher, it is current, otherwise
+drift, and nothing is written. The one exception is an entry holding only our address under `url`, a key agy does not read: it moves to `serverUrl`.
+Our own retired example-retrieval-repo entry is removed; any other example-retrieval-repo entry stays, with a note. A config that is unreadable or not a JSON object, or
 whose mcpServers is not an object, is reported malformed and left byte-identical.
 """
 from __future__ import annotations
@@ -18,7 +19,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
-from coordinator_core.install.host_targets import HOST_AGY, MCP_SERVER_NAME, HostPlan, plan
+from coordinator_core.install.host_targets import (HOST_AGY, RETIRED_MCP_SERVER_NAME, HostPlan, foreign_differences, plan,
+                                                   retired_entry_note, server_urls)
 from coordinator_core.install.timeouts import HOST_PLUGIN_CLI_SECS
 
 DEFAULT_HOST = "127.0.0.1"
@@ -44,14 +46,14 @@ class AgyApply:
 
 
 def expected_url(env: Mapping[str, str]) -> str:
-    """The example-retrieval-repo Streamable HTTP address: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
+    """The daemon's base MCP url: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
     host = env.get("PROJECT_RAG_HTTP_HOST") or DEFAULT_HOST
     port = env.get("PROJECT_RAG_HTTP_PORT") or DEFAULT_PORT
     return f"http://{host}:{port}/mcp"
 
 
 def render_entry(url: str) -> dict[str, Any]:
-    """The example-retrieval-repo mcpServers value; agy remote servers use `serverUrl` (httpUrl and SSE are unsupported)."""
+    """One mcpServers value; agy remote servers use `serverUrl` (httpUrl and SSE are unsupported)."""
     return {"serverUrl": url}
 
 
@@ -77,15 +79,25 @@ def _atomic_write(path: Path, data: str) -> None:
         raise
 
 
-def _is_rag_stdio_launcher(entry: Any) -> bool:
-    """True for project-rag's own stdio reconnect-shim entry: a `command` naming `project-rag-mcp` (`.cmd` on win32), no `serverUrl`."""
+def _is_rag_stdio_launcher(entry: Any, server: str) -> bool:
+    """True for project-rag's own stdio reconnect-shim entry for `server`: `project-rag-mcp` (`.cmd` on win32) with `--server <server>`, no `serverUrl`."""
     if not isinstance(entry, dict) or "serverUrl" in entry:
+        return False
+    args = entry.get("args")
+    if not isinstance(args, list) or args[-2:] != ["--server", server]:
         return False
     command = entry.get("command")
     if not isinstance(command, str):
         return False
     name = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
     return name in ("project-rag-mcp", "project-rag-mcp.cmd")
+
+
+def _served_url(entry: Any, server: str, url: str) -> Optional[str]:
+    """The url `entry` reaches: `url` for project-rag's own launcher for `server`, None for another transport."""
+    if _is_rag_stdio_launcher(entry, server):
+        return url
+    return entry.get("serverUrl") if isinstance(entry, dict) else None
 
 
 def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
@@ -111,30 +123,32 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
     if not isinstance(servers, dict):
         notes.append(f"{path}: mcpServers is not a JSON object; left untouched")
         return MCP_MALFORMED
-    wanted = render_entry(url)
-    existing = servers.get(MCP_SERVER_NAME)
-    if existing is not None:
-        got = existing.get("serverUrl") if isinstance(existing, dict) else None
-        if got == url or _is_rag_stdio_launcher(existing):
-            return MCP_CURRENT
-        if existing == {"url": url}:
-            if check:
-                return MCP_WOULD_REPAIR
-            servers[MCP_SERVER_NAME] = wanted
-            _atomic_write(path, json.dumps(doc, indent=2) + "\n")
-            notes.append(f"{path}: {MCP_SERVER_NAME} address moved from `url` to `serverUrl`")
-            return MCP_REPAIRED
-        notes.append(
-            f"{path}: existing {MCP_SERVER_NAME} entry differs from {url} "
-            f"(found {got if got else 'a non-serverUrl transport'}); not overwritten"
-        )
+    urls = server_urls(url)
+    missing = [name for name in urls if servers.get(name) is None]
+    unread = [name for name, at in urls.items() if servers.get(name) == {"url": at}]
+    found = {name: _served_url(servers[name], name, at) for name, at in urls.items() if name not in (*missing, *unread)}
+    differences = foreign_differences(path, found, {name: urls[name] for name in found})
+    if differences:
+        notes.extend(differences)
         return MCP_DRIFT
+    retired = servers.get(RETIRED_MCP_SERVER_NAME)
+    ours = retired in (render_entry(url), {"url": url})
+    if retired is not None and not ours:
+        notes.append(retired_entry_note(path))
+    if not (missing or unread or ours):
+        return MCP_CURRENT
+    repair_only = not (missing or ours)
     if check:
-        return MCP_WOULD_WRITE
-    servers[MCP_SERVER_NAME] = wanted
+        return MCP_WOULD_REPAIR if repair_only else MCP_WOULD_WRITE
+    if ours:
+        del servers[RETIRED_MCP_SERVER_NAME]
+        notes.append(f"{path}: retired {RETIRED_MCP_SERVER_NAME} entry removed")
+    for name in (*missing, *unread):
+        servers[name] = render_entry(urls[name])
     doc["mcpServers"] = servers
     _atomic_write(path, json.dumps(doc, indent=2) + "\n")
-    return MCP_WRITTEN
+    notes.extend(f"{path}: {name} address moved from `url` to `serverUrl`" for name in unread)
+    return MCP_REPAIRED if repair_only else MCP_WRITTEN
 
 
 def apply(
@@ -143,7 +157,7 @@ def apply(
     check: bool = False,
     platform: Optional[str] = None,
 ) -> AgyApply:
-    """Install the agy example-retrieval-repo entry; check=True writes nothing."""
+    """Install the agy MCP entries; check=True writes nothing."""
     env = os.environ if env is None else env
     hp = plan(HOST_AGY, home, env, platform)
     notes: list[str] = []

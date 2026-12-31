@@ -408,7 +408,7 @@ def replay(source_root: Path, run_id: str, case: str, idle: int, agents: int, *,
     """Seed one fixture for `run_id` and measure its landing in a fresh interpreter. Returns the row."""
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
     from coordinator_core.session import core as session_core
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     saved = dict(os.environ)
     try:
@@ -416,11 +416,11 @@ def replay(source_root: Path, run_id: str, case: str, idle: int, agents: int, *,
         legprof._bind_session()
         params = legprof.real_record_params(source_root, run_id)
         with ExitStack() as stack:
-            workdir = make_managed_temp_dir(prefix="lrcs-")
+            workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrcs-")
             stack.callback(rmtree_or_raise, workdir, label="land-run-run-count-scaling")
             stack.enter_context(fixture_settings_home(workdir))
             clone = legprof.enter_record_fixture(stack, source_root, params, prefix="lrcs", label="land_run run-count")
-            legprof.seed_real_record(source_root, clone, run_id)
+            legprof.seed_real_record(source_root, clone, run_id, stack)
             legprof.align_expected_branch(clone, params, source_root)
             session_core.init(legprof.SELF, cwd=str(clone))
             paths = landing_paths(clone, run_id)

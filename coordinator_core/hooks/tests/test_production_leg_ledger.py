@@ -157,7 +157,7 @@ def test_contract_dispositions_named_by_the_plan():
     assert ledger["em-presubmit-advisory"].native_op == "hooks.em_presubmit_advisory"
     assert ledger["guard-git-merge-dirty-tree"].native_op == "hooks.guard_git_merge_dirty_tree"
     assert ledger["guard-corpus-first"].native_op == "hooks.guard_corpus_first"
-    assert ledger["example_retrieval_repo_abort_banner"].native_op == "hooks.example_retrieval_repo_abort_banner"
+    assert ledger["example_retrieval_repo_abort_banner"].native_op == "hooks.project_rag_abort_banner"
     assert ledger["guard-msys-ps-wait"].platform == "win32"
     assert ledger["guard-codex-exec-windows-sandbox"].platform == "win32"
 
@@ -207,12 +207,18 @@ _HOSTED_LEGS = frozenset(
 )
 
 
+#: A guard inside the write runner's leg, not a leg of the manifest: its op says the refusal the runner drops unsaid.
+_RUNNER_GUARD_OPS = {"hooks.plugin_leg_guard_python_syntax_on_write": "guard-python-syntax-on-write"}
+
+
 def test_the_hosted_legs_name_the_op_that_runs_their_script():
     from coordinator_core.hooks.plugin_script_legs import SCRIPT_LEGS
 
     hosted = {leg: entry.hosted_op for leg, entry in PRODUCTION_LEG_LEDGER.items() if entry.hosted_op}
     assert set(hosted) == _HOSTED_LEGS
-    assert {op: leg for leg, op in hosted.items()} == {op: row[0] for op, row in SCRIPT_LEGS.items()}
+    assert not set(_RUNNER_GUARD_OPS.values()) & (_manifest_legs() | set(PRODUCTION_LEG_LEDGER))
+    assert {op: leg for leg, op in hosted.items()} | _RUNNER_GUARD_OPS == {op: row[0] for op, row in SCRIPT_LEGS.items()}
+    assert all(map(_resolves, _RUNNER_GUARD_OPS))
     for leg, op in hosted.items():
         assert PRODUCTION_LEG_LEDGER[leg].native_op is None
         assert _resolves(op), f"{leg}: hosted op {op} does not resolve"

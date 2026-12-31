@@ -29,6 +29,8 @@ Negative spec:
       A tombstone whose rename-back failed is left in place and reported under
       ``tombstones``.
     - Every unlink/rmdir counts against the batch; the call stops at the cap.
+    - Never remove ``RESERVED_DIRNAMES``: copies there have a maker to check, which
+      only scratch hygiene and the clone helper's reaper do.
     - ``scratch/codex-home`` and ``scratch/codex-tmp`` are kept (counted under
       ``skipped.held``) while a Codex worker runs in the repo.
     - An entry with a git repository inside is ``skipped.held`` without asking git;
@@ -51,6 +53,10 @@ from coordinator_core.ops.deletion_journal import DeletionJournal, codex_scratch
 from coordinator_core.ops.records_off_switch import prune_held
 from coordinator_core.ops.unique_git_work import holds_repository
 from coordinator_core.session import record_homes
+from coordinator_core.temp_layout import THROWAWAY_DIRNAME
+
+#: Top-level ``scratch/`` folders of throwaway copies, left to the maker-checking reapers.
+RESERVED_DIRNAMES = frozenset({THROWAWAY_DIRNAME, "benchmark-clones"})
 
 DEFAULT_MAX_AGE_DAYS = 7
 DEFAULT_BATCH = 200
@@ -168,6 +174,8 @@ def _list_items(scratch: str) -> List[Tuple[str, Optional[str]]]:
         return []
     items: List[Tuple[str, Optional[str]]] = []
     for e in top:
+        if e.name in RESERVED_DIRNAMES:
+            continue
         if e.name == _WARP_DIRNAME:
             try:
                 st = e.stat(follow_symlinks=False)

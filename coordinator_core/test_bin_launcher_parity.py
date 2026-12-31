@@ -687,6 +687,10 @@ LAUNCHER_PARITY_EXEMPTIONS: dict[str, str] = {
     # same directory, with its own spec backlinks and exit-code contract, and
     # none carries a `Join-Path $_here` entrypoint invocation because none is
     # forwarding to an entrypoint. Permanent.
+    "coordinator/bin/process-cpu-trace.ps1": (
+        "the trace program itself, run by hand from an elevated prompt; it "
+        "records first and then calls its report, so it is not a launcher"
+    ),
     "coordinator/scripts/setup.ps1": (
         "the standalone install-chain walker itself (1:1 sibling of "
         "setup.sh), not a launcher forwarding to an entrypoint"

@@ -56,7 +56,7 @@ NEGATIVE-SPEC -- what this module deliberately does NOT do
   ``em_text`` is never scanned. A legacy dict result carries only its
   ``updatedInput`` command. A result with no member offers zero
   alternatives -- not a failure (some denies are pure policy statements,
-  e.g. ``block_worktree_sentinel_creation``).
+  e.g. ``block_approval_sentinel_creation``).
 - Does not attempt Windows-native execution. Every subprocess probe in this
   module is written to be Windows-safe (no ``shell=True`` with POSIX
   quoting, ``shutil.which`` for resolution, no POSIX-only path assumptions)
@@ -121,6 +121,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import coordinator_core.bash_guards as _pkg
+from coordinator_core import request_cwd
 from coordinator_core.bash_guards._command_tokenizer import (
     exceeds_tokenizable_ceiling as _exceeds_tokenizable_ceiling,
 )
@@ -137,9 +138,9 @@ from coordinator_core.bash_guards import (
 from coordinator_core.temp_layout import managed_temp_dir
 from coordinator_core.bash_guards import block_approval_sentinel_creation
 from coordinator_core.bash_guards import block_noncanonical_branch_creation
-from coordinator_core.bash_guards import block_worktree_sentinel_creation
 from coordinator_core.bash_guards import block_reviewer_bash_outside_allowlist
 from coordinator_core.bash_guards import block_subagent_commit
+from coordinator_core.bash_guards import em_code_edit_pause
 from coordinator_core.bash_guards import guard_disk_fill
 from coordinator_core.bash_guards import block_subagent_destructive_action
 from coordinator_core.bash_guards import block_worktree_creation
@@ -159,6 +160,8 @@ from coordinator_core.bash_guards import block_external_workspace_vcs_write
 from coordinator_core.bash_guards import block_push_pr_non_owned_remote
 from coordinator_core.bash_guards import block_dev_repo_sentinel_removal
 from coordinator_core.bash_guards import check_raw_pid_liveness
+from coordinator_core.bash_guards import guard_powershell_via_bash
+from coordinator_core.bash_guards import guard_grep_via_bash
 from coordinator_core.bash_guards import guard_head_tail_rewrite
 from coordinator_core.bash_guards import guard_inprocess_search
 from coordinator_core.bash_guards import guard_offer_git_c
@@ -168,7 +171,6 @@ from coordinator_core.bash_guards import guard_recursive_grep_repo_root
 from coordinator_core.bash_guards import guard_self_clone_into_repo
 from coordinator_core.bash_guards import guard_msys_ps_wait
 from coordinator_core.bash_guards import guard_codex_exec_windows_sandbox
-from coordinator_core.bash_guards import guard_repo_setup_claude_home_refusal
 from coordinator_core.bash_guards import p4_verb_fence
 from coordinator_core.bash_guards import block_clone_shaped_cruft
 from coordinator_core.bash_guards import block_doctrine_guard_lowering
@@ -209,6 +211,8 @@ class GuardBand(enum.Enum):
     PEER = "peer"
 
 
+_OURS_MODULE_GUARDS = frozenset({"guard_grep_via_bash"})
+
 _OURS_DISPATCH_CHECKS = frozenset(
     {
         "check_find_exec_rewrite",
@@ -230,7 +234,7 @@ def classify_band(guard: str) -> GuardBand:
     ``guard_inprocess_search``, none of which the ruling names as
     "ours") is ``PEER`` by default -- the ruling names what THIS session
     owns; everything unnamed belongs to the other band."""
-    if guard in _OURS_DISPATCH_CHECKS:
+    if guard in _OURS_MODULE_GUARDS or guard in _OURS_DISPATCH_CHECKS:
         return GuardBand.OURS
     return GuardBand.PEER
 
@@ -528,6 +532,31 @@ def _trigger_guard_disk_fill() -> Optional[Dict[str, Any]]:
         guard_disk_fill._disk_usage = orig
 
 
+def _trigger_em_code_edit_pause() -> Optional[Dict[str, Any]]:
+    """A code write while a pause runs; the count is swapped for the call, so no session record is written."""
+    from coordinator_core.hooks import _em_post_fire
+    from coordinator_core.hooks import nudge_em_code_dispatch as counter
+    from coordinator_core.session import xs_lane_budget
+
+    swaps = [
+        (_em_post_fire, "terminal_recovery_authorized", lambda root, sid: False),
+        (_em_post_fire, "fired", lambda sid, root="": False),
+        (counter, "is_counted_code_path", lambda path: True),
+        (xs_lane_budget, "count_code_edit", lambda *a: xs_lane_budget.CodeEdit(xs_lane_budget.PAUSE_AT, 600.0)),
+    ]
+    saved = [(mod, name, getattr(mod, name)) for mod, name, _new in swaps]
+    for mod, name, new in swaps:
+        setattr(mod, name, new)
+    try:
+        payload = _payload("echo x > altlive_probe.py", cwd=request_cwd.current(), agent_id=None)
+        return em_code_edit_pause.check(
+            payload["tool_input"]["command"], payload["session_id"], payload["cwd"], payload
+        )
+    finally:
+        for mod, name, old in saved:
+            setattr(mod, name, old)
+
+
 def _trigger_check_blanket_git_add() -> Optional[Dict[str, Any]]:
     """``check_blanket_git_add`` resolves its hazard-repo git root from
     ``os.getcwd()`` (or a ``-C <dir>`` embedded in ``cmd`` itself, see
@@ -646,8 +675,7 @@ def _trigger_block_symlink_escape_bash_write() -> Optional[Dict[str, Any]]:
 def _trigger_in_throwaway_repo(module: Any, cmd: str, platform: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Fire ``module.check`` for ``cmd`` with cwd a throwaway git work tree, and
     ``module.sys.platform`` pinned to ``platform`` for a win32-only guard."""
-    root = tempfile.mkdtemp(prefix="altlive-repo-")
-    try:
+    with tempfile.TemporaryDirectory(prefix="altlive-repo-") as root:
         os.mkdir(os.path.join(root, ".git"))
         saved = module.sys.platform if platform else None
         if platform:
@@ -657,8 +685,6 @@ def _trigger_in_throwaway_repo(module: Any, cmd: str, platform: Optional[str] = 
         finally:
             if platform:
                 module.sys.platform = saved
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
 
 def _trigger_block_perforce_submit() -> Optional[Dict[str, Any]]:
@@ -722,7 +748,7 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
         'grep -rn "TODO" src/', "altlive-probe"
     ),
     "check_git_commit_safe_commit_advise": _trigger_check_git_commit_safe_commit_advise,
-    "check_removal_from_cwd": lambda: _dc.check_removal_from_cwd(
+    "check_move_from_inside_cwd": lambda: _dc.check_move_from_inside_cwd(
         "rmdir .", "altlive-probe", cwd=os.getcwd()
     ),
     "check_multiprobe_banner_rewrite": lambda: _dc.check_multiprobe_banner_rewrite(
@@ -752,6 +778,7 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
         _payload("tsc --noEmit")
     ),
     "guard_deploy_dirty_tree": _trigger_deploy_dirty_tree,
+    "em_code_edit_pause": _trigger_em_code_edit_pause,
     "guard_disk_fill": _trigger_guard_disk_fill,
     "block_whole_filesystem_scan": lambda: block_whole_filesystem_scan.check(
         _payload("find / -name altlive-probe", agent_id=None)
@@ -759,9 +786,6 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
     "block_perforce_submit": _trigger_block_perforce_submit,
     "block_external_workspace_vcs_write": _trigger_block_external_workspace_vcs_write,
     "block_push_pr_non_owned_remote": _trigger_block_push_pr_non_owned_remote,
-    "block_worktree_sentinel_creation": lambda: block_worktree_sentinel_creation.check(
-        _payload("touch " + block_worktree_sentinel_creation._TARGET_BASENAME, agent_id=None)
-    ),
     "block_approval_sentinel_creation": lambda: block_approval_sentinel_creation.check_ungated(
         _payload("touch " + block_approval_sentinel_creation._TARGET_BASENAME, agent_id=None)
     ),
@@ -783,17 +807,17 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
     "guard_codex_exec_windows_sandbox": lambda: _trigger_in_throwaway_repo(
         guard_codex_exec_windows_sandbox, "codex exec --json altlive-probe", "win32"
     ),
-    "guard_repo_setup_claude_home_refusal": lambda: guard_repo_setup_claude_home_refusal.check(
-        _payload(
-            "python3 -m coordinator_core.install.scaffold_structure --root "
-            + os.path.join(os.path.expanduser("~"), ".claude").replace(chr(92), "/"),
-            agent_id=None,
-        )
-    ),
     # `governed_surfaces` is a REQUIRED positional the live caller
     "guard_doctrine_surface_bash_write": _trigger_doctrine_surface_bash_write,
     "check_raw_pid_liveness": lambda: check_raw_pid_liveness.check(
         _payload("k" + "ill -0 $PID", agent_id=None)
+    ),
+    "guard_grep_via_bash": lambda: guard_grep_via_bash.check(
+        # `-P` is GNU-only: `grep-via-bash-rewrite` leaves it to this guard.
+        _payload('grep -Pn "TODO" src/', agent_id=None), host_is_windows=True
+    ),
+    "guard_powershell_via_bash": lambda: guard_powershell_via_bash.check(
+        _payload('powershell.exe -NoProfile -Command "$p=Get-Process -Id 1"', agent_id=None)
     ),
     "guard_inprocess_search": lambda: guard_inprocess_search.check(
         _payload(

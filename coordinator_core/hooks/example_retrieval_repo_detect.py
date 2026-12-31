@@ -20,7 +20,7 @@ counted against the current HEAD. No index file time or cached count is used.
 
 Kill-switch: env COORDINATOR_HOOK_PROJECT_RAG_DETECT_DISABLED=1 disables.
 
-Example-Game-Repo dedupe: `.example-game-repo/` or `Saved/ExampleGameRepoProjectRag` found walking up
+Example-Game-Repo dedupe: `.example-game-repo/` or `Saved/HolodeckProjectRag` found walking up
 from cwd => silent exit; the example-game-repo-specific hook owns that banner.
 
 `hooks.example_retrieval_repo_detect` serves the SessionStart entry: the banner or the
@@ -408,7 +408,7 @@ def compose_session_context(cwd: str, plugin_root: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
-@register_op("hooks.example_retrieval_repo_detect")
+@register_op("hooks.project_rag_detect")
 def _handler(params: dict, repo_root=None) -> dict:
     payload = payload_of(params)
     cwd = payload.get("cwd")

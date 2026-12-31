@@ -467,7 +467,7 @@ def _export_command(tmp_path, monkeypatch, registered):
         seen.append(cmd)
         raise OSError("not started")
 
-    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: registered if key == "example_retrieval_repo.python" else None)
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: registered if key == "project_rag.python" else None)
     monkeypatch.setattr(sir, "_python", lambda: "own-python")
     monkeypatch.setattr(sir.subprocess, "Popen", popen)
     sir.run_and_record(Path("/rag"), tmp_path)

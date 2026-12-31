@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops import review_stamp as rs
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
@@ -196,8 +197,8 @@ def _with_prime(repo: Path, plan: Path, statement: str) -> None:
     text = plan.read_text(encoding="utf-8")
     block = "prime_exit_criterion:\n  statement: >-\n    " + statement + "\n"
     plan.write_text(text.replace("---\n\n# Hand-worked", block + "---\n\n# Hand-worked", 1), encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
-    subprocess.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
+    git_setup.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
 
 
 def _emit(repo: Path, plan: Path) -> str:
@@ -273,8 +274,8 @@ def test_falsifier_how_naming_pytest_is_the_prime_command(tmp_path):
         f"    how: {_PYTEST_CMD}\n    expected_when_true: all pass\n"
     )
     plan.write_text(text.replace("---\n\n# Hand-worked", block + "---\n\n# Hand-worked", 1), encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
-    subprocess.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
+    git_setup.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
     assert rd._prime_pytest_commands(str(plan), repo) == [_PYTEST_CMD]
 
 

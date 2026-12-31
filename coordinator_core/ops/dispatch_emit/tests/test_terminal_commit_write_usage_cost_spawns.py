@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_usage import SID, _stage
+from coordinator_core.testing import git_setup
 from coordinator_core.usage import run_locate
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -45,10 +47,10 @@ def test_terminal_commit_never_locates_the_run_dir_and_lands_with_a_failing_loca
     repo = tmp_path / "ask-repo"
     repo.mkdir()
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
-        subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     (repo / "README.md").write_text("seed\n", encoding="utf-8")
     for args in (["add", "."], ["commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     run_dir = repo / RUN_DIR_ROOT / "run1"
     run_dir.mkdir(parents=True)
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=("a.py",)),))
@@ -58,7 +60,7 @@ def test_terminal_commit_never_locates_the_run_dir_and_lands_with_a_failing_loca
         marker_path=f"{RUN_DIR_ROOT}/run1/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
+    journaled_write(repo, "run1", "a.py", "a\n")
     (repo / "run.mjs").write_text(f"{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/run1/manifest.json\n", encoding="utf-8")
 
     out = terminal_commit._handler(

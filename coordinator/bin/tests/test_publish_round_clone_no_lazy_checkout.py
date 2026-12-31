@@ -136,6 +136,7 @@ def test_progressing_clone_is_not_killed_and_its_progress_reaches_stderr(monkeyp
     assert "Receiving objects" in capsys.readouterr().err
 
 
+@pytest.mark.deliberate_wall_clock(reason="the clone is silent; the stall window must end it")
 def test_silent_clone_is_killed_after_the_stall_window_with_a_refusal_naming_the_stall(monkeypatch, tmp_path):
     from coordinator_core import publish_round
 

@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_ENV
 from pathlib import Path
 
@@ -16,7 +17,7 @@ BUDGET = 100
 
 
 def _git(root, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

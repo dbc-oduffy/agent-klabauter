@@ -50,6 +50,9 @@ def _store(root, conv, proof=b"root"):
 def test_headless_em_note_contains_required_directives():
     for token in ("engine_ask.submit", "em-submit.json", "ask_source", "fire_wait"):
         assert token in pretool.HEADLESS_EM_NOTE
+    assert "Before reading code" in pretool.HEADLESS_EM_NOTE
+    assert "opt-in" not in pretool.HEADLESS_EM_NOTE and "do it yourself" not in pretool.HEADLESS_EM_NOTE
+    assert "<prompt verbatim>" in pretool.HEADLESS_EM_NOTE
     assert "git show --stat" not in pretool.HEADLESS_EM_NOTE
     assert len(pretool.HEADLESS_EM_NOTE.encode("utf-8")) <= 300
     assert sessionstart.HEADLESS_EM_NOTE == pretool.HEADLESS_EM_NOTE
@@ -225,7 +228,7 @@ def test_script_engine_free_until_next_ordinary_prompt(scripts, tmp_path):
 
 def test_script_engine_free_uses_host_default_paths(scripts, tmp_path):
     _store(tmp_path, "conv")
-    plugin = tmp_path / ".claude" / "plugins" / "coordinator-claude" / "coordinator"
+    plugin = tmp_path / ".claude" / "plugins" / "agent-coordinator" / "coordinator"
     (plugin / "snippets").mkdir(parents=True)
     skill = plugin / "skills" / "free-skill" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -276,7 +279,8 @@ def test_script_registration_stays_ahead_of_note(scripts, tmp_path):
     _store(tmp_path, "conv")
     owner = tmp_path / "agy"
     shutil.copy2(sys.executable, owner)
-    texts = scripts("sessionstart", owner=owner)
+    # external-constraint: a copied interpreter finds its library only by name where Python is not in its built-in prefix.
+    texts = scripts("sessionstart", owner=owner, PYTHONHOME=sys.base_prefix)
     assert texts[0] == f"{sessionstart.NOTE}\n{pretool.HEADLESS_EM_NOTE}"
     assert "Synthetic repo doctrine" in texts[1]
     assert json.loads((pretool.state_dir() / "conv.json").read_text())["mode"] == "pending"

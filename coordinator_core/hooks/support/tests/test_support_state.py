@@ -351,17 +351,14 @@ class TestWorktreeIsolationStrip:
         monkeypatch.chdir(tmp_path)
         assert worktree_isolation_strip.compute_strip({}) is None
 
-    def test_override_sentinel_suppresses_strip(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_marker_file_at_the_root_does_not_lift_the_ban(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         _init_git_dir(tmp_path)
-        (tmp_path / worktree_isolation_strip._OVERRIDE_SENTINEL_NAME).write_text(
-            "", encoding="utf-8"
-        )
+        (tmp_path / ".coordinator-override-worktree-guard").write_text("", encoding="utf-8")
         monkeypatch.chdir(tmp_path)
-        assert worktree_isolation_strip.compute_strip({"isolation": "worktree"}) is None
-
-    def test_git_root_none_outside_a_repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.chdir(tmp_path)
-        assert worktree_isolation_strip.sentinel_override_active() is False
+        merged, _note = worktree_isolation_strip.compute_strip({"isolation": "worktree", "a": 1})
+        assert merged == {"a": 1}
 
 
 # ---------------------------------------------------------------------------

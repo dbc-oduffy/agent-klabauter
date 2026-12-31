@@ -218,6 +218,8 @@ _WAIVERS: Dict[Tuple[str, str], str] = {
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
     ("coordinator_core/bash_guards/tests/test_check_offer_git_c.py", "COORDINATOR_ALLOW_CD_PREFIX"):
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
+    ("coordinator_core/bash_guards/tests/test_guard_grep_via_bash.py", "COORDINATOR_OVERRIDE_GREP_VIA_BASH_GUARD"):
+        "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
     ("coordinator_core/bash_guards/tests/test_guard_head_tail_rewrite.py", "COORDINATOR_ALLOW_HEAD_TAIL_PLUMBING"):
         "OVERRIDE-WITHHOLDING family, declined for the registry (sizing em_analysis)",
     ("coordinator_core/bash_guards/tests/test_guard_offer_invoke_params_stdin.py", "COORDINATOR_ALLOW_INVOKE_ARGV_PARAMS"):

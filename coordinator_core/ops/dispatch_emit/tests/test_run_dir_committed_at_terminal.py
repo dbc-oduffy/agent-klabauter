@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install.runtime_ignore_apply import STATE_WARP_BLOCK_RULES
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import own_edit_journal
@@ -42,7 +43,7 @@ UNLANDED_BY_RUN = "a.py"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

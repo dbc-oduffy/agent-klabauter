@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from coordinator_core.bash_guards import (
+    guard_piped_pytest_exit as piped,
+    guard_trailing_background_ampersand as ampersand,
     block_editor_kill_by_name as kill,
     block_perforce_submit as p4,
     guard_background_publish as publish,
@@ -130,3 +132,24 @@ def test_publish_rewrites_keep_the_allow_decision() -> None:
     assert render(rewrite, Audience.EM)["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert _em(rewrite).startswith("Publish round moved to a background task")
     assert render(rewrite, Audience.EM)["hookSpecificOutput"]["updatedInput"]["run_in_background"] is True
+
+
+def test_piped_pytest_names_both_dialect_fixes_and_stays_quiet_with_pipefail() -> None:
+    record = piped.check_piped_pytest_exit("pytest tests | tail -5")
+    _no_override(record)
+    text = _em(record)
+    assert "pipefail" in text and "$LASTEXITCODE" in text
+    assert piped.check_piped_pytest_exit("set -o pipefail; pytest tests | tail -5") is None
+
+
+def test_trailing_ampersand_offers_run_in_background_and_honours_the_skip() -> None:
+    record = ampersand.check_trailing_background_ampersand("sleep 1 &")
+    _no_override(record)
+    assert "run_in_background: true" in _em(record)
+    assert ampersand.check_trailing_background_ampersand("sleep 1") is None
+    assert (
+        ampersand.check_trailing_background_ampersand(
+            "sleep 1 &", payload={"env": {ampersand.OVERRIDE_ENV: "1"}}
+        )
+        is None
+    )

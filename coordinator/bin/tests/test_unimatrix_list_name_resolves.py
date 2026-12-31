@@ -250,7 +250,7 @@ def test_every_listed_far_name_resolves_to_its_own_session(tmp_path):
                     "/tmp/cc-socks/b.sock", "sid-b"),
     }
     r = make_router(tmp_path, rows)
-    printed_by_key = {"d": f"{CODEX_STEM}.Machine-b", "m": "a-1-mac-mini", "g": "b-2.gipsy-lan"}
+    printed_by_key = {"d": f"{CODEX_STEM}.Machine-b", "m": "a-1-mac-mini", "g": "b-2-gipsy"}
     by_name = {row["name"]: row["messagingSocketPath"] for row in rows.values()}
     shown = {rows[key]["name"]: printed for key, printed in printed_by_key.items()}
     assert sorted(listed(r)) == sorted(shown.values())

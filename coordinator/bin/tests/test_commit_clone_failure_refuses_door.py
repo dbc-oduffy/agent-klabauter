@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 from ._git_template import copy_repo, template_repo
 
@@ -21,7 +22,7 @@ _SHA = "a" * 40
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags(),
     )

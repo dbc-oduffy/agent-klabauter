@@ -44,6 +44,12 @@ these commands — dependencies, entry points, override flags — is
 [`docs/install/agent-install-manifest.json`](docs/install/agent-install-manifest.json); the chain
 walk is in [`docs/reference/install-chain-walk.md`](docs/reference/install-chain-walk.md).
 
+**An older clone does not replace a newer engine.** `scripts/setup.py` installs what the clone
+holds. Where the installed engine is newer, it stops with exit 99 before it changes anything and
+names both source commits. After an `agent-klabauter install` that left no record, it says the
+installed commit is unknown. A first install is not affected. Update the clone (`git pull`) and run
+the installer again, or pass `--replace-newer-engine` to go back to the older engine on purpose.
+
 **Where the installer looks for agent-coordinator:** a directory named `agent-coordinator` next to
 this clone — so clone agent-coordinator into a sibling directory of that name — or the path given
 by `--coordinator-root <path>`, or by `COORDINATOR_CLAUDE_ROOT`. Those are the flag and the

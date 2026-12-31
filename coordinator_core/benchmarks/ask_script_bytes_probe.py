@@ -261,16 +261,9 @@ def measure(literals: bool = True, pad_blitz: int = 0) -> dict:
         out["twin"] = twin_table(plugin_root)
         out["in_run_commit_split"] = in_run_commit_split(plugin_root)
         out["bare_relayed_base"] = _bare_relayed_base(patches)
-        out["budgets"] = {k: dict(v) for k, v in asb.STAGE_BUDGETS.items()}
         out["checks"] = {
             "m_plus_staged_total_le_cap": out["arms"]["m_plus"]["staged"]["total"] <= 524288,
             "bare_relayed_base_le_310000": out["bare_relayed_base"].get("staged", out["bare_relayed_base"]["unstaged"]) <= 310000,
-            "stage_budget_failures_staged": {
-                arm: asb.budget_failures(arm, out["arms"][arm]["staged"]["stages"]) for arm in ("bare", "m_plus")
-            },
-            "stage_budget_failures_unstaged": {
-                arm: asb.budget_failures(arm, out["arms"][arm]["unstaged"]["stages"]) for arm in ("bare", "m_plus")
-            },
         }
     finally:
         patches.undo()

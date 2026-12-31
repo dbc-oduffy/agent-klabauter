@@ -95,7 +95,7 @@ def _drop_record(repo: Path, run_id: str) -> None:
     path.write_text(json.dumps(receipt), encoding="utf-8")
 
 
-#: The D4 ask as sealed by an engine without a notes section.
+#: The D4 ask as sealed by an engine without a notes section; `base` is empty where it named its outputs repo-relative.
 OLD_D4_ASK = """Research the thing
 
 Research questions:
@@ -103,7 +103,7 @@ Research questions:
 1. How does the keeper read a low cross?
 2. Which telemetry proves the dive timing?
 
-Output paths: Unless this request names another output path, the run writes its final document to `scratch/warp/{held}/synthesis.md` and its advisory to `scratch/warp/{held}/outputs/advisory.md`.
+Output paths: Unless this request names another output path, the run writes its final document to `{base}scratch/warp/{held}/synthesis.md` and its advisory to `{base}scratch/warp/{held}/outputs/advisory.md`.
 Requirement coverage: the synthesis closes each row of the `## Requirement coverage` section, keeping its id and revision id, with `evidence: <path#anchor>` or `unresolved gap: <why>`.
 
 ## how-does-the-keeper-read-a-low-cross
@@ -121,10 +121,14 @@ Which telemetry proves the dive timing?
 """
 
 
-def _make_pre_change(repo: Path, held: str) -> tuple[Path, dict]:
+def _base(repo: Path) -> str:
+    return repo.absolute().as_posix() + "/"
+
+
+def _make_pre_change(repo: Path, held: str, relative: bool = False) -> tuple[Path, dict]:
     """The held D4 run as an earlier engine left it: no format record, a `question -` row per note."""
     ask_path = repo / RUN_DIR_ROOT / held / "ask.md"
-    ask_path.write_text(OLD_D4_ASK.format(held=held), encoding="utf-8", newline="\n")
+    ask_path.write_text(OLD_D4_ASK.format(held=held, base="" if relative else _base(repo)), encoding="utf-8", newline="\n")
     _drop_record(repo, held)
     return ask_path, _seal(repo, held)
 
@@ -221,7 +225,7 @@ def _check_brief_notes(ask_path: Path, held: str, notes: tuple) -> None:
 
 def test_a_pre_change_sealed_ask_changes_only_the_output_paths_line(repo, fires, monkeypatch) -> None:  # noqa: F811
     sizing, held = _held(repo, fires, monkeypatch, D4, D4_NOTES)
-    ask_path, sealed = _make_pre_change(repo, held)
+    ask_path, sealed = _make_pre_change(repo, held, relative=True)
 
     direct = _dispatch_emit({"from_sizing": sizing, "target_root": str(repo), "session_id": "sess-1"})
     assert direct["research_ask"]["format"] == "coverage-rows"
@@ -240,9 +244,20 @@ def test_a_pre_change_sealed_ask_changes_only_the_output_paths_line(repo, fires,
             assert reply["wording_check"] and emitted["wording_check"]
 
 
-def test_a_note_newer_than_a_pre_change_ask_keeps_the_old_format(repo, fires, monkeypatch) -> None:  # noqa: F811
+def test_a_sealed_ask_with_absolute_outputs_is_rebuilt_byte_for_byte_with_the_notes_in_the_brief(repo, fires, monkeypatch) -> None:  # noqa: F811
     _sizing, held = _held(repo, fires, monkeypatch, D4, D4_NOTES)
     ask_path, sealed = _make_pre_change(repo, held)
+
+    for owner in ({}, {"question_source": sealed}):
+        _reply, emitted, _ask = _rerun(repo, held, **owner)
+        assert ask_path.read_bytes() == Path(sealed["path"]).read_bytes()
+        _check_brief_notes(ask_path, held, D4_NOTES)
+    assert emitted["ask_matches_source"] is True
+
+
+def test_a_note_newer_than_a_pre_change_ask_keeps_the_old_format(repo, fires, monkeypatch) -> None:  # noqa: F811
+    _sizing, held = _held(repo, fires, monkeypatch, D4, D4_NOTES)
+    ask_path, sealed = _make_pre_change(repo, held, relative=True)
     later = "Status: the capture finished uploading."
     pipeline_run.append_revision(repo, held, later, "pm", "verbatim")
 

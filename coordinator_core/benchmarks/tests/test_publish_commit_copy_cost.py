@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import publish_commit_copy_cost as cost
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -36,7 +37,7 @@ class _CommitFill(importlib.abc.MetaPathFinder):
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, creationflags=_NO_WINDOW
     ).stdout.strip()
 

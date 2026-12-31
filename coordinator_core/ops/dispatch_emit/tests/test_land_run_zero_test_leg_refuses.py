@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,7 +19,7 @@ CAUSES = ["budget-exhausted", "collection-failure", "empty-selection", "import-e
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

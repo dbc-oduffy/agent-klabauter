@@ -6,6 +6,7 @@ import ast
 import re
 import subprocess
 from pathlib import Path
+from typing import Iterable
 
 import pytest
 
@@ -25,7 +26,7 @@ ALLOWLIST: dict[str, str] = {
     "coordinator/bin/warm-idle-cpu-measure.py::write_settings_home": (
         "seeds registry.toml in the measurement's private settings home under its work dir"
     ),
-    "coordinator/bin/lib/unimatrix_test_home.py::isolated_settings_home": (
+    "coordinator/bin/lib/unimatrix_test_home.py::settings_home_copy": (
         "copies the live registry INTO an isolated tmp home; never writes the live one"
     ),
     "coordinator_core/testing/registry_sandbox.py::sandbox_registry_dir": (
@@ -60,6 +61,7 @@ def _is_test_path(rel: str) -> bool:
         or name.startswith("test_")
         or name == "conftest.py"
         or rel.startswith("state/")
+        or (parts[0] == "crates" and "cases" in parts[:-1])  # builders of the crates' recorded cases
         or rel == WRITER_FILE
     )
 
@@ -88,16 +90,27 @@ def _is_registry_str(node: ast.AST) -> bool:
     return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(_REGISTRY_NAME.search(node.value))
 
 
-def _const_names(tree: ast.AST) -> set[str]:
-    """Names (module or class level) bound directly to a registry file-name string."""
+def _const_names(nodes: Iterable[ast.AST]) -> set[str]:
+    """Names that one of `nodes` binds directly to a registry file-name string."""
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Assign) and _is_registry_str(node.value):
             names.update(t.id for t in node.targets if isinstance(t, ast.Name))
         elif isinstance(node, ast.AnnAssign) and node.value is not None and _is_registry_str(node.value):
             if isinstance(node.target, ast.Name):
                 names.add(node.target.id)
     return names
+
+
+def _exported(tree: ast.Module) -> list[ast.stmt]:
+    """The statements whose names another module can reach: module level and class level."""
+    return [s for top in tree.body for s in ([top] if not isinstance(top, ast.ClassDef) else top.body)]
+
+
+def _reached_from_elsewhere(tree: ast.AST) -> set[str]:
+    """Names this file takes from another module: imported, or read as an attribute."""
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    return imported | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
 
 
 def _str_value(node: ast.AST) -> str | None:
@@ -193,7 +206,8 @@ def scan_source(src: str, rel: str, const_names: set[str] | None = None) -> list
     tree = _parse(src)
     if tree is None:
         return []
-    names = set(_SEED_CONST_NAMES) | _const_names(tree) | (const_names or set())
+    names = set(_SEED_CONST_NAMES) | _const_names(ast.walk(tree))
+    names |= (const_names or set()) & _reached_from_elsewhere(tree)
     scan = _Scan(names)
     scan.visit(tree)
     return [
@@ -209,7 +223,7 @@ def _global_const_names(files: list[str]) -> set[str]:
             continue
         tree = _parse(text)
         if tree is not None:
-            names |= _const_names(tree)
+            names |= _const_names(_exported(tree))
     return names
 
 
@@ -252,6 +266,17 @@ def test_scanner_flags_constant_bound_name_and_open_mode() -> None:
         "        return f.read()\n"
     )
     assert scan_source(src, "synthetic.py") == [("synthetic.py", "w", 3)]
+
+
+@pytest.mark.parametrize("src, flagged", [
+    ("from m import WHERE\ndef w(p):\n    (p / WHERE).write_text('x')\n", True),
+    ("import m\ndef w(p):\n    (p / m.WHERE).write_text('x')\n", True),
+    ("WHERE = 'notes.md'\ndef w(p):\n    (p / WHERE).write_text('x')\n", False),
+])
+def test_a_name_of_another_module_counts_where_it_is_taken_from_there(src: str, flagged: bool) -> None:
+    elsewhere = _const_names(_exported(ast.parse("WHERE = 'registry.toml'\ndef f():\n    settings = 'registry.toml'\n")))
+    assert elsewhere == {"WHERE"}
+    assert bool(scan_source(src, "synthetic.py", elsewhere)) is flagged
 
 
 def test_no_direct_registry_write_outside_machine_local() -> None:

@@ -15,6 +15,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM
 from coordinator_core.ops.dispatch_emit.tests.test_halt_names_one_refire import _SIZING, _script
 from coordinator_core.win_portability import no_console_creationflags
 
+pytestmark = pytest.mark.usefixtures("readable_bodies")
+
 _NODE = shutil.which("node")
 FOOTPRINT = [f"src/f{i}.py" for i in range(6)]
 REFUSED = [*FOOTPRINT[:5], "calibration/LEDGER.md", "calibration/tests/test_ledger.py"]

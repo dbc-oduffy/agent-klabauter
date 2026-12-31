@@ -3,7 +3,7 @@
 of C3.
 
 Exercises the real registered guard chain end-to-end (not a mocked guard),
-using `block-dev-repo-sentinel-removal` as the live target for AC8's
+using `block-stash-destruction` as the live target for AC8's
 general bash-leg slice: absent-sentinel deny, present-sentinel one-shot
 grant, per-guard isolation, per-session isolation, and fail-closed on an
 unresolvable session id.
@@ -11,11 +11,8 @@ unresolvable session id.
 AC4 (the sentinel-REMOVAL guards get the unlock exactly like the content-edit
 guards, no exemption list) is also exercised against `block-stash-destruction`.
 
-A hook envelope that is merely non-`None` is NOT necessarily a deny —
-`block-dev-repo-sentinel-removal` itself can return an ALLOW+
-additionalContext advisory envelope for unexaminable indirection — so every
-assertion here checks `permissionDecision` explicitly rather than
-`out is not None`.
+A hook can return an advisory envelope. Each assertion therefore checks
+`permissionDecision` explicitly.
 
 Isolation discipline: `tempfile.gettempdir` is monkeypatched to `tmp_path`
 for every test in this module (autouse fixture) so a failed test can never
@@ -131,24 +128,16 @@ class TestRemovalLegGuardGrantsUnderTheSameMechanism:
 
 
 class TestIndirectionLegIsAllowNotDeny:
-    """The exact
-    scenario motivating gating on `permissionDecision == "deny"` rather
-    than `fail_closed` alone: `block-dev-repo-sentinel-removal` is
-    `fail_closed=True` (CONFINEMENT_DENY) yet returns an ALLOW+
-    additionalContext advisory envelope for genuinely unexaminable
-    indirection (module docstring "POSTURE"). A sentinel present at that
-    moment must be left untouched — the gate must never mistake this leg
-    for a deny to unlock."""
+    """The direct marker guard leaves indirection alone. Its separate
+    advice leg was retired. A non-denial must leave the operator's
+    one-shot grant available for a later command."""
 
     def test_unparseable_indirection_allows_and_leaves_sentinel_unconsumed(self) -> None:
         # An unbalanced-quote command that only TEXTUALLY mentions the
         # sentinel basename -- one of `SentinelRemovalDetector`'s
-        # documented indirection triggers. A plain `xargs`/interpreter
-        # indirection shape is unsuitable here: it trips the earlier
-        # `block-approval-sentinel-creation`/`block-worktree-sentinel-
-        # creation` guards' own outright, content-independent xargs deny
-        # first (both precede this guard in the chain), so this leg is
-        # only bash-leg-reachable via the unparseable-shell-shape trigger.
+        # documented indirection triggers. The approval-sentinel
+        # creation check can intercept xargs earlier in the chain,
+        # so use the unparseable form to reach the removal check.
         cmd = "rm '%s" % SENTINEL_BASENAME
         sentinel = gus.sentinel_path("sess-1", SENTINEL_REMOVAL_GUARD_NAME)
         sentinel.write_text("", encoding="utf-8")

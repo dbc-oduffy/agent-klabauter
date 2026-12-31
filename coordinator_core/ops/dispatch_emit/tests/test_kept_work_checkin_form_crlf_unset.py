@@ -5,14 +5,15 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import kept_work
 
 CRLF = b"a = 1\r\nb = 2\r\n"
 
 
 def _repo(tmp_path: Path, autocrlf: str, attrs: str = "") -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", autocrlf], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-C", str(tmp_path), "config", "core.autocrlf", autocrlf], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if attrs:
         (tmp_path / ".gitattributes").write_text(attrs)
     return tmp_path

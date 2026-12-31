@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -24,7 +25,7 @@ _VERBS = ["stamp-plan-implemented", "stamp-plan-superseded"]
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "commit.gpgsign=false", *args],
         cwd=str(root), capture_output=True, text=True, check=True, timeout=30,
         **no_console_creationflags(),

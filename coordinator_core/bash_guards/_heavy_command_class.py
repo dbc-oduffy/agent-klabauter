@@ -22,6 +22,7 @@ import dataclasses
 import os
 import re
 import shlex
+import sys
 import time
 from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence
@@ -589,6 +590,9 @@ def _scan(
             ) or _jest_unbounded(argv, worker_cap):
                 found.append(_UNBOUNDED)
             continue
+        pytest_args = _pytest_args(argv)
+        if pytest_args is not None and _suite._pytest_prints_info_only(pytest_args):
+            continue  # collects nothing, whatever its targets or workers; the other segments decide
         if _is_few_file_pytest(argv):
             found.append("scoped")
             found.append(_BARE_PYTEST)
@@ -719,6 +723,33 @@ def _wait_for_slot(key: str, peak_gib: float, session_id: str, wait_kw: dict) ->
     return slot_wait.request_and_wait(sid, key, peak_gib * 1024, **wait_kw)
 
 
+#: Seconds between two decisions of a small step that waits for room.
+#: trap: one decision reads the whole process table and holds the admission lock, about a second of processor time.
+_ROOM_POLL_S = 30.0
+
+
+def _room_wait_s(peak_gib: float, wait_kw: Optional[dict]) -> float:
+    """Seconds a refused step at or under the slot threshold waits for room: its caller's `timeout_s`.
+    0 without one, and for a larger step, which waits for the Group EM's slot instead."""
+    from coordinator_core.group_em import slot_wait
+
+    if not wait_kw or "timeout_s" not in wait_kw or peak_gib * 1024 > slot_wait.SLOT_THRESHOLD_MB:
+        return 0.0
+    return max(0.0, float(wait_kw["timeout_s"]))
+
+
+def _wait_for_room(host: Any, decide: Any, verdict: Any, status: Any, wait_s: float) -> tuple[Any, Any]:
+    """The first admitting `(verdict, status)` within `wait_s` seconds, else the one taken at the deadline.
+    A reading that is short before any reservation is subtracted asks for no decision."""
+    deadline = time.monotonic() + wait_s
+    while verdict is not None and not verdict.admit and (left := deadline - time.monotonic()) > 0:
+        time.sleep(min(_ROOM_POLL_S, left))
+        if time.monotonic() < deadline and host.read_memory_status().avail_phys < verdict.need_avail:
+            continue
+        verdict, status = decide()
+    return verdict, status
+
+
 def _holders_suffix(host: Any, adm_path: Any) -> str:
     """`; holders: session run pid=N image GiB, ...` for the top 3 reservations; empty when the
     host lacks `top_holders`, none hold, or the read fails. Image is a basename: the reason is path-free."""
@@ -820,7 +851,8 @@ def admit_before_spawn(
     `register_pid` registers that pid on admit. `host` is a test seam for the host module.
     `wait_kw` (None = refuse at once) is the `slot_wait.request_and_wait` deadline kwargs: on a
     HOLD for a peak over the slot threshold with a resolvable `session_id`, the Group EM's slot
-    grant is awaited and admits; a missing grant keeps the refusal.
+    grant is awaited and admits; a missing grant keeps the refusal. A HOLD at or under the threshold
+    waits up to `timeout_s` for the memory itself, says so once on stderr, and is refused after it.
 
     A HOLD on the available-memory clause first fires the host's file-cache trim (once, never
     looped) and re-measures: active system file cache is not counted as available on Windows, and
@@ -964,23 +996,32 @@ def _admit_local(
                         return None, status
             return verdict, status
 
+        def hold_text() -> str:
+            return "HOLD %s: need %sGiB avail, %sGiB free after reservations%s" % (
+                key, round(verdict.need_avail / host.GIB, 1), round(status.avail_phys / host.GIB, 1),
+                _holders_suffix(host, adm_path))
+
+        waited = ""
         verdict, status = decide()
         # The trim runs outside the admission lock: it can wait seconds on the task, and the lock
         # serialises every peer's admit.
         if verdict is not None and not verdict.admit and getattr(verdict, "avail_ok", None) is not True:
             if _trim_file_cache(host) is not None:
                 verdict, status = decide()
+        room_s = _room_wait_s(peak_gib, wait_kw)
+        if verdict is not None and not verdict.admit and room_s > 0:
+            print("[admission] waiting up to %ds for memory: %s" % (room_s, hold_text()), file=sys.stderr, flush=True)
+            began = time.monotonic()
+            verdict, status = _wait_for_room(host, decide, verdict, status, room_s)
+            waited = "; waited %ds for memory" % (time.monotonic() - began)
         if verdict is None:
             return SpawnAdmission(False, "memory reservation write failed", key, peak_gib)
     except PermissionError:
         raise
     except Exception as exc:
         return SpawnAdmission(False, "memory unreadable (%s)" % type(exc).__name__, key, peak_gib)
-    gib = lambda n: round(n / host.GIB, 1)
     if not verdict.admit:
-        hold = "HOLD %s: need %sGiB avail, %sGiB free after reservations" % (
-            key, gib(verdict.need_avail), gib(status.avail_phys))
-        hold += _holders_suffix(host, adm_path)
+        hold = hold_text() + waited
         readback = getattr(verdict, "readback", None)
         if readback:
             hold += "; " + getattr(verdict, "readback_text", "")
@@ -994,7 +1035,7 @@ def _admit_local(
         return SpawnAdmission(True, "ADMIT %s: slot %s" % (key, granted.get("reason")), key, peak_gib)
     advisory = getattr(verdict, "cpu_advisory_text", "")
     return SpawnAdmission(
-        True, "ADMIT %s: peak %sGiB%s" % (key, round(peak_gib, 1), "; " + advisory if advisory else ""),
+        True, "ADMIT %s: peak %sGiB%s%s" % (key, round(peak_gib, 1), waited, "; " + advisory if advisory else ""),
         key, peak_gib)
 
 

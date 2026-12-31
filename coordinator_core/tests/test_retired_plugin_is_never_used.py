@@ -123,7 +123,7 @@ def test_an_installed_git_hook_picks_the_highest_new_version(home, hooks, versio
     _plugin(home, _OLD, "4.6.26")
     for version in versions:
         _plugin(home, _NEW, version)
-    script = hooks._CACHE_ROOT_PROBE + 'printf "%s" "$_cb"\n'
+    script = hooks._cache_root_probe() + 'printf "%s" "$_cb"\n'
     out = subprocess.run([shutil.which("sh"), "-c", script], env={"HOME": str(home), "PATH": ""}, capture_output=True, text=True, check=True)
     assert out.stderr == ""
     # external-constraint: Git for Windows' sh rewrites HOME to its own spelling (`/tmp/...`, `/c/...`).
@@ -133,7 +133,7 @@ def test_an_installed_git_hook_picks_the_highest_new_version(home, hooks, versio
 
 def test_the_hook_generation_moved_with_the_new_probe(hooks):
     assert hooks._HOOK_GEN_STAMP >= 23
-    assert _OLD not in hooks._CACHE_ROOT_PROBE and _OLD not in hooks._MARKETPLACE_SUFFIX
+    assert _OLD not in hooks._cache_root_probe() and _OLD not in hooks._MARKETPLACE_SUFFIX
 
 
 # --- registry: the current key only, written as a key reference

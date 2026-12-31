@@ -32,7 +32,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(roster, "resolve", lambda name: state["bindings"].get(name))
     monkeypatch.setattr(failed_fire_halt, "submitter_of", lambda root, run_id: state["submitter"])
 
-    def route(msg: bridge.BridgeMessage) -> bridge.Delivery:
+    def route(msg: bridge.BridgeMessage, *, workflow_only: bool) -> bridge.Delivery:
+        assert workflow_only
         state["sent"].append(msg)
         return bridge.Delivery("delivered", None, msg)
 

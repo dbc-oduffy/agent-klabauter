@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import landing_retest, landing_targeted_tests as ltt, retest_targeted
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -25,7 +26,7 @@ NODE_MADE_RED = f"{MADE_RED}::test_x"
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

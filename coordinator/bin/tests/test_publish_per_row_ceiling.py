@@ -85,7 +85,7 @@ def _assert_flat(counter: dict, run_rows, k_cpu: float) -> None:
 
 
 @pytest.fixture
-def post_rsync_world(tmp_path):
+def post_rsync_world(tmp_path, klabauter_mirror_registry):
     root, _rung = publish._resolve_percolate_root_and_rung(override=None)
     setup_dir = root / "setup"
     store_path = publish.locate_percolate_store(setup_dir)

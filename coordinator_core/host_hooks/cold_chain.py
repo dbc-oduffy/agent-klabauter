@@ -139,11 +139,11 @@ def _spawn_free(module: Any) -> Generator[None, None, None]:
 def _run_guard(module_name: str, call: Callable[[Any], Any]) -> Any:
     """`call(module)` under the spawn-free swap; a spawn attempt surfaces as a RuntimeError (the chain skips the guard)."""
     module = importlib.import_module(module_name)
-    try:
-        with _spawn_free(module):
+    with _spawn_free(module), step_trace.judging():
+        try:
             return call(module)
-    except _ColdSpawn as exc:
-        raise RuntimeError(str(exc)) from None
+        except _ColdSpawn as exc:
+            raise RuntimeError(str(exc)) from None
 
 
 def _check_in(name: str) -> Callable[[Dict[str, Any], str], Any]:
@@ -157,10 +157,28 @@ def _invoke_rm(payload: Dict[str, Any], command: str) -> Any:
     from coordinator_core.host_hooks import backstop
 
     # The git walk alone cannot see protected targets outside a repository.
-    reason = protected_rm_target.native_refusal(payload)
-    if reason:
-        return {"decision": "deny", "reason": reason}
-    return {"decision": "deny", "reason": backstop.RM_DENY_REASON} if backstop._recursive_rm(command, str(payload.get("cwd") or "")) else None
+    with step_trace.judging():
+        reason = protected_rm_target.native_refusal(payload)
+        if reason:
+            return {"decision": "deny", "reason": reason}
+        hit = backstop._recursive_rm(command, str(payload.get("cwd") or ""))
+    return {"decision": "deny", "reason": backstop.RM_DENY_REASON} if hit else None
+
+
+def _invoke_stash(payload, command):
+    check = _check_in("block-stash-destruction")
+    answer = check(payload, command)
+    if any(c in command for c in "'\"\\`"):
+        try:
+            from coordinator_core.host_hooks.host_commands import stash_questions
+
+            for event in stash_questions(payload, command):
+                extra = check(event, event["tool_input"]["command"])
+                answer = answer or extra
+        except Exception:
+            if not answer:
+                raise
+    return answer
 
 
 def _invoke_git_clean(payload: Dict[str, Any], command: str) -> Any:
@@ -168,10 +186,12 @@ def _invoke_git_clean(payload: Dict[str, Any], command: str) -> Any:
     from coordinator_core.host_hooks import backstop
 
     cwd = str(payload.get("cwd") or "")
-    lost = backstop._git_clean_loses_loadbearing(command, cwd)
-    if lost:
-        return {"decision": "deny", "reason": backstop.CLEAN_LOADBEARING_REASON % (len(lost), ", ".join(lost[:8]))}
-    return {"decision": "deny", "reason": backstop.CLEAN_DENY_REASON} if backstop._git_clean_forced(command, cwd) else None
+    with step_trace.judging():
+        lost = backstop._git_clean_loses_loadbearing(command, cwd)
+        if lost:
+            return {"decision": "deny", "reason": backstop.CLEAN_LOADBEARING_REASON % (len(lost), ", ".join(lost[:8]))}
+        forced = backstop._git_clean_forced(command, cwd)
+    return {"decision": "deny", "reason": backstop.CLEAN_DENY_REASON} if forced else None
 
 
 def _invoke_revert(payload: Dict[str, Any], command: str) -> Any:
@@ -209,7 +229,8 @@ SHELL_GUARDS: Tuple[ShellGuard, ...] = (
     ShellGuard(SUBAGENT_DENY_GUARD, lambda w, t, sub: sub and "git" in w, _check_in(SUBAGENT_DENY_GUARD)),
     ShellGuard("destructive-rm", lambda w, t, sub: bool(w & _RM_WORDS), _invoke_rm),
     ShellGuard("destructive-git-clean", lambda w, t, sub: "git" in w and "clean" in w and _forces(w), _invoke_git_clean),
-    ShellGuard("block-stash-destruction", lambda w, t, sub: "stash" in w, _check_in("block-stash-destruction")),
+    ShellGuard("block-stash-destruction", lambda w, t, sub: "stash" in w or
+               ("`" in t and "stash" in t.replace("`", "")), _invoke_stash),
     ShellGuard("guard-disk-fill", lambda w, t, sub: bool(w & _FILL_WORDS), _check_in("guard-disk-fill")),
     ShellGuard(BRANCH_GUARD, lambda w, t, sub: "git" in w and bool(w & _BRANCH_VERBS), _check_in(BRANCH_GUARD)),
     ShellGuard("block-worktree-creation", lambda w, t, sub: "worktree" in w, _check_in("block-worktree-creation")),
@@ -290,6 +311,7 @@ def _shell(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
             advisory = name in ADVISORY_SHELL_GUARDS
             verdict = None if advisory else _flat_deny(result, name)
         except Exception:  # noqa: BLE001 -- a raising guard is skipped, never a hook failure
+            step_trace.unanswered("partial")
             _trace.append((name, "raised"))
             continue
         completed = True

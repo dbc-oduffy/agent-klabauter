@@ -1,4 +1,4 @@
-"""Muse root enrollment and next-turn delivery via its native prompt hook."""
+"""Muse root enrollment, boundary delivery and authenticated inbox custody."""
 from __future__ import annotations
 
 import asyncio
@@ -46,10 +46,11 @@ def _drain_pending(sid) -> bool:
     invariant: a True answer is re-proven under `_lock(sid)`; a message queued after a False answer drains on the next hook.
     """
     directory = _legs()
-    queue = directory / f"{sid}.queue"
     try:
-        if queue.is_file() and queue.stat().st_size > 0:
-            return True
+        for suffix in ("queue", "preparing", "confirmations"):
+            pending = directory / f"{sid}.{suffix}"
+            if pending.is_file() and pending.stat().st_size > 0:
+                return True
     except OSError:
         pass
     return not (directory / f"{sid}.json").is_file()
@@ -91,7 +92,7 @@ def _registered_pid(record, sid) -> "int | None":
     row = _read(record)
     if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
             or row.get("session_id") != sid or row.get("target_eligibility") not in _ELIGIBILITY.values()
-            or row.get("side_of") or row.get("sideOf")):
+            or row.get("side_of") or row.get("sideOf") or not may_enroll("muse", row, {})):
         return None
     match = re.fullmatch(r"pid=([1-9][0-9]{0,9})", str(row.get("process_generation_hint")))
     return int(match[1]) if match and int(match[1]) < 2**31 else None
@@ -142,13 +143,15 @@ def _owner(sid) -> "dict | None":
     if row.get("session_id") != sid or type(row.get("pid")) is not int:
         return None
     if sys.platform == "win32" and row.get("owner_source") == "muse-tui-lock":
-        if _windows_tui_owner(sid) != row["pid"]:
+        if _is_exec_root(sid) or _windows_tui_owner(sid) != row["pid"]:
             return None
     else:
         record = row.get("native_record")
         if not isinstance(record, str) or Path(record).name != f"{sid}.json":
             return None
         if _registered_pid(Path(record), sid) != row["pid"]:
+            return None
+        if _read(Path(record)).get("target_eligibility") != _ELIGIBILITY["tui"]:
             return None
     if _gone(row):
         return None
@@ -181,6 +184,8 @@ def _session_hint(env):
 
 def live_sender(env=None, *, parent_of=None):
     sid = _session_hint(os.environ if env is None else env)
+    if not sid or not may_enroll("muse", {"session_id": sid}, env):
+        return None
     owner = _owner(sid) if sid else None
     return sid if owner and _ancestor(owner["pid"], parent_of) else None
 
@@ -201,10 +206,12 @@ CUSTODY_MAX_FILES = 256
 _REAPABLE_CUSTODY_SUFFIXES = (".delivered", ".retired")
 
 
-def _custody_dir() -> Path:
+def _custody_dir(*, reap=True) -> Path:
     """Return the custody directory, reaping the oldest terminal custody records past `CUSTODY_MAX_FILES`."""
     evidence = _legs() / "custody"
     evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not reap:
+        return evidence
     try:
         entries = [
             p for p in evidence.iterdir()
@@ -221,7 +228,7 @@ def _custody_dir() -> Path:
 
 def _write_custody(msg_id, state, row) -> Path:
     """invariant: the caller holds `_lock(sid)` for the session that owns `msg_id`."""
-    destination = _custody_dir() / f"{msg_id}.{state}"
+    destination = _custody_dir(reap=False) / f"{msg_id}.{state}"
     _replace_bytes(destination, json.dumps(row, ensure_ascii=False).encode())
     return destination
 
@@ -229,7 +236,8 @@ def _write_custody(msg_id, state, row) -> Path:
 def _move_custody(msg_id, old, new, row) -> None:
     """Advance a custody record; a failed fallback write is dropped, so the record may stay in `old`."""
     try:
-        os.replace(_custody_dir() / f"{msg_id}.{old}", _custody_dir() / f"{msg_id}.{new}")
+        directory = _custody_dir(reap=False)
+        os.replace(directory / f"{msg_id}.{old}", directory / f"{msg_id}.{new}")
     except FileNotFoundError:
         try:
             _write_custody(msg_id, new, row)
@@ -257,6 +265,7 @@ def _retire_queue(queue) -> None:
 
 def _retire(path) -> None:
     queue = path.with_suffix(".queue")
+    _recover_preparing(path.stem)
     if queue.is_file():
         _retire_queue(queue)
     path.unlink(missing_ok=True)
@@ -442,9 +451,12 @@ def _enqueue(peer, text) -> "str | dict":
         owner = _owner(sid)
         if not owner:
             return _NOT_LIVE
+        _recover_preparing(sid)
+        delivers_on = "inbox" if owner.get("delivery_mode") == "poll" else "next-boundary"
         mid = str(uuid.uuid4())
         line = (json.dumps({"id": mid, "from": peer.get("source_name") or "unknown", "text": text,
-                            "pid": owner["pid"], "proc_start": owner["proc_start"]}, ensure_ascii=False)
+                            "pid": owner["pid"], "proc_start": owner["proc_start"],
+                            "session": sid, "generation": _generation(owner)}, ensure_ascii=False)
                 + "\n").encode()
         try:
             with queue.open("rb") as existing:
@@ -457,10 +469,11 @@ def _enqueue(peer, text) -> "str | dict":
             return "not handed off: Muse next-turn queue is full"
         _replace_bytes(queue, previous + line)
         try:
+            _custody_dir()
             custody = _write_custody(mid, "queued", json.loads(line))
         except OSError:
-            return {"queued": True, "msg_id": mid, "delivers_on": "next-prompt"}
-    return {"queued": True, "msg_id": mid, "custody": str(custody), "delivers_on": "next-prompt"}
+            return {"queued": True, "msg_id": mid, "delivers_on": delivers_on}
+    return {"queued": True, "msg_id": mid, "custody": str(custody), "delivers_on": delivers_on}
 
 
 NATIVE_SEND_TIMEOUT_S = 10
@@ -469,6 +482,12 @@ NATIVE_SEND_TIMEOUT_S = 10
 def _native_send(peer, text) -> "dict | str":
     """Push through `muse session-message send`: a receipt dict on status=accepted, else the refusal reason."""
     sid = peer.get("target")
+    if not canonical_session_uuid(sid):
+        return _NOT_ENROLLED
+    record = _native_record(sid)
+    if (_read(record).get("target_eligibility") != _ELIGIBILITY["tui"]
+            or not _registered_pid(record, sid)):
+        return _NOT_LIVE
     resolution = _muse_resolution()
     binary = resolution.binary
     if not binary:
@@ -490,23 +509,16 @@ def _native_send(peer, text) -> "dict | str":
 
 
 def _deliver(peer, text) -> "str | dict":
-    sid = peer.get("target")
-    if not canonical_session_uuid(sid) or not isinstance(text, str) or not text.strip():
-        return _enqueue(peer, text)
-    native = _native_send(peer, text)
-    if isinstance(native, dict):
-        return native
     queued = _enqueue(peer, text)
     if isinstance(queued, dict):
-        return {**queued, "delivery_state": "queued-until-next-turn", "native_refused": native}
+        return {**queued, "delivery_state": "queued-until-next-turn"}
     if queued in (_NOT_ENROLLED, _NOT_LIVE):
-        return f"not handed off: not-receiving: {queued.partition(': ')[2]} and {native}"
+        return f"not handed off: not-receiving: {queued.partition(': ')[2]}"
     return queued
 
 
 async def deliver(peer, text) -> "str | dict":
-    """Receipt dict with `delivery_state` `delivered-native` or `queued-until-next-turn` (queue custody path),
-    or `not handed off: not-receiving: ...` when hooks are not live and the native send was refused."""
+    """Queue an ID in the authenticated root's boundary custody, or return a refusal."""
     try:
         return await asyncio.to_thread(_deliver, peer, text)
     except (OSError, ValueError) as exc:
@@ -515,12 +527,13 @@ async def deliver(peer, text) -> "str | dict":
 
 def _write_leg(sid, pid, birth, record, windows_tui=False) -> bool:
     """Write the enrollment row for a verified root; the caller holds `_lock(sid)` and has found no live owner."""
-    if not windows_tui and _read(record).get("target_eligibility") == _ELIGIBILITY["exec"]:
+    if _read(record).get("target_eligibility") == _ELIGIBILITY["exec"]:
         return False
     if (not windows_tui and not _verified_root(sid, pid)) or proc.proc_start(pid) != birth:
         return False
     path = _legs() / f"{sid}.json"
     queue = path.with_suffix(".queue")
+    _recover_preparing(sid)
     if queue.exists():
         _retire_queue(queue)
     row = {"session_id": sid, "pid": pid, "proc_start": birth, "native_record": str(record)}
@@ -570,6 +583,181 @@ def enroll_launched(pid, parent_of=None) -> "str | None":
         return sid if _write_leg(sid, pid, birth, _native_record(sid)) else None
 
 
+def _generation(owner):
+    return f"pid={owner['pid']};start={owner['proc_start']}"
+
+
+def _recover_preparing(sid):
+    """A preparation has not emitted anything. Restore it before admitting new mail."""
+    preparing = _legs() / f"{sid}.preparing"
+    if preparing.is_file():
+        custody = _legs() / "custody"
+        for line in preparing.read_bytes().splitlines():
+            try:
+                mid = _msg_id(json.loads(line))
+            except ValueError:
+                continue
+            if mid and (custody / f"{mid}.claimed").is_file():
+                os.replace(custody / f"{mid}.claimed", custody / f"{mid}.queued")
+        os.replace(preparing, _legs() / f"{sid}.queue")
+
+
+def _matches(message, sid, owner):
+    return (isinstance(message, dict) and _msg_id(message)
+            and message.get("pid") == owner["pid"] and message.get("proc_start") == owner["proc_start"]
+            and message.get("session", sid) == sid and message.get("generation", _generation(owner)) == _generation(owner)
+            and isinstance(message.get("text"), str) and isinstance(message.get("from"), str))
+
+
+def _context(message):
+    return (f"[unimatrix receipt {message['id']} {message['generation']}]\n"
+            f"[unimatrix from {message['from']}] {message['text']}")
+
+
+_MARKER = re.compile(r"(?m)^\[unimatrix receipt ([0-9a-fA-F-]{36}) ([^\]\n]{1,128})\]$")
+
+
+def _witnesses(payload):
+    """Only exact markers in developer-role model input can nominate a confirmation."""
+    if payload.get("hook_event_name") != "PreLLMCall":
+        return {}
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return {}
+    witnesses = {}
+    remaining = SPOOL_MAX_BYTES
+    for message in messages[:1024]:
+        if not isinstance(message, dict) or message.get("role") != "developer":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or len(content) > remaining:
+            continue
+        remaining -= len(content)
+        for match in _MARKER.finditer(content):
+            witnesses[match.group(1)] = (match.group(2), content)
+        if remaining <= 0:
+            break
+    return witnesses
+
+
+def _confirm(sid, owner, witnesses):
+    """Persist positive model/input or inbox-read observations until their receipt append succeeds."""
+    pending = _legs() / f"{sid}.confirmations"
+    confirmations = _read(pending)
+    generation = _generation(owner)
+    custody = _legs() / "custody"
+    for mid, (seen_generation, content) in witnesses.items():
+        if seen_generation != generation:
+            continue
+        for state in ("delivered", "claimed"):
+            message = _read(custody / f"{mid}.{state}")
+            if (_matches(message, sid, owner) and not message.get("observed_stage")
+                    and _context(message) in content):
+                confirmations[mid] = {"generation": generation, "stage": observed_state.MUSE_SHOWN_TO_MODEL,
+                                      "custody": state}
+                break
+    if not confirmations:
+        return
+    _replace_bytes(pending, json.dumps(confirmations).encode())
+    remaining = {}
+    for mid, item in confirmations.items():
+        if (not canonical_session_uuid(mid) or not isinstance(item, dict)
+                or item.get("generation") != generation or item.get("custody") not in ("claimed", "delivered")
+                or item.get("stage") not in (observed_state.MUSE_INBOX_READ, observed_state.MUSE_SHOWN_TO_MODEL)):
+            continue
+        state = item["custody"]
+        message = _read(custody / f"{mid}.{state}")
+        if not _matches(message, sid, owner) or message.get("id") != mid:
+            continue
+        if message.get("observed_stage") == item["stage"]:
+            continue
+        if observed_state.write_muse_receipt(mid, sid, generation, item["stage"]):
+            _write_custody(mid, "delivered", {**message, "observed_stage": item["stage"]})
+            if state != "delivered":
+                (custody / f"{mid}.{state}").unlink(missing_ok=True)
+        else:
+            remaining[mid] = item
+    if remaining:
+        _replace_bytes(pending, json.dumps(remaining).encode())
+    else:
+        pending.unlink(missing_ok=True)
+
+
+def _consume(sid, owner, emit, *, poll=False):
+    """Claim FIFO once under the session lock; a failed output is ambiguous and never replayed."""
+    _recover_preparing(sid)
+    queue = _legs() / f"{sid}.queue"
+    if not queue.is_file() or not queue.stat().st_size:
+        return
+    if not owner.get("delivery_mode"):
+        owner["delivery_mode"] = "poll" if poll else "steer"
+        _replace_bytes(_legs() / f"{sid}.json", json.dumps(owner).encode())
+    preparing = queue.with_suffix(".preparing")
+    os.replace(queue, preparing)
+    matching, unparseable = [], []
+    generation = _generation(owner)
+    try:
+        for line in preparing.read_bytes().splitlines():
+            try:
+                message = json.loads(line)
+            except ValueError:
+                message = None
+            if _matches(message, sid, owner):
+                message.update(session=sid, generation=generation)
+                matching.append(message)
+            elif _msg_id(message):
+                _move_custody(_msg_id(message), "queued", "stranded", message)
+            elif line.strip():
+                unparseable.append(line)
+        if unparseable:
+            _replace_bytes(_custody_dir(reap=False) / f"{sid}.{uuid.uuid4()}.unparseable", b"\n".join(unparseable) + b"\n")
+        for message in matching:
+            if not observed_state.write_muse_receipt(message["id"], sid, generation,
+                                                      observed_state.MUSE_HANDED_TO_ADAPTER):
+                raise OSError("Muse handoff receipt append failed")
+            _write_custody(message["id"], "claimed", message)
+            (_legs() / "custody" / f"{message['id']}.queued").unlink(missing_ok=True)
+        claim = _preserve(preparing, "claimed")
+    except Exception:
+        _recover_preparing(sid)
+        raise
+    # The durable batch claim survives death or ambiguous output. Each ID has an explicit claim.
+    if matching:
+        emit(matching)
+    for message in matching:
+        _move_custody(message["id"], "claimed", "delivered", message)
+    if poll and matching:
+        pending = _legs() / f"{sid}.confirmations"
+        confirmations = _read(pending)
+        for message in matching:
+            confirmations[message["id"]] = {"generation": generation, "stage": observed_state.MUSE_INBOX_READ,
+                                             "custody": "delivered"}
+        _replace_bytes(pending, json.dumps(confirmations).encode())
+        _confirm(sid, owner, {})
+    claim.unlink()
+
+
+def poll_inbox(emit) -> bool:
+    """Read pending mail from the authenticated current Muse root; False on refusal.
+
+    An explicit inbox read before any boundary claim selects poll custody for this generation.
+    An existing steering generation may read pending mail without changing its mode or replaying claims.
+    """
+    sid = live_sender()
+    if not sid:
+        return False
+    with _lock(sid):
+        owner = _owner(sid)
+        if not owner or not live_sender():
+            return False
+        if not owner.get("delivery_mode"):
+            owner["delivery_mode"] = "poll"
+            _replace_bytes(_legs() / f"{sid}.json", json.dumps(owner).encode())
+        _confirm(sid, owner, {})
+        _consume(sid, owner, emit, poll=True)
+    return True
+
+
 def handle_hook(payload, emit, identity=None) -> None:
     """Enroll, retire or drain the root named by a Muse hook payload; `emit` receives the hook output."""
     if not isinstance(payload, dict):
@@ -581,7 +769,8 @@ def handle_hook(payload, emit, identity=None) -> None:
             (sys.platform != "win32" or "MUSE_SESSION_ID" in os.environ or "MUSE_THREAD_ID" in os.environ))
             or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PreLLMCall")):
         return
-    if event in ("PostToolUse", "PreLLMCall") and not _drain_pending(sid):
+    witnesses = _witnesses(payload)
+    if event in ("PostToolUse", "PreLLMCall") and not witnesses and not _drain_pending(sid):
         return
     if not may_enroll("muse", payload):
         return
@@ -603,7 +792,6 @@ def handle_hook(payload, emit, identity=None) -> None:
     directory = _legs()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / f"{sid}.json"
-    queue = directory / f"{sid}.queue"
     with _lock(sid):
         owner = _owner(sid)
         if owner and (owner["pid"] != pid or owner["proc_start"] != birth):
@@ -617,44 +805,22 @@ def handle_hook(payload, emit, identity=None) -> None:
         parts = []
         row = _read(path)
         if identity and event in ("SessionStart", "UserPromptSubmit") and not row.get("announced"):
-            _replace_bytes(path, json.dumps({**row, "announced": True}).encode())
+            row["announced"] = True
+            _replace_bytes(path, json.dumps(row).encode())
             text = identity(payload)
             if text:
                 parts.append(text)
-        claim = None
-        matching = []
-        # invariant: UserPromptSubmit fires once per user turn; a message queued mid-turn arrives on PostToolUse.
-        # A goal-snooze expiry starts a turn with no UserPromptSubmit; its first hook is PreLLMCall, whose additionalContext reaches the model (docs/research/muse-comms/2026-12-01-goal-snooze-wake-probe/synthesis.md).
-        if event in ("UserPromptSubmit", "PostToolUse", "PreLLMCall") and queue.is_file():
-            messages, unparseable = [], []
-            for line in queue.read_bytes().splitlines():
-                try:
-                    message = json.loads(line)
-                except ValueError:
-                    message = None
-                if isinstance(message, dict):
-                    messages.append(message)
-                elif line.strip():
-                    unparseable.append(line)
-            if messages or unparseable:
-                claim = _preserve(queue, "claimed")
-                if unparseable:
-                    _replace_bytes(claim.parent / f"{sid}.{uuid.uuid4()}.unparseable", b"\n".join(unparseable) + b"\n")
-                for m in messages:
-                    if (isinstance(m, dict) and m.get("pid") == pid and m.get("proc_start") == birth
-                            and isinstance(m.get("text"), str)):
-                        matching.append(m)
-                    elif _msg_id(m):
-                        _move_custody(_msg_id(m), "queued", "stranded", m)
-                parts.extend(f"[unimatrix from {m['from']}] {m['text']}" for m in matching)
+        _confirm(sid, row, witnesses)
+
+        def output(messages):
+            parts.extend(_context(m) for m in messages)
+            emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n\n".join(parts)}})
+            parts.clear()
+
+        if event in ("UserPromptSubmit", "PostToolUse", "PreLLMCall") and row.get("delivery_mode") != "poll":
+            _consume(sid, row, output)
         if parts:
             emit({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n\n".join(parts)}})
-        for m in matching:
-            if _msg_id(m):
-                _move_custody(_msg_id(m), "queued", "delivered", m)
-                observed_state.write_seen(_msg_id(m), "muse", sid)
-        if claim:
-            claim.unlink()
 
 
 def register_identity(payload, engine_root, engine_error=None) -> "str | None":

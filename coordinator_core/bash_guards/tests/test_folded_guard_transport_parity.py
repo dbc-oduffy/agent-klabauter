@@ -1,4 +1,4 @@
-"""Folded doctrine-surface and repository-setup check parity."""
+"""Folded doctrine-surface check parity."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ _SKIP_REASON = (
 
 _DENY_TEXT = {
     "doctrine_surface": "writes a governed doctrine surface",
-    "repo_setup": "scaffold cannot target ~/.claude",
 }
 
 
@@ -41,9 +40,8 @@ def _assert_warm_denies(*, case: str, family: str, payload: Dict[str, Any]) -> N
     envelope = _run_warm(payload)
     assert isinstance(envelope, dict), f"{case}: engine did not deny this fixture (got {envelope!r})"
     hso = envelope.get("hookSpecificOutput") or {}
-    # Three folded guards are ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403); the doctrine
-    # one defaults to the operator level `warn` (e775490f0c). Firing is an allow carrying the
-    # guard's text as additionalContext.
+    # The doctrine guard is ADVISORY_BY_RULING (b17ec35251, DR-475, 307ea22403).
+    # Its default level is warn (e775490f0c), so its text travels as additionalContext.
     assert hso.get("permissionDecision") == "allow", f"{case}: engine envelope is not an advisory ({envelope!r})"
     reason = hso.get("additionalContext") or ""
     assert _DENY_TEXT[family] in reason, f"{case}: deny text lost its {family} prose: {reason!r}"
@@ -74,18 +72,4 @@ def test_case1_doctrine_surface_bash_write() -> None:
     }
     _assert_warm_denies(
         case="doctrine_surface", family="doctrine_surface", payload=payload
-    )
-
-
-def test_case2_repo_setup_claude_home_refusal() -> None:
-    win_home = r"C:\Users\example-operator"
-    env = {"HOME": win_home, "USERPROFILE": win_home}
-    payload = {
-        "tool_name": "Bash",
-        "tool_input": {"command": "python3 -m coordinator_core.install.scaffold_structure --manifest-root x"},
-        "cwd": win_home + r"\.claude",
-        "env": env,
-    }
-    _assert_warm_denies(
-        case="repo_setup", family="repo_setup", payload=payload
     )

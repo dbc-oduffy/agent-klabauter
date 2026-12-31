@@ -39,7 +39,7 @@ GATED_ROLES_RELPATH = "coordinator/contract/project-rag-gated-roles.json"
 DEFAULT_TOOL_PREFIX = "mcp__project-rag__"
 DEGRADED = "degraded"
 SEARCH_DEGRADED_KEY = "search_degraded"
-# The checker made no example-retrieval-repo call: a checker-behaviour gap, not an outage.
+# The checker made no project-rag call: a checker-behaviour gap, not an outage.
 RAG_NOT_USED = "rag_not_used"
 # The checker transcript could not be located or read: unknown, not an outage.
 TRANSCRIPT_UNREADABLE = "transcript_unreadable"
@@ -755,7 +755,7 @@ def stage_rag_verdict(*, served: bool, rows: Optional[list[dict]]) -> dict:
 
     `rows` are agent_usage rows (`label`, `agent_id`, `rag_calls`, `rag_failed`); None or empty
     means no worker transcript was read: TRANSCRIPT_UNREADABLE, never zero. A served repo whose
-    workers made no example-retrieval-repo call in total is RAG_NOT_USED; calls that all failed are DEGRADED.
+    workers made no project-rag call in total is RAG_NOT_USED; calls that all failed are DEGRADED.
     """
     if not served:
         return {"verdict": "not_applicable", "rag_calls": 0, "per_worker": []}

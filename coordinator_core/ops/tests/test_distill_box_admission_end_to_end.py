@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.group_em import box_registry
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import distill_scope
-from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.ops.dispatch_emit import run_artifacts, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -27,10 +28,15 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
+
+
+def _end(root: Path, run_id: str) -> None:
+    """A halted run ends by its tracked outcome alone; until then distill leaves it to whoever resumes it."""
+    assert run_artifacts.write_tracked_outcome(root, run_id, "abandoned")
 
 
 def _warp_ignore_block() -> str:
@@ -86,6 +92,7 @@ def emitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]
     run_dir = root / RECORD_DIR_ROOT / run_id
     (run_dir / "run-outcome.json").write_text("{}\n", encoding="utf-8")
     (run_dir / "own-edits.jsonl").write_text("{}\n", encoding="utf-8")
+    _end(root, run_id)
     return root, run_id
 
 
@@ -99,6 +106,7 @@ def _add_run(root: Path, name: str, *, box: str | None = None, journal: bool = F
         (run_dir / "own-edits.jsonl").write_text("{}\n", encoding="utf-8")
     if halt_box is not None:
         (run_dir / "halted.json").write_text(json.dumps({"writer_box": halt_box}) + "\n", encoding="utf-8")
+        _end(root, name)
     return name
 
 
@@ -147,6 +155,14 @@ def test_with_no_cleared_list_this_boxs_own_run_is_left_out(emitted, tmp_path, m
 
     assert offered == set()
     assert left_out == {run_id: "box-not-cleared"}
+
+
+def test_a_halted_run_nobody_ended_is_neither_offered_nor_listed(emitted, tmp_path, monkeypatch) -> None:
+    root, run_id = emitted
+    (root / run_artifacts.outcome_locate(root, run_id)).unlink()
+    _use_registry(tmp_path, monkeypatch, f'"{box_registry.ensure_identity()}"')
+
+    assert _scope(root) == (set(), {})
 
 
 @pytest.mark.parametrize("form", ["list", "string"])

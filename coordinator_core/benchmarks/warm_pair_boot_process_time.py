@@ -58,8 +58,13 @@ from typing import Any, Iterator, Optional
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-from coordinator_core.temp_layout import make_managed_temp_dir, mkdtemp_in
+from coordinator_core.benchmarks.isolated_clone import (
+    _normalized,
+    _process_is_rooted_under,
+    mkdtemp_for_clone,
+    rmtree_or_raise,
+)
+from coordinator_core.temp_layout import mkdtemp_in
 from coordinator_core.warm import breadcrumb, client, skew
 from coordinator_core.warm import telemetry
 from coordinator_core.warm.telemetry import SPAWN_EPOCH_ENV
@@ -274,6 +279,7 @@ def stop_engine_root(engine_root: Path) -> None:
 
     from coordinator_core.warm import pair_stop
 
+    _adopt_orphans(True)
     try:
         pair_stop.stop_warm_pair(engine_root)
     except Exception:  # noqa: BLE001 -- cleanup: fall through to the survivor kill
@@ -283,6 +289,24 @@ def stop_engine_root(engine_root: Path) -> None:
             kill_tree(psutil.Process(found.pid))
         except psutil.Error:
             pass
+    # trap: a dead server's forkserver and pool workers name the root only by their cwd, and have no parent left
+    root = _normalized(engine_root)
+    for proc in psutil.process_iter():
+        if proc.pid != os.getpid() and _process_is_rooted_under(proc, root):
+            try:
+                kill_tree(proc)
+            except Exception:  # noqa: BLE001 -- the suite's kill tripwire refuses an orphan it cannot trace
+                pass
+    _adopt_orphans(False)
+
+
+def _adopt_orphans(on: bool) -> None:
+    """On Linux, make orphaned descendants children of this process, so they stay in its own tree."""
+    if sys.platform != "linux":
+        return
+    import ctypes
+
+    ctypes.CDLL(None).prctl(36, int(on), 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
 
 
 def kill_tree(proc: Any) -> None:
@@ -757,7 +781,7 @@ def run_boot_phases(
     """`runs` sequential traced boots of one tmp engine root built from `source_root`; one
     `attribute_boot` object per boot."""
     source = source_root if source_root is not None else Path(__file__).resolve().parents[2]
-    tmp = make_managed_temp_dir(prefix="warm-boot-phases-")
+    tmp = mkdtemp_for_clone(source, prefix="wbp-")
     try:
         root = build_engine_root(tmp / "engine", source, cold_pyc=cold_pyc)
         (root / TRACE_ENTRY_NAME).write_text(_TRACE_ENTRY_SOURCE, encoding="utf-8", newline="\n")
@@ -781,7 +805,7 @@ def run(
     """Build a tmp engine root from `source_root` (default: this checkout) and measure one boot,
     or with `handover` the successor's boot under the publish handover over a freshly copied tree."""
     source = source_root if source_root is not None else Path(__file__).resolve().parents[2]
-    tmp = make_managed_temp_dir(prefix="warm-boot-process-time-")
+    tmp = mkdtemp_for_clone(source, prefix="wbt-")
     try:
         root = build_engine_root(tmp / "engine", source, cold_pyc=cold_pyc, fresh_copy=handover)
         with _short_runtime_base() as runtime:

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+from coordinator_core.testing import git_setup
 from coordinator_core.content_root import POINTER_NAME
 from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import _FIXTURE, _write_sizing
 from coordinator_core.session import record_homes
@@ -39,7 +40,7 @@ SHAPES = {
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )

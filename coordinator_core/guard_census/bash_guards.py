@@ -1,4 +1,4 @@
-"""Bash-guard census: one fate per roster guard.
+"""Bash-guard census: one fate per roster guard and per Rust-only shell guard.
 
 Fate rule: ``block`` only for a ``deny_registry`` entry (``GUARD_DENY_CLASS`` or
 ``SUBAGENT_DENY_CLASS``), each naming its elegant redirect in ``_REDIRECT``. A guard whose only
@@ -21,6 +21,8 @@ _REDIRECT = {
     "block-held-push": "push-hold clear, or push the hold's allow-sha as an explicit refspec",
     "block-perforce-submit": "the p4 review flow; the PM submits",
     "p4-verb-fence": "the read-only p4 verbs",
+    "block-perforce-discard": "leave the files open and name the changelist in the report; a person reverts",
+    "block-perforce-take": "preview with -n where the verb has one, or leave it to a person",
     "destructive-git-orphan": "a non-destructive ref operation",
     "destructive-rm": "the trash-then-prune op",
     "destructive-git-clean": "git clean -n, then the trash-then-prune op",
@@ -56,6 +58,7 @@ _REDIRECT = {
     "deploy-dirty-tree": "commit the tree through ceremony.commit_v2, then deploy from the clean commit",
     "validate-commit": "ceremony.commit_v2 with literal paths",
     "stale-write": "Read the file first, then Edit or Write it",
+    "em-code-edit-pause": "submit what is left with engine-ask, or wait out the pause",
     "block-em-post-fire-product-write": "workflow.revise the live run that declares the path",
 }
 
@@ -79,7 +82,6 @@ DENY_ONLY_CANDIDATES = {
     "block-noncanonical-branch-creation": "coordinator_core/conservatism/tests/test_declared_directions_hold.py imports it",
     "block-reviewer-bash-outside-allowlist": "ops, git.commit and session identity import its helpers",
     "block-subagent-commit": "dispatch_checks, _dc_commit and em_only_act import its helpers",
-    "block-worktree-sentinel-creation": "coordinator_core/conservatism/tests/test_declared_directions_hold.py imports it",
 }
 
 _REGISTERED = {**deny_registry.GUARD_DENY_CLASS, **deny_registry.SUBAGENT_DENY_CLASS}

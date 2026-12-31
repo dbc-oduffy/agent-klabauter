@@ -382,3 +382,40 @@ def test_run_measures_a_real_boot_to_first_answer_and_pool_ready(tmp_path: Path)
         "pool_build_worker_init",
         "emit_prewarm_settle",
     }
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="orphans are adopted on Linux only")
+def test_stop_engine_root_ends_the_workers_of_a_server_that_is_already_gone(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    import psutil
+
+    from coordinator_core.warm import pair_stop
+
+    code = (
+        "import subprocess, sys, time;"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        "print(c.pid, flush=True); time.sleep(60)"
+    )
+    server = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=tmp_path)
+    worker = psutil.Process(int(server.stdout.readline()))
+
+    def stop(_root):
+        server.kill()
+        server.wait(10)
+
+    monkeypatch.setattr(pair_stop, "stop_warm_pair", stop)
+    monkeypatch.setattr(
+        pair_stop, "find_pair_processes",
+        lambda _root: [SimpleNamespace(pid=server.pid)] if server.poll() is None else [],
+    )
+    try:
+        boot.stop_engine_root(tmp_path)
+        assert not worker.is_running() or worker.status() == psutil.STATUS_ZOMBIE
+    finally:
+        server.kill()
+        server.stdout.close()
+        if worker.is_running():
+            worker.kill()

@@ -132,9 +132,9 @@ def measure(repo: Path) -> dict:
     """Boot an isolated engine, run one child `dispatch.ask_gate` under the codex child env, return the report."""
     from coordinator_core.benchmarks.isolated_clone import _link_tree, booted_warm_engine, rmtree_or_raise
     from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="codex-child-ask-gate-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="codex-child-ask-gate-")
     try:
         with booted_warm_engine(
             _REPO, prefix="cxchild", entrypoint=ENTRYPOINT, label="codex-child-ask-gate-warm"

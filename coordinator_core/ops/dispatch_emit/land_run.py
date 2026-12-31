@@ -4818,6 +4818,7 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_review import (  # noqa:
     _reviewer_applied_fixes,
     _wave_slice_files,
     review_owed_findings,
+    reverified_agent_events,
     run_agent_pin_events,
     verdict_pin_mismatches,
     verdict_pin_refusal,
@@ -4849,6 +4850,7 @@ def _recorded_fingerprints(
     root: Path, session_id: str, candidates: Sequence[str], carried: Sequence[str], *, excluded: set,
     reviewed: Optional[dict], reviewed_at: Optional[float], fixes_integrated_at: Optional[float],
     wave_paths: frozenset, review_events: Optional[dict] = None, run_started_at: Optional[float] = None,
+    run_agent_events: Optional[dict] = None,
 ) -> dict:
     """``{path: sha256}`` the run expects each candidate path (of ``carried``) to carry: the single
     ``terminal_commit_review._recorded_fingerprints`` with no deleted paths."""
@@ -4857,7 +4859,7 @@ def _recorded_fingerprints(
     return single(
         root, session_id, candidates, carried, (), excluded=excluded, reviewed=reviewed,
         reviewed_at=reviewed_at, fixes_integrated_at=fixes_integrated_at, wave_paths=wave_paths,
-        review_events=review_events, run_started_at=run_started_at,
+        review_events=review_events, run_started_at=run_started_at, run_agent_events=run_agent_events,
     )
 
 
@@ -4869,14 +4871,18 @@ def _submitted_at(root: Path, run_id: Optional[str]) -> Optional[float]:
 
 
 def _review_since(root: Path, run_id: Optional[str], inline_review: object) -> Optional[float]:
-    """Epoch seconds the run began: its ``submission.json`` ``submitted_at``, else the committer time of
-    its base commit (the review prep's ``run_base_sha``, else the recorded run base). None when neither
-    resolves."""
-    from coordinator_core.ops.dispatch_emit.register_gate import RESOLUTION_RUN_ID, run_started_at
+    """Epoch seconds the run first began: its ``submission.json`` ``submitted_at`` lowered to the run
+    record's first stamp (``earliest_run_start``), else the committer time of its base commit (the
+    review prep's ``run_base_sha``, else the recorded run base). None when neither resolves."""
+    from coordinator_core.ops.dispatch_emit.register_gate import (
+        RESOLUTION_RUN_ID,
+        earliest_run_start,
+        run_started_at,
+    )
 
     started = run_started_at(root, run_id)
     if started is not None:
-        return started
+        return earliest_run_start(root, run_id, started)
     prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
     base = prep.get("run_base_sha") if isinstance(prep, dict) else None
     if not (isinstance(base, str) and _SIZING_OBJECT_RESOLUTION.match(base)) and run_id and RESOLUTION_RUN_ID.match(run_id):
@@ -5884,6 +5890,11 @@ def _measured_own_blobs(record: Mapping, commit_set: Collection[str]) -> dict:
 REFIRE_UNION_REFUSED = "refire-own-delta-refused"
 from coordinator_core.ops.dispatch_emit.write_proof import NO_RECORD_OF_A_WRITE  # noqa: E402 -- beside its reply keys
 
+_FOREIGN_MERGE_OPEN = (
+    "the repository is partway through a merge this run does not own, and no landing can commit over it. "
+    "Finish the merge (`git commit`) or abandon it (`git merge --abort`), then land again."
+)
+
 
 def _unproven_left(unproven: Collection[str], withhold_reason: Mapping) -> list:
     return sorted(p for p in unproven if withhold_reason.get(p) == NO_RECORD_OF_A_WRITE)
@@ -6360,6 +6371,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         param_withholds,
         release_held_call,
         review_carried_withholds,
+        review_left_out_withholds,
         review_only_anchor,
     )
     from coordinator_core.ops.dispatch_emit.shipped_claims import SELF_APPLIED_WITHHOLDS
@@ -6587,6 +6599,12 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             token_state["research_belt"] = belt
             if belt["verdict"] != "ok":
                 return _error(belt.get("message") or belt["verdict"], refused="research-belt")
+    try:
+        review_left_out = review_left_out_withholds(
+            root, (sibling_run_id, ask_run_dir.name if ask_run_dir is not None else None), inline_review
+        )
+    except ValueError as exc:
+        return _error(str(exc), refused="unreviewed")
     floor_code = review_floor.floor_code_paths(request, inline_review, prep_from_disk)
     floor_notes = []
     floor_reason = review_floor.floor_reason(floor_code, review_floor.verdict_count(inline_review, root))
@@ -6596,7 +6614,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     slice_files = prep_rev.get("slice_files") if isinstance(prep_rev, dict) else None
     if floor_code and isinstance(slice_files, list) and slice_files:
         declared_files = {p for c in request.chunks for p in c.paths}
-        gap = review_floor.slice_gap_paths([p for p in floor_code if p in declared_files], slice_files)
+        gap = review_floor.slice_gap_paths(
+            [p for p in floor_code if p in declared_files and p not in review_left_out], slice_files
+        )
         gap_reason = review_floor.slice_gap_reason(gap)
         if gap_reason is not None:
             floor_notes.append(gap_reason)
@@ -6716,7 +6736,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         try:
             bk_withheld = {
                 **_withhold_reasons(root, None, record_dir_rel),
-                **param_withholds(params), **review_carried_withholds(request),
+                **param_withholds(params), **review_carried_withholds(request), **review_left_out,
             }
         except ValueError:
             bk_withheld = dict(param_withholds(params))
@@ -6949,6 +6969,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         em_withheld.update(upstream_held)
         carried_paths = review_carried_withholds(request)
         em_withheld.update(carried_paths)
+        em_withheld.update(review_left_out)
     except ValueError as exc:
         return _error(f"withhold_paths refused: {exc}")
     from coordinator_core.ops.ceremony.commit_gates import is_never_commit
@@ -7038,7 +7059,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             withhold_reason[p] = "sibling-repo"
         elif _em_held(p):
             withhold_reason[p] = (
-                REVIEW_CARRIED_REASON if p in carried_paths
+                review_left_out[p] if p in review_left_out
+                else REVIEW_CARRIED_REASON if p in carried_paths
                 else f"{UPSTREAM_WITHHOLD_REASON}: {em_withheld[p]}" if p in upstream_held
                 else "withheld"
             )
@@ -7062,7 +7084,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         elif p in union_refused:
             recorded_reason[p] = union_refused[p]
         elif p in em_withheld and em_withheld[p] not in SELF_APPLIED_WITHHOLDS:
-            recorded_reason[p] = REVIEW_CARRIED_REASON if p in carried_paths else "withheld"
+            recorded_reason[p] = (
+                review_left_out[p] if p in review_left_out else REVIEW_CARRIED_REASON if p in carried_paths else "withheld"
+            )
         elif p in footprint_breach and p not in measured_carries:
             recorded_reason[p] = OUTSIDE_ROW_FOOTPRINT
             if measured is not None:
@@ -7870,6 +7894,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             wave_paths=wave_paths,
             review_events=_review_write_events(root, session_id, sibling_run_id, inline_review),
             run_started_at=_submitted_at(root, art_run_id),
+            run_agent_events=reverified_agent_events(
+                root, session_id, sibling_run_id or art_run_id, inline_review, [p for c in done for p in c.paths],
+            ),
         )
         for ev_path, ev_before, ev_after in ([own_evidence_write] if own_evidence_write else []):
             if ev_path in paths and expected.get(ev_path) == ev_before:
@@ -7978,7 +8005,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         commit_set, commit_deleted = merge_plan["paths"], merge_plan["deleted"]
         merge_artifacts = merge_plan["artifacts"]
         merge_keep = set(commit_set)
-    else:
+    foreign_merge = merge_plan is not None and bool(merge_plan.get(merge_landing.FOREIGN_KEY))
+    if foreign_merge:
         merge_plan = None
     if merge_plan is not None and untrack_paths:
         _remove(root, receipt_paths)
@@ -8020,6 +8048,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if unrecorded_writes and not set(declared) & {*commit_set, *commit_deleted}:
         _remove(root, receipt_paths)
         _reap_measured_export(root, measured_run)
+        if foreign_merge:
+            return _error(_FOREIGN_MERGE_OPEN, refused="commit")
         return _error(
             "landing refused: " + write_proof.remedy(root, proof_run, unrecorded_writes, refire_union),
             refused=NO_RECORD_OF_A_WRITE, unlanded_paths=unrecorded_writes,
@@ -8569,6 +8599,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         if token_state.get("claim") and _claim_adopted(token_state.get("identity"), token_state["claim"]):
             raise _ClaimAdopted()
         late = _final_unproven()
+        if late and foreign_merge:
+            raise CommitRefused(_FOREIGN_MERGE_OPEN)
         if late:
             raise _UnrecordedWrites(late)
         from coordinator_core.ops.workflow_fire.finalizer import authorize_product

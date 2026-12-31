@@ -121,13 +121,15 @@ def test_utf8_env_check_accepts_helper_env(body):
     assert _passes_utf8_env(*_run_call_in(body))
 
 
-def test_version_gate_spawn_passes_utf8_env():
-    gate = [
-        c for c in _subprocess_run_calls()
-        if any(isinstance(a, ast.Attribute) and a.attr == "executable" for a in ast.walk(c.args[0]))
+def test_python_child_spawns_pass_utf8_env():
+    children = [
+        n for n in ast.walk(_TREE)
+        if isinstance(n, ast.Call) and n.args
+        and isinstance(n.args[0], ast.Call) and getattr(n.args[0].func, "id", "") == "_child_argv"
     ]
-    assert gate
-    for call in gate:
+    assert len(children) == ast.unparse(_TREE).count("_child_argv(") - 1  # every use but its def is a spawn
+    assert children
+    for call in children:
         assert _passes_utf8_env(_TREE, call), f"spawn at line {call.lineno} lacks the utf-8 env"
 
 

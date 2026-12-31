@@ -62,6 +62,7 @@ def _is_typed_busy(out):
     return error.get("code") == server.POOL_NOT_STARTED_ERROR and error["data"]["diagnosis"]["phase"] == "queued"
 
 
+@pytest.mark.deliberate_wall_clock(reason="every worker is held; the request must be answered busy, not kept")
 def test_a_request_behind_workers_all_held_by_a_slow_op_gets_a_typed_busy_and_no_accept_dump(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, workers=1)
     holder = ctx._dispatch_pool.submit(_body, _msg(1, slow=True), None)
@@ -91,6 +92,7 @@ def test_a_request_parked_at_the_gate_gets_a_typed_busy_and_no_accept_dump(tmp_p
         _close(ctx)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the budget is spent; the answer must not wait")
 def test_a_request_that_spent_its_budget_in_the_connection_queue_is_answered_busy_at_once(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, monkeypatch, deadline=5.0)
     long_ago = time.time() - 60.0

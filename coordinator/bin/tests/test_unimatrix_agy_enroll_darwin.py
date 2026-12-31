@@ -41,6 +41,7 @@ _DEFERRED, _FAILED, _REGISTERED = "deferred", "failed", "registered"
 def _make_source(plugin: Path) -> Path:
     (plugin / "skills" / "live-peers").mkdir(parents=True, exist_ok=True)
     (plugin / "skills" / "live-peers" / "SKILL.md").write_text("---\nname: live-peers\n---\n", encoding="utf-8")
+    (plugin / "skills" / "codex-core-skills.txt").write_text("live-peers\n", encoding="utf-8")
     template = plugin / "templates" / "unimatrix" / "peer-doctrine.md"
     template.parent.mkdir(parents=True, exist_ok=True)
     template.write_text("peer {SEND} {INVOKE} {SKILLS_ROOT}\n", encoding="utf-8", newline="\n")

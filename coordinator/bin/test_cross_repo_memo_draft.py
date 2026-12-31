@@ -99,9 +99,8 @@ def _sibling_content_root_probe() -> str:
 
 def _resolve_content_root_for_tests() -> str:
     """Best-effort coordinator-content-repo sibling root, forwarded as REPO_CONTENT_ROOT to every
-    spawned CLI invocation in this file, AND pinned into this process's own
-    `os.environ` (see below `_CONTENT_ROOT_FOR_TESTS` bootstrap) so any in-process
-    import of `coordinator_registry` resolves too.
+    spawned CLI invocation in this file, and set for each of its tests (`_content_root_env`)
+    so any in-process import of `coordinator_registry` resolves too.
 
     coordinator/bin/lib/coordinator_registry.py's manifest ladder falls back
     to a machine-local `repos.content_root` lookup that is itself CLAUDE_HOME/
@@ -131,13 +130,13 @@ def _resolve_content_root_for_tests() -> str:
 
 
 _CONTENT_ROOT_FOR_TESTS = _resolve_content_root_for_tests()
-# Pinned into THIS process's environ (not just forwarded per-subprocess) so
-# any in-process import of `coordinator_registry` sees the same override
-# coordinator_registry.py's own rung-1b (`REPO_CONTENT_ROOT` env) already honors,
-# rather than raising FileNotFoundError before any subprocess is even
-# spawned. `setdefault` respects an operator's own pre-set REPO_CONTENT_ROOT.
-if _CONTENT_ROOT_FOR_TESTS:
-    os.environ.setdefault("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
+
+# trap: written into os.environ at import, this outlived the module and answered for `repos.content_root` in every later
+# test of the same process.
+@pytest.fixture(autouse=True)
+def _content_root_env(monkeypatch):
+    if _CONTENT_ROOT_FOR_TESTS and "REPO_CONTENT_ROOT" not in os.environ:
+        monkeypatch.setenv("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
 
 
 def _load_dispatcher_module():

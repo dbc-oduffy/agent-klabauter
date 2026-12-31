@@ -11,10 +11,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _unimatrix.adapters import muse  # noqa: E402
+from _unimatrix import observed_state  # noqa: E402
 
 
 @pytest.fixture
 def muse_root(tmp_path, monkeypatch):
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
     sid = str(uuid.uuid4())
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "native"))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "coord"))
@@ -22,11 +25,12 @@ def muse_root(tmp_path, monkeypatch):
     monkeypatch.delenv("MUSE_THREAD_ID", raising=False)
     record = muse._native_record(sid)
     record.parent.mkdir(parents=True)
-    state = {"row": {"sessionId": sid, "openedBy": "tui"}, "native_status": "unavailable"}
+    state = {"row": {"sessionId": sid, "openedBy": "tui"}, "native_status": "unavailable", "calls": []}
     record.write_text(json.dumps({"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
                                   "process_generation_hint": f"pid={os.getpid()}"}))
 
     def run(argv, **kwargs):
+        state["calls"].append(argv)
         if "session-message" in argv:
             out = {"status": state["native_status"], "error_code": "target_surface_excluded"}
         else:
@@ -48,12 +52,62 @@ def test_an_interactive_root_enrolls_and_lists_as_a_live_peer(muse_root):
     assert [p["target"] for p in muse.discover_peers()] == [sid]
 
 
-def test_an_exec_opened_root_is_never_enrolled(muse_root):
+@pytest.mark.parametrize("worker_markers", [False, True])
+def test_an_exec_opened_root_is_never_enrolled(muse_root, monkeypatch, worker_markers):
     sid, record, state = muse_root
+    if worker_markers:
+        monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "executor")
+        monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+        monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", "parent-session")
+    monkeypatch.setenv("MUSE_SESSION_ID", sid)
+    monkeypatch.setattr(muse, "_ancestor", lambda pid, parent_of=None: True)
     state["row"]["openedBy"] = "exec"
     record.write_text(json.dumps({**json.loads(record.read_text()), "target_eligibility": "launch_excluded"}))
     assert _enroll(sid) is None
     assert muse.discover_peers() == []
+    assert isinstance(asyncio.run(muse.deliver({"target": sid}, "benchmark probe")), str)
+    outputs = []
+    for event in ("SessionStart", "PostToolUse", "PreLLMCall"):
+        muse.handle_hook({"hook_event_name": event, "session_id": sid}, outputs.append)
+    assert not muse.poll_inbox(outputs.append)
+    assert not outputs
+    assert not (muse._legs() / f"{sid}.json").exists()
+    assert not observed_state.seen_path().exists()
+    assert not any("session-message" in call for call in state["calls"])
+
+
+@pytest.mark.parametrize("marker,value", [
+    ("COORDINATOR_AGENT_ROLE", "executor"),
+    ("COORDINATOR_AGENT_WORKER", "1"),
+    ("COORDINATOR_PARENT_SESSION_ID", "parent-session"),
+])
+def test_child_cannot_enroll_or_consume_parent_queue(muse_root, monkeypatch, marker, value):
+    sid, _, state = muse_root
+    monkeypatch.setenv("MUSE_SESSION_ID", sid)
+    monkeypatch.setattr(muse, "_ancestor", lambda pid, parent_of=None: True)
+    outputs = []
+    with monkeypatch.context() as child:
+        child.setenv(marker, value)
+        assert _enroll(sid) is None
+        muse.handle_hook({"hook_event_name": "SessionStart", "session_id": sid}, outputs.append)
+        assert not (muse._legs() / f"{sid}.json").exists()
+        assert isinstance(asyncio.run(muse.deliver({"target": sid}, "child probe")), str)
+        assert not muse.poll_inbox(outputs.append)
+        assert not outputs
+        assert not observed_state.seen_path().exists()
+
+    assert _enroll(sid) == sid
+    receipt = asyncio.run(muse.deliver({"target": sid}, "parent probe"))
+    assert receipt["queued"]
+    mid = receipt["msg_id"]
+    monkeypatch.setenv(marker, value)
+    for event in ("PostToolUse", "PreLLMCall"):
+        muse.handle_hook({"hook_event_name": event, "session_id": sid}, outputs.append)
+    assert not muse.poll_inbox(outputs.append)
+    assert not outputs
+    assert not observed_state.seen_rows(mid)
+    assert (muse._legs() / "custody" / f"{mid}.queued").is_file()
+    assert not any("session-message" in call for call in state["calls"])
 
 
 @pytest.mark.parametrize("change", ["side", "unknown", "duplicate", "exec_record", "exec_row"])

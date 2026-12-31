@@ -74,6 +74,17 @@ def test_default_deletes_aged_keeps_young(tmp_path):
     assert r["deleted"] == 5  # old: a.txt, b.txt, sub, old; plus old.txt
 
 
+def test_reserved_copy_folders_survive_at_any_age(tmp_path):
+    s = tmp_path / "scratch"
+    _tree(s / "throwaway.noindex" / "repo" / "ab-1-abcdef", 30)
+    _tree(s / "benchmark-clones" / "ab-1-abcdef", 30)
+    _tree(s / "old", 30)
+    rss.sweep_repo_scratch(tmp_path)
+    assert (s / "throwaway.noindex" / "repo" / "ab-1-abcdef" / "a.txt").exists()
+    assert (s / "benchmark-clones" / "ab-1-abcdef" / "a.txt").exists()
+    assert not (s / "old").exists()
+
+
 def test_default_counts_match_removals(tmp_path):
     s = tmp_path / "scratch"
     _tree(s / "old", 10)

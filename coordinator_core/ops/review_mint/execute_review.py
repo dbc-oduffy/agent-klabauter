@@ -1021,22 +1021,14 @@ _PREP_GUARDS_JS = (
     "(typeof error === 'string' ? error : JSON.stringify(error)), "
     "reason: 'Review preparation failed before producing a verdict.', "
     "prep: _reviewPrep, wave: null, integration: null }; }\n"
-    # A single-reviewer-ok verdict over product files is one slice of the
-    # whole diff; prep that omitted it is synthesised here, never refused.
-    "  if (_reviewPrep && _reviewPrep.verdict === 'single-reviewer-ok' && "
-    "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && (_reviewPrep.product_files ?? 0) > 0) { "
-    "_reviewPrep.slices = [{ id: 'whole-diff', files: [], "
-    "diff_path: _reviewPrep.whole_diff_path, "
-    "sidecar_path: (_reviewPrep.whole_diff_sidecars?.personas ?? [])[0] ?? "
-    "String(_reviewPrep.whole_diff_path).replace(/\\.diff$/, '') + '.whole-slice.md', "
-    "contract_blocks: 0 }]; }\n"
-    # A reply with no slices, verdict, error or peer claim over counted product files is reviewed as the
-    # one whole-diff slice, never halted; product_files 0 keeps the verify-only route below.
-    "  if (_reviewPrep && _reviewPrep.verdict == null && _reviewPrep.error == null && "
-    "(_reviewPrep.slices === undefined || Array.isArray(_reviewPrep.slices)) && "
+    # Counted product files without a slice are reviewed as one whole-diff slice, never refused or halted: after a
+    # single-reviewer-ok verdict, and after a reply with no verdict, error, skip or peer claim. product_files 0
+    # keeps the verify-only route below.
+    "  if (_reviewPrep && (_reviewPrep.product_files ?? 0) > 0 && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && "
-    "!(_reviewPrep.foreign_claims ?? []).length && !_reviewPrep.review_skip && "
-    "(_reviewPrep.product_files ?? 0) > 0) { "
+    "(_reviewPrep.verdict === 'single-reviewer-ok' || (_reviewPrep.verdict == null && _reviewPrep.error == null && "
+    "(_reviewPrep.slices === undefined || Array.isArray(_reviewPrep.slices)) && "
+    "!(_reviewPrep.foreign_claims ?? []).length && !_reviewPrep.review_skip))) { "
     "_reviewPrep.slices = [{ id: 'whole-diff', files: [], "
     "diff_path: _reviewPrep.whole_diff_path, "
     "sidecar_path: (_reviewPrep.whole_diff_sidecars?.personas ?? [])[0] ?? "
@@ -3659,6 +3651,7 @@ def _criterion_judge_prompt(
         f"verification_record: {plan_path} § Verification (EM-run legs, committed; "
         f"weigh one only for a leg you are denied, and mark it provenance em-recorded)"
         f"{_criterion_clause(criterion)}"
+        f"{withheld_rows_clause(withheld_rows)}"
         f"{struck_rows_clause(struck_rows)}"
         f"{falsifier_clause}"
         f"{pm_words_clause(coverage_report, pm_verbatims)}"

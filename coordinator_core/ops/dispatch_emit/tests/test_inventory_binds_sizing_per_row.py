@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import emit as emit_module
 from coordinator_core.ops.dispatch_emit import op as op_mod
 from coordinator_core.ops.dispatch_emit import research_belt_gate_op as gate_op
@@ -60,7 +61,7 @@ def _footprint(prefix: str, n: int) -> str:
 
 def _repo(tmp_path: Path, *, sized: tuple[str, ...] = tuple(_PLANS)) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     lines = []
     for plan, (prefix, sizing) in _PLANS.items():
         path = repo / plan

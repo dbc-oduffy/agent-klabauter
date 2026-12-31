@@ -41,8 +41,8 @@ def native_live_run_ids(repo_root, session_id: str, prior_run_id: Optional[str] 
     ``warp_live`` token names ``session_id``, else ``prior_run_id`` when the fire registry holds a
     record for it with ``execution_started`` true and a state other than ``exited`` after
     ``fire._refresh_record_state`` (a ``running`` record whose driver is gone reads ``exited``).
-    The registry is read only on that fallback (no token, a prior id given, no stage-indexed fire or
-    session run token for that run). Zero spawns; any
+    That fallback (no token, a prior id given, no stage-indexed fire or session run token for that run) reads only the
+    run's open fires. Zero spawns; any
     exception returns ``[]``."""
     try:
         from coordinator_core import warp_live
@@ -55,8 +55,8 @@ def native_live_run_ids(repo_root, session_id: str, prior_run_id: Optional[str] 
             return []
         from coordinator_core.ops.workflow_fire import fire
 
-        for record in fire._list_records(fire._registry_dir(str(root))):
-            if record.get("run_id") != prior_run_id or record.get("execution_started") is not True:
+        for record in fire.open_records_of_run(fire._registry_dir(str(root)), prior_run_id):
+            if record.get("execution_started") is not True:
                 continue
             if fire._refresh_record_state(record).get("state") != "exited":
                 return [prior_run_id]

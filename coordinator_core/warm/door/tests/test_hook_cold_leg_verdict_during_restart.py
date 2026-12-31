@@ -284,6 +284,7 @@ sys.exit(mod.main(["hook-run", "hooks.preuse_bash_dispatch"]))
 """
 
 
+@pytest.mark.deliberate_wall_clock(reason="the engine is asked after the verdict; the caller must not wait for that")
 @pytest.mark.skipif(os.name == "nt", reason="the release forks; Windows keeps the work inline")
 def test_the_caller_is_released_before_the_post_verdict_engine_ask_finishes(cold_engine):
     entry, env = cold_engine

@@ -217,7 +217,7 @@ def apply(
     created = False
     try:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
             created = True
         except FileExistsError:
             fd = os.open(lock, os.O_RDWR)
@@ -438,7 +438,7 @@ def _managed_fault(managed: Path, want: Optional[str]) -> Optional[str]:
 def _managed_lock(managed: Path, wait: float) -> Iterator[None]:
     """Hold the managed copy's rebuild lock; raises OSError when another process keeps it for `wait` seconds."""
     managed.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(managed.with_name(f"{managed.name}.refresh.lock"), os.O_CREAT | os.O_RDWR)
+    fd = os.open(managed.with_name(f"{managed.name}.refresh.lock"), os.O_CREAT | os.O_RDWR, 0o644)
     try:
         deadline = time.monotonic() + wait
         while not _try_lock(fd):

@@ -34,10 +34,10 @@ class Row:
 
 
 def enumerate_bash_guards() -> List[str]:
-    """Every bash-dispatch guard id on the roster."""
+    """Every shell guard id: the bash-dispatch roster plus ``deny_registry.RUST_ONLY_GUARDS``."""
     from coordinator_core.bash_guards.roster import guard_roster
 
-    return sorted({e.id for e in guard_roster()})
+    return sorted({e.id for e in guard_roster()} | set(deny_registry.RUST_ONLY_GUARDS))
 
 
 def _stems(sub: str) -> List[str]:

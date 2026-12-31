@@ -121,6 +121,26 @@ def test_wide_plan_raises_with_split_only_under_auto_split(tmp_path: Path, cap2)
     assert exc.value.split.plan_width == 4
 
 
+def test_a_split_names_spine_rows_when_the_chunk_shaper_merged_some(tmp_path: Path, cap2, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import emit as emit_module
+
+    shape = emit_module.shape_rows_for_emit
+
+    def merge_c1_into_c5(rows, raw_by_id):
+        by_id = {r.id: r for r in rows}
+        merged = by_id["C5"]._replace(id="C1-C5", writes=[*by_id["C1"].writes, *by_id["C5"].writes], depends_on=[])
+        raws = {**raw_by_id, "C1-C5": {**raw_by_id["C5"], "id": "C1-C5", "depends_on": [], "constituents": ["C1", "C5"]}}
+        return [merged] + [r for r in rows if r.id not in ("C1", "C5")], raws, [("C1-C5", ("C1", "C5"))]
+
+    monkeypatch.setattr(emit_module, "shape_rows_for_emit", merge_c1_into_c5)
+    with pytest.raises(ss.WidthOverCapError) as exc:
+        emit_script(_plan_file(tmp_path, ROWS), repo_root=tmp_path, auto_split=True, **REVIEW_KW)
+    monkeypatch.setattr(emit_module, "shape_rows_for_emit", shape)
+    split = exc.value.split
+    assert sorted(r for sib in split.siblings for r in sib.rows) == ["C1", "C2", "C3", "C4", "C5"]
+    assert len(_sibling_scripts(tmp_path, split)) == len(split.siblings)
+
+
 def _sibling_scripts(tmp_path, split):
     all_ids = [r for s in split.siblings for r in s.rows]
     out = {}

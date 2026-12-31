@@ -149,6 +149,7 @@ def test_forwarding_set_is_exactly_the_named_entries():
         "GIT_COMMITTER_NAME",
         "GIT_COMMITTER_EMAIL",
         "GIT_COMMITTER_DATE",
+        "COORDINATOR_TEST_TURN",
     ]
 
 
@@ -252,6 +253,7 @@ def test_per_caller_facts_are_exactly_the_caller_mode_entries():
         "GIT_COMMITTER_NAME",
         "GIT_COMMITTER_EMAIL",
         "GIT_COMMITTER_DATE",
+        "COORDINATOR_TEST_TURN",
     ]
 
 

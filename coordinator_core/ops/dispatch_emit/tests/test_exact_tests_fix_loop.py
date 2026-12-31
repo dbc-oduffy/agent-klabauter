@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import (
     exact_tests, land_run, landing_retest, ledger_stale_rerun, retest_targeted, tripwire_rerun,
 )
@@ -62,7 +63,7 @@ def test_narrow_to_run_pin_refuses_an_unreadable_pin(tmp_path):
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

@@ -156,10 +156,10 @@ def run_benchmark(peers: int = DEFAULT_PEERS, base: Optional[Path] = None) -> di
     """The falsifier report; `ok` is false (and the figures inadmissible) unless both legs ran two green pytest phases."""
     from coordinator_core.benchmarks import fixture_settings_home
     from coordinator_core.ops import test_leg_run as tlr
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     owned = base is None
-    base = make_managed_temp_dir(prefix="test-leg-claim-index-") if owned else Path(base)
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="test-leg-claim-index-") if owned else Path(base)
     budget_s = tlr.TEST_LEG_MINUTES_BUDGET * 60.0
     try:
         with fixture_settings_home(base):

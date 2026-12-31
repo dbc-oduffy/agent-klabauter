@@ -24,8 +24,15 @@ def relay():
     return mod
 
 
+def _no_programs(relay, monkeypatch) -> None:
+    """The process listing and the graphics card, which only a program can tell, are empty."""
+    monkeypatch.setattr(relay, "_read_top_cpu", list)
+    monkeypatch.setattr(relay, "_gpu_cmd", lambda argv: "")
+
+
 @pytest.fixture
 def no_sample(relay, monkeypatch) -> None:
+    _no_programs(relay, monkeypatch)
     monkeypatch.setattr(relay, "_read_engine_sample", lambda: {})
 
 
@@ -35,6 +42,7 @@ def _sampled(relay, monkeypatch, sample, sha=SHA) -> dict:
             raise sample
         return sample
 
+    _no_programs(relay, monkeypatch)
     monkeypatch.setattr(relay, "_read_engine_sample", read)
     monkeypatch.setattr(relay, "engine_fields", lambda: {"engine_sha": sha})
     return relay.probe_specs("linux")

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, stranded_sibling
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -22,7 +23,7 @@ LINES = 120
 
 
 def _git(args, cwd: Path, data: bytes | None = None) -> bytes:
-    return subprocess.run(["git", *args], cwd=str(cwd), input=data, capture_output=True, check=True,
+    return git_setup.run(["git", *args], cwd=str(cwd), input=data, capture_output=True, check=True,
                           **no_console_creationflags()).stdout
 
 

@@ -1,4 +1,4 @@
-"""`hooks.example_retrieval_repo_abort_banner` against the plugin script's recorded answers."""
+"""`hooks.project_rag_abort_banner` against the plugin script's recorded answers."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ P = "mcp__project-rag__"
 STAMP = "[coordinator] "
 
 MISS_EMPTY = (
-    "example-retrieval-repo returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
+    "project-rag returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
     "EMPTY result ({\"results\": []}). This does NOT abort the task: retry the call once (pass repo=<the "
     "repo's registry key> if it was omitted), then Grep for literal text, and report the fallback to "
     "example-retrieval-repo as a gap."
@@ -24,16 +24,16 @@ SEMANTIC_FAILED = (
     "your report."
 )
 UE_EMPTY = (
-    "EXAMPLE-RETRIEVAL-REPO GAP: example-retrieval-repo returned no data: mcp__project-rag__project_symbol returned an EMPTY "
+    "PROJECT-RAG GAP: project-rag returned no data: mcp__project-rag__project_symbol returned an EMPTY "
     "result.\nCall: mcp__project-rag__project_symbol({\"name\": \"AActorThing\"})\nOutput: []\nThis call "
     "counts as an attempt and does not end your task; the engine alone decides any abort. Cite this exact "
     "call and output in your report as a gap. For an Unreal Engine fact do not answer from memory or "
-    "training data: retry once, use another example-retrieval-repo layer or tool, and mark the claim UNVERIFIED if "
+    "training data: retry once, use another project-rag layer or tool, and mark the claim UNVERIFIED if "
     "none answers. (A MetaHuman lookup needs source=unreal_5.8_plugin; a source=engine miss is a "
     "wrong-source error, retry with the right source.)"
 )
 TIMEOUT_FIRST = (
-    "TIMEOUT UNDER LOAD: example-retrieval-repo is up and loaded but mcp__project-rag__project_symbol timed out "
+    "TIMEOUT UNDER LOAD: project-rag is up and loaded but mcp__project-rag__project_symbol timed out "
     "(stage: graph; source: unknown). This is NOT an outage and NOT warming. Back off 3 seconds and retry "
     "this exact call ONCE: Call: mcp__project-rag__project_symbol({\"name\": \"x\"})\nOutput: "
     "{\"verdict\": \"timeout\", \"stalled_stage\": \"graph\", \"retry_after\": 3}\nIf the retry also times "
@@ -41,10 +41,10 @@ TIMEOUT_FIRST = (
     "tool; never answer an Unreal Engine fact from memory or training data."
 )
 TIMEOUT_REPEAT = (
-    "example-retrieval-repo returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
+    "project-rag returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
     "EMPTY result ({\"verdict\": \"timeout\", \"stalled_stage\": \"graph\", \"retry_after\": 3}). This does "
     "NOT abort the task: retry the call once (pass repo=<the repo's registry key> if it was omitted), then "
-    "Grep for literal text, and report the fallback to example-retrieval-repo as a gap."
+    "Grep for literal text, and report the fallback to project-rag as a gap."
 )
 TIMEOUT_RESPONSE = {"content": [{"type": "text", "text": json.dumps(
     {"verdict": "timeout", "stalled_stage": "graph", "retry_after": 3})}]}
@@ -181,12 +181,12 @@ def _text(answer):
 
 
 @pytest.mark.parametrize("tool,tool_input,opening", [
-    ("mcp__this-repo__symbol", {"name": "x"}, "example-retrieval-repo returned no data for a non-Unreal lookup"),
-    ("mcp__this-repo__relations", {"name": "x", "query": "semantic"}, "example-retrieval-repo returned no data for a non-Unreal"),
+    ("mcp__this-repo__symbol", {"name": "x"}, "project-rag returned no data for a non-Unreal lookup"),
+    ("mcp__this-repo__relations", {"name": "x", "query": "semantic"}, "project-rag returned no data for a non-Unreal"),
     ("mcp__this-repo__search", {"query": "q"}, "project-rag semantic search is unavailable"),
     ("mcp__reference-library__search", {"query": "q", "source": "unreal"}, "project-rag semantic search is unavailable"),
     ("mcp__reference-library__symbol", {"name": "x", "source": "unreal"}, "EXAMPLE-RETRIEVAL-REPO GAP"),
-    ("mcp__reference-library__symbol", {"name": "x", "source": "openusd"}, "example-retrieval-repo returned no data for a non-Unreal"),
+    ("mcp__reference-library__symbol", {"name": "x", "source": "openusd"}, "project-rag returned no data for a non-Unreal"),
 ])
 def test_an_empty_answer_from_a_split_lookup_is_named(env, tmp_path, tool, tool_input, opening):
     text = _text(_split(env, tool, tool_input))

@@ -16,6 +16,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import
     repo,  # noqa: F401  (fixture)
 )
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_review_floor import EMPTY_WAVE
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 

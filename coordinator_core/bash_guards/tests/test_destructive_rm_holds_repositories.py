@@ -13,6 +13,7 @@ from typing import Any, List, Optional
 import pytest
 
 from coordinator_core import machine_resolver
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _dc_rm, _rm_repo_lookup, destructive_rm_support
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
         cwd=cwd, check=True, capture_output=True, **no_console_creationflags(),
     )
@@ -175,7 +176,7 @@ def test_many_repositories_are_not_all_asked(refused, tree: Path, monkeypatch: p
 
     assert refused("clones") is None
     asked = []
-    monkeypatch.setattr(_rm_work_elsewhere._unborn_scratch_repo, "clone_failures", lambda *a: asked.append(a) or [])
+    monkeypatch.setattr(_rm_work_elsewhere, "clone_failure", lambda *a: asked.append(a) or [])
     for name in range(_rm_work_elsewhere._MOST_ASKED):
         (tree / "many" / str(name) / ".git").mkdir(parents=True)
         (tree / "many" / str(name) / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")

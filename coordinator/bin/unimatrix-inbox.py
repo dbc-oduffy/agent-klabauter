@@ -285,7 +285,7 @@ def _run(a):
         key = fh.read().strip()
     remote = pick_remote(a.remote, a.tunnel_remote, key=a.key)
     # The key goes over ssh stdin only, never argv or the log.
-    p = _box_mux().for_remote(remote, key=a.key).subscribe(
+    p = _box_mux().for_remote(remote, key=a.key, peer=a.remote).subscribe(
         f"{'reply-inbox' if a.reply_inbox else 'inbox'} {a.name}", registration_payload(entry, key))
     far_err = threading.Thread(target=log_far_stderr, args=(p.stderr,), daemon=True)
     far_err.start()
@@ -572,6 +572,10 @@ def mux_add_frame(name, pid, endpoint) -> "dict | None":
     step = "entry"
     try:
         entry = _mux_entry_text(base, pid, endpoint)
+        door = _roster()._core_module("cloud_door")
+        if door.configured():
+            row = json.loads(entry)
+            entry = json.dumps({**row, "name": door.mirror_name(row)})
         step = "key"
         key_path = _mux_key_path(base, pid, endpoint)
         with open(key_path, encoding="utf-8") as fh:
@@ -696,7 +700,7 @@ def mux_main(argv):
 
 def _mux_run(a):
     remote = pick_remote(a.remote, a.tunnel_remote, key=a.key)
-    p = _box_mux().for_remote(remote, key=a.key).subscribe("inbox-mux", b"")
+    p = _box_mux().for_remote(remote, key=a.key, peer=a.remote).subscribe("inbox-mux", b"")
     usage = []
 
     def watch_stderr():

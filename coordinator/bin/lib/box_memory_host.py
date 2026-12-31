@@ -274,17 +274,20 @@ def _read_text(path: str) -> str:
         return fh.read()
 
 
-def memory_status_linux(meminfo_text: str | None = None) -> MemoryStatus:
-    """Linux memory status from /proc/meminfo; raises OSError when MemTotal or MemAvailable is unreadable.
+def memory_status_linux(meminfo_text: str | None = None, avail_mb_fn=None) -> MemoryStatus:
+    """Linux memory status from /proc/meminfo; raises OSError when MemTotal or available memory is unreadable.
 
-    Same shape as `memory_status_darwin`: available is the kernel's MemAvailable (capped at MemTotal),
+    Same shape as `memory_status_darwin`: available is `host_sampler.avail_mb` (capped at MemTotal),
     commit_limit is physical + swap capacity, commit_used is (physical - available) + swap in use.
     """
     info = parse_meminfo(_read_text("/proc/meminfo") if meminfo_text is None else meminfo_text)
-    if "MemTotal" not in info or "MemAvailable" not in info:
-        raise OSError("MemTotal or MemAvailable missing from /proc/meminfo")
+    if "MemTotal" not in info:
+        raise OSError("MemTotal missing from /proc/meminfo")
+    avail_mb, _total_mb = (avail_mb_fn or _host_sampler().avail_mb)()
+    if avail_mb is None:
+        raise OSError("available physical memory unreadable")
     total = info["MemTotal"]
-    avail = min(info["MemAvailable"], total)
+    avail = min(int(avail_mb) * 1048576, total)
     swap_total = info.get("SwapTotal", 0)
     swap_used = max(0, swap_total - info.get("SwapFree", 0))
     return MemoryStatus(

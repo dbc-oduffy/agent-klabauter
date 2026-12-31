@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_check
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import EVICTED_PARKED, plan_tree_eviction
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,12 +23,12 @@ RUN_BYTES = {"a.py": "import b\nA = b.X\n", "b.py": "X = 1\nZ = 2\n", "c.py": "Y
 def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for rel, text in HEAD.items():
         (root / rel).write_bytes(text.encode())
-    subprocess.run(["git", "add", *HEAD], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run(
+    git_setup.run(["git", "add", *HEAD], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"],
         cwd=root, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

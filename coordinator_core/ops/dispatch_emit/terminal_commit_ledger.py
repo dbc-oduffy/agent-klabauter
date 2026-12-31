@@ -1063,7 +1063,9 @@ def _partial_chunks(
                 withheld[chunk.id] = _undone_summary(text)
             if clean is None or _BLOCKED_REPORT_RE.search(text):
                 continue
-            prefix_files = _own_prefix_files(worktree_root, chunk, cache)
+            from coordinator_core.ops.dispatch_emit import terminal_commit as _tc
+
+            prefix_files = _tc._own_prefix_files(worktree_root, chunk, cache)
             own = set(chunk.paths) | set(prefix_files or ())
             if prefix_files is not None and own and all(is_record_path(p) or p in clean for p in own):
                 out.append(chunk)
@@ -1432,7 +1434,9 @@ def _configured_root_evidence_chunks(
     unchanged = sorted({p for ps in declared.values() for p in ps} - changed)
     tracked: set = set()
     if unchanged:
-        listed = run_git(
+        from coordinator_core.ops.dispatch_emit import terminal_commit as _tc
+
+        listed = _tc.run_git(
             ["-C", str(worktree_root), "--no-optional-locks", "ls-files", "-z", "--",
              *[f":(literal){p}" for p in unchanged]],
             binary=True,
@@ -1449,9 +1453,11 @@ def _configured_root_evidence_regrades(
     """``{chunk id: evidence}`` regrading incomplete chunks `_configured_root_evidence_chunks` credits."""
     if not incomplete:
         return {}
+    from coordinator_core.ops.dispatch_emit import terminal_commit as _tc
+
     paths = sorted({p for c in request.chunks if c.id in incomplete for p in c.paths})
     ids = _configured_root_evidence_chunks(
-        worktree_root, request, incomplete, _changed(snapshot, worktree_root, paths) if paths else set(),
+        worktree_root, request, incomplete, _tc._changed(snapshot, worktree_root, paths) if paths else set(),
     )
     return {cid: "credited: configured-root product, evidence file landed"[:_UNDONE_CAP] for cid in sorted(ids)}
 

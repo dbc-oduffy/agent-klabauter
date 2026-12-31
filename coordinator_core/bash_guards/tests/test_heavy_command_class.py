@@ -692,6 +692,64 @@ def test_hold_keeps_the_refusal_without_a_grant_or_wait_or_session(monkeypatch):
     assert len(seen) == n
 
 
+def _room_clock(monkeypatch, on_sleep=lambda n: None):
+    """A clock that only `sleep` moves; the naps taken."""
+    now, naps = [100.0], []
+
+    def nap(seconds):
+        naps.append(seconds)
+        now[0] += seconds
+        on_sleep(len(naps))
+
+    monkeypatch.setattr(_hcc.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_hcc.time, "sleep", nap)
+    return naps
+
+
+def test_a_small_step_waits_for_memory_and_starts_when_it_comes_free(monkeypatch, capsys):
+    grants = _patch_wait(monkeypatch, {"admitted": False, "reason": "timeout"})
+    host, log = _fake_host(avail_gib=1)
+    roomy, _ = _fake_host(avail_gib=10)
+    naps = _room_clock(
+        monkeypatch, lambda n: n == 2 and setattr(host, "read_memory_status", roomy.read_memory_status))
+    v = _hcc.admit_before_spawn("k", 1.2, host=host, register_pid=5, wait_kw={"timeout_s": 900}, session_id="s1")
+    assert v.admitted and v.reason == "ADMIT k: peak 1.2GiB; waited 60s for memory"
+    assert naps == [30.0, 30.0] and log == [("k", 5, 1.2)] and grants == []
+    err = capsys.readouterr().err
+    assert err.count("waiting up to 900s for memory: HOLD k: need 1.5GiB avail, 1.0GiB free") == 1
+
+
+def test_a_small_step_waits_for_a_reservation_to_end(monkeypatch):
+    """Enough memory is free, but others reserved it: only a decision sees that, and each nap asks for one."""
+    host, _ = _fake_host(avail_gib=10)
+    held = [9.5]
+    host.reserved_bytes = lambda path: int(held[0] * host.GIB)
+    naps = _room_clock(monkeypatch, lambda n: n == 3 and held.__setitem__(0, 1))
+    v = _hcc.admit_before_spawn("k", 1.2, host=host, register_pid=5, wait_kw={"timeout_s": 900}, session_id="s1")
+    assert v.admitted and len(naps) == 3
+
+
+def test_a_small_step_on_a_full_box_is_refused_at_its_limit(monkeypatch):
+    _patch_wait(monkeypatch, {"admitted": False, "reason": "timeout"})
+    host, log = _fake_host(avail_gib=1)
+    asked = []
+    reserved = host.reserved_bytes
+    host.reserved_bytes = lambda path: asked.append(1) or reserved(path)
+    naps = _room_clock(monkeypatch)
+    v = _hcc.admit_before_spawn("k", 1.2, host=host, register_pid=5, wait_kw={"timeout_s": 70}, session_id="s1")
+    assert not v.admitted and v.reason.startswith("HOLD k: need 1.5GiB avail, 1.0GiB free")
+    assert "waited 70s for memory" in v.reason and naps == [30.0, 30.0, 10.0] and log == []
+    assert len(asked) == 2  # at the start and at the limit: the readings between them were short by themselves
+
+
+def test_a_small_step_without_a_time_limit_is_refused_at_once(monkeypatch, capsys):
+    naps = _room_clock(monkeypatch)
+    host, _ = _fake_host(avail_gib=1)
+    for wait_kw in (None, {}, {"timeout_s": 0}):
+        assert not _hcc.admit_before_spawn("k", 1.2, host=host, wait_kw=wait_kw, session_id="s1").admitted
+    assert naps == [] and capsys.readouterr().err == ""
+
+
 def test_register_pid_reserves_only_on_admit():
     host, log = _fake_host(avail_gib=10)
     _hcc.admit_before_spawn("k", 4.0, host=host, register_pid=77)
@@ -1210,3 +1268,32 @@ def test_an_unauthenticated_caller_gets_no_credit(monkeypatch):
     monkeypatch.setattr(box_registry, "admission_session_id", refuse)
     verdict = _hcc.admit_before_spawn("GoalNet-Visual-CloseCamera-237", 22.0, host=_own_grant_host("goalnet-em"))
     assert not verdict.admitted
+
+
+_INFO_FLAGS = ("--version", "-V", "--help", "-h", "--markers")
+
+
+@pytest.mark.parametrize("flag", _INFO_FLAGS)
+@pytest.mark.parametrize("shape", [
+    "pytest {f}", "python3 -m pytest {f}", "pytest -n 8 {f}", "pytest {f} -n auto", "pytest tests/ {f}",
+    "pytest a.py b.py {f}", "pytest -k name {f}",
+    "cd /repo && git status --short; python3 -m pytest {f} 2>&1 | head -3; ls -la && echo done",
+])
+def test_a_pytest_that_only_prints_info_is_light(shape, flag):
+    c = classify(shape.format(f=flag), CWD)
+    assert (c.heavy_class, c.scoped) == (None, False)
+
+
+@pytest.mark.parametrize("flag", _INFO_FLAGS)
+@pytest.mark.parametrize("shape", [
+    "pytest {f}; pytest", "pytest {f} && pytest -n 8 tests/a.py", "pytest && pytest {f}", "pytest -n 8; pytest {f}",
+    "pytest {f}\npytest tests/", "pytest {f} | cat; python3 -m pytest", "pytest {f} $(pytest)", "pytest {f} `pytest tests/`",
+    "pytest -k {f}", "pytest -m {f}", "pytest -n 8 -k {f}", "pytest -- {f}",
+])
+def test_an_info_flag_never_hides_a_real_suite(shape, flag):
+    assert classify(shape.format(f=flag), CWD).heavy_class is H.TEST_TIER
+
+
+def test_an_info_segment_leaves_a_scoped_run_scoped():
+    c = classify("pytest --version && pytest tests/a.py", CWD)
+    assert (c.heavy_class, c.scoped) == (None, True)

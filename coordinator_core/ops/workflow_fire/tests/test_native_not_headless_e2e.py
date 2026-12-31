@@ -48,9 +48,9 @@ def mailbox(tmp_path, monkeypatch):
     sent: list = []
     real = bridge.route
 
-    def route(message):
+    def route(message, *, workflow_only=False):
         sent.append(message)
-        return real(message)
+        return real(message, workflow_only=workflow_only)
 
     monkeypatch.setattr(bridge, "route", route)
     return sent

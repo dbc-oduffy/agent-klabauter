@@ -11,15 +11,23 @@ import pytest
 import yaml
 
 from coordinator_core.execute_plan_assemble.tests.test_close_out_goal_refusal import _prime_exit_criterion_block
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.ceremony import close_background as cb
 from coordinator_core.ops.dispatch_emit import ask_contract
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit import requirements_ledger
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import finished_falsifier_jobs
 from coordinator_core.ops.dispatch_emit.tests.test_register_gate import _PLAN, _SIZING, _wb_row, _wb_sizing_text
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished_falsifier_jobs(monkeypatch)
+
 
 RUN = "warp-2026-12-03-wired-close-20261203T000000-abcdef"
 WIRED_COMMAND = f"grep -c status state/warp/{RUN}/halted.json"
@@ -27,7 +35,7 @@ CLOSE_LEGS_UNDER_TEST = ("review-stamp", "sizing-ship", "plan-reconciliation")
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=str(root), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     )

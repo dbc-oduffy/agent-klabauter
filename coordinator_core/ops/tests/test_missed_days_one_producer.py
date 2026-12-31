@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import changelog_ops
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete import brief as wwc_brief
 from coordinator_core.workweek_complete.brief_inputs import BriefInputs
 
@@ -29,7 +30,7 @@ def _git(repo: Path, *args: str, when: str | None = None) -> None:
     env = dict(os.environ)
     if when:
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{when}T12:00:00"
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
          "-c", "commit.gpgsign=false", *args],
         check=True,

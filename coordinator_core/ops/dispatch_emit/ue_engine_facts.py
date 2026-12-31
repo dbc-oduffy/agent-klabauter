@@ -43,7 +43,7 @@ EXAMPLE_GAME_REPO_FIRST_LINE = (
 
 CITATION_MARK = "cite every UE fact"
 CITATION_CLAUSE = (
-    f"UE project with example-game-repo: {EXAMPLE_GAME_REPO_FIRST_LINE} Query project-rag before writing or asserting any UE fact, and "
+    f"UE project with holodeck: {EXAMPLE_GAME_REPO_FIRST_LINE} Query project-rag before writing or asserting any UE fact, and "
     f"{CITATION_MARK} as `[rag: <tool> <subject>]`, <tool> the bare tool name you called and "
     "<subject> a string from its input. For each UE file you edit, your final report carries one "
     "line `<repo-relative path>: [rag: ...]`. Citations go in the report, never in source "

@@ -32,8 +32,7 @@ import time
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from publish_round_redo_probe import collapse_double_write  # noqa: E402
+from publish_round_redo_probe import collapse_double_write
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _ROUND_SCRIPT = Path(__file__).resolve().parent / "percolate-round.py"

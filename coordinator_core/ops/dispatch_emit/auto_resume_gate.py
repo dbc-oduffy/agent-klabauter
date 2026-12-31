@@ -5,6 +5,7 @@
   `unlanded_ask._tell_backlog` names it to its owner in one list.
 - `moved`: the run's sizing or plan no longer has the bytes its halt recorded; its owner is told and nothing starts it.
 - `unlanded_ask.sizing_overtaken`: another run of the same sizing landed or is live; its owner is told and nothing starts it.
+- `landed`: a fire of the run landed all of its work and then ended as failed; its owner is told and nothing starts it.
 - `admit`: the box has the free memory for one more run now, booked through `capacity_admit`.
 
 An owner's own resume or re-ask never comes through here. Stat and JSON reads only: no git, no subprocess."""
@@ -31,10 +32,16 @@ LIST_AFTER_S = 600.0
 OLD_CAUSE = "halted-before-auto-resume"
 MOVED_CAUSE = "plan-moved-since-halt"
 OVERTAKEN_CAUSE = "sizing-done-by-another-run"
+LANDED_CAUSE = "landed-then-marked-failed"
+REFUSED_CAUSE = "workflow-refused"
+LOGIN_CAUSE = "driver-login-required"
 #: What the owner reads for each cause that names a run and never starts it.
 OWNER_TEXT = {
+    LOGIN_CAUSE: "the driver needs a login before another start",
+    REFUSED_CAUSE: "the original Workflow was refused, so it needs an explicit start",
     OLD_CAUSE: "its work stopped before the engine's automatic resume began, so the engine does not restart it",
     OVERTAKEN_CAUSE: "another run of the same sizing landed or is live, so the engine does not restart it",
+    LANDED_CAUSE: "it landed its work before it was marked failed, so the engine does not restart it",
     MOVED_CAUSE: "its sizing or plan changed after it halted, so the engine does not restart it",
 }
 #: Clearances that are themselves an edit of the run, its plan or its oracle: the changed bytes are the reason to resume.
@@ -49,6 +56,8 @@ MEMORY_RETRY_S = 60.0
 #: Kinds (by prefix) of the halts a sweep writes long after the work stopped: their halt time says when the sweep looked, not when the run ended.
 _FOUND_DEAD = ("minted", "abandoned", "orphaned", "died_mid_stage")
 _CHAIN_MAX = 16
+#: Seconds between a sweep's halt time and the stage stamp of the same write.
+_HALT_STAMP_S = 5.0
 
 
 def held(root: Path, *run_ids: Optional[str]) -> Optional[str]:
@@ -78,6 +87,10 @@ def _id_epoch(run_id: str) -> Optional[float]:
         return None
 
 
+#: Set only by `auto_resume_preview`, on a box that has not switched on yet: `since` then answers it and writes nothing.
+assumed_since: Optional[float] = None
+
+
 def since() -> Optional[float]:
     """The moment this box switched automatic resume on, written by the first caller and never moved. None when it can be
     neither read nor written: then nothing is started."""
@@ -85,6 +98,8 @@ def since() -> Optional[float]:
     from coordinator_core.atomic_replace import atomic_write_bytes
     from coordinator_core.locked_write import held_lock
 
+    if assumed_since is not None:
+        return assumed_since
     try:
         path = settings_home().joinpath(*SINCE_PARTS)
         if not path.exists():
@@ -106,6 +121,44 @@ def list_due(now: float) -> bool:
     """True once the list of runs from before the switch-on may go out."""
     moment = since()
     return moment is not None and now >= moment + LIST_AFTER_S
+
+
+def _last_ran(stage: dict, halted: Optional[float]) -> Optional[float]:
+    """The last stamp a found-dead run left while executing.
+
+    trap: the sweep's halt stamps `last_activity_at` too, so at or after *halted* that one says nothing of the run, unless
+    the run was started again over the halt: then it lies well past it."""
+    last = _epoch(stage.get("last_activity_at"))
+    if last is None or halted is None or abs(last - halted) > _HALT_STAMP_S:
+        return last
+    starts = [_epoch(stage.get(key)) for key in ("wall_started_at", "staged_at", "resumed_at", "plan_started_at")]
+    return max((t for t in starts if t is not None and t < halted), default=None)
+
+
+def _engine_made(root: Path, run_id: str) -> bool:
+    """True when the engine itself made `run_id` to resume another run: its stage or its submission says so."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, _read_json_object, read_run_stage
+    from coordinator_core.ops.dispatch_emit.resume_gate import ENGINE_PLACEHOLDER_SESSIONS
+
+    if (read_run_stage(root, run_id) or {}).get("session_id") in ENGINE_PLACEHOLDER_SESSIONS:
+        return True
+    submission = _read_json_object(root / RUN_DIR_ROOT / run_id / "submission.json") or {}
+    return submission.get("session_id") in ENGINE_PLACEHOLDER_SESSIONS or (
+        bool(submission.get("tool_use_id")) and warp_live._harness_call_id(submission) is None)
+
+
+def _made_before(root: Path, run_id: str, moment: float) -> Optional[str]:
+    """The run that `run_id` resumes when the engine made it by itself before *moment*, else None.
+
+    trap: a box resumed old requests with no age limit until its switch-on; one of those that failed just after it looks new."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object, record_dir
+
+    made = _id_epoch(run_id)
+    if made is None or made >= moment or not _engine_made(root, run_id):
+        return None
+    parent = (_read_json_object(record_dir(root, run_id) / "run.json") or {}).get("resumed_from")
+    return parent if isinstance(parent, str) and parent and parent != run_id else None
 
 
 def stopped_at(root: Path, run_id: str) -> Optional[float]:
@@ -130,7 +183,7 @@ def stopped_at(root: Path, run_id: str) -> Optional[float]:
         found_dead = str(marker.get("halted") or "").startswith(_FOUND_DEAD)
         own = _epoch(marker.get(halted_run.HALTED_AT_FIELD))
         stage = read_run_stage(root, current) or {}
-        ran = _epoch(stage.get("last_activity_at")) if found_dead and stage.get("phase") else None
+        ran = _last_ran(stage, own) if found_dead and stage.get("phase") else None
         found = ran or (_id_epoch(current) or own if found_dead else own or _id_epoch(current)) or found
         if ran or not found_dead:
             break
@@ -165,8 +218,14 @@ def too_old(root: Path, run_id: str, witness: object = None) -> bool:
         moment = LISTED_SINCE
     if isinstance(witness, dict) and witness.get("kind") == "halt_revised" and (_epoch(witness.get("revision")) or 0.0) >= moment:
         return False
-    stopped = stopped_at(root, run_id)
-    return stopped is None or stopped < moment
+    for _ in range(_CHAIN_MAX):
+        stopped = stopped_at(root, run_id)
+        if stopped is None or stopped < moment:
+            return True
+        run_id = _made_before(root, run_id, moment)
+        if run_id is None:
+            return False
+    return True
 
 
 def moved(root: Path, run_id: str, witness: object = None) -> bool:
@@ -192,12 +251,32 @@ def moved(root: Path, run_id: str, witness: object = None) -> bool:
     return any(stored[key] != now[key] for key in ("plan_sha256", "sizing_sha256"))
 
 
+def landed(root: Path, run_id: str) -> Optional[str]:
+    """The sha at which a fire of `run_id` landed all of its work, whatever its end was recorded as, else None."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, staged_stall
+
+    found = (
+        failed_fire_halt.landed_whole(record) for _, record in staged_stall.fire_records_for_run(root, run_id)
+        if run_id in (record.get("run_id"), (record.get("emitted_root") or {}).get("run_id"))
+    )
+    return next((sha for sha in found if sha), None)
+
+
 def barred(root: Path, run_id: str, witness: object = None) -> Optional[str]:
     """The `OWNER_TEXT` cause for which the engine must not start `run_id` at all, else None."""
-    from coordinator_core.ops.dispatch_emit import unlanded_ask
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import halted_run, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     if too_old(root, run_id, witness):
         return OLD_CAUSE
+    if landed(root, run_id):
+        return LANDED_CAUSE
+    marker = halted_run._read(record_dir(root, run_id)) or {}
+    if marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == LOGIN_CAUSE:
+        return LOGIN_CAUSE
+    if warp_live.workflow_refused(root, run_id):
+        return REFUSED_CAUSE
     if unlanded_ask.sizing_overtaken(root, run_id):
         return OVERTAKEN_CAUSE
     return MOVED_CAUSE if moved(root, run_id, witness) else None

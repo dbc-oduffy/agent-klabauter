@@ -10,6 +10,10 @@ from coordinator_core import workflow_watch as ww
 from pathlib import Path
 
 
+#: Full ids: only a message that names one has a list price.
+SONNET, HAIKU = "claude-sonnet-5-6", "claude-haiku-5-5"
+
+
 class _Rec:
     status = "completed"
     result_text = ""
@@ -28,10 +32,10 @@ def _usage(inp, out):
             "cache_read_input_tokens": 0, "output_tokens": out}
 
 
-def _wf_dir(root, run_id):
+def _wf_dir(root, run_id, named=True):
     wf = root / "runs" / run_id
     wf.mkdir(parents=True)
-    agents = [("a1", "work:C1", "sonnet"), ("a2", "verify:C1", "haiku"), ("a3", "work:C2", "sonnet")]
+    agents = [("a1", "work:C1", SONNET), ("a2", "verify:C1", HAIKU), ("a3", "work:C2", SONNET)]
     lines = [{"type": "launched"}]
     for agent_id, label, model in agents:
         lines.append({"type": "started", "agentId": agent_id, "label": label})
@@ -39,7 +43,7 @@ def _wf_dir(root, run_id):
             json.dumps({"agentType": "t", "model": model}), encoding="utf-8")
         events = [{"type": "user", "timestamp": "2026-11-13T10:00:00Z", "message": {"role": "user"}},
                   {"type": "assistant", "timestamp": "2026-11-13T10:01:00Z",
-                   "message": {"id": "m0", "usage": _usage(1000, 200)}}]
+                   "message": {"id": "m0", **({"model": model} if named else {}), "usage": _usage(1000, 200)}}]
         (wf / f"agent-{agent_id}.jsonl").write_text(
             "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
     (wf / "journal.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
@@ -74,14 +78,22 @@ def test_watch_leaves_run_cost_and_ceremony_spend_row(repo, stem, ceremony) -> N
     record = json.loads((wf / "run-cost.json").read_text(encoding="utf-8"))
     assert record["agents"] == 3
     assert set(record["by_role"]) == {"work", "verify"} and record["by_role"]["work"]["agents"] == 2
-    assert set(record["by_model"]) == {"sonnet", "haiku"}
+    assert set(record["by_model"]) == {SONNET, HAIKU}
 
     (row_path,) = _spend_rows(repo)
     row = json.loads(row_path.read_text(encoding="utf-8"))
     assert row["ceremony"] == ceremony and row["run_id"] == f"wf_{ceremony}"
     assert row["tokens"] == 3 * 1200 and row["agents"] == 3
-    assert isinstance(row["usd"], float)
+    assert isinstance(row["usd"], float) and row["usd"] > 0
     assert set(row["by_role"]) == {"work", "verify"}
+
+
+def test_a_run_whose_messages_name_no_model_has_no_price(repo) -> None:
+    wf = _wf_dir(repo, "wf_unpriced", named=False)
+    assert ww._watch("t", str(wf / "journal.jsonl"), "tid", 0.0, 1.0) == 0
+    (row_path,) = _spend_rows(repo)
+    row = json.loads(row_path.read_text(encoding="utf-8"))
+    assert row["usd"] is None and row["tokens"] == 3 * 1200
 
 
 def test_no_script_path_still_writes_other_row(repo) -> None:

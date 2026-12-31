@@ -26,9 +26,10 @@ detached HEAD.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.bug_blitz.contract import (
     SCRATCH_ROOT,
@@ -169,6 +170,33 @@ def _default_parse(spec: TargetSpec) -> ParseResult:
     return parse_targets(spec)
 
 
+def _open_surfaces(root: Path) -> Iterator[str]:
+    """The surface file of each open backlog row, read one row at a time; "" for a row whose surface cannot be read."""
+    for path in sorted((root / QUEUE_DIR).glob("*.yaml")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            yield ""
+            continue
+        if re.search(r"^status:[ \t]*['\"]?open\b", text, re.MULTILINE):
+            surface = re.search(r"^surface:[ \t]*['\"]?([^\s:'\"]+)", text, re.MULTILINE)
+            yield surface.group(1) if surface else ""
+
+
+def _runner_refusal(root: Path, files: Iterable[str]) -> Optional[str]:
+    """Why every row of this submission would end `no-runner`, else None."""
+    from coordinator_core.bug_blitz.targeted_run import runnerless
+
+    without = runnerless(root, files)
+    if not without:
+        return None
+    more = f" and {len(without) - 1} more" if len(without) > 1 else ""
+    return (
+        f"No test runner in {root.as_posix()} for {without[0]}{more}: every row would fail its verify step. "
+        "Python needs an interpreter with pytest; JS/TS needs vitest under pnpm, npm or yarn, or jest under pnpm."
+    )
+
+
 def _default_mint(root: Path, run_id: str, tests: tuple, *, target_ref: str) -> list[str]:
     from coordinator_core.bug_blitz.mint import mint_tf_rows
 
@@ -209,7 +237,7 @@ def _default_emit(params: dict, repo_root: Path, *, tagged_row_ids: frozenset[st
     from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 
     with isolation_triage_skipped():
-        return _dispatch_emit(params, repo_root, _tagged_row_ids=tagged_row_ids)
+        return _dispatch_emit(params, repo_root, _tagged_row_ids=tagged_row_ids, _targeted_runner=True)
 
 
 def _profile_dir() -> str:
@@ -753,6 +781,9 @@ def _evaluate_body(
             parsed = (parse or _default_parse)(spec)
             if not parsed.tests:
                 raise ValueError("no failing test parsed")
+            no_runner = _runner_refusal(root, [t.file for t in parsed.tests])
+            if no_runner:
+                return _refuse(no_runner)
             minted = (mint or _default_mint)(root, stamp, parsed.tests, target_ref=target_raw)
             if rulings:
                 applied, unmatched = _apply_rulings(root, stamp, [f"{QUEUE_DIR}/{m}.yaml" for m in minted], rulings)
@@ -768,6 +799,10 @@ def _evaluate_body(
                 "A bare-string ruling names no row on a backlog target and was applied to none; "
                 "give rulings as a list of {match, ruling}."
             )
+    if spec.kind == "backlog":
+        no_runner = _runner_refusal(root, _open_surfaces(root))
+        if no_runner:
+            return _refuse(no_runner)
     if rulings and spec.kind == "backlog":
         try:
             from coordinator_core.bug_blitz.rulings import open_row_paths

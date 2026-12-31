@@ -83,7 +83,7 @@ def _plain(path: str) -> str:
 
 
 def _git_in(root: str):
-    """A `clone_failures` runner bound to the repository at `root`.
+    """A `clone_failure` runner bound to the repository at `root`.
 
     trap: without `--git-dir`, git answers for the ENCLOSING repository when `root`'s own store is
     damaged, and an ignored folder there reads as clean and pushed."""
@@ -102,8 +102,8 @@ def _git_in(root: str):
 
 def work_only_in(top: str, expired: Callable[[], bool], skip_top: bool = False) -> str:
     """Why `top` must stay, or '' when deleting it loses no git work: every repository inside is
-    clean, without untracked files, stashes or unpushed commits. Raises `TooBig`. No repository,
-    no spawn; otherwise two git reads for each of at most `MAX_REPOSITORIES`."""
+    clean, without untracked files, stashes or unpushed commits. Raises `TooBig`. At most `MAX_REPOSITORIES`;
+    two git reads for each whose own files do not tell."""
     repositories = repositories_under(top, expired, skip_top)
     if repositories is None:
         return "a folder inside cannot be read"
@@ -111,13 +111,14 @@ def work_only_in(top: str, expired: Callable[[], bool], skip_top: bool = False) 
         return f"more than {MAX_REPOSITORIES} git repositories inside"
     if not repositories:
         return ""
-    from coordinator_core.bash_guards._unborn_scratch_repo import clone_failures
+    from coordinator_core.bash_guards._unborn_scratch_repo import clone_failure, clone_failures
 
+    known = clone_failures(repositories)
     for root in repositories:
         if os.path.isfile(os.path.join(root, ".git")):
             # Its commits can hang on a HEAD kept elsewhere, which the two reads do not see.
             return f"linked worktree or submodule at {root}"
-        failed = clone_failures(root, _git_in(root))
+        failed = known[root] if root in known else clone_failure(root, _git_in(root))
         if failed:
             return f"{', '.join(failed)} in {root}"
     return ""

@@ -29,6 +29,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_R
 from coordinator_core.remote_engine import background
 from coordinator_core.remote_engine import policy as remote_policy
 from coordinator_core.session_baton import store
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = pytest.mark.complete
@@ -47,7 +48,7 @@ SWEEP_BUDGET_MS = 50
 def _git_repo(root: Path) -> Path:
     """A real repo: a bare `.git` directory resolves the engine root to `.git` itself."""
     root.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     return root
 
 

@@ -2653,6 +2653,14 @@ def _terminal_commit_inner(
         **param_withheld,
         **unexecuted_withholds(worktree_root, request, staged_rows, inband, set_aside_refused),
     }
+    try:
+        param_withheld.update(_remedy.review_left_out_withholds(
+            worktree_root,
+            (_run_id_of(params, ask_run_dir, script_path_raw), ask_run_dir.name if ask_run_dir is not None else None),
+            inline_review,
+        ))
+    except ValueError as exc:
+        return _error(str(exc), refused="unreviewed")
     from coordinator_core.ops.workflow_fire.finalizer import review_owner as _review_owner
     reviewed_bytes, reviewed_at, prep_from_disk = _reconcile_prep(
         worktree_root, _review_owner(session_id), _run_id_of(params, ask_run_dir, script_path_raw), request, inline_review

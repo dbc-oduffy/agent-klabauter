@@ -24,6 +24,7 @@ LIVE_HOLDER_WAIT_CAP_S = HOOK_EXIT_WAIT_CAP_S
 HAND_OFF_SUFFIX = ".handoff.json"
 #: Set for a child handed off by a test: it writes the script and starts no run.
 NO_START_ENV = "COORDINATOR_EMIT_CHILD_NO_START"
+WORKFLOW_SESSION_ENV = "COORDINATOR_EMIT_WORKFLOW_SESSION"
 
 
 def child_env_extra() -> Optional[dict]:
@@ -142,9 +143,34 @@ def _submitting_session(root: Path, run_id: str, session_id: Optional[str]) -> O
         return None
 
 
+def writing_notice(root: Path, run_id: str, owner: str) -> None:
+    """Leave the Workflow owner its command before Stop can outrun the writer."""
+    try:
+        from coordinator_core.agent_pipe import notice_ledger, roster
+        from coordinator_core.ask_spool import drain
+        from coordinator_core.ops.workflow_fire import native_route
+
+        with roster.workflow_recipient(owner):
+            route, target = drain._spool_route({"session_id": owner})
+            if route.kind != native_route.NATIVE or not target or (roster.resolve(target) or {}).get("id") != owner:
+                return
+            text = (
+                f"Run {run_id} is being written. Start it with {native_route.minted_start_command(run_id)}. "
+                "On emit_pending wait retry_after seconds and repeat the same command."
+            )
+            sent = notice_ledger.deliver_workflow(f"{run_id}.writing", native_route.FROM_IDENTITY, target, text)
+            if sent.status not in drain._HANDOFF_DELIVERED:
+                raise RuntimeError(sent.status)
+    except Exception as exc:  # noqa: BLE001 - a confirmed handoff must stay confirmed
+        from coordinator_core.ops.dispatch_emit import emit_failure
+
+        emit_failure.log_housekeeping(root, __file__, f"early notice of {run_id} failed: {type(exc).__name__}")
+
+
 def _notify_failure(
     root: Path, run_id: str, cause: str, session_id: Optional[str] = None,
     *, params_file: Optional[Path] = None, call: Optional[str] = None,
+    workflow_session: Optional[str] = None,
 ) -> None:
     """Send the submitting session one notice naming the run, the cause and the resume call. Never raises.
 
@@ -153,17 +179,20 @@ def _notify_failure(
     from coordinator_core.ops.dispatch_emit import emit_failure
 
     try:
-        session_id = _submitting_session(root, run_id, session_id)
+        session_id = _submitting_session(root, run_id, session_id) or workflow_session
         if not session_id:
             raise RuntimeError("no submitting session is recorded")
-        from coordinator_core.agent_pipe import notice_ledger
+        from contextlib import nullcontext
+
+        from coordinator_core.agent_pipe import notice_ledger, roster
 
         text = (
             f"the emit of run {run_id} failed: {cause[:STDERR_TAIL_CHARS]}. "
             f"Resume it once the cause is gone: {call or _resume_call(root, run_id, params_file)}"
         )
         attempt = f".{Path(params_file).name}" if params_file is not None else ""
-        delivery = notice_ledger.deliver(f"{run_id}.emit-failed{attempt}", "workflow.fire", session_id, text)
+        with roster.workflow_recipient(session_id) if session_id == workflow_session else nullcontext():
+            delivery = notice_ledger.deliver(f"{run_id}.emit-failed{attempt}", "workflow.fire", session_id, text)
         if delivery.status not in ("delivered", "already-delivered", "handed-off", "queued"):
             raise RuntimeError(f"{delivery.status}: {delivery.reason}")
     except Exception as exc:  # noqa: BLE001 - the halt marker stays, so the failure stays readable
@@ -172,7 +201,7 @@ def _notify_failure(
 
 def _fail(
     root: Path, run_id: str, reason: str, *, deterministic: bool = False, session_id: Optional[str] = None,
-    params_file: Optional[Path] = None,
+    params_file: Optional[Path] = None, workflow_session: Optional[str] = None,
 ) -> int:
     """Record a refusal `dispatch.minted_run start` replies as `emit-failed` and a `housekeeping-failures.log` line; returns 1.
 
@@ -197,7 +226,7 @@ def _fail(
     except (OSError, ValueError):
         pass
     emit_failure.log_housekeeping(root, __file__, refusal)
-    _notify_failure(root, run_id, reason, session_id, params_file=params_file)
+    _notify_failure(root, run_id, reason, session_id, params_file=params_file, workflow_session=workflow_session)
     return 1
 
 
@@ -241,6 +270,12 @@ def start_minted(
                     root, __file__, f"the detached emit of {run_id} wrote the script but left the run alone: it is past minted and not live"
                 )
             if live or not refired:
+                return False
+        if not refired:
+            from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+            stage = read_run_stage(root, run_id) or {}
+            if stage.get("driver_session_ids") or stage.get("fire_id"):
                 return False
         reply = part or minted_run.start_args(root, run_id, wait=False, mint=False)
         if not (isinstance(reply, dict) and reply.get("ok") and reply.get("script_path")):
@@ -348,6 +383,30 @@ def _earlier_attempt_since(root: Path, run_id: str, params_file: Path) -> Option
         return time.time()
 
 
+def _other_writer_finished(root: Path, run_id: str, session: Optional[str], owner: Optional[str], refired: bool) -> int:
+    """The inline writer owes the file only. A proved Workflow handoff still owes the ready line."""
+    if refired or not session or owner != session:
+        return 0
+    from coordinator_core.agent_pipe import roster
+    from coordinator_core.ask_spool import drain
+    from coordinator_core.ops.dispatch_emit import ask_contract, emit_failure, handoff_start, run_hold
+    from coordinator_core.ops.workflow_fire import native_route
+
+    try:
+        stage = ask_contract.read_run_stage(root, run_id) or {}
+        if ((stage.get("submitter_session_id") or stage.get("session_id")) != session
+                or handoff_start.driver(stage) or handoff_start.busy(handoff_start.recovery(_run_dir(root, run_id)))
+                or run_hold.blocks_launch(root, run_id) or not handoff_start._unlaunched(root, run_id, stage, session)):
+            return 0
+        with roster.workflow_recipient(session):
+            route, target = drain._spool_route({"session_id": session})
+            if route.kind == native_route.NATIVE and target and (roster.resolve(target) or {}).get("id") == session:
+                drain._native_handoff(root, {}, run_id, target)
+    except Exception as exc:
+        emit_failure.log_housekeeping(root, __file__, f"Ready notice of {run_id} failed: {type(exc).__name__}")
+    return 0
+
+
 def _wait_for_hook_exit(
     root: Path, run_id: str, hook_pid: int, cap_s: float, poll_s: float, hook_birth: Optional[float] = None,
     since: Optional[float] = None,
@@ -396,6 +455,7 @@ def run(
     params_file: Path,
     *,
     hook_birth: Optional[float] = None,
+    workflow_session: Optional[str] = None,
     emit=None,
     wait_cap_s: float = HOOK_EXIT_WAIT_CAP_S,
     poll_s: float = POLL_S,
@@ -425,10 +485,10 @@ def run(
             Path(params_file).write_text(json.dumps(params, ensure_ascii=True), encoding="utf-8", newline="\n")
         except OSError:
             pass
-    told: "dict[str, Any]" = {"session_id": session, "params_file": params_file}
+    told: "dict[str, Any]" = {"session_id": session, "params_file": params_file, "workflow_session": workflow_session}
     waited = _wait_for_hook_exit(root, run_id, hook_pid, wait_cap_s, poll_s, hook_birth, since)
     if waited == "done":
-        return 0
+        return _other_writer_finished(root, run_id, session, workflow_session, refired)
     if waited == "timeout":
         return _fail(root, run_id, f"the submitting hook (pid {hook_pid}) still held the emit after {wait_cap_s:.0f}s", **told)
     if params is None:
@@ -457,7 +517,7 @@ def run(
                 break
         held = _await_live_holder(root, run_id, cap_s, poll_s, since)
         if held == "done":
-            return 0
+            return _other_writer_finished(root, run_id, session, workflow_session, refired)
         if held == "capped":
             addressee = _submitting_session(root, run_id, session)
             unheard = "" if addressee else "; no session to notify"
@@ -478,7 +538,10 @@ def run(
     part = None if _script_written(root, run_id, since) else _split_part(run_id, reply)
     if part is None and not _script_written(root, run_id, since):
         return _fail(root, run_id, "the emit returned without writing the run script", **told)
-    start_minted(root, run_id, session, fire, refired=refired, params_file=params_file, part=part)
+    from coordinator_core.agent_pipe import roster
+
+    with roster.workflow_recipient(session if workflow_session == session else None):
+        start_minted(root, run_id, session, fire, refired=refired, params_file=params_file, part=part)
     return 0
 
 
@@ -512,8 +575,10 @@ def main(argv: list[str]) -> int:
     capture_stderr(Path(argv[0]), argv[1])
     install_exit_recorders(Path(argv[0]), argv[1])
     done = False
+    workflow_session = os.environ.pop(WORKFLOW_SESSION_ENV, None)
     try:
-        code = run(Path(argv[0]), argv[1], int(argv[2]), Path(argv[3]), hook_birth=birth)
+        code = run(Path(argv[0]), argv[1], int(argv[2]), Path(argv[3]), hook_birth=birth,
+                   workflow_session=workflow_session)
         done = code == 0
         return code
     except Exception as exc:  # noqa: BLE001 -- a detached child reports through the shared failures log
@@ -524,7 +589,7 @@ def main(argv: list[str]) -> int:
         session = (params or {}).get("session_id")
         _notify_failure(
             Path(argv[0]), argv[1], f"{type(exc).__name__}: {exc}",
-            session if isinstance(session, str) else None, params_file=Path(argv[3]),
+            session if isinstance(session, str) else None, params_file=Path(argv[3]), workflow_session=workflow_session,
         )
         return 1
     finally:

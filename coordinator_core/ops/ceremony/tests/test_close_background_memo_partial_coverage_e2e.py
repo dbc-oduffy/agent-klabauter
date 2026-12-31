@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import run_close
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -53,7 +54,7 @@ created: 2026-06-01
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, env=ENV, **no_console_creationflags()
     )
 
@@ -91,7 +92,7 @@ def test_two_runs_cover_a_five_item_memo_between_them(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "state" / "cross-repo" / "inbox").mkdir(parents=True)
     (repo / "docs" / "plans").mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "work/test", str(repo)], check=True, capture_output=True, **no_console_creationflags()
     )
     (repo / MEMO_REL).write_text(MEMO, encoding="utf-8", newline="\n")

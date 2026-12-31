@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks import halted_record_commit_full_path as bench
 from coordinator_core.git import commit as commit_mod
 from coordinator_core.git import sshsig
@@ -25,7 +26,7 @@ HALTED = {"halted": "ledger-check", "reason": "sizing refused: route is not spec
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

@@ -1995,6 +1995,24 @@ _MERGE_NEGATED = re.compile(
     r"\b(?:do not|don't|dont|never|must not)\s+(?:[\w\-]+\s+){0,2}?merg(?:e|es|ed|ing)\b|\bwithout\s+merging\b",
     re.IGNORECASE,
 )
+_CHANGE_VERB = re.compile(
+    r"\b(?:implement|refactor|port|bump|drop|adjust|adapt|extend|move|revert|resolve|clean|make|build|repair|correct"
+    r"|improve|convert|switch|then|also)\b",
+    re.IGNORECASE,
+)
+_FORBID = r"(?:do not|don't|dont|never|must not|without)\b"
+_PIECE_CUT = re.compile(rf"[,;:.!?\n]|\b(?:and|but|then|so)\b|(?=\b{_FORBID})", re.IGNORECASE)
+_FORBID_HEAD = re.compile(_FORBID, re.IGNORECASE)
+_INTO_TARGET = re.compile(
+    r"\b(?:into|onto)\s+(?:(?:the|our|my)\s+)?(?:(?:local|current)\s+)?`?[\w./\-]+`?(?:\s+branch\b)?", re.IGNORECASE
+)
+_PIECE_WORD = re.compile(r"[\w'/\-]+")
+_MERGE_WORDS = frozenset("please merge the our my local remote branch branches named called".split())
+_PUSH_WORDS = frozenset("push it the branch result to origin".split())
+_FORBID_WORDS = _PUSH_WORDS | frozenset(
+    "pushing publish publishing force squash squashing rebase rebasing conflict conflicts anything any other else"
+    " delete deleting change changes changing edit edits touch file files".split()
+)
 _BRANCH_WORD = re.compile(r"\bbranch(?:es)?\b", re.IGNORECASE)
 _BRANCH_REF = re.compile(r"`([\w][\w./@{}^~\-]*)`|\bbranch\s+['\"]?([\w][\w./\-]*)", re.IGNORECASE)
 _MERGE_TARGET = re.compile(r"\b(?:into|onto)\s+(?:(?:the|our|my)\s+)?(?:(?:local|current)\s+)?$", re.IGNORECASE)
@@ -2018,6 +2036,42 @@ def _local_merge_refs(sizing: Mapping) -> Optional[list[str]]:
             if ref and ref.lower() not in _NOT_A_REF and ref not in refs:
                 refs.append(ref)
     return refs if merge_ask else None
+
+
+def _only_merge_words(piece: str) -> bool:
+    forbid = _FORBID_HEAD.match(piece)
+    if forbid:
+        piece, known = piece[forbid.end():], _FORBID_WORDS
+    elif re.match(r"push\b", piece, re.IGNORECASE):
+        known = _PUSH_WORDS
+    else:
+        piece, known = _INTO_TARGET.sub(" ", piece), _MERGE_WORDS
+    return known.issuperset(_PIECE_WORD.findall(piece.lower()))
+
+
+def _pure_merge(root: Path, sizing: Mapping) -> bool:
+    """True when the ask is nothing but the merge of a branch with unmerged commits.
+
+    trap: lexical, so any word it does not know says False: a missed pure merge costs a needless test, a wrong
+    True loses a needed one. Read from the sizing and not from how `writes` was filled: a refire takes them
+    from the record."""
+    from coordinator_core.ops.dispatch_emit.sizing_xs_mint import _EDIT_VERB
+
+    refs = _local_merge_refs(sizing)
+    if not refs:
+        return False
+
+    def plain(text: str) -> str:
+        return _BRANCH_REF.sub(
+            lambda m: " branch " if (m.group(1) or m.group(2)).rstrip(".,;:)") in refs else m.group(0), text
+        )
+
+    criterion = sizing.get("exit_criterion")
+    statement = plain(str(criterion.get("statement") or "") if isinstance(criterion, Mapping) else "")
+    if _EDIT_VERB.search(statement) or _CHANGE_VERB.search(statement):
+        return False
+    pieces = _PIECE_CUT.split(plain(str(sizing.get("intent") or "")))
+    return all(_only_merge_words(p.strip()) for p in pieces) and bool(_merged_paths(root, refs))
 
 
 def _merged_paths(root: Path, refs: Sequence[str]) -> list[str]:
@@ -2151,6 +2205,7 @@ LIVE_RUN_WRITE_OVERLAP = "live-run-write-overlap"
 STAGE_RECEIPT_MISSING = "stage-receipt-missing"
 STAGE_CLAIM_STALLED = "stage-claim-stalled"
 LIVE_OVERLAP_DEADLINE_S = 0.5
+LIVE_OVERLAP_RETRY_DEADLINE_S = 1.0
 
 
 _STAMP_DATE_RE = re.compile(r"^(?P<head>.*-)\d{8}(?P<tail>T\d{6}-[0-9a-f]{6})$")
@@ -2454,7 +2509,6 @@ def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequ
     A read error keeps the hold (fail closed)."""
     from datetime import datetime, timezone
 
-    from coordinator_core.atomic_append import append_line
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token, stage_wait
     from coordinator_core.session.declared_writes import declare_write
 
@@ -2485,30 +2539,57 @@ def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequ
         del remaining[rid]
         if sink is not None:
             sink.append({"run_id": rid, "paths": paths, "last_activity": seen})
-        try:
-            notes.parent.mkdir(parents=True, exist_ok=True)
-            line = {"stage_reclaim": rid, "paths": paths, "last_activity": seen, "at": at, "run": run_id}
-            append_line(notes, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+        line = {"stage_reclaim": rid, "paths": paths, "last_activity": seen, "at": at, "run": run_id}
+        if _append_run_note(notes, line):
             wrote = True
-        except OSError:
+        else:
             logging.getLogger(__name__).warning("stage-reclaim note for %s not written", rid)
     if wrote:
         declare_write(notes)
     return remaining
 
 
+def _append_run_note(notes: Path, line: Mapping) -> bool:
+    """Append `line` as one JSON line to `notes`, creating its directory; False when the write fails."""
+    from coordinator_core.atomic_append import append_line
+
+    try:
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        append_line(notes, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+    except OSError:
+        return False
+    return True
+
+
+def _record_overlap_skip(root: Path, run_id: str) -> None:
+    """Append an `overlap_check_skipped` line to the run's `notes.jsonl`; a failed write is logged."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.session.declared_writes import declare_write
+
+    notes = record_dir(root, run_id) / NOTES_FILE
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not _append_run_note(notes, {"overlap_check_skipped": True, "at": at, "run": run_id}):
+        logging.getLogger(__name__).warning("overlap-skip note for %s not written", run_id)
+        return
+    declare_write(notes)
+
+
 def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -> Optional[dict]:
     """Return None when no other live run's staged footprint intersects `writes`. A run whose every
     producer is provably dead (`co_tenant_owner.producers_dead`) is reclaimed first (its token consumed,
     a `stage_reclaim` note and a `_RECLAIM_SINK` entry recorded) and no longer counts as a hit. When every
-    intersecting run is a live run of this engine (`run_token.is_live`), park instead: keep the token
+    intersecting run is a live run of this engine (`run_token.is_live`) or one still landing
+    (`run_token.landing_held`), park instead: keep the token
     and return the `stage_wait` record naming them, renewing a past-deadline wait. Otherwise raise
     AskStageError `live-run-write-overlap` naming each such run, and release this run's token so the
     refusal ends the run.
     The check and the footprint claim are one locked index mutation (`live_run_index.claim`), so two
     stages cannot both pass. When the claim cannot be made (no lock, stalled store, no common dir) or
-    outlives LIVE_OVERLAP_DEADLINE_S, it degrades to the read-only `live_footprints` check, and a read
-    outliving the deadline skips the check with a logged advisory: the pre-check never aborts a stage.
+    outlives LIVE_OVERLAP_DEADLINE_S, it degrades to the read-only `live_footprints` check. A read
+    outliving that deadline gets one further wait of LIVE_OVERLAP_RETRY_DEADLINE_S on the same thread,
+    then the check is skipped with a logged advisory and a `notes.jsonl` line: the pre-check never
+    aborts a stage.
     Trap: a claim that outlives the deadline keeps running on its daemon thread and may still write
     markers after this call returns or after `consume` released them; `over()` pruning reaps them."""
     import logging
@@ -2516,7 +2597,7 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
 
     from coordinator_core.ops.dispatch_emit import live_run_index, live_run_writes, run_token, stage_wait
 
-    def within_deadline(fn):
+    def within_deadline(fn) -> tuple[list, threading.Thread]:
         box: list = []
 
         def call() -> None:
@@ -2528,18 +2609,22 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
         worker.join(LIVE_OVERLAP_DEADLINE_S)
-        return box
+        return box, worker
 
-    claimed = within_deadline(lambda: live_run_index.claim(root, run_id, writes))
+    claimed, _ = within_deadline(lambda: live_run_index.claim(root, run_id, writes))
     if claimed and isinstance(claimed[0], BaseException):
         raise claimed[0]
     hits = claimed[0] if claimed else None
     if hits is None:
-        box = within_deadline(lambda: live_run_writes.live_footprints(root, exclude_run_id=run_id))
+        box, worker = within_deadline(lambda: live_run_writes.live_footprints(root, exclude_run_id=run_id))
+        if not box:
+            worker.join(LIVE_OVERLAP_RETRY_DEADLINE_S)
         if not box:
             logging.getLogger(__name__).warning(
-                "live-run-write-overlap check skipped: footprint read exceeded %ss", LIVE_OVERLAP_DEADLINE_S
+                "live-run-write-overlap check skipped: footprint read exceeded %ss",
+                LIVE_OVERLAP_DEADLINE_S + LIVE_OVERLAP_RETRY_DEADLINE_S,
             )
+            _record_overlap_skip(root, run_id)
             return None
         if isinstance(box[0], BaseException):
             raise box[0]
@@ -2574,7 +2659,7 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
         for rid, paths in sorted(hits.items())
     )
     release = release_remedy(list(hits))
-    if all(run_token.is_live(root, rid) for rid in hits):
+    if all(run_token.is_live(root, rid) or run_token.landing_held(root, rid) for rid in hits):
         prior = stage_wait.read(root, run_id)
         cycle_refusal = None
         blockers = sorted(hits)
@@ -3134,7 +3219,7 @@ def stage(
 
         spine_text, spine_path = mint_xs_spine(
             sizing, sizing_rel=sizing_rel, writes=writes, out_dir=record, gated=gated,
-            repo_root=root, conflicts=write_conflicts,
+            repo_root=root, conflicts=write_conflicts, pure_merge=_pure_merge(root, sizing),
         )
         _write(spine_path, spine_text)
         plan_path = spine_path

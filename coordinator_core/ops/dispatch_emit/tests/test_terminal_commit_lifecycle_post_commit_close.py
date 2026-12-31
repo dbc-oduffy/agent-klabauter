@@ -22,6 +22,7 @@ from coordinator_core.ops.dispatch_emit.tests import test_terminal_commit_regist
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_register_ship_in_run import (  # noqa: F401
     _ARCHIVED_BATON, _BATON, _PLAN, _SID, _SIZING, _git, _row, _sizing_text, repo,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -53,7 +54,6 @@ def _fire(repo, ledger_verdict, *, flip_refused: bool = False, chunk_report: str
     (repo / _SIZING).write_text(_sizing_text([_row("R1")]), encoding="utf-8")
     _git(["add", "."], repo)
     _git(["commit", "-q", "-m", "xs shape"], repo)
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     request = CommitRequest(chunks=(ChunkCommit(id="C3", title="t3", paths=("a.py",)),), plan_path=_PLAN)
     run_dir = repo / RUN_DIR_ROOT / RUN
     run_dir.mkdir(parents=True)
@@ -63,6 +63,7 @@ def _fire(repo, ledger_verdict, *, flip_refused: bool = False, chunk_report: str
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    journaled_write(repo, RUN, "a.py", "a\n")
     (repo / "run.mjs").write_text(
         f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n", encoding="utf-8"
     )

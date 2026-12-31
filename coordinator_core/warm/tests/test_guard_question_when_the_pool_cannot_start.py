@@ -68,6 +68,7 @@ def test_a_pool_that_cannot_start_still_leaves_an_answer(ctx, monkeypatch, fails
     assert json.loads(out["result"]["stdout"]) == {"here": True}, out
 
 
+@pytest.mark.deliberate_wall_clock(reason="the workers do not start; the caller's budget must end the wait")
 def test_starting_the_workers_is_paid_from_the_callers_budget(ctx, monkeypatch) -> None:
     budget, release = server._hook_lane_budget_secs("hooks.dispatch_event"), threading.Event()
     ctx._guard_pool = _Pool(lambda: time.sleep(budget / 2))

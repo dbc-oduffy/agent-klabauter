@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from types import ModuleType
 
+pytestmark = pytest.mark.usefixtures("ssh_reaches_no_box")
+
 spec = importlib.util.spec_from_file_location(
     "restart_roster", Path(__file__).resolve().parents[1] / "unimatrix-roster.py")
 roster = importlib.util.module_from_spec(spec)

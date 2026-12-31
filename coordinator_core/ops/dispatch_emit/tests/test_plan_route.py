@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import dirty_write_set, plan_route
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.sibling_split import WidthOverCapError
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -35,7 +36,7 @@ def _write_set_reads_clean():
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags()
     )
 

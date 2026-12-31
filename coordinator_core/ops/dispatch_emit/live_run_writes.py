@@ -215,8 +215,9 @@ def prune_index(root: Path, *, deep: bool = False, now: Optional[float] = None) 
     since `minted_at`; a launched entry (one with a submission record) goes on an ended or
     `resumed` marker (halted included) or once its owner session has exited, and otherwise stays
     until consume or discard. `deep` also walks the transcript-tail liveness
-    (`warp_live._record_live`, which consumes on evidence and so removes the entry)."""
-    from coordinator_core.ops.dispatch_emit import live_run_index
+    (`warp_live._record_live`, which consumes on evidence and so removes the entry). A landing run
+    (`run_token.landing_held`) is kept until `run_is_over` or `run_is_stale`."""
+    from coordinator_core.ops.dispatch_emit import live_run_index, run_token
 
     root = Path(root)
     path = live_run_index.index_path(root)
@@ -231,7 +232,7 @@ def prune_index(root: Path, *, deep: bool = False, now: Optional[float] = None) 
         minted = entry.get("minted_at") if isinstance(entry, dict) else None
         submission = warp_live._read_json(warp_live._submission_path(root, run_id))
         launched = submission is not None
-        over = warp_live.run_is_over(root, run_id)
+        ended = over = warp_live.run_is_over(root, run_id)
         if not over and launched and isinstance(minted, (int, float)):
             owner = submission.get("session_id")
             over = isinstance(owner, str) and bool(owner) and warp_live._owner_exited(owner, float(minted))
@@ -240,6 +241,8 @@ def prune_index(root: Path, *, deep: bool = False, now: Optional[float] = None) 
         if not over and deep and launched:
             record = records.get(run_id)
             over = record is None or not warp_live._record_live(root, record, None, None, dirs, records_only=True)
+        if over and not ended and run_token.landing_held(root, run_id):
+            over = live_run_index.run_is_stale(root, run_id)
         if over:
             dropped.append(run_id)
     for run_id in dropped:
@@ -252,7 +255,11 @@ def live_footprints(root: Path, *, exclude_run_id: Optional[str]) -> dict[str, O
     it has not staged a manifest. A run is live when its token record is live and `live_runs.run_holds_paths`
     holds it (an ended marker, a terminal stage or a positively dead owner release it; an unknown owner
     holds). The predicate runs only for records that pass the token filter; owner reads share one
-    process-table enumeration."""
+    process-table enumeration.
+
+    A landing run holds a claimed record instead of a live one: it is listed while
+    `run_token.landing_held`, unless `run_is_over` or `run_is_stale`."""
+    from coordinator_core.ops.dispatch_emit import live_run_index, run_token
     from coordinator_core.warm import live_runs, owner_liveness
 
     root = Path(root)
@@ -266,6 +273,16 @@ def live_footprints(root: Path, *, exclude_run_id: Optional[str]) -> dict[str, O
             if warp_live._record_live(
                 root, record, None, None, dirs, records_only=True,
             ) and live_runs.run_holds_paths(root, run_id)[0]:
+                out[run_id] = _footprint(root, run_id)
+        for record in run_token.held_records(root):
+            run_id = record["run_id"]
+            if run_id == exclude_run_id or run_id in out:
+                continue
+            if (
+                run_token.landing_held(root, run_id)
+                and not warp_live.run_is_over(root, run_id)
+                and not live_run_index.run_is_stale(root, run_id)
+            ):
                 out[run_id] = _footprint(root, run_id)
     return out
 

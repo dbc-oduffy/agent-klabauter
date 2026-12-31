@@ -870,6 +870,9 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             refusal.update(spool_id=spool_id, missing=missing)
         return refusal
     params = {**identity, **params, "session_id": session_id}
+    from coordinator_core.tui_status.session_status import admit_authenticated_request
+
+    request_generation = None if params.get("agent_id") else admit_authenticated_request(repo_root, session_id)
     if not _present(params.get("caller")):
         params["caller"] = identity["caller"]
     if not _present(params.get("cwd")) and identity.get("cwd"):
@@ -953,6 +956,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     }
     if bound is not None:
         queue_fire["issued_deadline"] = asdict(bound)
+    if request_generation is not None:
+        queue_fire["request_generation"] = request_generation
     if ask_families := ask_forbidden():
         queue_fire["worker_families"] = ask_families
     reply = submit_ask(

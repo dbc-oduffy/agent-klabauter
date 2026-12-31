@@ -208,7 +208,45 @@ ENROLLED_GUARD_MODULES: Tuple[str, ...] = (
     "guard-oss-payload-locality.py",
     "nudge-plan-test-surface-tier.py",
     "guard-prompt-surface-citations.py",
+    "check-claude-md-size.py",
+    "guard-doctrine-changelog-prose.py",
     "guard-test-tree-git-fixture-spawn.py",
+    "guard-doctrine-surface-ratio.py",
     "guard-posix-invocation-doctrine-write.py",
     "guard-handoff-summary-cap-on-write.py",
+)
+
+DOCTRINE_CHANGELOG_PROSE_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
+    guard_module="guard-doctrine-changelog-prose.py",
+    path_suffixes=frozenset({".md", ".schema.json"}),
+    directory_substrings=(
+        "coordinator/skills/",
+        "coordinator/agents/",
+        "coordinator/commands/",
+        "coordinator/snippets/",
+        "coordinator/docs/wiki/",
+        "coordinator/schemas/",
+    ),
+    basenames=frozenset({"coordinator.local.md"}),
+)
+
+
+GUARD_DOCTRINE_SURFACE_RATIO_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
+    guard_module="guard-doctrine-surface-ratio.py",
+    path_suffixes=frozenset({".md"}),
+    directory_substrings=(
+        "coordinator/skills/",
+        "coordinator/agents/",
+        "coordinator/commands/",
+        "coordinator/snippets/",
+        "coordinator/docs/wiki/",
+    ),
+)
+
+
+CHECK_CLAUDE_MD_SIZE_SCOPE_DESCRIPTOR = GuardScopeDescriptor(
+    guard_module="check-claude-md-size.py",
+    path_suffixes=frozenset(
+        {"CLAUDE.md", "AGENTS.md", "em-operating-doctrine.md", "agent-role-dispatched.md"}
+    ),
 )

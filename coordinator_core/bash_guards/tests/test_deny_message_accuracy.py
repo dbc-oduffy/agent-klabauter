@@ -8,6 +8,7 @@ import pytest
 
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.bash_guards import guard_grep_via_bash
 from coordinator_core.bash_guards import guard_head_tail_rewrite
 from coordinator_core.bash_guards import guard_offer_git_c
 from coordinator_core.bash_guards._shape_classifier import Shape, classify_command
@@ -16,6 +17,10 @@ from coordinator_core.guard_messages.testing import envelope_of
 
 def _enveloped(check):
     return lambda *args, **kwargs: envelope_of(check(*args, **kwargs))
+
+
+def _payload(cmd):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "sess-bx12", "cwd": None}
 
 
 def _hso(result):
@@ -39,6 +44,61 @@ def _rewrite_command(hso):
     updated = hso.get("updatedInput")
     assert isinstance(updated, dict) and updated.get("command"), hso
     return updated["command"]
+
+
+class TestGrepViaBashMessageAccuracy:
+
+    def test_substitutable_residue_never_fires_on_either_host(self) -> None:
+        cmd = 'grep -rn "TODO" src/'
+        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
+        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=False) is None
+
+    def test_composed_pipeline_with_only_portable_flags_stays_silent(self) -> None:
+        cmd = 'grep -rn "TODO" src/ ; echo done'
+        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
+
+    def test_two_segment_pipe_stays_silent_no_partial_rewrite_offer(self) -> None:
+        cmd = 'grep -rn "TODO" src/ | wc -l'
+        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
+        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=False) is None
+
+    def test_gnu_only_construct_advisory_names_the_command_and_divergence(self) -> None:
+        cmd = 'grep -Pn "TODO" src/'
+        advisory = _advisory_text(
+            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
+        )
+        assert "GNU-only grep construct" in advisory
+        assert cmd.replace('"', "") in advisory or "grep -Pn TODO src/" in advisory
+        assert "BSD grep (macOS)" in advisory
+
+    def test_untranslatable_but_portable_flag_stays_silent(self) -> None:
+        cmd = 'grep -C 3 "TODO" src/file.py'
+        assert _enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True) is None
+
+    def test_gnu_only_advisory_does_not_claim_in_process_or_zero_fork(self) -> None:
+        cmd = 'grep -Pn "TODO" src/'
+        advisory = _advisory_text(
+            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
+        )
+        assert "no subprocess fork" not in advisory
+        assert "one-fewer-fork" not in advisory
+        assert "zero-fork replacement" not in advisory
+        assert "in-process" not in advisory
+
+    def test_rewrite_advisory_does_not_claim_harness_can_do_it_in_process(self) -> None:
+        cmd = 'grep -rn "TODO" src/'
+        seam = _enveloped(dispatch_checks.check_grep_via_bash_rewrite)(cmd, "sess-bx12")
+        hso = _hso(seam)
+        assert hso["permissionDecision"] == "allow"
+        assert "harness can do in-process" not in hso.get("additionalContext", "")
+
+    def test_gnu_only_advisory_names_subagent_dispatch_as_fallback(self) -> None:
+        cmd = 'grep -Pn "TODO" src/'
+        advisory = _advisory_text(
+            _hso(_enveloped(guard_grep_via_bash.check)(_payload(cmd), host_is_windows=True))
+        )
+        assert "registered ahead of this guard" not in advisory
+        assert "Explore subagent" in advisory
 
 
 class TestShapeOverlapPrecedenceInMessages:

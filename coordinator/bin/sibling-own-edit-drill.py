@@ -17,14 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
-
-import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import ensure_engine_on_path  # noqa: E402
-
-ensure_engine_on_path(__file__)
 
 RUN_A = "ask-20261219T000000-aaaaaa"
 RUN_B = "ask-20261219T000001-bbbbbb"
@@ -457,12 +451,17 @@ def _run(work: Path) -> int:
 
 
 def main() -> int:
-    from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
 
-    with tempfile.TemporaryDirectory(
-        prefix="sibling-own-edit-drill-", dir=managed_tempdir(), ignore_cleanup_errors=True
-    ) as work:
-        return _run(Path(work))
+    ensure_engine_on_path(__file__)
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: PLC0415
+
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="sibling-own-edit-drill-")
+    try:
+        return _run(work)
+    finally:
+        rmtree_or_raise(work, label="sibling-own-edit-drill")
 
 
 if __name__ == "__main__":

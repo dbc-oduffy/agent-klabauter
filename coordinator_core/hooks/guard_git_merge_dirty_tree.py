@@ -387,7 +387,8 @@ def _evaluate(payload: dict) -> dict:
 
 @register_op("hooks.guard_git_merge_dirty_tree")
 def _handler(params: dict, repo_root=None) -> dict:
+    payload = payload_of(params)
     try:
-        return _evaluate(payload_of(params))
+        return _evaluate(payload)
     except Exception:
         return no_advisory()

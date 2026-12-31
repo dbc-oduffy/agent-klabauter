@@ -34,7 +34,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from coordinator_core.bash_guards import _dc_git_probe, _rm_repo_lookup, _rm_untracked, _unborn_scratch_repo
+from coordinator_core.bash_guards import _dc_git_probe, _ps_blocks, _rm_repo_lookup, _rm_untracked, _unborn_scratch_repo
 from coordinator_core.bash_guards._command_tokenizer import (
     split_unquoted_newlines as _bt_split_unquoted_newlines,
 )
@@ -42,7 +42,7 @@ from coordinator_core.bash_guards._dc_git_probe import (
     _rm_peer_claim_of,
 )
 from coordinator_core.protected_rm_target import FROM_SESSION, UNVERIFIED, WRITE_OUT, _GIT_STORE, _in_git_store, protected_target
-from coordinator_core.bash_guards._rm_work_elsewhere import deny, held_deny, remote_deny
+from coordinator_core.bash_guards._rm_work_elsewhere import held_deny, remote_deny, rm_deny
 from coordinator_core.bash_guards._dc_git_shared import _bt_leading_cd_prefix_cwd, _new_git_memo
 from coordinator_core.bash_guards._dc_shell_text import (
     _join_backslash_newlines,
@@ -165,6 +165,15 @@ def check_destructive_rm(
     if _remote:
         return _remote
     cmd = _strip_heredoc_bodies(cmd)
+    if not _unwrapped and ("{" in cmd or "|" in cmd):
+        _elsewhere = None if _override("COORDINATOR_ALLOW_RM", payload=payload) else _ps_blocks.remote_spelling(cmd)
+        _remote = remote_deny(_elsewhere) if _elsewhere else None
+        if _remote:
+            return _remote
+        _respelled = _ps_blocks.local_spelling(cmd)
+        _respelled_deny = check_destructive_rm(_respelled, session_id, payload) if _respelled else None
+        if _respelled_deny:
+            return _respelled_deny
 
     # The `\brm\b` gate is BASH-shaped: PowerShell's `Remove-Item` and its
     # `ri`/`rd`/`del`/`erase` aliases never contain `rm`. Widen the gate
@@ -206,8 +215,8 @@ def check_destructive_rm(
     )
     if _protected:
         if _protected[1] == UNVERIFIED:
-            return deny(WRITE_OUT, "deleting an unverified path")
-        return deny("BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected, "deleting a protected directory")
+            return rm_deny(WRITE_OUT, "deleting an unverified path")
+        return rm_deny("BLOCKED: recursive delete of '%s' %s. Delete a named folder inside it instead." % _protected, "deleting a protected directory")
     # A leading `cd <dir> &&` moves the executed command's cwd, and with it the repo.
     _rm_cwd = _bt_leading_cd_prefix_cwd(cmd, _rm_session_cwd) or _rm_session_cwd
 
@@ -690,7 +699,7 @@ def check_destructive_rm(
                     clone_failed = (
                         None
                         if tgt_is_bare
-                        else _unborn_scratch_repo.clone_failures(tgt_abs, _memo_run_git)
+                        else _unborn_scratch_repo.clone_failure(tgt_abs, _memo_run_git)
                         if _resolves_under_machine_root(tgt_abs, "paths.build_root")
                         and os.path.isdir(os.path.join(tgt_abs, ".git"))
                         else _unborn_scratch_repo.scratch_clone_failures(tgt_abs, _memo_run_git)
@@ -923,7 +932,7 @@ def check_destructive_rm(
     if _late_target and _late_target[1] != _GIT_STORE:
         return _late[-1]
     if _late_target:
-        return deny(
+        return rm_deny(
             "BLOCKED: 'rm' would delete part of the git store at '%s'. This corrupts/destroys repository history "
             "irreversibly — no checkout, reflog, or stash recovers it." % _late_target[0], "deleting part of the git store")
 

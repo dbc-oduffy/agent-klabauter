@@ -344,7 +344,7 @@ def run_real_record(run_id: str, source_root: Path, halted_scale: int = 1, seed_
     params = replay.real_record_params(source_root, run_id)
     with ExitStack() as stack:
         clone = replay.enter_record_fixture(stack, source_root, params, prefix="lrse", label="land_run scope_entry")
-        replay.seed_real_record(source_root, clone, run_id)
+        replay.seed_real_record(source_root, clone, run_id, stack)
         halted_in_window = replay.scale_halted_runs(clone, halted_scale)
         if seed_verdicts:
             replay.seed_parse_verdicts(clone)

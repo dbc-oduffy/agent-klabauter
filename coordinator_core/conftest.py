@@ -127,7 +127,8 @@ def _refuse_over_depth() -> None:
 _refuse_over_depth()
 
 # The node route sits outside the windowless wrap, and here so the checkout's own package is bound.
-from coordinator_core.testing import node_starts  # noqa: E402
+pytest.register_assert_rewrite("coordinator_core.testing.process_starts")
+from coordinator_core.testing import node_starts, process_starts  # noqa: E402
 
 node_starts.install()
 
@@ -170,6 +171,7 @@ from coordinator_core.benchmarks.isolated_clone import CloneTeardownLeak, rmtree
 # Marked before the import so the plugin registration in the repo-root conftest finds it already
 # loaded through the rewrite hook, not as an "already imported" PytestAssertRewriteWarning.
 pytest.register_assert_rewrite("coordinator_core.testing.fs_containment")
+from coordinator_core.testing import fs_containment
 from coordinator_core.testing.fs_containment import _install_counted_numbered_dir
 
 # Here as well as in the fs_containment plugin: under `coordinator_core/pytest.ini` the
@@ -556,6 +558,21 @@ def _auto_resume_date_and_memory_off(request: pytest.FixtureRequest) -> Iterator
 
 
 @pytest.fixture(autouse=True)
+def _unreached_recipients_forgotten() -> Iterator[None]:
+    yield
+    if (unreached := sys.modules.get("coordinator_core.agent_pipe.unreached")) is not None:
+        unreached.reset()
+
+
+@pytest.fixture(autouse=True)
+def _latency_rows_written_at_once_again() -> Iterator[None]:
+    """A test that boots a server in this process hands its rows to a thread; the next test reads its rows at once."""
+    yield
+    if (op_latency := sys.modules.get("coordinator_core.telemetry.op_latency")) is not None:
+        op_latency._DEFERRED = None
+
+
+@pytest.fixture(autouse=True)
 def _forwarder_selfheal_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """`hooks.sweep_boot` self-heals `<settings-home>/bin` forwarders; a test that
     runs the handler must opt in (``monkeypatch.delenv``) rather than inherit a write."""
@@ -728,6 +745,16 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         "ANTIGRAVITY_APP_DATA_DIR", "AGY_BRAIN_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
+    # So is the box: a cloud session's marks change whose repository a request means, what a run may write and when a
+    # session compacts, and its injected git config reaches every git child. A test of the cloud sets them itself.
+    for name in (
+        "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_CONTAINER_ID", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("remote_"):
+        monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT")
+    for name in [k for k in os.environ if k == "GIT_CONFIG_COUNT" or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
+        monkeypatch.delenv(name)
 
     if _REAL_SETTINGS_HOME:
         from coordinator_core import _settings_home as _settings_home_mod
@@ -1255,6 +1282,7 @@ def _checkout_head_fixture_knows_the_basetemp(tmp_path_factory: pytest.TempPathF
 def pytest_configure(config: pytest.Config) -> None:
     _refuse_over_depth()
     node_starts.register(config)
+    process_starts.register(config)
     # The repo-root conftest installs this too, but a session rooted at coordinator_core/pytest.ini never loads it.
     from coordinator_core.testing import early_exit_guard
 
@@ -2104,6 +2132,13 @@ def _no_live_inbox_writes_from_suite():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_time_machine_exclusion(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import temp_layout
+
+    monkeypatch.setattr(temp_layout, "_exclude_from_time_machine", lambda folder: None)
+
+
+@pytest.fixture(autouse=True)
 def _pin_guard_level_strict_suite_wide(monkeypatch: pytest.MonkeyPatch):
     from coordinator_core import machine_profile
 
@@ -2206,8 +2241,10 @@ class ForeignProcessKill(RuntimeError):
 
 
 def _is_own_process_tree(pid: int) -> bool:
+    from coordinator_core.testing import orphan_reaper
+
     me = os.getpid()
-    if pid == me:
+    if pid == me or pid in orphan_reaper.ending:
         return True
     try:
         import psutil
@@ -2359,7 +2396,7 @@ _LITERAL_TEXT_MODULES = frozenset({
     "test_launcher_child_chain_carries_path.py",
     "test_launcher_child_m_plus_chains_incident.py",
     "test_launcher_child_staged_twin_incident.py",
-    "test_xs_launcher_child_never_nests_incident.py",
+    "test_xs_launcher_child_never_nests_incident.py", "test_xs_one_row_leg_budget.py",
     "test_xs_review_waiver.py",
     "test_ask_script_hoisted_bindings.py",
     "test_ask_m_first_stage.py",
@@ -2399,7 +2436,7 @@ _LITERAL_TEXT_MODULES = frozenset({
 _SOURCE_SPELLING_MODULES = frozenset({
     "test_resume_script_without_token.py",
     "test_ask_m_first_stage.py", "test_every_emit_route_composes_review.py", "test_emit_research_belts.py",
-    "test_hold_rows.py", "test_ask_phase_child_args_and_failure.py",
+    "test_hold_rows.py", "test_ask_phase_child_args_and_failure.py", "test_small_ask_spend_cut.py",
     "test_cli_ask_stop_after.py", "test_ask_baton_input_spawns.py",
 })
 
@@ -2564,6 +2601,8 @@ def default_basetemp_to_temp_layout(config) -> None:
 
     root = temp_layout.pytest_basetemp_root(config.rootpath)
     root.mkdir(parents=True, exist_ok=True)
+    if not hasattr(config, "workerinput"):
+        fs_containment._sweep_dead_runs(root)
     chosen = str(root / ("%d-%s" % (os.getpid(), os.urandom(3).hex())))
     config.option.basetemp = chosen
     setattr(config, _CHOSEN_BASETEMP_ATTR, Path(chosen))
@@ -2672,14 +2711,7 @@ def _reap_default_basetemp(session: pytest.Session, exitstatus) -> None:
     chosen = getattr(session.config, "_agent_klabauter_default_basetemp", None)
     if not chosen or int(exitstatus) not in (0, 5):
         return
-    path = Path(chosen)
-    if not path.exists():
-        return
-    shutil.rmtree(path, ignore_errors=True)
-    if path.exists():
-        from coordinator_core.ops.fleet.pytest_basetemp_sweep import tombstone_one
-
-        tombstone_one(path)
+    fs_containment.remove_or_tombstone(Path(chosen))
 
 
 def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
@@ -2692,6 +2724,8 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     """
     node_starts.finish(session)  # the host ends before the session Temp is listed
     _reap_default_basetemp(session, exitstatus)
+    if not hasattr(session.config, "workerinput"):
+        fs_containment.empty_parked()
     state = getattr(session.config, _SESSION_TEMP_ATTR, None)
     if state is None:
         return
@@ -2730,11 +2764,6 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     shutil.rmtree(path, ignore_errors=True)
     chosen = getattr(session.config, _CHOSEN_BASETEMP_ATTR, None)
     setattr(session.config, _CHOSEN_BASETEMP_ATTR, None)
-    if chosen is not None and not hasattr(session.config, "workerinput"):
-        if int(getattr(session, "exitstatus", exitstatus)) in (0, 5) and chosen.exists():
-            from coordinator_core.testing.fs_containment import remove_or_tombstone
-
-            remove_or_tombstone(chosen)
     before = getattr(session.config, _ROOT_BEFORE_ATTR, None)
     setattr(session.config, _ROOT_BEFORE_ATTR, None)
     if before is None:

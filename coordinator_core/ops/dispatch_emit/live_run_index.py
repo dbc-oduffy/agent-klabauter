@@ -504,13 +504,21 @@ def run_is_abandoned(root: Union[str, Path], run_id: str, _shared: Optional[dict
 
 def run_holds_no_claim(root: Union[str, Path], run_id: str) -> bool:
     """`warp_live.run_is_over`, a run whose token is spent or retired (`ask_gate.token_retired`), an
-    abandoned run (`run_is_abandoned`), or a stale run (`run_is_stale`): none blocks another run's footprint."""
+    abandoned run (`run_is_abandoned`), or a stale run (`run_is_stale`): none blocks another run's footprint.
+    A landing run (`run_token.landing_held`) is released only by `run_is_over` or `run_is_stale`: a warm
+    server lands on past the claim deadline and after the owner session exits."""
     if warp_live.run_is_over(Path(root), run_id):
         return True
-    from coordinator_core.ops.dispatch_emit import ask_gate
+    from coordinator_core.ops.dispatch_emit import ask_gate, run_token
+
+    if run_token.landing_held(Path(root), run_id):
+        return run_is_stale(root, run_id)
 
     try:
         if ask_gate.token_retired(Path(root), run_id):
+            return True
+        # A claim that is not landing_held has a gone holder, whatever deadline it still carries.
+        if run_token._read_rec(Path(root), run_id, claimed=True) is not None and not run_token.is_live(Path(root), run_id):
             return True
     except Exception:  # noqa: BLE001
         pass

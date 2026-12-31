@@ -31,11 +31,22 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.own_edit_journal import JOURNAL_FILE
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import (
+    declare_product,
+    declare_spine_write,
+    finished_falsifier_jobs,
+)
 from coordinator_core.ops.dispatch_emit.tests.test_met_judge_reaches_close_legs_e2e import _run_close_job
 from coordinator_core.testing.git_write import write_seen_by_git
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished_falsifier_jobs(monkeypatch)
+
 
 DLV = "dlv-alpha-aaaaaa"
 RUN = "run1"
@@ -169,7 +180,14 @@ def test_ask_run_lands_its_note_with_the_product_and_the_close_job_stamps_the_pl
         "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},
     }), encoding="utf-8")
     _request(repo, docs=("docs/delivery/run1.md",))
-    out = _call(repo, inline_review=_MINTING_REVIEW)
+    manifest_rel = f"{RUN_DIR_ROOT}/{RUN}/manifest.json"
+    # The landing opens the run's state folder, which has no manifest: both sources name the product.
+    declare_product(repo, manifest_rel)
+    declare_spine_write(repo / PLAN)
+    # The close job finds the run's manifest by its script's name, as the emit writes it.
+    script = f"{RUN}.workflow.mjs"
+    _write(repo, script, f"// emitted\n{ASK_MANIFEST_MARKER}{manifest_rel}\n")
+    out = _call(repo, inline_review=_MINTING_REVIEW, script_path=script)
     assert out["committed"] is True, out
     assert out["review_stamp"] == "deferred" and out["plan_status"] == "deferred", out
     assert "coded_stamp_error" not in out, out

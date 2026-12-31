@@ -77,7 +77,7 @@ def test_cli_start_names_the_native_call_with_the_real_args(repo, tmp_path):
     assert call["kind"] == "native-workflow"
     body = json.loads(call["command"].removeprefix("Workflow(").removesuffix(")"))
     assert body["scriptPath"] == out["script_path"]
-    assert body["args"] == out["fire_params"]["args"] and body["args"]["runToken"]
+    assert body["args"] == out["fire_params"]["args"] and list(body["args"]) == ["repoRoot"]
     assert "workflow.fire" not in json.dumps([call, out["message"]])
 
 

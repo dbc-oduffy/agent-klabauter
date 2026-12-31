@@ -30,12 +30,12 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git import call_io_scope
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit.executor_error_halt import HALT_EXECUTOR_ERROR, HALT_PROVIDER_REFUSAL
+from coordinator_core.ops.dispatch_emit.executor_error_halt import HALT_EXECUTOR_ERROR, HALT_PROVIDER_REFUSAL, true_stop_kind
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_BLOCKING_FIELD, HALT_BLOCKING_ITEMS_FIELD, HALT_HELD_ROWS_FIELD, HALT_LIVE_BREAKAGE_FIELD, HALT_PLAN_FIELD,
     HALT_JUDGE_MISSING, HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, judge_missing_refire_next_action,
@@ -87,6 +87,12 @@ HALT_HISTORY_FIELD = "history"
 HALT_HISTORY_MAX = 20
 #: `halted.json` key holding the UTC ISO-8601 time of the record's last write.
 HALTED_AT_FIELD = "halted_at"
+
+#: On a marker of an `abandoned*` kind: the run's last own sign of life before the marker was written.
+LAST_SIGNAL_FIELD = "last_signal_at"
+
+#: Opening of the reason of a dead run that a release op ended.
+RELEASED_REASON_PREFIX = "released-by-hand"
 #: Halt-record field carrying the test-leg's flagged fixture edits (key `HALT_FIXTURE_EDITS_KEY` in `test-leg.json`).
 HALT_FIXTURE_EDITS_FIELD = "fixture_edits"
 HALT_FIXTURE_EDITS_KEY = "flagged_fixture_edits"
@@ -235,24 +241,66 @@ def read_strict(record_dir: Path) -> Optional[dict]:
     return _with_sizing(Path(record_dir), data)
 
 
-def payload_is_terminal(marker: dict) -> bool:
-    """True when a `halted.json` payload has a terminal status (landed, superseded, closed) or records an accepted EM abandon
-    (current or in its `history`); an empty or non-dict payload is not terminal.
+def released_reason(op: str, session_id: Optional[str], prior: object = None) -> str:
+    """The marker reason of a dead run ended by release op `op`, naming who released it and the reason it replaces."""
+    who = f"{RELEASED_REASON_PREFIX}: {op} by session {session_id or 'unknown'}"
+    return f"{who}; before: {prior}" if isinstance(prior, str) and prior else who
 
-    A halted `abandoned` marker with another reason (a multi-ask child) is not terminal and keeps its refire."""
+
+def abandon_is_final(kind: object, reason: object) -> bool:
+    """True for an abandon somebody chose: its EM, or whoever released the dead run. The engine writes the same kind
+    for a run it found dead, which is unfinished work."""
     from coordinator_core.ops.dispatch_emit import abandoned_runs
     from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
 
+    return kind == abandoned_runs.HALTED_KIND and isinstance(reason, str) and (
+        reason == ABANDON_REASON or reason.startswith(RELEASED_REASON_PREFIX)
+    )
+
+
+def _last_signal_at(record_dir: Path) -> Optional[str]:
+    """The later of the run's own stage stamps and its newest top-level record file, as an ISO stamp; None when neither
+    reads. `halted.json` is the finder's file, and a stamped stage file counts by its stamps, not its mtime."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE, _read_json_object
+    from coordinator_core.warm import live_runs
+
+    stage = _read_json_object(record_dir / RUN_STAGE_FILE) or {}
+    parsed = (live_runs._parse_ts(stage.get(key)) for key in ("last_activity_at", "started_at", "plan_started_at"))
+    stamps = [p.timestamp() for p in parsed if p is not None]
+    skip = {HALTED_FILE, RUN_STAGE_FILE} if stamps else {HALTED_FILE}
+    try:
+        with os.scandir(record_dir) as entries:
+            stamps += [e.stat().st_mtime for e in entries if e.name not in skip and e.is_file()]
+    except OSError:
+        pass
+    return datetime.fromtimestamp(max(stamps), timezone.utc).isoformat() if stamps else None
+
+
+def _with_last_signal(record_dir: Path, payload: dict) -> dict:
+    """`payload` with `LAST_SIGNAL_FIELD` when it is a dead-run halt; the first recorded value stands.
+
+    trap: `halted_at` is the time of writing, so a run dead for weeks and reaped today reads as halted today."""
+    kind = payload.get("halted")
+    if LAST_SIGNAL_FIELD in payload or not isinstance(kind, str) or not kind.startswith("abandoned"):
+        return payload
+    prior = _read(record_dir) or {}
+    known = prior.get(LAST_SIGNAL_FIELD) if prior.get("halted") == kind and prior.get("status") == STATUS_HALTED else None
+    at = known or _last_signal_at(record_dir)
+    return {**payload, LAST_SIGNAL_FIELD: at} if at else payload
+
+
+def payload_is_terminal(marker: dict) -> bool:
+    """True when a `halted.json` payload has a terminal status (landed, superseded, closed) or records a chosen abandon
+    (`abandon_is_final`, current or in its `history`); an empty or non-dict payload is not terminal.
+
+    A halted `abandoned` marker with another reason (a multi-ask child) is not terminal and keeps its refire."""
     if not isinstance(marker, dict):
         return False
     if marker.get("status") in (STATUS_LANDED, STATUS_SUPERSEDED, STATUS_CLOSED):
         return True
     history = marker.get(HALT_HISTORY_FIELD)
     entries = [marker, *(h for h in history if isinstance(h, dict))] if isinstance(history, list) else [marker]
-    return any(
-        e.get("halted") == abandoned_runs.HALTED_KIND and e.get(HALT_REASON_FIELD, e.get("reason")) == ABANDON_REASON
-        for e in entries
-    )
+    return any(abandon_is_final(e.get("halted"), e.get(HALT_REASON_FIELD)) for e in entries)
 
 
 def marker_is_terminal(record_dir: Path) -> bool:
@@ -706,6 +754,7 @@ def _write(record_dir: Path, payload: dict, *, mirror: bool = True, computed_com
     if not payload.get("sizing_rel"):
         payload = _with_sizing(Path(record_dir), payload, _read(Path(record_dir)))
     if payload.get("status") == STATUS_HALTED:
+        payload = _with_last_signal(Path(record_dir), payload)
         payload = _judge_unclaimed_reason(Path(record_dir), payload)
         from coordinator_core.ops.dispatch_emit import test_leg_freshness
 
@@ -835,9 +884,19 @@ def _deferring() -> bool:
     return _force_async or "pytest" not in sys.modules
 
 
+def _mtime_ns(path: Path) -> Optional[int]:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def _exec(op: _Op) -> None:
     """Land one op on disk; best-effort."""
     d = Path(op.d)
+    # A `.runs` folder whose time this op moves gets a new halts-index line.
+    bound = op.kind in ("put", "rm") and d.name.endswith(BOUND_DIR_SUFFIX)
+    before = _mtime_ns(d) if bound else None
     try:
         if op.kind == "put":
             d.mkdir(parents=True, exist_ok=True)
@@ -856,6 +915,10 @@ def _exec(op: _Op) -> None:
             (d / op.name).unlink(missing_ok=True)
     except OSError:
         pass
+    if bound and _mtime_ns(d) != before:
+        from coordinator_core.ops.dispatch_emit import halts_index
+
+        halts_index.note_folder(d.parents[len(PurePosixPath(LOOKUP_INDEX_DIR).parts)], d)
 
 
 def _settle(op: _Op) -> None:
@@ -1458,6 +1521,7 @@ def write_halt_marker(
     ruling_locations: Optional[list] = None,
     fire_id: Optional[str] = None,
     extra: Optional[dict] = None,
+    before_commit: Optional[Callable[[], None]] = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
 
@@ -1476,12 +1540,15 @@ def write_halt_marker(
     `marker_only` stops after the marker: no `run-stage.json` stamp and no resume build, so a halt of a run
     that may still be live leaves every other file of the run untouched.
 
+    `before_commit` can veto a speculative close by raising under the same stage lock as both writes.
+
     A halt with no given `reason` lands `halt_reason_for(halted)`, so no marker is written reasonless.
 
     `plan`, the blocking key, the blocking items, the next_action, the refused paths and the base are written only when given (the base
     only when 40-hex; next_action only when `halt_refire.is_refire_next_action` or `is_exit_next_action` accepts it), so other halts' markers are unchanged.
     `refused_paths` (a landing refusal's differing paths) lands as `refused_paths: [{path, measured, landing}]`, every path kept (`refused_path_entries`).
     """
+    halted = true_stop_kind(halted, reason)
     sizing_rel = sizing_rel or _next_action_sizing(Path(record_dir), next_action)
     prior = _read(Path(record_dir)) or {}
     if plan_rel is None:
@@ -1593,15 +1660,23 @@ def write_halt_marker(
         payload.update(nested_refusal_fields(prior))
     if extra:
         payload.update({k: v for k, v in extra.items() if k not in payload})
-    target = _write(Path(record_dir), payload, computed_command=True)
+    from coordinator_core.ops.dispatch_emit.ask_contract import run_stage_section
+
     fresh_halt = prior.get("status") != STATUS_HALTED or is_new_halt(prior, halted, fire_id)
-    if fresh_halt:
-        _clear_resume_stamp(Path(record_dir))
+    with run_stage_section(Path(record_dir)) if before_commit else contextlib.nullcontext():
+        if before_commit:
+            before_commit()
+        target = _write(Path(record_dir), payload, computed_command=True)
+        if fresh_halt:
+            _clear_resume_stamp(Path(record_dir))
+        if before_commit and not marker_only:
+            stamp_run_stage_at(Path(record_dir), "halted")
     if splits and splits != prior.get(HALT_LIVE_BREAKAGE_FIELD) and (_alert_sender_set() or own_repo(root)):
         alert_live_gem(root, Path(record_dir).name, splits)
     if marker_only:
         return target
-    stamp_run_stage_at(Path(record_dir), "halted")
+    if not before_commit:
+        stamp_run_stage_at(Path(record_dir), "halted")
     if sizing_rel:
         _schedule_resume_build(Path(record_dir))
     if fresh_halt:

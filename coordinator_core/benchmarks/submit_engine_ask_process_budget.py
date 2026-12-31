@@ -28,7 +28,7 @@ default arguments, and reports process ms, spawns and `refused` (true when the h
 exits 2 when process ms reaches the bar or the answer reads as refused.
 
 Run: `python -m coordinator_core.benchmarks.submit_engine_ask_process_budget [--runs N] [--concurrent-runs N] [--scenario multi-run-launch [--no-prewarm] | refire-landed-withheld | sizing-refire | overran-after-mint] [--enforce-bar]`.
-Scratch lives in a managed temp dir this script removes.
+Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -1266,9 +1266,9 @@ def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: 
     with `concurrent_runs`, only a `{sizing}` refire submitted while that many runs start; with `scenario`
     `multi-run-launch`, three sizing submissions plus a refire in one burst); returns `{shape: report}`."""
     shapes = [f"asks:{asks}"] if asks else list(SHAPES)
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="submit-budget-bench-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-budget-bench-")
     try:
         root = scratch / "repo"
         root.mkdir()

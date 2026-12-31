@@ -245,7 +245,8 @@ async def _drain_index_resyncs(repo_root: "Optional[str]") -> None:
 
 @register_op("hooks.sweep_boot")
 async def _handler(params: dict, repo_root=None) -> dict:
-    source = payload_of(params).get("source")
+    payload = payload_of(params)
+    source = payload.get("source")
 
     _selfheal_forwarders()
 

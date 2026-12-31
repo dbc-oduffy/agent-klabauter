@@ -24,10 +24,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core.temp_layout import fleet_temp_root
 from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
+# trap: read at import. The first caller may have pointed `gettempdir` at its own tmp_path, which pytest removes
+# while later tests still copy the seed.
+_SEED_PARENT = fleet_temp_root()
 _SEEDS: dict[tuple, Path] = {}
 _SEED_ROOT: Path | None = None
 
@@ -35,7 +38,8 @@ _SEED_ROOT: Path | None = None
 def _seed_root() -> Path:
     global _SEED_ROOT
     if _SEED_ROOT is None:
-        _SEED_ROOT = Path(tempfile.mkdtemp(prefix="mk-git-seed-", dir=managed_tempdir()))
+        _SEED_PARENT.mkdir(parents=True, exist_ok=True)
+        _SEED_ROOT = Path(tempfile.mkdtemp(prefix="mk-git-seed-", dir=_SEED_PARENT))
         atexit.register(shutil.rmtree, _SEED_ROOT, True)
     return _SEED_ROOT
 

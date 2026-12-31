@@ -19,8 +19,9 @@ _STALL_SECS = 8.0
 
 def _init_on_a_stalled_drive(*args) -> None:
     server._worker_process_init(*args)
-    from coordinator_core import lifecycle
+    from coordinator_core import ipc, lifecycle
 
+    ipc.allow_unstamped_dispatch_under_pytest()
     real = lifecycle.git_common_dir
 
     def _stalled(root):
@@ -31,8 +32,7 @@ def _init_on_a_stalled_drive(*args) -> None:
     lifecycle.git_common_dir = _stalled
 
 
-
-
+@pytest.mark.deliberate_wall_clock(reason="the row's write stands still; the verdict must not wait for it")
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_a_verdict_does_not_wait_for_its_row(tmp_path) -> None:

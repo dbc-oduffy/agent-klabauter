@@ -13,6 +13,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     _RESUME_REVIEW_PATHS_JS,
     _RESUME_REVIEW_SLICE_FILTER_JS,
     _RESUME_SLICE_IDS_FN,
+    _PACKED_EXPRS,
     _SHARED_REVIEW_THUNKS,
     compose_ask_script,
 )
@@ -148,7 +149,7 @@ def _run_wave(gate: dict) -> dict:
     script = _compose()
     consts = "\n".join(re.findall(r"^\s*const _[A-Z]{2}\d+ =.*;$", script, flags=re.M))
     consts += "\n" + "\n".join(re.findall(r"^const _SCH = `.*`;$", script, flags=re.M))
-    thunks = "|".join(fn for _, fn in _SHARED_REVIEW_THUNKS)
+    thunks = "|".join([fn for _, fn in _SHARED_REVIEW_THUNKS] + [name for name, *_ in _PACKED_EXPRS])
     consts += "\n" + "\n".join(re.findall(rf"^\s*const (?:{thunks}) = .*;$", script, flags=re.M))
     start = script.index(_WAVE_START)
     end_at = script.index(_WAVE_END)

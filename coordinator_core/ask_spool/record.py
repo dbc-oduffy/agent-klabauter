@@ -662,6 +662,26 @@ def _is_run_owner(repo_root: str, header: dict, caller_session: str) -> bool:
         return False
 
 
+def _put_withdrawn(repo_root: str, tmp: str, dst: str, body: bytes, header: dict, payload: bytes) -> None:
+    """Replace `dst` with the retired entry through `tmp`, and tell the halts index."""
+    from coordinator_core.ops.dispatch_emit import halts_index
+
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+            fh.flush()
+            stamp = halts_index.stamp_of(fh.fileno())
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    halts_index.note_entry(repo_root, dst, stamp, header, payload)
+
+
 def _retire_minted(repo_root: str, spool_id: str, reason: str, caller_session: Optional[str]) -> bool:
     """Retire a `.minted` entry whose run cannot fire to `.withdrawn` (`withdrawn_by` "owner") and drop its `.fireretry`.
 
@@ -687,17 +707,7 @@ def _retire_minted(repo_root: str, spool_id: str, reason: str, caller_session: O
     header.update({"withdraw_reason": reason, "withdrawn_by": "owner", "withdrawn_at": time.time()})
     body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
     tmp = entry_path(repo_root, spool_id, f".{os.getpid()}-{secrets.token_hex(4)}{TMP_SUFFIX}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(body)
-        os.replace(tmp, dst)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    _put_withdrawn(repo_root, tmp, dst, body, header, payload)
     try:
         os.unlink(entry_path(repo_root, spool_id, ".fireretry"))
     except OSError:
@@ -754,17 +764,7 @@ def withdraw(
         header["superseded_by"] = superseded_by
     body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
     tmp = entry_path(repo_root, spool_id, f".{os.getpid()}-{secrets.token_hex(4)}{TMP_SUFFIX}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(body)
-        os.replace(tmp, dst)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    _put_withdrawn(repo_root, tmp, dst, body, header, payload)
     return result
 
 
@@ -848,8 +848,20 @@ def minted_run_ids(repo_root: str, session_id: str, tool_use_id: Optional[str], 
 
 def mark_minted(repo_root: str, spool_id: str) -> str:
     """Rename <id>.claimed to <id>.minted after the run is minted."""
+    from coordinator_core.ops.dispatch_emit import halts_index
+
     dst = entry_path(repo_root, spool_id, MINTED_SUFFIX)
-    os.rename(entry_path(repo_root, spool_id, CLAIMED_SUFFIX), dst)
+    claimed = entry_path(repo_root, spool_id, CLAIMED_SUFFIX)
+    stamp = None
+    try:
+        with open(claimed, "rb") as fh:
+            header, payload = read_entry(claimed)
+            stamp = halts_index.stamp_of(fh.fileno())
+    except (OSError, ValueError):
+        pass
+    os.rename(claimed, dst)
+    if stamp is not None:
+        halts_index.note_entry(repo_root, dst, stamp, header, payload)
     _drop_holder(repo_root, spool_id)
     try:
         os.unlink(entry_path(repo_root, spool_id, WITHDRAW_REQUEST_SUFFIX))

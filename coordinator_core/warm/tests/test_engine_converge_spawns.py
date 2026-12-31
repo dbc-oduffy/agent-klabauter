@@ -115,6 +115,29 @@ def test_a_benchmark_copy_neither_advances_nor_writes_the_boxs_record(tmp_path):
     assert not record.exists()
 
 
+@pytest.mark.parametrize("tail", [("repo", "g-1-abcdef", "clone"), ("repo", "c-1-abcdef", "c")])
+def test_a_copy_in_the_throwaway_folder_is_a_benchmark_copy(tmp_path, tail):
+    clone = tmp_path.joinpath("throwaway.noindex", *tail)
+    (clone / ".git").mkdir(parents=True)
+    record = tmp_path / "engine-converge.json"
+
+    payload = engine_converge.run_convergence_pass(
+        clone=clone, fast_forward=lambda _c: pytest.fail("advanced a benchmark copy"), record_to=record
+    )
+
+    assert payload["outcome"] == "benchmark_copy"
+    assert not record.exists()
+
+
+def test_a_clone_under_a_pytest_basetemp_in_the_folder_is_not_a_benchmark_copy(tmp_path):
+    clone = tmp_path / "throwaway.noindex" / "repo" / "pytest" / "1-abcdef" / "clone"
+    clone.mkdir(parents=True)
+
+    payload = engine_converge.run_convergence_pass(clone=clone, record_to=tmp_path / "r.json")
+
+    assert payload["outcome"] == "not_a_git_clone"
+
+
 def _default_ff(clone: Path):
     if str(_REPO_LIB) not in sys.path:
         sys.path.insert(0, str(_REPO_LIB))

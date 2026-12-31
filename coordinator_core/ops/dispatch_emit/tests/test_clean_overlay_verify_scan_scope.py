@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import types
 
 import pytest
 
@@ -46,7 +47,9 @@ def _spy(monkeypatch):
         return real(args, **kw)
 
     monkeypatch.setattr(cov, "run_git", spy)
-    monkeypatch.setattr(os, "walk", lambda *a, **k: pytest.fail("os.walk reached by a name lookup"))
+    # trap: not on `os` itself, the clean-up of the test's own folders walks before this is undone.
+    fake = types.SimpleNamespace(**{**vars(os), "walk": lambda *a, **k: pytest.fail("os.walk reached by a name lookup")})
+    monkeypatch.setattr(cov, "os", fake)
     return calls
 
 

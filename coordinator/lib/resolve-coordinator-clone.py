@@ -43,7 +43,7 @@ rung bodies, since git-ops gates oss on .git while content gates oss on the
     2. COORDINATOR_ROOT env var
     3. registry plugin.mirrors.agent-coordinator.live_path
     4. Versioned cache: newest semver dir under
-       ~/.claude/plugins/cache/agent-coordinator/coordinator/*/
+       ~/.claude/plugins/cache/<registered marketplace, else agent-coordinator>/coordinator/*/
     5. Pointer file -> the coordinator content root inside it, either
        layout (<root>/coordinator, else <root> itself when it carries
        .claude-plugin/plugin.json)
@@ -121,18 +121,22 @@ if _LIB_DIR not in sys.path:
 _ML_SPAWN_TIMEOUT_S = 2.0
 
 
+def _engine_on_path() -> bool:
+    try:
+        from cc_invoke import require_dispatch_engine_on_path
+
+        require_dispatch_engine_on_path()
+    except Exception:
+        return False
+    return True
+
+
 def _import_registry_get():
     """Resolve the engine root and import the canonical settings-home registry
     reader. Returns None (not raises) on any resolution failure — this is an
     advisory fallback rung (see `_registry_live_path`), never a hard
     dependency."""
-    try:
-        from cc_invoke import require_dispatch_engine_on_path
-    except ImportError:
-        return None
-    try:
-        agent_klabauter_root = require_dispatch_engine_on_path()
-    except Exception:
+    if not _engine_on_path():
         return None
     try:
         from coordinator_core.machine_resolver import registry_get
@@ -334,11 +338,21 @@ def _version_key(dirname: str) -> tuple[int, int, int]:
     return (int(a or 0), int(b or 0), int(c or 0))
 
 
+def _cache_segment(claude_home: str) -> str:
+    if not _engine_on_path():
+        return "agent-coordinator"
+    try:
+        from coordinator_core.install.hook_plane_verdict import coordinator_cache_segment
+    except ImportError:
+        return "agent-coordinator"
+    return coordinator_cache_segment(claude_home)
+
+
 def _newest_cache() -> str:
     claude_home = _claude_home_dir()
     if not claude_home:
         return ""
-    cache_parent = Path(claude_home) / "plugins" / "cache" / "agent-coordinator" / "coordinator"
+    cache_parent = Path(claude_home) / "plugins" / "cache" / _cache_segment(claude_home) / "coordinator"
     if not cache_parent.is_dir():
         return ""
 

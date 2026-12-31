@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import halted_run, land_run, owed_leg_queue, post_commit_observation, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RUN_DIR_ROOT,
@@ -20,9 +21,17 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import finished_falsifier_jobs
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished_falsifier_jobs(monkeypatch)
+
 
 _REVIEWED = reviewed()
 _PLAN = """---
@@ -54,7 +63,7 @@ _TESTS = {"status": "pass", "run": 1, "failed": 0, "sidecar": "t.md"}
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -92,7 +101,6 @@ _VERDICT = {"items": [
 
 
 def _run(repo: Path, **extra) -> dict:
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     run_dir = repo / RUN_DIR_ROOT / "run1"
     run_dir.mkdir(parents=True)
     request = CommitRequest(chunks=(ChunkCommit(id="C3", title="t3", paths=("a.py",)),), plan_path="docs/plan.md")
@@ -103,6 +111,7 @@ def _run(repo: Path, **extra) -> dict:
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
     (repo / "state" / "warp" / "run1").mkdir(parents=True, exist_ok=True)
+    journaled_write(repo, "run1", "a.py", "a\n")
     (record_dir(repo, "run1") / "falsifier.json").write_text(json.dumps({
         "run_id": "run1", "kind": "criterion", "authored_by": "t", "expected_when_true": "exit 0",
         "how": f"`{Path(sys.executable).as_posix()} -c pass`", "observed": {"exit_code": 1},

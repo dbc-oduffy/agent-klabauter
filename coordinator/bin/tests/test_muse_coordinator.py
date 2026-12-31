@@ -5,6 +5,7 @@ import importlib.util
 import json
 import sys
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -1163,7 +1164,7 @@ print("CODE", pty_bar.run_with_bar([sys.executable, "-c", sys.argv[2]], lambda p
 """
 
 
-def _drive_pty(child, typed=b"", until=b"CODE", limit=20.0):
+def _drive_pty(child, typed=b"", until=rb"CODE \S+\s", limit=20.0):
     import fcntl
     import pty
     import select
@@ -1179,7 +1180,7 @@ def _drive_pty(child, typed=b"", until=b"CODE", limit=20.0):
     os.close(slave)
     seen, end = b"", time.monotonic() + limit
     try:
-        while time.monotonic() < end and until not in seen:
+        while time.monotonic() < end and not re.search(until, seen):
             if select.select([master], [], [], 0.2)[0]:
                 try:
                     seen += os.read(master, 65536)

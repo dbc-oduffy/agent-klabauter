@@ -13,6 +13,7 @@ from coordinator_core.bash_guards import _write_bump_applicability as applicabil
 from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.bash_guards import bump_outside_repo_write as guard
+from coordinator_core.ops import queue_append
 from coordinator_core.testing.home_sandbox import sandbox_home
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.guard_messages.testing import envelope_of
@@ -62,6 +63,7 @@ def env(tmp_path, monkeypatch):
     queue_root = tmp_path / "queue-root"
     queue_root.mkdir()
     monkeypatch.setenv("QUEUE_APPEND_OUTPUT_ROOT", str(queue_root))
+    monkeypatch.setattr(queue_append, "_lesson_temp_roots", lambda: [str(tmp_path)])
     return {"anchor": anchor, "mem": mem, "lessons": queue_root / "state" / "lessons"}
 
 

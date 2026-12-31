@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops import sizing_intake_contract as contract
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.merge_ask_scope import MergeOverlapEmpty, merge_overlap_writes
@@ -28,7 +29,7 @@ _BLITZ = "export const meta = { phases: [{ title: 'Plan' }] };\nreturn { ready: 
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
          "-C", str(root), *args],
         capture_output=True, text=True, check=True,

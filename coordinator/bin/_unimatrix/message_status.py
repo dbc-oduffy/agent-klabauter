@@ -2,8 +2,8 @@
 
 Sources are plain file reads: the receiver-written seen.jsonl, the Vibe spool and drained journal,
 deliveries.jsonl (relay and mirror legs), codex-outcomes.jsonl (router Codex edges) and Muse custody
-files. Remote outcomes supersede local router acceptance; `seen` comes only from a
-receiver-written receipt (a seen.jsonl row or a Muse in-model custody file).
+files. Remote outcomes supersede local router acceptance; Muse model input and inbox reads
+require correlated receiver receipts.
 """
 
 from __future__ import annotations
@@ -60,8 +60,11 @@ CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; onl
 CUSTODY_QUEUED = "queued"
 CUSTODY_IN_MODEL = "in-model"
 CUSTODY_STRANDED = "stranded"
-LEGACY_CUSTODY = ("delivered",)  # the name the Muse hook drain still writes for an in-model custody file
-MUSE_CUSTODY_STATES = (CUSTODY_QUEUED, CUSTODY_IN_MODEL, CUSTODY_STRANDED, *LEGACY_CUSTODY)
+CUSTODY_CLAIMED = "claimed"
+LEGACY_CUSTODY = ("delivered",)
+MUSE_CUSTODY_STATES = (CUSTODY_QUEUED, CUSTODY_IN_MODEL, CUSTODY_STRANDED, CUSTODY_CLAIMED, *LEGACY_CUSTODY)
+MUSE_RECEIPT_RANK = {observed_state.MUSE_HANDED_TO_ADAPTER: 1,
+                     observed_state.MUSE_INBOX_READ: 2, observed_state.MUSE_SHOWN_TO_MODEL: 3}
 
 
 def read_custody_state(name) -> str:
@@ -215,8 +218,51 @@ def _age_words(seconds) -> str:
 
 def _seen_candidates(key, home) -> list:
     path = observed_state.seen_path(home)
-    return [("seen", str(row.get("family") or "unknown"), f"{path} (seen)", row)
-            for row in observed_state.seen_rows(key, home)]
+    rows = observed_state.seen_rows(key, home)
+    found = [("seen", str(row.get("family") or "unknown"), f"{path} (seen)", row)
+             for row in rows if row.get("family") != "muse"]
+    muse_rows = [row for row in rows if row.get("family") == "muse"]
+    if not muse_rows:
+        return found
+    custody = muse_custody(key, home)
+    destination = {}
+    if custody:
+        try:
+            destination = json.loads(Path(custody["path"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return found
+        if not isinstance(destination, dict) or destination.get("id", key) != key:
+            return found
+    session, generation = destination.get("session"), destination.get("generation")
+    if "generation" in destination and not all(isinstance(value, str) and value.strip()
+                                               for value in (session, generation)):
+        return found
+    if custody and not generation:
+        pid, start = destination.get("pid"), destination.get("proc_start")
+        if type(pid) is int and pid > 0 and isinstance(start, str) and start.strip():
+            generation = f"pid={pid};start={start}"
+    can_correlate = not custody or (destination.get("id") == key and bool(generation))
+    if can_correlate and not (session and generation):
+        # A unique receiver handoff identifies reaped or legacy custody.
+        handoffs = {(row["session"], row["generation"]) for row in muse_rows
+                    if row.get("generation") and row["stage"] == observed_state.MUSE_HANDED_TO_ADAPTER
+                    and (not session or row["session"] == session)
+                    and (not generation or row["generation"] == generation)}
+        if len(handoffs) == 1:
+            session, generation = handoffs.pop()
+    correlated = (observed_state.seen_rows(key, home, session=session, generation=generation)
+                  if can_correlate and isinstance(session, str) and session
+                  and isinstance(generation, str) and generation else [])
+    for row in correlated:
+        if row.get("family") != "muse":
+            continue
+        stage = row["stage"]
+        state = "queued" if stage == observed_state.MUSE_HANDED_TO_ADAPTER else "seen"
+        found.append((state, "muse", f"{path} ({stage})", row))
+    for row in muse_rows:
+        if not row.get("generation") and (not session or row["session"] == session):
+            found.append(("queued", "muse", f"{path} (legacy handoff)", row))
+    return found
 
 
 def _relay_state(row) -> tuple:
@@ -346,15 +392,16 @@ def _router_log_candidates(key, home) -> list:
 
 
 def muse_custody(msg_id, settings_home=None) -> "dict | None":
-    """`{"state": queued|in-model|stranded, "path": <custody file>}` for a Muse message id on this box, else None.
+    """`{"state": queued|claimed|in-model|stranded, "path": <custody file>}` for a Muse message id on this box, else None.
 
-    Reads `<state dir>/muse-legs/custody/<msg_id>.<state>`; a `delivered` file (the name the Muse hook drain writes) reads as `in-model`.
+    Reads `<state dir>/muse-legs/custody/<msg_id>.<state>`; `delivered` reads as the historical `in-model` alias.
+    Neither alias establishes model input.
     A state outside MUSE_CUSTODY_STATES (`retired`) is not reported. Furthest state wins when two files exist."""
     if not isinstance(msg_id, str) or not msg_id.strip() or "/" in msg_id or "\\" in msg_id or msg_id.strip() in (".", ".."):
         return None
     home = Path(settings_home) if settings_home is not None else delivery_home()
     base = paths.state_dir(home) / "muse-legs" / "custody"
-    order = (CUSTODY_QUEUED, CUSTODY_STRANDED, CUSTODY_IN_MODEL)
+    order = (CUSTODY_QUEUED, CUSTODY_STRANDED, CUSTODY_CLAIMED, CUSTODY_IN_MODEL)
     best = None
     for name in MUSE_CUSTODY_STATES:
         path = base / f"{msg_id.strip()}.{name}"
@@ -373,7 +420,8 @@ def _muse_candidates(key, home) -> list:
     if found["state"] == CUSTODY_STRANDED:
         state = "not_handed"
     elif found["state"] == CUSTODY_IN_MODEL:
-        state = "seen"
+        found["stage"] = observed_state.MUSE_HANDED_TO_ADAPTER
+        found["msg_id"] = key
     return [(state, "muse", f"{found['path']} ({found['state']})", found)]
 
 
@@ -412,6 +460,19 @@ def describe(result) -> str:
     A Codex-route `queued` or `not_handed` result appends its `CODEX_STAGE_WORDS` stage after a colon, so queued, handed, aged, echoed and expired rows read differently."""
     state = result.get("state", "unknown")
     detail = result.get("detail") or {}
+    if result.get("route") == "muse":
+        stage = detail.get("stage")
+        words = {
+            observed_state.MUSE_HANDED_TO_ADAPTER: "handed to Muse adapter; model visibility unknown",
+            observed_state.MUSE_SHOWN_TO_MODEL: "shown to model",
+            observed_state.MUSE_INBOX_READ: "read from Muse inbox; model visibility unknown",
+        }.get(stage)
+        if words:
+            return f"{words} (msg_id {detail['msg_id']})" if detail.get("msg_id") else words
+        if state == "queued" and detail.get("state") == CUSTODY_CLAIMED:
+            return "Muse adapter claim pending; model visibility unknown"
+        if state == "queued":
+            return "queued, not seen; Muse receiver observation unknown"
     if result.get("route") == "far-confirm":
         box = detail.get("box") or "the far box"
         if detail.get("outcome") == "confirmed":
@@ -437,6 +498,8 @@ def describe(result) -> str:
         if state == "not_handed":
             return f"not handed: the turn to {who} failed after the router acked: {detail.get('error')}"
         if state == "handed":
+            if detail.get("vendor") == "muse":
+                return f"handed to Muse queue for {detail.get('target')}; receiver observation unknown"
             return f"delivered to {who}, seen not observable"
     if state == "handed" and result.get("route") == "router-log" and detail.get("event") == ROUTER_SENT_EVENT:
         return f"pending recipient confirmation for {detail.get('to')} after acceptance by the router (SENT)"
@@ -473,7 +536,7 @@ def lookup(key, settings_home=None) -> dict:
     Returns {"state": <observed_state.STATES member>, "route": vibe|relay|codex|muse|<seen row family>|None,
     "evidence": "<path> (<row kind>)" or None, "detail": {...}, "far_box": <box name> or None}. Rank
     replied > seen > queued > handed > not_handed > unknown; within a rank the latest row is cited.
-    `seen` only from a seen.jsonl row or a Muse in-model custody file; `replied` only from a Codex
+    `seen` only from a receiver receipt, including exact Muse model or inbox evidence; `replied` only from a Codex
     `harvested` event. A `handed` row a bridge wrote for a far box sets `far_box`. Absence is `unknown`.
     When present, `far_attempts` lists the latest outcome per recorded attempt in first-seen order.
     `local_acceptance` cites independent router evidence for the message. An explicit SSH failure
@@ -524,6 +587,12 @@ def lookup(key, settings_home=None) -> dict:
             if (route == "codex" and best and best[1] == "codex" and best[0] == state
                     and codex_stage(best[3]) == "woken" and codex_stage(detail) in ("enqueued", "held", "aged")):
                 continue  # a later held or aged row never masks the wake; only an echo supersedes it
+            if best and RANK[state] == RANK[best[0]]:
+                rank = MUSE_RECEIPT_RANK.get(detail.get("stage"), 0) if route == "muse" else 0
+                previous = MUSE_RECEIPT_RANK.get(best[3].get("stage"), 0) if best[1] == "muse" else 0
+                if rank < previous or (rank == previous and route == best[1] == "muse"
+                                       and best[3].get("generation") and not detail.get("generation")):
+                    continue
             if best is None or RANK[state] >= RANK[best[0]] or (
                     route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]) or (
                     route == "codex" and codex_stage(detail) in ("expired", "expired-dormant") and RANK[best[0]] <= RANK["queued"]):
@@ -556,6 +625,8 @@ _DELIVERED_CODEX_STAGES = ("echoed", "late", "drained", "harvested-not-forwarded
 
 def _delivered(result) -> bool:
     state, route, detail = result.get("state"), result.get("route"), result.get("detail") or {}
+    if route == "muse":
+        return detail.get("stage") in (observed_state.MUSE_SHOWN_TO_MODEL, observed_state.MUSE_INBOX_READ)
     if state in ("seen", "replied"):
         return True
     if route == "codex":
@@ -563,7 +634,7 @@ def _delivered(result) -> bool:
     if route == "router-log":
         return detail.get("event") in (*ROUTER_DELIVERED_EVENTS, "HANDED-ON-SEND")
     if route == "after-ack":
-        return state == "handed"
+        return state == "handed" and detail.get("vendor") != "muse"
     if route == "vibe":
         return detail.get("state") == "drained"
     return False
@@ -573,7 +644,8 @@ def delivery_verdict(key, settings_home=None) -> tuple:
     """`(verdict, result)` for message id `key`: verdict is `delivered`, `lost` or `pending`; `result` is the `lookup` result that decided it.
 
     `lost` is a `not_handed` result, or a Codex journal whose last row for `key` is a plain `failed`.
-    Everything unproven (`unknown`, router `SENT`, Codex held, aged, gone, enqueued, woken) is `pending`.
+    Everything unproven (`unknown`, router `SENT`, Codex held, aged, gone, enqueued, woken,
+    Muse queue or adapter handoff awaiting model or inbox evidence) is `pending`.
 
     invariant: `lookup` ranks `not_handed` below `queued`, so a `held` row hides a later plain `failed`; this reads the Codex journal to see it."""
     result = lookup(key, settings_home)
@@ -581,6 +653,8 @@ def delivery_verdict(key, settings_home=None) -> tuple:
         return "delivered", result
     if result.get("state") == "not_handed":
         return "lost", result
+    if result.get("route") == "muse":
+        return "pending", result
     home = Path(settings_home) if settings_home is not None else delivery_home()
     try:
         candidates = _codex_candidates(str(key).strip(), home)

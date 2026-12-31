@@ -6,12 +6,11 @@ SRC = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(SRC))
 from coordinator_core.benchmarks import declare_benchmark_origin
-from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.benchmarks.process_time import LiveTreeAccountant
 from coordinator_core.git.commit import CommitRefused, FilterUnsupported, commit_paths
 from coordinator_core.git.commit import hash_worktree_blobs_via_spawn
 from coordinator_core.git.run import run_git
-from coordinator_core.temp_layout import make_managed_temp_dir
 from coordinator_core.ops.ceremony.commit_message import compose_message
 
 
@@ -49,8 +48,15 @@ def main(n=40, reps=3):
         print(f"  {label:26s} {per_call}   landed={landed}/{n * reps}")
 
 
-def _one_window(label, tracked, n, rep):
-    tmp = make_managed_temp_dir(prefix="pipeprobe-")
+def _one_window(label, tracked, n, rep) -> tuple:
+    tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="pipeprobe-")
+    try:
+        return _window_in(tmp, label, tracked, n)
+    finally:
+        rmtree_or_raise(tmp, label=f"pipeprobe-{label}")
+
+
+def _window_in(tmp: Path, label, tracked, n) -> tuple:
     repo = tmp / "r"
     build_repo(repo)
     names = [f"src/m{i:03d}.py" for i in range(n + WARMUP)]
@@ -62,7 +68,7 @@ def _one_window(label, tracked, n, rep):
         _q(repo, "add", "-A")
         _q(repo, "commit", "-q", "-m", "seed-tracked")
 
-    def one(i):
+    def one(i) -> bool:
         nm = names[i] if tracked else f"docs/d{i:03d}/note.md"
         f = repo / nm
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -96,7 +102,6 @@ def _one_window(label, tracked, n, rep):
             f"{label}: repo not clean after the window -- status={st.stdout[:200]!r} "
             f"fsck rc={fs.returncode}"
         )
-    rmtree_or_raise(tmp, label=f"pipeprobe-{label}")
     return ms, procs, landed
 
 

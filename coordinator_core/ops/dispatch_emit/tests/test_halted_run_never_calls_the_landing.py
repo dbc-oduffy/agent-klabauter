@@ -13,11 +13,24 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.tests.test_late_revise_row_judged_e2e import _between, _compose
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.skipif(shutil.which("node") is None, reason="node absent")]
+pytestmark = [
+    pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose"),
+    pytest.mark.skipif(shutil.which("node") is None, reason="node absent"),
+]
 
 RUN = "inv-t1-p1-land.workflow"
+
+
+@pytest.fixture(autouse=True)
+def _literal_script(monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
+
+    literal_script_text(monkeypatch)
+
+
 LIMIT = "You've hit your usage limit"
 LANDED = {"committed": True, "sha": "a" * 40, "refused": None, "close": {"run_id": RUN}}
 
@@ -73,7 +86,8 @@ def _reopen_defs() -> str:
 
 
 def _drive(tmp_path, *, late=(), read_limit=None, verify_limit=None, wait_limit=None, commit=(LANDED,)) -> dict:
-    lines = [_reopen_defs()]
+    carry = _between(_compose(), "function _carryOwed(previous, fresh) {", r"\n  \}")
+    lines = [carry, _reopen_defs()]
     ask_compose._append_docs_and_commit(
         lines, head="h", anchor="a", repo_root=str(tmp_path), run_id=RUN, manifest_rel="m.json"
     )

@@ -4,6 +4,7 @@ flip, deliverable cascade, completion entry, baton ship and lessons write tracke
 
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -619,6 +620,78 @@ def test_coded_stamp_without_landed_shas_still_codes_nothing_the_terminal_does_n
     terminal, _b, _a = _split_landing(root)
     _job(root, terminal, ("coded-stamp",))
     assert "0 row(s) coded" in cb.run_background(_ctx(root), budget_ms=_NO_BUDGET)["coded-stamp"].detail
+
+
+_FOUR = ("src/a.py", "src/b.py", "src/c.py", "src/d.py")
+
+
+def _recorded_landing(root: Path, *, tests: str = "pass", withheld: bool = False, coded: bool = False) -> str:
+    """A landed run whose one row declares four files, three changed by the landing commit; returns its sha."""
+    _init_repo(root)
+    row = {"id": "C1", "title": "one", "writes": list(_FOUR), "disposition": "coded" if coded else "open"}
+    spine = f"## Tasks\n\n```yaml plan-tasks\n{yaml.safe_dump([row], sort_keys=False)}```\n"
+    plan = _PLAN.format(did=DID, sizing=SIZING, goal="", spine=spine).replace("status: approved", "status: executing")
+    _write(root, PLAN, plan)
+    for rel in _FOUR:
+        _write(root, rel, "base\n")
+    record = f"state/warp/{RUN}"
+    _write(root, f"{record}/manifest.json", json.dumps({"rows": [{"id": "C1"}]}))
+    review = {"criterion": {"status": "met", "observation": "o"}, "tests": {"status": tests}}
+    _write(root, f"{record}/run-outcome.json", json.dumps({"inline_review": review}))
+    if withheld:
+        marker = {"status": "landed", "run_artifacts": {"withheld": {_FOUR[3]: "halt-record-only"}}}
+        _write(root, f"{record}/halted.json", json.dumps(marker))
+    _commit(root, "base", PLAN, record, *_FOUR)
+    for rel in _FOUR[:3]:
+        _write(root, rel, "landed\n")
+    return _commit(root, "hand land", *_FOUR[:3])
+
+
+def _stamp(root: Path, sha: str) -> LegResult:
+    _job(root, sha, ("coded-stamp",), inputs={"landed_shas": [sha]})
+    return cb.run_background(_ctx(root))["coded-stamp"]
+
+
+def test_coded_stamp_codes_a_partly_changed_row_and_lands_the_plan(tmp_path):
+    root = tmp_path / "repo"
+    sha = _recorded_landing(root)
+    assert "1 row(s) coded" in _stamp(root, sha).detail
+    assert (_rows(root)["C1"]["disposition"], _rows(root)["C1"]["disposition_ref"]) == ("coded", sha)
+    assert "status: landed" in (root / PLAN).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("refusal", [{"withheld": True}, {"tests": "fail"}])
+def test_coded_stamp_leaves_a_refused_row_open_and_the_plan_executing(tmp_path, refusal):
+    root = tmp_path / "repo"
+    sha = _recorded_landing(root, **refusal)
+    assert "0 row(s) coded" in _stamp(root, sha).detail
+    assert _rows(root)["C1"]["disposition"] == "open"
+    assert "status: executing" in (root / PLAN).read_text(encoding="utf-8")
+
+
+def test_coded_stamp_lands_a_plan_whose_rows_are_already_coded(tmp_path):
+    root = tmp_path / "repo"
+    sha = _recorded_landing(root, coded=True)
+    assert "0 row(s) coded" in _stamp(root, sha).detail
+    assert "status: landed" in (root / PLAN).read_text(encoding="utf-8")
+
+
+def test_coded_stamp_run_twice_writes_the_plan_once(tmp_path, monkeypatch):
+    from coordinator_core.session import claimed_write
+
+    root = tmp_path / "repo"
+    sha = _recorded_landing(root)
+    written: list = []
+    real = claimed_write.replace_text
+
+    def counting(path, text, *args, **kwargs):
+        written.append(Path(path))
+        return real(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(claimed_write, "replace_text", counting)
+    _stamp(root, sha)
+    _stamp(root, sha)
+    assert written.count(root / PLAN) == 1
 
 
 def test_flip_does_not_count_an_incomplete_row_an_accepted_em_discharge_closes(tmp_path):

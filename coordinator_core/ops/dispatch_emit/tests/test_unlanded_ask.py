@@ -13,15 +13,18 @@ from typing import Callable
 import pytest
 
 from coordinator_core.ask_spool import record as spool
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import (
     halt_split_tree,
     halted_run,
+    pause_resume,
     pending_oracle,
     run_token,
     stage_wait,
     stranded_wait,
     unlanded_ask,
 )
+from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.warm import live_runs
 
@@ -183,6 +186,120 @@ def test_a_halted_run_is_refired_with_no_request_and_an_idle_spool(repo) -> None
     assert "minted_without_dispatch" in header["reason"] and "never dispatched" in header["reason"]
 
 
+@pytest.mark.auto_resume_live
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_refused_workflow_is_never_resumed_after_minted_timeout(repo, monkeypatch, refused) -> None:
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    monkeypatch.setattr(auto_resume_gate, "since", lambda: 0.0)
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={
+        "status": "halted", "halted": "minted_without_dispatch", "reason": "never dispatched",
+    })
+    if refused:
+        transcript = repo / "transcript.jsonl"
+        transcript.write_text(json.dumps({"message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_denied", "is_error": True, "content": "refused"},
+        ]}}) + "\n", encoding="utf-8")
+        warp_live.record_submission(
+            repo, run, session_id="sess-1", transcript_path=str(transcript),
+            script_path=f"scratch/warp/{run}.workflow.mjs", sizing_rel=None, tool_use_id="toolu_denied",
+        )
+
+    actions = unlanded_ask._tick(repo, now)
+    assert _refires(repo) == ([] if refused else [run])
+    assert any(a["action"] == "refire" for a in actions) == (not refused)
+
+
+def test_a_refused_call_started_by_minted_run_then_halted_for_room_resumes(repo) -> None:
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import ask_contract, minted_run
+    from coordinator_core.session.core import session_identity_override, warm_served_request
+
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    sid = "11111111-2222-4111-8111-111111111111"
+    rd = _run(repo, run, now=now, session=sid)
+    transcript = repo / "transcript.jsonl"
+    transcript.write_text(json.dumps({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_denied", "is_error": True, "content": "refused"},
+    ]}}) + "\n", encoding="utf-8")
+    script = f"scratch/warp/{run}.workflow.mjs"
+    warp_live.record_submission(repo, run, session_id=sid, transcript_path=str(transcript),
+                                script_path=script, sizing_rel=None, tool_use_id="toolu_denied")
+    (repo / script).write_text("await workflow('reader');\n", encoding="utf-8")
+    assert warp_live.workflow_refused(repo, run)
+    with warm_served_request(), session_identity_override(sid):
+        out = minted_run._handler({"run_id": run, "action": "start"}, repo)
+    assert out.get("ok"), out.get("refusal")
+    assert sid in ask_contract.read_run_stage(repo, run)["driver_session_ids"]
+    run_token.consume(repo, run)
+    halted_run.write_halt_marker(rd, halted="room", sizing_rel=SIZING)
+    marker = rd / halted_run.HALTED_FILE
+    details = json.loads(marker.read_bytes())
+    details[halted_run.REVISED_AT_FIELD] = _iso(now + 1)
+    marker.write_text(json.dumps(details), encoding="utf-8")
+    assert not warp_live.workflow_refused(repo, run)
+    actions = unlanded_ask._tick(repo, now + 7200)
+    assert any(a.get("action") == "resume" and a.get("run_id") == run for a in actions)
+    assert _refires(repo) == [run]
+
+
+def test_a_room_halt_never_scans_a_large_transcript(repo, monkeypatch, record_property):
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import auto_resume_gate
+
+    now = _now()
+    transcript = repo / "transcript.jsonl"
+    with transcript.open("wb") as handle:
+        handle.truncate(68 * 1024 * 1024)
+        handle.seek(0, 2)
+        for i in range(45):
+            handle.write(("\n" + json.dumps({"message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"toolu_{i}", "is_error": True},
+            ]}}) + "\n").encode())
+    for i in range(45):
+        run = f"ask-{_stamp(now - 7200, f'b{i:05d}')}"
+        sizing = SIZING.replace("aaaaaa", f"b{i:05d}").replace("thing-", f"item{i}-")
+        (repo / sizing).write_text("status: routed\n", encoding="utf-8")
+        _run(repo, run, now=now, stage="halted", sizing=sizing, marker={
+            "status": "halted", "halted": "room", halted_run.REVISED_AT_FIELD: _iso(now - 60),
+        })
+        warp_live.record_submission(repo, run, session_id="sess-1", transcript_path=str(transcript),
+                                    script_path=f"scratch/warp/{run}.workflow.mjs", sizing_rel=None,
+                                    tool_use_id=f"toolu_{i}")
+    reads, gates = [], set()
+    gate_ns = 0
+    original, gate = warp_live._tail, auto_resume_gate.barred
+
+    def counted(path):
+        reads.append(path)
+        return original(path)
+
+    def checked(root, run_id, *args, **kw):
+        nonlocal gate_ns
+        gates.add(run_id)
+        start = time.process_time_ns()
+        try:
+            return gate(root, run_id, *args, **kw)
+        finally:
+            gate_ns += time.process_time_ns() - start
+
+    monkeypatch.setattr(warp_live, "_tail", counted)
+    monkeypatch.setattr(auto_resume_gate, "barred", checked)
+    begin = time.process_time()
+    unlanded_ask._tick(repo, now)
+    record_property("tick_ms", round(1000 * (time.process_time() - begin), 2))
+    record_property("transcript_reads", len(reads))
+    record_property("gate_count", len(gates))
+    record_property("gate_ms", round(gate_ns / 1_000_000, 2))
+    # A production tick can stop at its CPU limit before considering the last record.
+    assert 0 < len(gates) <= 45
+    assert not reads
+
+
 def test_a_record_dir_older_than_a_day_is_still_examined(repo) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 40 * DAY)}"
@@ -318,10 +435,10 @@ def test_a_landed_outcome_is_never_refired(repo) -> None:
     assert unlanded_ask.tick(repo, now) == []
 
 
-def test_a_run_abandoned_by_halt_kind_is_never_reminded(repo, gem, ended) -> None:
+def test_a_run_its_em_abandoned_is_never_reminded(repo, gem, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
-    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "abandoned", "sizing_rel": None})
+    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "abandoned", "reason": ABANDON_REASON, "sizing_rel": None})
 
     assert unlanded_ask.tick(repo, now) == []
     assert unlanded_ask.tick(repo, now + 3600) == []
@@ -581,10 +698,10 @@ def test_an_archived_shipped_sizing_names_the_sha_off_the_sizing_shipped_trailer
     now = _now()
     shutil.rmtree(repo / ".git")
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     shipped = "3c806161788c82cbc4614e9ff149297dac46b754"
     body = f"close: 1 path\n\nSizing-Shipped: {SIZING} {shipped}\n"
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", body], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*git, "commit", "-q", "--allow-empty", "-m", body], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _archive_sizing(repo, "status: shipped\n")
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
@@ -1891,12 +2008,39 @@ def test_unlinked_reminder_replaces_previously_sent_resubmit_guidance(repo, gem,
     assert _refires(repo) == []
 
 
-@pytest.mark.parametrize("kind", ["abandoned", "abandoned_at_minted", "abandoned_other"])
-def test_a_run_whose_halt_kind_is_any_abandoned_variant_gets_no_reminder_or_refire(repo, gem, live, mail, kind) -> None:
+def _dead(kind: str, at: float) -> dict:
+    stamp = datetime.fromtimestamp(at, timezone.utc).isoformat()
+    return {"status": "halted", "halted": kind, "reason": "the run's owner is gone", "last_signal_at": stamp}
+
+
+@pytest.mark.parametrize("kind", ["abandoned", "abandoned_at_minted"])
+def test_a_run_the_engine_found_dead_is_refired(repo, gem, live, kind) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    pause_resume.stamp_retest_since(repo, now - 7200)
+    _run(repo, run, now=now, stage="halted", marker=_dead(kind, now - 3600))
+
+    assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, now)] == [("refire", run)]
+
+
+@pytest.mark.parametrize("kind", ["abandoned", "abandoned_at_minted"])
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_dead_run_from_before_the_cut_off_stays_stopped(repo, gem, live, kind, stamped) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    if stamped:
+        pause_resume.stamp_retest_since(repo, now - 1800)
+    _run(repo, run, now=now, stage="halted", marker=_dead(kind, now - 3600))
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert unlanded_ask.tick(repo, now + REMIND + 120) == []
+
+
+def test_a_run_its_em_abandoned_gets_no_reminder_or_refire(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     run = f"ask-{_stamp(now - 7200)}"
-    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": kind})
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "abandoned", "reason": ABANDON_REASON})
 
     assert unlanded_ask.tick(repo, now) == []
     assert unlanded_ask.tick(repo, now + REMIND + 120) == []
@@ -1914,10 +2058,10 @@ def test_a_non_abandoned_halt_kind_is_still_reminded(repo, gem, live) -> None:
 
 
 @pytest.mark.parametrize("marker", [
-    {"status": "halted", "halted": "abandoned_at_minted"},
+    {"status": "halted", "halted": "abandoned", "reason": ABANDON_REASON},
     {"status": "landed", "sha": "b" * 40},
     {"status": "superseded"},
-], ids=["abandoned_at_minted", "landed", "superseded"])
+], ids=["em-abandoned", "landed", "superseded"])
 def test_a_sent_reminder_stops_once_the_durable_record_turns_terminal(repo, gem, live, mail, marker) -> None:
     now = _now()
     live.add("sess-1")
@@ -1986,3 +2130,109 @@ def test_a_research_handoff_halt_with_no_continuation_is_a_dispatch_wait_never_a
 
 def test_resume_call_for_research_names_no_revise_answer() -> None:
     assert unlanded_ask._resume_call("state/sizings/s.yaml", "r1", "research").startswith("none needed")
+
+
+def test_a_dead_run_with_no_recorded_sign_of_life_stays_stopped(repo, gem, live) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    pause_resume.stamp_retest_since(repo, now - 7200)
+    marker = {k: v for k, v in _dead("abandoned", now).items() if k != "last_signal_at"}
+    _run(repo, run, now=now, stage="halted", marker={**marker, "halted_at": _iso(now)})
+
+    assert unlanded_ask.tick(repo, now) == []
+
+
+@pytest.mark.parametrize("released", [False, True])
+@pytest.mark.parametrize("op", ["token", "path"])
+def test_a_dead_run_somebody_released_is_never_refired(repo, gem, live, monkeypatch, op, released) -> None:
+    from coordinator_core.ops.dispatch_emit import release_halted_path, release_run_token, run_record_set
+
+    monkeypatch.setattr(run_record_set, "commit_run_record", lambda *a, **k: None)
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-releaser")
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    pause_resume.stamp_retest_since(repo, now - 7200)
+    held = {"run_artifacts": {"withheld": {"pkg/a.py": "why", "pkg/b.py": "why"}}}
+    rd = _run(repo, run, now=now, stage="halted", marker={**_dead("abandoned", now - 3600), **held})
+    (rd / "kept.json").write_text('{"chunks": {}}', encoding="utf-8")
+    if released and op == "token":
+        assert release_run_token._handler({"run_id": run}, repo_root=repo)["abandoned_marked"] is True
+    elif released:
+        out = release_halted_path._handler(
+            {"run_id": run, "path": "pkg/a.py", "reason": "needed", "session_id": "sess-releaser"}, repo_root=repo)
+        assert out["released"] is True
+
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ([] if released else ["refire"])
+    if released:
+        marker = json.loads((rd / "halted.json").read_text(encoding="utf-8"))
+        assert marker["reason"].startswith("released-by-hand: dispatch.release_") and "session sess-releaser" in marker["reason"]
+        assert "the run's owner is gone" in marker["reason"]
+        assert "pkg/b.py" in marker["run_artifacts"]["withheld"] and (rd / "kept.json").exists()
+        assert unlanded_ask.tick(repo, now + REMIND + 120) == []
+
+
+def test_the_halts_of_an_owner_nothing_reaches_go_to_the_group_em_in_one_message(repo, gem, monkeypatch) -> None:
+    """The owner is not recorded as ended; the first miss settles it for all of its runs."""
+    from types import SimpleNamespace
+
+    from coordinator_core.agent_pipe import bridge
+    from coordinator_core.ops.workflow_fire import completion
+
+    asked: list = []
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: False)
+    monkeypatch.setattr(unlanded_ask, "_chain_owner", lambda root, sizing: None)
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: [])
+    monkeypatch.setattr(
+        bridge, "route", lambda msg: asked.append(msg.to_identity) or SimpleNamespace(status="unroutable", reason=bridge.NO_BINDING)
+    )
+    now = _now()
+    runs = [f"ask-{_stamp(now - 7200 - n)[:-6]}{n:06x}" for n in range(4)]
+    for run in runs:
+        _run(repo, run, now=now, stage="minted", sizing=None, session="lost")
+    for step in range(3):
+        unlanded_ask.tick(repo, now + step * 60)
+    assert asked == ["lost"]
+    assert len(gem) == 1 and all(run in gem[0] for run in runs)
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_holding_for_reminder_waits_for_an_owner_that_comes_back(repo, gem, live, monkeypatch, ended) -> None:
+    """Nobody else is ever sent that reminder; only an owner recorded as ended closes the leg."""
+    from types import SimpleNamespace
+
+    from coordinator_core.agent_pipe import bridge, unreached
+    from coordinator_core.ops.workflow_fire import completion
+
+    now, clock, got = _now(), [0.0], []
+    down, gone = [True], {"sess-1"}
+
+    def route(msg):
+        got.append((msg.to_identity, msg.content))
+        return SimpleNamespace(status="unroutable", reason="codex queue: down") if down[0] else SimpleNamespace(status="delivered")
+
+    monkeypatch.setattr(unreached.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(completion, "recipient_ended", lambda target: target in gone)
+    monkeypatch.setattr(unlanded_ask, "_chain_owner", lambda root, sizing: "chief")
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: [])
+    monkeypatch.setattr(bridge, "route", route)
+    _spent_run(repo, now)
+
+    def tick(after: float) -> None:
+        clock[0] = after
+        unlanded_ask.tick(repo, now + after)
+
+    for step in range(4):
+        tick(step * 70)
+    assert len(got) == 4 and len(gem) == 1
+    for step in range(3):
+        tick(REMIND + 400 + step * 60)
+    entry = _state_entry(repo)
+    assert entry["hold"] and entry["own_at"] is None and len(got) == 4
+    down[0] = False
+    if ended:
+        gone.add("chief")
+    for step in range(3):
+        tick(unreached.ASK_AGAIN_S + 300 + step * 60)
+    assert [to for to, text in got[4:] if "holding for" in text] == ([] if ended else ["chief"])
+    assert len(got) == (4 if ended else 5) and len(gem) == 1
+    assert (_state_entry(repo)["own_at"] == -1.0) is ended

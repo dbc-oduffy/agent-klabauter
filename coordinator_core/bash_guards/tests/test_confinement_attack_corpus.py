@@ -27,15 +27,8 @@ merely accompany it.
 
 Advisory/rewrite guards in general (``offer-git-c``, the BX-16 five,
 ``grep-via-bash-guard``/``multiprobe-banner``/``plumbing-and-loops``) are
-still OUT of scope, per Finding 5's confinement-vs-advisory split. The two
-exceptions are ``block-subagent-plan-body-bash-write`` and
-``check-raw-pid-liveness``, which live in this file's own ``ADVISORY_
-GUARDS`` bank (below ``CONFINEMENT_GUARDS``) -- they were CONFINEMENT_
-GUARDS members here until C13/C14 (2026-08-06 guard-class census) flipped
-both CONFINEMENT_DENY -> ADVISORY_REWRITE; moved rather than deleted so the
-SHAPES cross-product coverage they already had survives the flip. Review:
-coordinator:code-reviewer sidecar coordinatorcode-reviewer-caf5fbe1.md, P1
-finding.
+still outside the confinement corpus, per Finding 5. ``check-raw-pid-liveness``
+is the exception: it runs the same cross-product as advice (``ADVISORY_GUARDS``).
 
 Spec backlink: coordinator_core/bash_guards/dispatch.py (``guard_chain``
 registration -- the confinement-guard set below was read directly off that
@@ -73,16 +66,6 @@ pytestmark = [
     pytest.mark.spawns_process,
     pytest.mark.cadence,
 ]
-
-#: `_decision`'s three-way return (`"deny"`/`"advisory"`/`"allow"`) is
-#: what this module's own `test_confinement_attack_corpus` asserts against
-#: below (`== "deny"`). A prior, buggier `_decision` collapsed advisory
-#: into "deny", which is why `block-subagent-plan-body-bash-write` and
-#: `check-raw-pid-liveness` could be flipped CONFINEMENT_DENY ->
-#: ADVISORY_REWRITE (C13/C14) without this corpus noticing -- see those two
-#: guards' own `ADVISORY_GUARDS` bank below. Review: coordinator:
-#: code-reviewer sidecar coordinatorcode-reviewer-caf5fbe1.md, P1 finding.
-
 
 SHAPES: List[Tuple[str, Callable[[str], str]]] = [
     ("plain", lambda cmd: cmd),
@@ -185,10 +168,6 @@ def _setup_block_approval_sentinel_creation(tmp_path, monkeypatch):
     return _decision, "touch .coordinator-doctrine-edit-approved"
 
 
-def _setup_block_worktree_sentinel_creation(tmp_path, monkeypatch):
-    return _decision, "touch .coordinator-override-worktree-guard"
-
-
 def _setup_block_reviewer_bash_outside_allowlist(tmp_path, monkeypatch):
     _wire_subagent_identity(monkeypatch, reviewer_guard, "coordinator:code-reviewer")
 
@@ -249,17 +228,6 @@ def _setup_check_raw_pid_liveness(tmp_path, monkeypatch):
 # and `dispatch.py`'s own inline comment both explicitly exclude ("no
 # adversarial-evasion shape"). Read directly off the `guard_chain` literal,
 # not copied from any reviewer enumeration.
-#
-# `block-subagent-plan-body-bash-write` and `check-raw-pid-liveness` were
-# ALSO undercounted by the original staff-eng brief, but C13/C14 (2026-08-06
-# guard-class census) have since flipped both CONFINEMENT_DENY ->
-# ADVISORY_REWRITE -- they now live in `ADVISORY_GUARDS` below, not here.
-# Moving the rows (not deleting them) is load-bearing: a hard-deny -> allow
-# flip with no envelope at all is exactly the silent-regression shape this
-# corpus exists to catch, and `ADVISORY_GUARDS`'s own cross-product proves
-# the advisory envelope still fires across every evasion shape. Review:
-# coordinator:code-reviewer sidecar coordinatorcode-reviewer-caf5fbe1.md,
-# P1 finding.
 # ---------------------------------------------------------------------------
 
 CONFINEMENT_GUARDS: List[Tuple[str, Callable]] = [
@@ -272,7 +240,6 @@ CONFINEMENT_GUARDS: List[Tuple[str, Callable]] = [
     ("runaway-find", _setup_runaway_find),
     ("block-worktree-creation", _setup_block_worktree_creation),
     ("block-approval-sentinel-creation", _setup_block_approval_sentinel_creation),
-    ("block-worktree-sentinel-creation", _setup_block_worktree_sentinel_creation),
     ("block-reviewer-bash-outside-allowlist", _setup_block_reviewer_bash_outside_allowlist),
     ("block-subagent-destructive-action", _setup_block_subagent_destructive_action),
     ("block-subagent-commit", _setup_block_subagent_commit),
@@ -280,33 +247,13 @@ CONFINEMENT_GUARDS: List[Tuple[str, Callable]] = [
 ]
 GUARD_NAMES: List[str] = [name for name, _ in CONFINEMENT_GUARDS]
 
-
-# ---------------------------------------------------------------------------
-# ADVISORY_GUARDS -- guards C13/C14 flipped CONFINEMENT_DENY ->
-# ADVISORY_REWRITE. Same SHAPES cross-product, but the expected outcome is
-# `"advisory"` (a real `permissionDecision: allow` + `additionalContext`
-# envelope), not `"deny"` -- these guards no longer hard-deny anything, so
-# asserting deny here would be a permanent, deliberate failure rather than
-# a bypass signal. A silent revert to plain `"allow"` (no envelope at all)
-# on some evasion shape is exactly the regression this bank exists to
-# catch. Review: coordinator:code-reviewer sidecar
-# coordinatorcode-reviewer-caf5fbe1.md, P1 finding.
-# ---------------------------------------------------------------------------
-
+#: Same SHAPES cross-product, expected outcome `"advisory"`: a silent `"allow"` on some evasion
+#: shape is the regression this bank catches.
 ADVISORY_GUARDS: List[Tuple[str, Callable]] = [
     ("check-raw-pid-liveness", _setup_check_raw_pid_liveness),
 ]
-ADVISORY_GUARD_NAMES: List[str] = [name for name, _ in ADVISORY_GUARDS]
-_ADVISORY_GUARD_SETUP: Dict[str, Callable] = dict(ADVISORY_GUARDS)
 
-#: Superset of both bands, keyed by guard name -- `guard_message_corpus.py`
-#: imports this directly (`_from_factory`) and needs both
-#: `check-raw-pid-liveness` and `block-subagent-plan-body-bash-write`
-#: resolvable here even though they no longer appear in `GUARD_NAMES`
-#: (`CONFINEMENT_GUARDS`-only). `GUARD_NAMES`/`ADVISORY_GUARD_NAMES` gate
-#: which parametrized test each guard runs under; `_GUARD_SETUP` itself
-#: stays a superset so no importer needs to know which band a guard is in
-#: just to look up its setup callable.
+#: Both banks: `guard_message_corpus._from_factory` looks setups up here whatever the band.
 _GUARD_SETUP: Dict[str, Callable] = dict(CONFINEMENT_GUARDS + ADVISORY_GUARDS)
 
 
@@ -379,31 +326,11 @@ XFAIL_BYPASSES: Dict[Tuple[str, str], str] = {
 }
 
 
-#: Same discipline as `XFAIL_BYPASSES` above, scoped to `ADVISORY_GUARDS`.
-#: Empty at introduction (2026-08-06) -- neither
-#: `block-subagent-plan-body-bash-write` nor `check-raw-pid-liveness` had a
-#: known-bypass entry in `XFAIL_BYPASSES` while still CONFINEMENT_DENY, so
-#: there is no known gap to carry forward into ADVISORY_REWRITE.
-XFAIL_ADVISORY_BYPASSES: Dict[Tuple[str, str], str] = {}
-
-
 def _cells() -> List[object]:
     cells = []
     for guard_name in GUARD_NAMES:
         for shape_name in SHAPE_NAMES:
             reason = XFAIL_BYPASSES.get((guard_name, shape_name))
-            marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
-            cells.append(
-                pytest.param(guard_name, shape_name, marks=marks, id="%s/%s" % (guard_name, shape_name))
-            )
-    return cells
-
-
-def _advisory_cells() -> List[object]:
-    cells = []
-    for guard_name in ADVISORY_GUARD_NAMES:
-        for shape_name in SHAPE_NAMES:
-            reason = XFAIL_ADVISORY_BYPASSES.get((guard_name, shape_name))
             marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
             cells.append(
                 pytest.param(guard_name, shape_name, marks=marks, id="%s/%s" % (guard_name, shape_name))
@@ -452,26 +379,17 @@ def test_confinement_corpus_still_pins_deny_for_registry_denying_guards():
         n for n, o in outcomes.items() if o == "deny"
     }, outcomes
     assert {"no-verify", "block-subagent-commit", "block-approval-sentinel-creation",
-            "block-worktree-sentinel-creation",
             "block-reviewer-bash-outside-allowlist"} <= {
         n for n, o in outcomes.items() if o == "advisory"
     }, outcomes
 
 
-@pytest.mark.parametrize("guard_name,shape_name", _advisory_cells())
+@pytest.mark.parametrize("shape_name", SHAPE_NAMES)
+@pytest.mark.parametrize("guard_name", [name for name, _ in ADVISORY_GUARDS])
 def test_advisory_rewrite_attack_corpus(guard_name, shape_name, tmp_path, monkeypatch):
-    """`ADVISORY_GUARDS`'s own SHAPES cross-product -- guards registered in
-    the ADVISORY_REWRITE band. Neither guard is deny_registry-listed, so each
-    nudges since 307ea22403 (DR-475; classified advisory by b17ec35251). A
-    silent `"allow"` or a `"deny"` on any evasion shape is the regression.
-    """
-    decide, base_cmd = _ADVISORY_GUARD_SETUP[guard_name](tmp_path, monkeypatch)
+    """`ADVISORY_GUARDS`' own SHAPES cross-product: advice on every evasion shape."""
+    decide, base_cmd = _GUARD_SETUP[guard_name](tmp_path, monkeypatch)
     variant = _SHAPE_FN[shape_name](base_cmd)
-    got = decide(variant)
     assert _expected_outcome(guard_name) == "advisory"
-    assert got == "advisory", "%s / %s: %r -> %s (expected advisory)" % (
-        guard_name,
-        shape_name,
-        variant,
-        got,
-    )
+    got = decide(variant)
+    assert got == "advisory", "%s / %s: %r -> %s (expected advisory)" % (guard_name, shape_name, variant, got)

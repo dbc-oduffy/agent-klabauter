@@ -12,6 +12,7 @@ from coordinator_core.ops._workflow_contract import Severity, run_checks
 from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments, stage_family
 from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused, compose_ask_script
+from coordinator_core.ops.dispatch_emit.prompt_fragments import resolve_fragment_refs
 from coordinator_core.ops.dispatch_emit.rag_use import (
     HALT_PROJECT_RAG_CADENCE,
     HALT_PROJECT_RAG_NOT_SERVING,
@@ -27,7 +28,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RECORD_DIR_ROOT,
     RUN_DIR_ROOT,
 )
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, unshare_regex_literals
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, unshare_agent_head, unshare_regex_literals
 
 pytestmark = pytest.mark.complete
 
@@ -154,8 +155,8 @@ def test_not_closeable_and_stop_rule_halts_carry_the_refire_next_action():
     from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
 
     script = _compose()
+    assert hrc.is_mechanical("not_closeable") and hrc.is_irreversible("stop_rule")
     for kind in ("not_closeable", "stop_rule"):
-        assert hrc.is_mechanical(kind) and kind not in hrc.RECOVERABLE_DEBT
         assert f"'{kind}'" in script
     assert "!_halted.next_action && _nextAction" in script
     assert "_halted.next_action = _nextAction;" in script
@@ -1390,7 +1391,7 @@ def test_a_composed_script_declares_a_helper_only_when_a_call_site_survives(monk
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS)
     monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
     called = unshare_regex_literals(_compose(prompt=None, sizing_rel="state/sizings/s.yaml"))
-    assert "_adoptReadyError(_ready)" in called and ask_compose._ADOPT_READY_ERROR_JS in called
+    assert "_adoptReadyError(_rd)" in called and "_takeReady(_ready)" in called and ask_compose._ADOPT_READY_ERROR_JS in called
     bare = unshare_regex_literals(_compose(prompt="do a thing", sizing_rel=None))
     for name, decl in (("_adoptReadyError", ask_compose._ADOPT_READY_ERROR_JS), ("_commitLedgerDetail", ask_compose.COMMIT_LEDGER_DETAIL_JS)):
         assert (decl in bare) == (bare.count(name) > 1), name
@@ -1416,17 +1417,36 @@ def test_drop_unreferenced_decls_drops_an_unreferenced_one_and_keeps_a_reference
     assert drop(ledger) == ledger
 
 
+def test_drop_unreferenced_decls_reads_a_name_with_inner_underscores_whole():
+    drop = ask_compose._drop_unreferenced_decls
+    assert drop("A\n  const _REPLY_SCHEMA = {};\n  const _REPLY_SCHEMA_REDS = {};\n  _use(_REPLY_SCHEMA_REDS);\nB") == (
+        "A\n  const _REPLY_SCHEMA_REDS = {};\n  _use(_REPLY_SCHEMA_REDS);\nB"
+    )
+    for name in ("_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN"):
+        kept = f"A\nconst {name} = {{}};\nB"
+        assert drop(kept) == kept, name
+
+
+def test_packed_expressions_leave_a_negated_slices_test_inline():
+    has, negated = ask_compose._HAS_SLICES_JS, ask_compose._HAS_SLICES_JS.replace("r && r.", "r && !r.", 1)
+    script = f"{ask_compose.ASK_MANIFEST_MARKER}m\nf((r) => ({has}));\ng((r) => ({has}));\nh((r) => ({negated}));\n"
+    out = ask_compose._share_pure_exprs(script, ask_compose._PACKED_EXPRS)
+    assert f"const _hasSlices = (r) => {has};" in out
+    assert out.count("(r) => (_hasSlices(r))") == 2 and f"h((r) => ({negated}));" in out
+
+
 _AUDIT_SHA = "073ff463b"
 
 
-def test_coordination_delivery_prompt_carries_the_em_context_only_with_a_brief():
-    from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR
+def test_coordination_delivery_prompt_opens_with_the_run_s_head():
+    from coordinator_core.ops.dispatch_emit.emit import _BRIEF_PRECEDENCE_CLAUSE
 
     kw = dict(run_id=_RUN_ID, guard_js="!_halted")
     bare = ask_compose._coordination_delivery_js("_r", "tell the peer", **kw)
-    briefed = ask_compose._coordination_delivery_js("_r", "tell the peer", em_brief=True, **kw)
-    assert EM_BRIEF_VAR not in bare
-    assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in briefed
+    assert bare.index(_BRIEF_PRECEDENCE_CLAUSE[:60]) < bare.index("Perform the requested peer message")
+    other = ask_compose._coordination_delivery_js("_r", "tell the peer", head="HEAD", **kw)
+    assert other.index("HEAD") < other.index("Perform the requested peer message")
+    assert _BRIEF_PRECEDENCE_CLAUSE[:60] not in other
 
 
 def test_coordination_delivery_prompt_falls_back_to_the_router_roster_before_unregistered():
@@ -1443,13 +1463,15 @@ def _run_delivery_block(route: str, reply, *, em_brief: bool = False) -> dict:
     import subprocess
 
     from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR
+    from coordinator_core.ops.dispatch_emit.emit import _SHARED_PATH_MARKER_DELIM
     from coordinator_core.win_portability import no_console_creationflags
 
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
     block = ask_compose._coordination_delivery_js(
-        "_route", "ask the peers", run_id=_RUN_ID, guard_js="!_halted", em_brief=em_brief,
+        "_route", "ask the peers", run_id=_RUN_ID, guard_js="!_halted",
+        **({"head": f"{_SHARED_PATH_MARKER_DELIM}{EM_BRIEF_VAR}{_SHARED_PATH_MARKER_DELIM}"} if em_brief else {}),
     )
     script = f"""
         const {EM_BRIEF_VAR} = 'EM CONTEXT\\n';
@@ -1566,12 +1588,14 @@ def test_the_delivery_prompt_carries_the_em_context_when_a_brief_is_set():
 
 def test_the_scout_call_site_delivery_leg_carries_the_em_context_with_a_brief():
     from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief
+    from coordinator_core.ops.dispatch_emit.emit import _BRIEF_PRECEDENCE_CLAUSE
 
     brief = EmBrief(text="## EM context (not the PM's words)\nwatch the peers", source="inline", context=())
-    script = _compose(em_brief=brief)
+    script = resolve_fragment_refs(unshare_agent_head(_compose(em_brief=brief)))
     start = script.index("_scoutedRaw?.delivery_route")
     end = script.index("\n  }", start)
-    assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in script[start:end]
+    leg = script[start:end]
+    assert leg.index(EM_BRIEF_VAR) < leg.index(_BRIEF_PRECEDENCE_CLAUSE[:60]) < leg.index("Perform the requested peer message")
 
 
 def test_incomplete_is_a_registered_halt_kind():
@@ -1588,7 +1612,8 @@ def test_a_composed_peer_handoff_script_emits_the_submit_em_context_sha_in_the_d
     with_brief = _compose(em_brief=brief)
     decl = next(ln for ln in with_brief.splitlines() if ln.lstrip().startswith(f"const {EM_BRIEF_VAR} ="))
     assert _AUDIT_SHA in decl
-    assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in with_brief
+    leg = resolve_fragment_refs(unshare_agent_head(with_brief)).split("Perform the requested peer message")[0]
+    assert EM_BRIEF_VAR in leg[leg.rindex("agent(") :]
     without = _compose()
     assert _AUDIT_SHA not in without and EM_BRIEF_VAR not in without
-    assert "'Perform the requested peer message" in without
+    assert "Perform the requested peer message" in without

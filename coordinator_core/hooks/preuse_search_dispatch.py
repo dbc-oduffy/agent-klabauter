@@ -140,28 +140,28 @@ SHAPES: Tuple[SearchShape, ...] = (
     SearchShape(
         "outline",
         _match_outline,
-        "File outline: project_code_outline(path=...).{sidx}",
+        "File outline: this-repo outline(path=...).{sidx}",
     ),
     SearchShape(
         "definition",
         _match_definition,
-        "`{symbol}` definition: project_symbol(symbol_name=\"{symbol}\").{sidx}",
+        "`{symbol}` definition: this-repo symbol(name=\"{symbol}\").{sidx}",
     ),
     SearchShape(
         "config-key",
         _match_config_key,
-        "`{symbol}` config key: project_symbol(symbol_name=\"{symbol}\").{sidx}",
+        "`{symbol}` config key: this-repo symbol(name=\"{symbol}\").{sidx}",
     ),
     SearchShape(
         "call-site",
         _match_call_site,
-        "Callers of `{symbol}`: project_symbol_callers(symbol_name=\"{symbol}\").",
+        "Callers of `{symbol}`: this-repo relations(target=\"{symbol}\", kind=\"calls\", direction=\"in\").",
     ),
     SearchShape(
         "bare-identifier",
         _match_bare_identifier,
-        "`{symbol}`: project_symbol(symbol_name=\"{symbol}\") for its "
-        "definition, project_symbol_callers for callers.",
+        "`{symbol}`: this-repo symbol(name=\"{symbol}\") for its "
+        "definition, relations(target, kind=\"calls\", direction=\"in\") for callers.",
     ),
 )
 

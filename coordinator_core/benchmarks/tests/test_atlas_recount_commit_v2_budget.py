@@ -25,6 +25,7 @@ from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     batched_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.cartography.atlas_freshness import recorded_files_count
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -76,7 +77,7 @@ if mode != "residue":
 
 
 def _git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), input=stdin, capture_output=True, check=True,
         **no_console_creationflags(),
     ).stdout.decode("utf-8")

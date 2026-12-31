@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import objective_check as chk
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import objective_contract as oc
 
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ SCRIPT = "tools/falsifier.py"
 
 
 def _git(root: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    out = git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
                          cwd=root, capture_output=True, text=True, check=True, **no_console_creationflags())
     return out.stdout
 

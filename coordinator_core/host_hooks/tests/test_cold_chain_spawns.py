@@ -13,6 +13,26 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
+def test_branch_check_does_not_load_dispatch_checks() -> None:
+    import sys
+
+    code = (
+        "import sys\n"
+        "from coordinator_core.bash_guards import block_noncanonical_branch_creation\n"
+        "assert 'coordinator_core.bash_guards.dispatch_checks' not in sys.modules\n"
+        "assert 'coordinator_core.bash_guards._dc_git_shared' not in sys.modules\n"
+        "from coordinator_core.host_hooks import cold_chain\n"
+        "cold_chain.evaluate({'tool_name': 'Bash', 'tool_input': {'command': 'git checkout -b x/y/2026-11-22'}, "
+        "'cwd': '.', 'session_id': 's'})\n"
+        "assert ('block-noncanonical-branch-creation', 'allow') in cold_chain.take_trace()\n"
+        "assert 'coordinator_core.bash_guards.dispatch_checks' not in sys.modules\n"
+        "assert 'coordinator_core.bash_guards._hazard_repo' in sys.modules\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          **no_console_creationflags())
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def _git(root: Path, *args: str) -> None:
     git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
                    **no_console_creationflags())

@@ -199,18 +199,8 @@ def _read_bytes_shared(path: Path) -> bytes:
     return read_bytes_shared(path)
 
 
-def isolated_settings_home(tmp_path_factory) -> Iterator[Path]:
-    """Generator for an autouse pytest fixture: a private settings home that reaches nothing real.
-
-    The one body behind every conftest that isolates (repo root, and coordinator/bin/tests, which ships
-    to klabauter and its mirrors). Copies registry.toml and a unimatrix-stripped registry.local.toml
-    from the live home, then sets COORDINATOR_SETTINGS_HOME, CLAUDE_CONFIG_DIR, the test-home marker and AGY_BRAIN_DIR.
-    A private MonkeyPatch, never the shared `monkeypatch` fixture: sharing it would defer a test's own
-    delenv/setenv undo past every containment check's teardown.
-    """
-    import pytest  # noqa: PLC0415 (only a pytest caller reaches this)
-
-    mp = pytest.MonkeyPatch()
+def settings_home_copy(tmp_path_factory) -> Path:
+    """A new settings home with registry.toml and a unimatrix-stripped registry.local.toml from the live one."""
     new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
     live = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or (legacy if legacy.exists() and not new.exists() else new))
     iso = tmp_path_factory.mktemp("settings-home")
@@ -224,6 +214,22 @@ def isolated_settings_home(tmp_path_factory) -> Iterator[Path]:
             if name == "registry.local.toml":
                 data = strip_unimatrix_keys(data.decode("utf-8")).encode("utf-8")
             (iso / "machine-local" / name).write_bytes(data)
+    return iso
+
+
+def isolated_settings_home(tmp_path_factory) -> Iterator[Path]:
+    """Generator for an autouse pytest fixture: a private settings home that reaches nothing real.
+
+    The one body behind the conftests that isolate the hosts' homes as well (the engine's root, and
+    coordinator/bin/tests, which ships to klabauter and its mirrors). Sets COORDINATOR_SETTINGS_HOME to a
+    `settings_home_copy`, CLAUDE_CONFIG_DIR, the test-home marker and AGY_BRAIN_DIR.
+    A private MonkeyPatch, never the shared `monkeypatch` fixture: sharing it would defer a test's own
+    delenv/setenv undo past every containment check's teardown.
+    """
+    import pytest  # noqa: PLC0415 (only a pytest caller reaches this)
+
+    mp = pytest.MonkeyPatch()
+    iso = settings_home_copy(tmp_path_factory)
     mp.setenv("COORDINATOR_SETTINGS_HOME", str(iso))
     mp.setenv(MARKER_ENV, "1")
     mp.setenv("CLAUDE_CONFIG_DIR", str(iso / "claude"))

@@ -9,6 +9,7 @@ from typing import Dict, List, Sequence
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_gates
 from coordinator_core.ops.ceremony.commit_gates import import_closure_gate
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ OVER_LIMIT = commit_gates._IN_PROCESS_READ_MAX + 8
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
         cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout

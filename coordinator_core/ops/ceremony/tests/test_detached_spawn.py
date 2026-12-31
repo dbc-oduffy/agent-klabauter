@@ -249,6 +249,19 @@ def test_site_free_on_adds_S_and_purelib_but_not_I(repo_root: str, existing_scri
     assert sysconfig.get_paths()["purelib"] in parts
 
 
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_site_free_keeps_the_user_site_the_parent_reads(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, enabled: bool | None
+) -> None:
+    import site
+
+    user_site = str(tmp_path / "user-site")
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
+    monkeypatch.setattr(site, "getusersitepackages", lambda: user_site)
+    _argv, env, _, _ = _argv_env_flags(repo_root, existing_script, site_free=True)
+    assert (user_site in env["PYTHONPATH"].split(os.pathsep)) is bool(enabled)
+
+
 def test_site_free_real_spawn_resolves_imports(tmp_path: Path) -> None:
     import sys
 

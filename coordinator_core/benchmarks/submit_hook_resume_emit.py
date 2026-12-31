@@ -10,7 +10,7 @@ The fixture is a small synthetic history: an UNDER-bar result here does not show
 
 Run: `python -m coordinator_core.benchmarks.submit_hook_resume_emit [--commits N] [--top T]
 [--profile-out PATH] [--enforce-bar] [--repo ROOT [--sizing REL] [--cold] [--stall-ms N]]`. `--repo` replays
-`submit_engine_ask.evaluate` on a halted sizing in a real tree (the proof the fixture cannot give). Scratch lives in a managed temp dir this script removes.
+`submit_engine_ask.evaluate` on a halted sizing in a real tree (the proof the fixture cannot give). Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -221,9 +221,9 @@ def measure(commits: int = DEFAULT_COMMITS, top: int = 20) -> dict:
     from coordinator_core.git import commit_walk
 
     mp = pytest.MonkeyPatch()
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="resume-emit-bench-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="resume-emit-bench-")
     try:
         root = scratch / "repo"
         root.mkdir()

@@ -97,11 +97,11 @@ def test_the_key_clears_the_deny_for_an_em(world) -> None:
     assert guard.check(_edit(world, world["target"])) is None
 
 
-def test_author_mode_off_is_silent(world, monkeypatch) -> None:
+def test_author_mode_off_only_advises(world, monkeypatch) -> None:
     _flag(monkeypatch, "off")
     out = engine.evaluate(_edit(world, world["plain"]))
     assert _decision(out) != "deny"
-    assert guard.check(_edit(world, world["target"])) is None
+    assert _decision(guard.check(_edit(world, world["target"]))) == "allow"
 
 
 def test_scratch_write_is_allowed(world) -> None:
@@ -115,13 +115,11 @@ def test_settings_home_write_is_allowed(world, monkeypatch, tmp_path) -> None:
     assert _decision(engine.evaluate(_edit(world, settings_home / "p" / "a.json"))) != "deny"
 
 
-def test_a_non_repo_folder_is_silent(world, tmp_path) -> None:
+def test_a_non_repo_folder_only_warns(world, tmp_path) -> None:
     stray = tmp_path / "stray-dir"
     stray.mkdir()
     for agent_id in ("", "abcdef123456789012"):
-        payload = _edit(world, stray / "x.txt", agent_id=agent_id)
-        assert guard.check(payload) is None
-        out = engine.evaluate(payload)
+        out = engine.evaluate(_edit(world, stray / "x.txt", agent_id=agent_id))
         assert _decision(out) != "deny"
 
 

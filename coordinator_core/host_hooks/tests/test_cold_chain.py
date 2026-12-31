@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,7 +149,14 @@ def test_harmless_command_imports_and_runs_no_guard(monkeypatch: pytest.MonkeyPa
     assert cold_chain.evaluate(_bash("echo hi", tmp_path)) == {}
 
 
-def test_disk_fill_over_the_floor_is_denied_and_a_small_write_is_not(tmp_path: Path) -> None:
+def test_disk_fill_over_the_floor_is_denied_and_a_small_write_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.bash_guards import guard_disk_fill
+
+    # A volume with room, whatever this box has left: under the floor even 1K is denied.
+    room = SimpleNamespace(total=1024**4, used=512 * 1024**3, free=512 * 1024**3)
+    monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda path: room)
     assert _denied(cold_chain.evaluate(_bash("truncate -s 900000000G %s" % (tmp_path / "big.bin"), tmp_path)))
     assert cold_chain.evaluate(_bash("truncate -s 1K %s" % (tmp_path / "small.bin"), tmp_path)) == {}
 
@@ -376,7 +384,7 @@ def test_every_table_guard_has_a_callable_prefilter_and_invoker_and_a_unique_nam
 
 
 def test_the_table_accounts_for_every_irreversible_registry_guard() -> None:
-    from coordinator_core.deny_registry import GUARD_DENY_CLASS, IRREVERSIBLE_CLASSES
+    from coordinator_core.deny_registry import GUARD_DENY_CLASS, IRREVERSIBLE_CLASSES, RUST_ONLY_GUARDS
     from coordinator_core.host_hooks import backstop
 
     not_bash_dispatch = {"block-worktree-tool", "block-dispatch-suite-invocation", "guard-grep-tool-scope"}
@@ -385,6 +393,7 @@ def test_the_table_accounts_for_every_irreversible_registry_guard() -> None:
     assert not table & absent
     assert set(cold_chain.COLD_PARTIAL) <= table
     covered = table | absent | set(backstop.GUARD_MODULES) | set(cold_chain.PATCH_DENY_GUARDS) | not_bash_dispatch
+    covered |= set(RUST_ONLY_GUARDS)  # judged by the Rust engine; no Python body to run cold
     assert registry - covered == set()
     assert table | absent <= registry
     assert all(reason for reason in cold_chain.NO_COLD_FORM.values())

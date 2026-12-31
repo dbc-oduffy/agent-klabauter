@@ -90,7 +90,8 @@ def test_every_engine_owned_fold_site_returns_the_stage_reply_under_the_stage_re
         "already_staged", "stage_in_flight", "twin_path", "waiting", "remedy",
         "family_routes", "warnings", "interpreter_pin_defect", "applied", "criterion_blocking_drops",
         "em_owed", "gated_rows", "joint_land", "materialised", "owed_memo_rows", "park_source",
-        "plan_executing_stamp", "prompts_narrow_skipped", "research_belt", "set_aside_reports", "twin_sha256",
+        "plan_executing_stamp", "prompts_narrow_skipped", "merge_held_writes", "research_belt", "set_aside_reports",
+        "twin_sha256",
     }
     for schema in (ask_compose._GATE_STAGED_SCHEMA, ask_compose._REWORD_SCHEMA, ask_compose._REVISE_STAGED_SCHEMA,
                    ask_compose._SPINE_REVIEW_STAGED_SCHEMA, ask_compose._REPLAN_STAGED_SCHEMA,

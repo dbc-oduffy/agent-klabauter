@@ -5,7 +5,8 @@ Reply: ``{ok, run_id, released, token_removed, index_entry_removed, claim_marker
 record: {session_id, sizing_rel, minted_at} | None}``; ``released`` is true when the unclaimed
 token record, the live-run index entry or a footprint claim marker existed and is now gone, and
 ``record`` is null only when no token record was held. A stopped run (nothing executes it) is marked
-``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed. The token's sha256 is never echoed. Removes the unclaimed record only
+``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed;
+the marker names this op and the caller's session, and no sweep restarts the run. The token's sha256 is never echoed. Removes the unclaimed record only
 (``run_token.discard``), so a terminal commit holding the claim is unaffected. A run marked abandoned
 has its record committed (``record_commit``); otherwise no spawn, no git call.
 ``stage_wait_removed`` is true when the run held a stage-wait record, no fire was live, no hold was set and
@@ -40,13 +41,17 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     markers = live_run_index.release(root, run_id)
     record = run_token.discard(root, run_id)
     from coordinator_core.ops.dispatch_emit import abandoned_runs, release_halted_path
+    from coordinator_core.ops.session_context import resolve_current_session_id
 
     # trap: a marked run reads "already-halted", so the orphan verdict is taken before the run is marked.
     orphan_wait = _orphan_stage_wait(root, run_id)
     sizing = record.get("sizing_rel") if record else None
-    marked = abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None)
-    if not marked:
-        marked = release_halted_path.settle_stopped(root, run_id)
+    who = {"op": OP_NAME, "session_id": resolve_current_session_id()}
+    marked = (
+        abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None, **who)
+        or release_halted_path.settle_stopped(root, run_id, **who)
+        or abandoned_runs.end_released(root, run_id, **who)
+    )
     if orphan_wait:
         _clear_stage_wait(root, run_id)
     committed: dict = {}

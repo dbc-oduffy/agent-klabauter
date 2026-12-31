@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import deliverable_cascade, review_stamp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import close_background as cb
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.ceremony.tests import test_close_background_land_run_legs as legs
@@ -68,7 +69,7 @@ class _CallWatch:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

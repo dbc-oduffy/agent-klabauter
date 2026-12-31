@@ -76,6 +76,8 @@ _NO_NATIVE_ANSWER = {
     "block-drive-root-new-dir-write",
     "block-editor-kill-by-name",
     "block-external-workspace-vcs-write",
+    "block-perforce-discard",
+    "block-perforce-take",
     "block-stash-destruction",
     "block-subagent-destructive-action",
     "block-symlink-escape-bash-write",

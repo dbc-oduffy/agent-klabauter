@@ -3028,7 +3028,7 @@ def _concern_text_edit(text: str, parsed: dict, name: str, bare: str, value, pro
     """Set (`value` a str) or remove (`value` None) one key in an existing concern file IN PLACE.
 
     Concern files are co-written: project-rag-cli owns the top-level scalars, [env],
-    [provenance] and [bin] of example_retrieval_repo.local.toml, and its serve reads only data["env"].
+    [provenance] and [bin] of project_rag.local.toml, and its serve reads only data["env"].
     So only the key's own line and its `[provenance.<bare>]` section change; every other byte
     stays. None when no in-place edit both resolves as intended and leaves every other key
     equal -- the caller refuses rather than reserializing the file.
@@ -3216,12 +3216,14 @@ def _cmd_set_concern(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         print(f"[dry-run] would set {key!r} = {value!r} in {target_path}")
+        _print_scratch_data_key_note(reg_dir, key, value)
         return 0
 
     if _write_registry_file(target_path, new_content, is_new) != 0:
         return 1
 
     print(f"machine-local: set {key!r} = {value!r} in {target_path}")
+    _print_scratch_data_key_note(reg_dir, key, value)
     return 0
 
 
@@ -3407,13 +3409,159 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     if dry_run:
         print(f"[dry-run] would have {action} {key!r} = {value!r} in {target_path}")
+        _print_shared_parent_note(reg_dir, key, value)
+        _print_scratch_data_key_note(reg_dir, key, value)
         return 0
 
     if _write_registry_file(target_path, new_content, is_new) != 0:
         return 1
 
     print(f"machine-local: {action} {key!r} = {value!r} in {target_path}")
+    _print_shared_parent_note(reg_dir, key, value)
+    _print_scratch_data_key_note(reg_dir, key, value)
     return 0
+
+
+_SHARED_PARENT_LEAVES = {
+    "paths.scratch_root": "scratch",
+    "paths.build_root": "builds",
+    "paths.durable_root": "durable",
+    "paths.tools_root": "tools",
+}
+
+
+def _volume_id(path: str) -> "object | None":
+    """The drive (Windows) or `st_dev` of the nearest existing ancestor; None when it cannot be told."""
+    if os.name == "nt":
+        return os.path.splitdrive(path)[0].casefold() or None
+    while True:
+        try:
+            return os.stat(path).st_dev
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(path)
+            if parent == path:
+                return None
+            path = parent
+        except OSError:
+            return None
+
+
+def _root_path(key: str, value: str, layers: list[dict]) -> "str | None":
+    """`value` with `${key}` and `~` expanded, when that is an absolute path; else None."""
+    rc, expanded = _expand_ref(key, value, layers, ())
+    if rc != EXIT_OK or not expanded:
+        return None
+    expanded = os.path.expanduser(expanded)
+    return os.path.normpath(expanded) if os.path.isabs(expanded) else None
+
+
+def _shared_parent_note(reg_dir: str, key: str, value: str) -> "str | None":
+    """The stderr line proposing one parent for the documented roots on `value`'s volume, or None."""
+    if key not in _SHARED_PARENT_LEAVES:
+        return None
+    layers = _build_resolution_layers(reg_dir)
+    given = _root_path(key, value, layers)
+    volume = None if given is None else _volume_id(given)
+    if volume is None:
+        return None
+
+    def same_dir(a: str, b: str) -> bool:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+    def command(root_key: str, parent: str) -> str:
+        path = os.path.join(parent, _SHARED_PARENT_LEAVES[root_key])
+        return f'machine-local set {root_key} "{path}"'
+
+    near: dict[str, str] = {}
+    unset: list[str] = []
+    for other in _SHARED_PARENT_LEAVES:
+        if other == key:
+            continue
+        stored = _resolve_key(other, layers)
+        if not stored:
+            unset.append(other)
+            continue
+        path = _root_path(other, stored, layers)
+        if path is not None and _volume_id(path) == volume:
+            near[other] = path
+
+    parent = os.path.dirname(given)
+    if near:
+        proposed = os.path.dirname(next(iter(near.values())))
+        if same_dir(parent, proposed):
+            return None
+        path = os.path.join(proposed, _SHARED_PARENT_LEAVES[key])
+        return (
+            f"machine-local: warning: {key} sits outside {proposed}, the parent of another documented root. "
+            f"Proposed: {path} -- apply with `{command(key, proposed)}`."
+        )
+    if not unset or os.path.dirname(parent) == parent:
+        return None
+    proposals = "; ".join(f"`{command(other, parent)}`" for other in unset)
+    return f"machine-local: keep the documented roots under one parent, {parent}: {proposals}"
+
+
+def _print_shared_parent_note(reg_dir: str, key: str, value: str) -> None:
+    try:
+        note = _shared_parent_note(reg_dir, key, value)
+        if note:
+            print(note, file=sys.stderr)
+    except Exception:  # noqa: BLE001 -- advice never fails a set that succeeded
+        pass
+
+
+_NOT_DATA_PREFIXES = (
+    "repos.", "engine.working_repos.", _EXTERNAL_NS + ".", "plugin.mirrors.", "publish.", "repo_bundle."
+)
+_NOT_DATA_WORDS = frozenset("scratch staging build builds tmp temp cache log logs out output run runs".split())
+_SCRATCH_TAILS = ("scratch", os.path.join("state", "scratch"))
+
+
+def _is_data_key(key: str) -> bool:
+    """True when `key` names data. Must agree with `coordinator_core.scratch_inputs.is_data_key`."""
+    if key.startswith(_STORES_NS + ".") and key.endswith(".path"):
+        return True
+    if key.startswith(_NOT_DATA_PREFIXES) or "provenance" in key.split("."):
+        return False
+    return not _NOT_DATA_WORDS & set(re.split(r"[._]", key))
+
+
+def _scratch_data_key_note(reg_dir: str, key: str, value: str) -> "str | None":
+    """The stderr line for a data key whose value lies in a scratch folder, or None."""
+    if not _is_data_key(key):
+        return None
+    layers = _build_resolution_layers(reg_dir)
+
+    def lies_in_scratch() -> bool:
+        given = _root_path(key, value, layers)
+        if given is None:
+            return value.replace("\\", "/").startswith(("scratch/", "state/scratch/"))
+        target = _canon_path(given)
+        roots = [("paths.scratch_root", ("",))]
+        roots += [(other, _SCRATCH_TAILS) for other in _all_keys(layers) if other.startswith("repos.")]
+        for root_key, tails in roots:
+            stored = _resolve_key(root_key, layers)
+            root = _root_path(root_key, stored, layers) if stored else None
+            if root and any(_path_inside(target, _canon_path(os.path.join(root, tail))) for tail in tails):
+                return True
+        return False
+
+    if not lies_in_scratch():
+        return None
+    return (
+        f"machine-local: warning: {key} is set to a path in scratch, which is cleaned automatically. "
+        "Keep the data under paths.durable_root, or paths.build_root if it can be rebuilt; a credential belongs in "
+        "its settings home (A-NEEDED-FILE-IN-SCRATCH-IS-ALREADY-LOST)."
+    )
+
+
+def _print_scratch_data_key_note(reg_dir: str, key: str, value: str) -> None:
+    try:
+        note = _scratch_data_key_note(reg_dir, key, value)
+        if note:
+            print(note, file=sys.stderr)
+    except Exception:  # noqa: BLE001 -- advice never fails a set that succeeded
+        pass
 
 
 def _excise_site(content: str, line_start: int, match_end: int) -> str:

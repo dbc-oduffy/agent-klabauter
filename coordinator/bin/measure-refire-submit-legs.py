@@ -23,11 +23,6 @@ from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import ensure_engine_on_path  # noqa: E402
-
-ensure_engine_on_path(__file__)
-
 THREAD_CAP_VARS = (
     "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
 )
@@ -103,6 +98,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", type=int, default=DEFAULT_RUNS)
     args = parser.parse_args(argv)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
     for var in THREAD_CAP_VARS:
         os.environ.setdefault(var, THREAD_CAP)
     from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home

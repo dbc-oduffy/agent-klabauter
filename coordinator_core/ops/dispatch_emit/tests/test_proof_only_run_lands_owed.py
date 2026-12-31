@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import owed_leg_queue
 from coordinator_core.win_portability import no_console_creationflags
@@ -25,7 +26,7 @@ RECHECK = "coordinator-invoke dispatch.verify_installed '{}'"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

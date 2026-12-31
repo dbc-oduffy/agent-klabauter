@@ -38,20 +38,6 @@ follow-up work ("extend the ratchet ... to cover inline registrations").
 Closed here by enforcing over ALL of `guard_roster()`'s output, not a
 module-scoped subset of it.
 
-Population note (verified against disk this session, not taken from the
-plan's own "19 full-universe, 5 Bash-only" estimate): `grep -n
-"^MATCHERS"`-style scoping finds 24 modules (19 full + 5 held), but
-`block_dev_repo_sentinel_removal.py` is one of the 19 only by a literal
-that its own live registration never uses -- `dispatch.py`'s own import
-comment (search for "block_dev_repo_sentinel_removal.py DOES declare")
-documents that the module's `check()` leg pairing with that constant was
-RETIRED, and the surviving `block-dev-repo-sentinel-removal-advisory` entry
-passes `matchers=("Bash",)` directly. Comparing a live Bash-only
-registration against a constant it never references would make this
-ratchet permanently red for a guard nobody is narrowing or widening --
-excluded below, not silently (see `_EXCLUDED_INAPPLICABLE_DECLARATION`,
-which now governs only `test_discovery_found_the_expected_scope`'s module
-count, not enforcement).
 
 Re-censused 2026-08-19: the `held-pending-tokenizer-fix` cohort
 (`block_stash_destruction`, `block_subagent_destructive_action`,
@@ -125,8 +111,6 @@ _REFERENCE_DOC = "docs/reference/guard-tool-name-membership.md § 3"
 #: entries `dispatch.py`/`dispatch_checks.py` back.
 _NON_GUARD_MODULES = {"dispatch.py", "dispatch_checks.py", "commit_tripwires.py"}
 
-_EXCLUDED_INAPPLICABLE_DECLARATION = {"block_dev_repo_sentinel_removal"}
-
 HELD_PENDING_TOKENIZER_FIX = "held-pending-tokenizer-fix"
 BASH_ONLY_BY_CONSTRUCTION = "bash-only-by-construction"
 NOT_YET_CONVERTED = "not-yet-converted"
@@ -148,9 +132,11 @@ EXPECTED: Dict[str, _Expected] = {
     "block-stash-destruction": _Expected(("Bash", "PowerShell")),
     "block-subagent-destructive-action": _Expected(("Bash", "PowerShell")),
     "block-worktree-creation": _Expected(("Bash", "PowerShell")),
-    "block-worktree-sentinel-creation": _Expected(("Bash", "PowerShell")),
     "check-raw-pid-liveness": _Expected(("Bash", "PowerShell")),
     "headless-claude-plugin-dir": _Expected(("Bash", "PowerShell")),
+    "piped-pytest-exit-advisory": _Expected(("Bash", "PowerShell")),
+    "grep-via-bash-guard": _Expected(("Bash", "PowerShell")),
+    "stash-apply-verification-advisory": _Expected(("Bash", "PowerShell")),
     "check-test-suite-invocation": _Expected(("Bash", "PowerShell")),
     "guard-uncapped-pytest-plugin": _Expected(("Bash", "PowerShell")),
     "guard-ue-automation-nullrhi": _Expected(("Bash", "PowerShell")),
@@ -158,13 +144,13 @@ EXPECTED: Dict[str, _Expected] = {
     "inprocess-search": _Expected(("Bash", "PowerShell")),
     "bump-foreign-repo-write": _Expected(("Bash", "PowerShell")),
     "guard-memory-store-cap": _Expected(("Bash", "PowerShell")),
+    "bump-outside-repo-write": _Expected(("Bash", "PowerShell")),
     "no-verify": _Expected(("Bash", "PowerShell")),
     "destructive-rm": _Expected(("Bash", "PowerShell")),
     "destructive-git-orphan": _Expected(("Bash", "PowerShell")),
     "destructive-git-clean": _Expected(("Bash", "PowerShell")),
     "blanket-git-add": _Expected(("Bash", "PowerShell")),
     "guard-doctrine-surface-bash-write": _Expected(("Bash", "PowerShell")),
-    "guard-repo-setup-claude-home-refusal": _Expected(("Bash", "PowerShell")),
     "guard-subagent-heavy-ue-launch": _Expected(("Bash", "PowerShell")),
     "guard-heavy-command-admission": _Expected(("Bash", "PowerShell")),
     "guard-disk-fill": _Expected(("Bash", "PowerShell")),
@@ -193,6 +179,11 @@ EXPECTED: Dict[str, _Expected] = {
         "Reads Bash redirect / `tee` / `sed -i` / heredoc / git pathspec write grammar; "
         "it has no PowerShell sink reader.",
     ),
+    "em-code-edit-pause": _Expected(
+        ("Bash",),
+        BASH_ONLY_BY_CONSTRUCTION,
+        "Reads the same Bash write grammar as `block-em-post-fire-product-write`; it has no PowerShell sink reader.",
+    ),
     "find-exec-rewrite": _Expected(
         ("Bash",),
         BASH_ONLY_BY_CONSTRUCTION,
@@ -203,6 +194,18 @@ EXPECTED: Dict[str, _Expected] = {
         ("Bash",),
         BASH_ONLY_BY_CONSTRUCTION,
         "The replacement argv relies on Bash quoting and cannot be used in PowerShell.",
+    ),
+    "powershell-via-bash-guard": _Expected(
+        ("Bash",),
+        BASH_ONLY_BY_CONSTRUCTION,
+        "Guards PowerShell invoked VIA the Bash tool; the PowerShell tool "
+        "is not a surface it can meaningfully watch.",
+    ),
+    "trailing-background-ampersand": _Expected(
+        ("Bash",),
+        BASH_ONLY_BY_CONSTRUCTION,
+        "Detects a job-control trailing `&`; PowerShell's `&` is the call "
+        "operator. See doc § 8.",
     ),
     "move-from-inside-cwd": _Expected(
         ("Bash", "PowerShell"),
@@ -237,18 +240,6 @@ EXPECTED: Dict[str, _Expected] = {
         "PowerShell cmdlet or binary shares that argv, so there is no "
         "vocabulary to widen onto -- reclassified from a temporary gap "
         "to permanently Bash-only.",
-    ),
-    # -- Bash-only, NOT permanently correct: a real, temporary gap (6) --
-    # Bucket D, WIRED by C9 (2026-08-26). Both entries already read the
-    # dialect at their registered leg and simply never declared it; C9
-    # changed the declaration only, with no detection work. They move here
-    # to bucket (1) -- dual-declaring AND dialect-reading -- because that
-    # is now literally true of both. Leaving them at NOT_YET_CONVERTED
-    # after the widening is what turned this ratchet red: the gate is
-    # comparing the live registration against this table, which is exactly
-    # the regrowth it exists to catch, fired against its own plan.
-    "block-dev-repo-sentinel-removal-advisory": _Expected(
-        ("Bash", "PowerShell"),
     ),
     "block-drive-root-new-dir-bash-write": _Expected(
         ("Bash", "PowerShell"),
@@ -384,8 +375,6 @@ def _scoped_module_stems() -> FrozenSet[str]:
     for path in sorted(_PACKAGE_DIR.glob("*.py")):
         if path.name.startswith("_") or path.name in _NON_GUARD_MODULES:
             continue
-        if path.stem in _EXCLUDED_INAPPLICABLE_DECLARATION:
-            continue
         module = importlib.import_module("coordinator_core.bash_guards." + path.stem)
         if hasattr(module, "MATCHERS"):
             stems.add(path.stem)
@@ -472,10 +461,10 @@ def test_discovery_found_the_expected_scope():
     `block_drive_root_new_dir_bash_write`, and 46 -> 47 with
     `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`, and 45 -> 46 with `block_symlink_escape_bash_write`, and 46 -> 47 with `deny_subagent_engine_fire`, and 47 -> 48 with `block_doctrine_guard_lowering`, and 48 -> 52 with `guard_recursive_grep_repo_root`, `guard_self_clone_into_repo`, `guard_msys_ps_wait` and `guard_codex_exec_windows_sandbox`."""
     stems = _scoped_module_stems()
-    assert len(stems) == 40, sorted(stems)
+    assert len(stems) == 42, sorted(stems)
     assert "block_stash_destruction" in stems
     assert "block_subagent_commit" in stems
-    assert "block_dev_repo_sentinel_removal" not in stems
+    assert "block_dev_repo_sentinel_removal" in stems
 
 
 def test_every_registered_guard_is_classified():
@@ -499,9 +488,9 @@ def test_every_registered_guard_is_classified():
     `block_drive_root_new_dir_bash_write`; 74 -> 75 with
     `block-external-workspace-vcs-write`; 75 -> 76 with `xs-lane-shell-write`; 76 -> 78 with
     `block-em-post-fire-product-write` and `block-em-halted-withheld-commit`; 78 -> 77 retiring
-    `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`; 78 -> 79 with `deny-subagent-engine-fire`; 79 -> 80 with `background-suite-mutex`; 81 -> 85 with `guard-recursive-grep-repo-root`, `guard-self-clone-into-repo`, `guard-msys-ps-wait` and `guard-codex-exec-windows-sandbox`."""
+    `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`; 78 -> 79 with `deny-subagent-engine-fire`; 79 -> 80 with `background-suite-mutex`; 81 -> 85 with `guard-recursive-grep-repo-root`, `guard-self-clone-into-repo`, `guard-msys-ps-wait` and `guard-codex-exec-windows-sandbox`; 84 -> 85 with `em-code-edit-pause`."""
     actual = _actual_matchers()
-    assert len(actual) == 68, sorted(actual)
+    assert len(actual) == 72, sorted(actual)
     assert set(actual) == set(EXPECTED)
 
 
@@ -542,7 +531,7 @@ def test_every_entry_is_in_exactly_one_partition_bucket():
             bucket3 += 1
         else:
             raise AssertionError("%r has an unrecognised kind %r" % (guard_id, exp.kind))
-    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 68
+    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 72
     assert bucket3 == 2, (
         "expected 2 dual-declaring-but-Bash-detecting entries (`stale-write`, "
         "`stale-temp-index-base`; `stale-write` "
@@ -566,7 +555,7 @@ def test_held_cohort_kinds_are_uniform_and_distinct_from_by_construction():
     not_yet_converted = {
         gid for gid, exp in EXPECTED.items() if exp.kind == NOT_YET_CONVERTED
     }
-    assert len(by_construction) == 8
+    assert len(by_construction) == 11
     assert len(not_yet_converted) == 0
     assert by_construction.isdisjoint(not_yet_converted)
     assert set(held).isdisjoint(by_construction)

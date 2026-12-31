@@ -74,7 +74,7 @@
       "pending": {"max_wait_s": 20},
       "note": "macOS, loopback HTTP, atlas mapping of 39 systems and 4373 files; every sampled reply was shortened (provenance.shortened_tier 1). Daemon time is the daemon pid's CPU over 8 calls (3 pending) on a shared daemon; the idle-adjusted figure came out negative, so only raw is recorded. timeout_ms is twice the wall maximum; fetch also caps each call at the time left of pending.max_wait_s, which the sampled wall times often exceed."
     },
-    "example_retrieval_repo_show_index": {
+    "project_rag_show_index": {
       "samples": 5,
       "caller_process_ms_min": 0.62,
       "caller_process_ms_median": 1.76,
@@ -155,11 +155,11 @@
   "index_currency": {
     "stated": true,
     "fetch": true,
-    "door": "example_retrieval_repo_show_index",
+    "door": "project_rag_show_index",
     "field": "data.refs.l2.branches[].git_sha",
     "per_layer": {
       "l2_structural": {
-        "door": "example_retrieval_repo_show_index",
+        "door": "project_rag_show_index",
         "field": "data.refs.l2.branches[].git_sha",
         "samples": 5,
         "returned_field": 5,
@@ -180,7 +180,7 @@
         "reason": "an age in seconds, no commit; provenance.serving_commit (9b59cce63) is the daemon's code commit and is not recorded as the index commit"
       },
       "l3_text": {
-        "door": "example_retrieval_repo_show_index",
+        "door": "project_rag_show_index",
         "field": "data.refs.l3.refresh.text.sha",
         "value_seen": "adc2e42f86e90982e79b63be3e56047ecc564486",
         "commits_behind_head": 4818,

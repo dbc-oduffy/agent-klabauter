@@ -38,13 +38,13 @@ def test_a_superseded_marker_alone_leaves_the_path_unheld(tmp_path: Path) -> Non
 def test_release_path_on_a_superseded_run_is_ok_and_released_false(tmp_path: Path) -> None:
     _marker(tmp_path, "old-superseded", "superseded")
     marker_file = tmp_path / "state" / "warp" / "old-superseded" / "halted.json"
-    before = marker_file.read_text(encoding="utf-8")
 
     out = release_halted_path.release_path(tmp_path, "old-superseded", PATH, "superseded; work landed")
 
     assert out["ok"] is True and out["released"] is False
     assert out["reason"] == release_halted_path.RELEASE_RECORDED_SUPERSEDED
-    assert marker_file.read_text(encoding="utf-8") == before
+    marker = json.loads(marker_file.read_text(encoding="utf-8"))
+    assert marker["status"] == "superseded" and marker["run_artifacts"]["withheld"] == {}
 
 
 def test_release_path_still_refuses_a_resumed_run(tmp_path: Path) -> None:

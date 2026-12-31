@@ -12,19 +12,21 @@ run from."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import inspect
 import json
 import shutil
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from coordinator_core.benchmarks import declare_benchmark_origin
+from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.git.run import run_git
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -291,12 +293,20 @@ def scan_cost(root: Path, repeats: int = SCAN_REPEATS) -> dict:
     }
 
 
+@contextlib.contextmanager
+def _case_dir() -> Iterator[Path]:
+    root = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="erh-").resolve()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def run_case(exe: str, case: str, env: Optional[dict] = None) -> dict:
     """One case's printed line: `case`, `ok`, the reply's `peer_hunks` for the file and, when failed, why."""
     line: dict = {"case": case, "path": PATH, "ok": False}
     try:
-        with tempfile.TemporaryDirectory(prefix="ended-run-replay-", ignore_cleanup_errors=True) as scratch:
-            root = Path(scratch).resolve()
+        with _case_dir() as root:
             own_run, peer_run = build_case(root, case)
             reply = _invoke(exe, root, "dispatch.measured_rev", {"run_id": own_run, "paths": [PATH]}, env)
             if "refused" in reply or "blobs" not in reply:
@@ -400,7 +410,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     if exe is None:
         print(json.dumps({"error": "coordinator-invoke is not on PATH; the replay did not run"}))
         return 1
-    return _replay_tree(exe) if args.engine_from_tree else _replay_installed(exe)
+    # The live-peer cases mint run tokens here and the called engine reads them: both share one home of their own.
+    home = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="ended-run-home-")
+    try:
+        with fixture_settings_home(home):
+            return _replay_tree(exe) if args.engine_from_tree else _replay_installed(exe)
+    finally:
+        rmtree_or_raise(home, label="ended-run-hunk-owner-replay home")
 
 
 if __name__ == "__main__":

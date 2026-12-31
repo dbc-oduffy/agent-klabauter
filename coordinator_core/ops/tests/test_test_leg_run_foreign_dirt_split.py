@@ -129,6 +129,7 @@ def test_a_peer_pair_group_past_the_cap_stays_at_head(tmp_env, monkeypatch):
     assert MOD not in tlr._dirty_closure(root, [OWNED], own=frozenset({OWNED}))
 
 
+@pytest.mark.deliberate_wall_clock(reason="the leg starts a pytest of its own; one that hangs must fail here")
 def test_a_peer_edit_that_leaves_the_owned_test_importable_drops_nothing(tmp_env, monkeypatch):
     root = tmp_env / "repo"
     base = build_two_co_tenant_repo(root, clean_importer=True)

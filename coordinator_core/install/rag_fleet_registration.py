@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from coordinator_core._settings_home import settings_home
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 #: Structural producers needing no SCIP build and no embed model.
 LITE_PRODUCERS = (
@@ -293,7 +294,7 @@ def _take_runner_lock(path: Path, owner: str | None) -> bool:
     record = _self_record(owner)
     payload = json.dumps(record)
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:
         pass
     else:
@@ -323,3 +324,23 @@ def release_runner_lock(work_dir: str | Path) -> None:
             path.unlink()
         except OSError:
             pass
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="rag-fleet-registration",
+    source_module="coordinator_core.install.rag_fleet_registration",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/rag-fleet-registration/runner.lock",
+                    reason=(
+                        "acquire_runner_lock(): with its .guard and .tmp siblings, in the caller's work_dir; "
+                        "release_runner_lock() deletes it. The plan and status files belong to the callers."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

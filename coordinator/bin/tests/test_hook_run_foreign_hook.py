@@ -231,6 +231,7 @@ def test_a_script_that_cannot_start_does_not_drop_a_refusal(tmp_path, sibling_co
     assert b"said" in done.stderr and b"cannot.py could not be started" in done.stderr
 
 
+@pytest.mark.deliberate_wall_clock(reason="the sibling hangs; the refusal must come at the row's timeout")
 def test_a_hanging_sibling_does_not_carry_a_refusal_past_the_row_timeout(tmp_path) -> None:
     [refuses] = _scripts(tmp_path, [(2, b"", b"refused")])
     hung = tmp_path / "hung.py"

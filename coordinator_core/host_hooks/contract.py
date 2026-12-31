@@ -76,3 +76,27 @@ class Adapter(Protocol):
     def adapt_event(self, payload: Mapping[str, Any]) -> HostEvent: ...
 
     def render(self, host_event: HostEvent, verdict: Verdict) -> Dict[str, Any]: ...
+
+
+def adapter_for(host: str) -> Adapter:
+    if host == HOST_CODEX:
+        from coordinator_core.host_hooks.codex_adapter import CodexAdapter
+
+        return CodexAdapter()
+    if host == HOST_GROK:
+        from coordinator_core.host_hooks.grok_adapter import GrokAdapter
+
+        return GrokAdapter()
+    if host == HOST_AGY:
+        from coordinator_core.host_hooks.agy_adapter import AgyAdapter
+
+        return AgyAdapter()
+    if host == HOST_MUSE:
+        from coordinator_core.host_hooks.muse_adapter import MuseAdapter
+
+        return MuseAdapter()
+    if host == HOST_MISTRAL:
+        from coordinator_core.host_hooks.mistral_adapter import MistralAdapter
+
+        return MistralAdapter()
+    raise ValueError("unknown host: %r" % (host,))

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import halted_run_landed as hrl
 from coordinator_core.ops.dispatch_emit import kept_work
@@ -130,7 +131,7 @@ def _peer_run(root: Path, paths: list, status: str = "landed", name: str = "warp
 def _ten_withheld(tmp_path: Path):
     """Ten withheld paths: five the landing sha changes, five that hold only a peer's dirt."""
     def git(*a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
+        return git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
                               check=True, capture_output=True, text=True, **no_console_creationflags()).stdout.strip()
 
     own = [f"own{i}.py" for i in range(5)]
@@ -307,7 +308,7 @@ def test_naming_the_runs_own_kept_path_does_not_excuse_a_sha_lacking_its_blobs(t
     (tmp_path / "unrelated.txt").write_text("x\n", encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     for args in (["add", "unrelated.txt"], ["commit", "-q", "-m", "unrelated"]):
-        subprocess.run([*git, *args], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run([*git, *args], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(tmp_path), check=True, capture_output=True,
                           text=True, **no_console_creationflags()).stdout.strip()
     kept_work.write(tmp_path / "state" / "warp" / rid, {"C1": {"paths": {"peer0.py": "0" * 40}}}, None)

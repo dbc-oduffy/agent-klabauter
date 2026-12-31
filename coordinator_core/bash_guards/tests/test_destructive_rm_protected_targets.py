@@ -33,8 +33,9 @@ _MARKERS = (
 @pytest.fixture()
 def world(tmp_path, monkeypatch):
     """A home, a settings home, a session repository and a registered one, with the
-    temp and scratch names moved out of the way (tmp_path is under the OS temp dir)."""
-    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset({"scratch"}))
+    temp and scratch names moved out of the way (tmp_path is under the scratch root or the OS temp dir)."""
+    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset())
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", raising=False)
     other_temp = tmp_path / "ostemp"
     other_temp.mkdir()
     base = tmp_path.resolve()
@@ -113,6 +114,15 @@ def _assert_denied(command, cwd, tool="Bash"):
 
 _BASH_DENIED = [
     "rm -rf /",
+    'D=/; rm -rf "$D"',
+    "D=/ && rm -rf ${{D}}",
+    'export D=/\nrm -rf "$D"',
+    'D=; rm -rf "$D/"',
+    'D=""; rm -rf "$D"/*',
+    'A=/; B=$A; rm -rf "$B"',
+    'D={home}; cd "$D" && rm -rf ./*',
+    'D=/tmp/x; D=/; rm -rf "$D"',
+    '(HOME=/tmp/x); rm -rf "$HOME"',
     "rm -rf /*",
     "rm -rf C:/",
     "rm -rf 'C:\\'",
@@ -204,6 +214,8 @@ _POWERSHELL_DENIED = [
     "Remove-Item -Recurse -Force D:\\*",
     "Remove-Item -Recurse -Force ~",
     "Remove-Item -Recurse -Force $HOME",
+    "$d = 'C:\\'; Remove-Item -Recurse -Force $d",
+    "$env = 'x'; Remove-Item -Recurse -Force $env:USERPROFILE",
     "Remove-Item -Recurse -Force $env:USERPROFILE",
     "Remove-Item -Recurse -Force %USERPROFILE%",
     'Remove-Item -Recurse -Force "$env:USERPROFILE\\*"',
@@ -236,7 +248,7 @@ def test_drive_root_from_below_it_is_a_deny(world):
 
 
 def test_home_under_a_tmp_name_is_still_denied(world, monkeypatch):
-    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset({"scratch", "users"}))
+    monkeypatch.setattr(destructive_rm_support, "_SCRATCH_DIR_NAMES", frozenset({"users"}))
     _assert_denied("rm -rf ~", world["repo"])
 
 
@@ -312,6 +324,11 @@ _ALLOWED = [
     "rm -f {home}/note.txt",
     "rm -f ~/note.txt",
     'DIR=build; rm -rf "$DIR"/*',
+    'D=build; rm -rf "$D"',
+    'D=$(mktemp -d); rm -rf "$D"',
+    'D=/; D=$(mktemp -d); rm -rf "$D"',
+    'D=`mktemp -d`; rm -rf "$D"/*',
+    'D=/; echo "$D"',
     "(cd / && ls); rm -rf build",
     "echo 'cleanup; rm -rf / is refused'",
     'git commit -m "guard: rm -rf ~ and rd /s /q C:\\ are denied"',
@@ -330,6 +347,15 @@ def test_neighbour_is_not_denied(world, template):
     assert decision != "deny", (command, reason)
 
 
+@pytest.mark.parametrize("command,tool", [
+    ('D=/ make clean; rm -rf "$D"', "Bash"),
+    ("$d = Join-Path $x 'y'; Remove-Item -Recurse -Force $d", "PowerShell"),
+])
+def test_a_target_the_line_does_not_spell_out_is_asked_for_and_not_called_protected(world, command, tool):
+    decision, reason = _ask(command, world["repo"], tool=tool)
+    assert decision == "deny" and "write the path out" in reason and "root" not in reason
+
+
 @pytest.mark.parametrize(
     "template",
     [
@@ -339,6 +365,7 @@ def test_neighbour_is_not_denied(world, template):
         "ri -r -fo Q:\\other",
         "Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue",
         "Remove-Item -Recurse -Force ~ -WhatIf",
+        "$d = 'build'; Remove-Item -Recurse -Force $d",
         "Remove-Item -Recurse -Force .\\* -Include *.pyc",
     ],
 )

@@ -398,8 +398,10 @@ def _latest_published_run_commit(worktree_root: Path, base: str, run_id: str) ->
     commit without the run's trailer never qualifies, so an unrelated commit cannot move the base."""
     if not run_id:
         return None
+    from coordinator_core.ops.dispatch_emit import terminal_commit as _tc
+
     pattern = f"^(Checkpoint-)?Run-Id:[[:space:]]*{re.escape(run_id)}[[:space:]]*$"
-    proc = run_git(
+    proc = _tc.run_git(
         ["-C", str(worktree_root), "log", "-1", "--format=%H", "-E", f"--grep={pattern}", f"{base}..HEAD"]
     )
     sha = proc.stdout.strip() if proc.ok else ""
@@ -881,6 +883,37 @@ def _retest_covers_targeted_set(li, params: dict, fresh: Optional[dict]) -> bool
     return bool(ran) and (required - dropped) <= ran
 
 
+def _names_every_failure(status: object, count: object, ids: list) -> bool:
+    """False for a red verdict that names no test, or fewer than its own failure count."""
+    failed = count if isinstance(count, int) else 0
+    return len(set(ids)) >= failed and (bool(ids) or status not in ("fail", "error"))
+
+
+def _retest_settles_disagreement(li, params: dict, fresh: Optional[dict]) -> bool:
+    """True when ``fresh`` is a green retest covering the recorded targeted set, with nothing dropped, whose log shows
+    a pass for every test either verdict names failing. A red one landed as foreign or unmeasured, a named test that was
+    skipped, deselected or not selected, and a red verdict that leaves a failure unnamed settle nothing."""
+    from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+    from coordinator_core.ops.dispatch_emit import retest_targeted
+
+    if fresh is None or fresh.get("status") != "pass" or fresh.get("dropped") or fresh.get("failed_tests"):
+        return False
+    if fresh.get(retest_targeted.PYTEST_STATUS_KEY, "pass") != "pass":
+        return False
+    aggregate = ltt.targeted_test_verdict(params) or {}
+    if not retest_targeted._recorded_targeted_set(params, aggregate) or not _retest_covers_targeted_set(li, params, fresh):
+        return False
+    reverify = ltt.reverify_record(params) or {}
+    listed = ltt._aggregate_failing(aggregate)
+    if not _names_every_failure(aggregate.get("status"), aggregate.get("tests_failed"), listed):
+        return False
+    if not _names_every_failure(ltt.reverify_verdict(reverify), reverify.get("tests_failed"), reverify.get("failing") or []):
+        return False
+    named = {*listed, *ltt.reverify_live_failing(reverify)}
+    passed = fresh.get("passed_tests")
+    return bool(named) and isinstance(passed, list) and all(n in passed for n in named)
+
+
 def _claim_provenance(findings: list) -> tuple[list, list]:
     """``(refusing, provenance)``: the claim findings (peer hunks, out-of-ask, unresolved importer)
     leave the refusal list and are recorded; a reason ``is_refusal`` names stays. No process spawn."""
@@ -1087,7 +1120,11 @@ def _landing_integrity_gate(
             red = []
     findings += red
     disagreement = landing_targeted_tests.verdict_disagreement(params, fresh=fresh_any)
-    if disagreement is not None:
+    if disagreement is not None and _retest_settles_disagreement(li, params, fresh_record):
+        extra["verdict_check"] = "settled-by-retest"
+        if fresh_record.get("skips"):
+            extra["retest_skips"] = fresh_record["skips"]
+    elif disagreement is not None:
         findings.append(disagreement)
         extra["verdict_check"] = "disagree"
     findings, provenance = _claim_provenance(findings)

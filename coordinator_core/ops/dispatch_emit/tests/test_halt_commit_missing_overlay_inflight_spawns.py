@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import CommitRefused, commit_paths
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run_halt, run_artifacts
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.clean_overlay_verify import INFLIGHT_FILE
@@ -29,7 +30,7 @@ PASSING = {"targeted_tests": {"status": "pass", "tests_failed": 0, "baseline": N
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 

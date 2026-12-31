@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, run_write_prints
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -40,7 +41,7 @@ _TEST_SRC = (
 
 
 def _git(root, *args, stdin=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, input=None if stdin is None else stdin.encode("utf-8"),
         **no_console_creationflags(),

@@ -11,6 +11,9 @@ session to read; no `grok -p` resume and no keystrokes are spawned for it.
 
 `grok-coordinator -p TEXT` and `--single TEXT` run one headless turn.
 JSON output supplies the session to mark. That path does not listen.
+
+`--login NAME` starts Grok under that login, `--login auto` under the one with most allowance left
+(`subscription-allowance logins` lists them). Without it the login is Grok's own, or the default set there.
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ def grok_binary() -> str:
         raise SystemExit("grok-coordinator: grok is not on PATH")
     return found
 
+
+INSTALL_CLASS = False  # launches Grok; refreshes only the plugin copy Grok loads
 
 _VALUE_OPTIONS = frozenset("""
     --add-dir --agent --agents --allow --allowedTools --allowed-tools --cwd --debug-file
@@ -578,8 +583,32 @@ def refresh_plugin_copy() -> None:
     print(f"grok-coordinator: {what}: {' '.join(fault.split())}", file=sys.stderr)
 
 
+def take_login(argv: list[str]) -> list[str]:
+    """Drop `--login NAME|auto` and point this launch at that login's home."""
+    root = Path(__file__).resolve().parents[2]
+    if (root / "coordinator_core").is_dir() and str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    asked = any(arg == "--login" or arg.startswith("--login=") for arg in argv)
+    try:
+        from coordinator_core.subscriptions import login_choice
+    except ImportError as exc:
+        if asked:
+            raise SystemExit(f"grok-coordinator: --login needs a newer engine: {exc}") from exc
+        return argv
+    before = os.environ.get("GROK_HOME")
+    rest = login_choice.apply("grok", argv, "grok-coordinator")
+    if os.environ.get("GROK_HOME") != before:
+        try:
+            fault = login_choice.ensure_grok_plugin()
+        except Exception as exc:  # noqa: BLE001 -- a launch without the plugin beats no launch
+            fault = f"{type(exc).__name__}: {exc}"
+        if fault:
+            print(f"grok-coordinator: this login has no coordinator plugin: {' '.join(fault.split())}", file=sys.stderr)
+    return rest
+
+
 def main(argv: list[str] | None = None) -> int:
-    extra, options = _launch_options(sys.argv[1:] if argv is None else argv)
+    extra, options = _launch_options(take_login(sys.argv[1:] if argv is None else argv))
     if options.keys() & {"-v", "--version", "-h", "--help"}:
         return subprocess.call([grok_binary(), *extra], creationflags=0, **_inherit_redirected_stdio())  # popup-intentional-last-resort: grok shares the invoking console
     refresh_plugin_copy()

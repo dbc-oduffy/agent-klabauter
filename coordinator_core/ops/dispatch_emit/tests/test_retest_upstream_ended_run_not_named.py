@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_dir, git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_owner
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import release_halted_path as rhp
@@ -29,7 +30,7 @@ def _text(edits: dict | None = None) -> bytes:
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return done.stdout.strip()

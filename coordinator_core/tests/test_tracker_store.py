@@ -586,6 +586,67 @@ class TestAC1fRetroactiveReorderCharacterization:
 
 
 # ---------------------------------------------------------------------------
+# Timestamps sort as instants, never as text
+# ---------------------------------------------------------------------------
+
+
+class TestReadEventsSortsTimestampsAsInstants:
+    def _order(self, tmp_path, stamps, *, field="applied_at"):
+        repo = _make_git_repo(tmp_path / "repo")
+        # Ids run opposite to the expected order, so an id tie-break cannot pass for it.
+        records = []
+        for i, stamp in enumerate(stamps):
+            event = _event(f"evt-{len(stamps) - i}", "2026-01-01T00:00:00Z", applied_at="2026-01-01T00:00:00Z")
+            event[field] = stamp
+            records.append({**event, "sequence": len(stamps) - i, "machine": "m1"})
+        _write_shard(repo, "m1", list(reversed(records)))
+        return [e[field] for e in read_events(repo_root=repo)]
+
+    @pytest.mark.parametrize("field", ["applied_at", "observed_at"])
+    @pytest.mark.parametrize(
+        "stamps",
+        [
+            pytest.param(["2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z"], id="fraction"),
+            pytest.param(["2026-01-01T12:30:00+05:00", "2026-01-01T10:00:00Z"], id="offset"),
+            pytest.param(["2026-01-01T10:00:00Z", "2026-01-01T06:30:00-04:00"], id="negative-offset"),
+            pytest.param(
+                ["2026-01-01T10:00:00.1234567Z", "2026-01-01T10:00:00.1234568Z"], id="finer-than-microseconds"
+            ),
+            pytest.param(["2026-01-01T10:00:00", "2026-01-01T10:00:00.5+00:00"], id="no-offset-is-utc"),
+        ],
+    )
+    def test_time_order_not_text_order(self, tmp_path, field, stamps):
+        assert self._order(tmp_path, stamps, field=field) == stamps
+
+    def test_equal_instants_fall_through_to_the_next_key(self, tmp_path):
+        repo = _make_git_repo(tmp_path / "repo")
+        same = ["2026-01-01T10:00:00.500Z", "2026-01-01T10:00:00.5Z", "2026-01-01T12:00:00.5+02:00"]
+        _write_shard(
+            repo,
+            "m1",
+            [
+                {**_event(f"evt-{3 - i}", "2026-01-01T00:00:00Z", applied_at=s), "sequence": i + 1, "machine": "m1"}
+                for i, s in enumerate(same)
+            ],
+        )
+        assert [e["id"] for e in read_events(repo_root=repo)] == ["evt-1", "evt-2", "evt-3"]
+
+    @pytest.mark.parametrize("field", ["applied_at", "observed_at"])
+    def test_unusable_timestamps_sort_first_and_never_raise(self, tmp_path, field):
+        good = "0001-01-01T00:00:00+05:00"
+        bad = ["", "2026-01-01T10:00:00+99:99", "2026-13-01T10:00:00Z", 7, "yesterday", {"a": 1}]
+        ordered = self._order(tmp_path, [*bad, good], field=field)
+        assert ordered == [*bad, good]
+
+    def test_missing_observed_at_does_not_raise(self, tmp_path):
+        repo = _make_git_repo(tmp_path / "repo")
+        late = _event("evt-a", "2026-01-01T00:00:00Z", applied_at="2026-01-01T10:00:00Z")
+        bare = {"id": "evt-b", "applied_at": "2026-01-01T10:00:00Z"}
+        _write_shard(repo, "m1", [late, bare])
+        assert [e["id"] for e in read_events(repo_root=repo)] == ["evt-b", "evt-a"]
+
+
+# ---------------------------------------------------------------------------
 # AC1g — filter-is-on-applied_at-not-tier trap (cockpit-named)
 # ---------------------------------------------------------------------------
 

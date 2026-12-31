@@ -6,6 +6,7 @@ import pytest
 
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.ops.dispatch_emit import wired_check
 from coordinator_core.ops.dispatch_emit.tests.test_requirements_ledger_design_rows import REL, run  # noqa: F401
 
 
@@ -56,10 +57,34 @@ def test_apply_verdict_lands_hand_built_fixture_evidence_partial_with_no_met_by(
     assert not row.get("met_by")
 
 
+def _rerun(monkeypatch, passed: bool) -> list:
+    """The cited command is re-run at the landed tree; its result is stubbed, the commands asked for are returned."""
+    ran: list = []
+
+    def rerun(root, command, *_a, **_k):
+        ran.append(command)
+        return {"passed": passed, "reason": "" if passed else "exit 3", "output": ""}
+
+    monkeypatch.setattr(wired_check, "rerun_wired_check", rerun)
+    return ran
+
+
 @pytest.mark.parametrize("extra", [{"evidence_entry_point": rr.EVIDENCE_PRODUCTION}, {}])
-def test_apply_verdict_production_or_absent_lands_met(run, extra):
+def test_apply_verdict_production_or_absent_lands_met(run, monkeypatch, extra):
     root, ledger, target = _met_ledger(run)
+    ran = _rerun(monkeypatch, passed=True)
     rl.apply_verdict(root, REL, _verdict(ledger, target, **extra), run_id="run-1", sha="abc")
     row = _status(root, target.id)
+    assert ran == ["consumer --run"]
     assert row["status"] == rr.STATUS_MET
     assert row["met_by"] == ["run-1@abc"]
+
+
+def test_apply_verdict_production_evidence_whose_rerun_fails_lands_partial(run, monkeypatch):
+    root, ledger, target = _met_ledger(run)
+    _rerun(monkeypatch, passed=False)
+    rl.apply_verdict(
+        root, REL, _verdict(ledger, target, evidence_entry_point=rr.EVIDENCE_PRODUCTION), run_id="run-1", sha="abc"
+    )
+    row = _status(root, target.id)
+    assert row["status"] == rr.STATUS_PARTIAL and not row.get("met_by")

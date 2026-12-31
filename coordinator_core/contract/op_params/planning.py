@@ -46,6 +46,7 @@ _KEYS = {
     "plan.readiness_verdict": "base_ref coverage plan plan_path premise reviews",
     "plan.reapprove_mechanical_tags": "plan plan_path",
     "plan.reapprove_reviewed_body": "plan plan_path review_sidecar",
+    "plan.record_landed": "apply limit offset targets",
     "plan.record_residue_rulings": "on rulings run_id",
     "plan.repin_register": "plan premise_check",
     "plan.seam_fix": "dry_run order plans",

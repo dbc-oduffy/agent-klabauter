@@ -33,7 +33,7 @@ def _label(call: str) -> str:
 
 
 #: The one-line status re-asks, by label and the words that say they do no work.
-_STATUS_REASKS = {"'lost-reply-reask:": "Do no new work.", "'status-reask:": "no new work is owed"}
+_STATUS_REASKS = {"'lost-reply-reask:": "Do no new work.", "'status-reask:": "Do no new work."}
 
 
 def _expected_markers(call: str) -> int:

@@ -222,7 +222,7 @@ from coordinator_core.bash_guards._dc_git_shared import (
     _ps_git_bypass_segments,
 )
 from coordinator_core.bash_guards._dc_git_misc import (
-    check_removal_from_cwd,
+    check_move_from_inside_cwd,
     _BYPASS_FLAG_TOKENS,
     _BYPASS_GPGSIGN_FALSE_RE,
     _BYPASS_HEAD_RE,

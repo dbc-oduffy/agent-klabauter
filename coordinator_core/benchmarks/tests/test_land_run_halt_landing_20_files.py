@@ -2,14 +2,42 @@
 
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 
 import pytest
 
+from coordinator_core import temp_layout
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.benchmarks import record_corpus
+from coordinator_core.testing import git_setup
+from coordinator_core.win_portability import no_console_creationflags
 
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+def _shared_under(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Point `shared_corpus` at `folder`: its managed dir lives until exit and counts as a leak."""
+    real = temp_layout.make_managed_temp_dir
+    numbers = itertools.count()
+
+    def fake(prefix, repo_root=None):
+        if prefix != "record-corpus":
+            return real(prefix, repo_root)
+        path = folder / f"record-corpus-{next(numbers)}"
+        path.mkdir(parents=True)
+        return path
+
+    monkeypatch.setattr(record_corpus, "_SHARED", {})
+    monkeypatch.setattr(temp_layout, "make_managed_temp_dir", fake)
+
+
+def _source_repo(source: Path) -> Path:
+    """`source` as a repository: a working copy may only be made inside one."""
+    source.mkdir(parents=True)
+    git_setup.run(["git", "init", "-q", str(source)], check=True, **no_console_creationflags())
+    return source
 
 
 def _whole(case: str, ms: float, committed: bool) -> prof.AxisRow:
@@ -32,9 +60,51 @@ def test_the_fixture_names_twenty_files_split_between_products_and_tests() -> No
         prof.halt_landing_paths(1)
 
 
-def test_a_small_halt_landing_commits_for_both_kinds_and_reaches_its_steps(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
+def _second_case_copies(monkeypatch: pytest.MonkeyPatch, root: Path, runs: int) -> int:
+    from coordinator_core.ops.dispatch_emit.halted_withheld_index import INDEX_DIR
+
+    source = _source_repo(root / "source")
+    for i in range(runs):
+        run = source / "state" / "warp" / f"peer-{i:04d}"
+        run.mkdir(parents=True)
+        (run / "run.json").write_text("{}\n", encoding="utf-8")
+    (source / INDEX_DIR / "other").mkdir(parents=True)
+    (source / INDEX_DIR / "other" / "entry").write_text("1", encoding="utf-8")
+    _shared_under(monkeypatch, root / "shared")
+
+    build = prof.build_halt_landing_fixture
+    at_entry: list = []
+    peers_seen: list = []
+    inodes: list = []
+
+    def recording(source_root, files, case, stack, peers=None):
+        at_entry.append(record_corpus.copy_count())
+        made = build(source_root, files, case, stack, peers)
+        peers_seen.append(len(list((made[0] / "state" / "warp").glob("peer-*"))))
+        lent = (made[0] / "state" / "warp" / "peer-0000" / "run.json", made[0] / INDEX_DIR / "other" / "entry")
+        inodes.append([path.stat().st_ino for path in lent])
+        return made
+
+    monkeypatch.setattr(prof, "build_halt_landing_fixture", recording)
+    rows = prof.run_halt_landing(source, 4, attribute=False)
+    monkeypatch.setattr(prof, "build_halt_landing_fixture", build)
+    assert [r.attribution["committed"] for r in rows if r.axis == prof.WHOLE_OP] == [True, True]
+    assert peers_seen == [runs, runs]
+    assert inodes[0] == inodes[1]  # lent by rename: `copy_count` does not see a copy made outside the corpus
+    return record_corpus.copy_count() - at_entry[1]
+
+
+def test_the_second_case_copies_no_more_at_400_runs_than_at_40(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    small = _second_case_copies(monkeypatch, tmp_path / "small", 40)
+    large = _second_case_copies(monkeypatch, tmp_path / "large", 400)
+    assert small == large < 40
+
+
+def test_a_small_halt_landing_commits_for_both_kinds_and_reaches_its_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _shared_under(monkeypatch, tmp_path / "shared")
+    source = _source_repo(tmp_path / "source")
     rows = prof.run_halt_landing(source, 4, attribute=False)
 
     reached = {}

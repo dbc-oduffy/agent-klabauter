@@ -6,7 +6,7 @@ base run (sync not yet wired into `commit_paths`) is the comparison the wired ru
 zero added spawns, process time within BAR_MS.
 
 Run: `python -m coordinator_core.benchmarks.landing_worktree_sync_cost [--runs N] [--enforce-bar]`.
-Scratch lives in a managed temp dir this script removes.
+Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -17,13 +17,12 @@ import os
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from coordinator_core.benchmarks import declare_benchmark_origin
-from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.win_portability import no_console_creationflags
 
 BAR_MS = 500.0
@@ -96,7 +95,7 @@ def measure_once() -> dict:
     """One fixture build and one `commit_paths` call plus one standalone sync; the pin test's entry."""
     from coordinator_core.git.commit import commit_paths
 
-    scratch = Path(tempfile.mkdtemp(prefix="landing-sync-bench-"))
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="landing-sync-bench-")
     try:
         repo, blobs = _build(scratch)
         head = _git(repo, "rev-parse", "HEAD")

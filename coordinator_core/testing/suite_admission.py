@@ -64,16 +64,12 @@ def _physical_cores() -> int:
 def scoped_slot_count() -> int:
     """How many named-file runs fit now: ``max(1, min(physical_cores // 2, available_MB // 150))``.
 
-    Read live from ``psutil`` on every call; any failure reads as 1 (today's exclusive behaviour).
+    Read live on every call; unreadable memory reads as 1 (one run at a time).
     """
-    try:
-        import psutil
-
-        cores = _physical_cores()
-        by_ram = int(psutil.virtual_memory().available / 2**20 // SCOPED_RUN_RAM_MB)
-        return max(1, min(cores // 2, by_ram))
-    except Exception:  # contract: fail closed to one slot, never crash
+    free = _live_free_ram_mb()
+    if free is None:
         return 1
+    return max(1, min(_physical_cores() // 2, int(free // SCOPED_RUN_RAM_MB)))
 
 
 def unmeasured_slot_count() -> int:
@@ -88,12 +84,11 @@ def unmeasured_slot_count() -> int:
 
 
 def _live_free_ram_mb() -> Optional[float]:
-    try:
-        import psutil
+    """Available RAM now; None when it cannot be read."""
+    from coordinator_core.telemetry import host_sampler
 
-        return psutil.virtual_memory().available / 2**20
-    except Exception:  # contract: unreadable RAM is None, never a crash
-        return None
+    free, _total = host_sampler.avail_mb()
+    return free
 
 
 def _unmeasured_resource(index: int) -> str:

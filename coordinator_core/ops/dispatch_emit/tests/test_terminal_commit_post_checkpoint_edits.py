@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import review_edits, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     LEG_FOOTPRINT_FILE,
@@ -20,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, Commi
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("unsplit_landing", "no_ambient_session")]
 
@@ -33,7 +35,7 @@ _REVIEWED = {
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -66,7 +68,6 @@ def repo(tmp_path, monkeypatch):
 def _stage(repo: Path, footprint: list | None) -> None:
     run_dir = repo / RUN_DIR_ROOT / "run1"
     run_dir.mkdir(parents=True)
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=("a.py",)),))
     (run_dir / "commit-request.txt").write_text(render_marker(request) + "\n", encoding="utf-8")
     manifest = StageManifest(
@@ -74,6 +75,7 @@ def _stage(repo: Path, footprint: list | None) -> None:
         marker_path=f"{RUN_DIR_ROOT}/run1/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    journaled_write(repo, "run1", "a.py", "a\n")
     if footprint is not None:
         (run_dir / LEG_FOOTPRINT_FILE).write_text(json.dumps({"writes": footprint}), encoding="utf-8")
     (repo / "run.mjs").write_text(
@@ -82,7 +84,7 @@ def _stage(repo: Path, footprint: list | None) -> None:
 
 
 def _fire(repo: Path, monkeypatch) -> dict:
-    (repo / DECLARED).write_text("REVIEW_EDIT = 3\n", encoding="utf-8")
+    journaled_write(repo, "run1", DECLARED, "REVIEW_EDIT = 3\n")
     (repo / PEER).write_text("PEER_EDIT = 1\n", encoding="utf-8")
     monkeypatch.setattr(
         review_edits, "review_writes", lambda root, sid, since: {DECLARED: "agent-1", PEER: "agent-2"}

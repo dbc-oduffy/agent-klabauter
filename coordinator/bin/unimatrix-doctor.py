@@ -218,10 +218,15 @@ def default_far_sshd_log(run, no_window=0, routes=()):
 
     Asks over plain ssh without sudo, trying each of `routes` (a second network path to the same box, such as the
     tunnel alias) before the direct dial, which is the link whose failure we are classifying; a forced-command
-    relay key, a refusal or empty output on every route reads as None."""
+    relay key, a refusal or empty output on every route reads as None. A route is checked under `remote`'s box."""
     def read(remote, host):
         for target in dict.fromkeys([*routes, remote]):
-            cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", "-o", "ConnectTimeout=5", target, FAR_LOG_CMD]
+            held = []
+            if target != remote:
+                box = _load("unimatrix_box_mux", "lib/unimatrix_box_mux.py").resolve_remote(remote)[1]
+                held = ["-o", f"HostKeyAlias={box}", "-o", "StrictHostKeyChecking=accept-new"]
+            cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "AddressFamily=inet", *held, "-o", "ConnectTimeout=5", target,
+                   FAR_LOG_CMD]
             try:
                 r = run(cmd, capture_output=True, timeout=15, creationflags=no_window)
             except (OSError, subprocess.SubprocessError):
@@ -1053,6 +1058,20 @@ def confirm(name, ctx, out, sessions_dir=None, deliveries=None, channel=None):
     return 1
 
 
+def cloud_report(door, run, out) -> int:
+    """What `unimatrix-https check` says, or why it cannot run."""
+    if not door.program().is_file():
+        print(f"problem: {door.program()} is missing; run unimatrix-install", file=out)
+        return 1
+    try:
+        done = run([str(door.program()), "check"], capture_output=True, timeout=180)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"problem: unimatrix-https check did not run: {type(exc).__name__}", file=out)
+        return 1
+    print(done.stdout.decode("utf-8", "replace").rstrip(), file=out)
+    return 1 if done.returncode else 0
+
+
 def main(argv=None, run=subprocess.run, resolve=socket.getaddrinfo, connect=socket.create_connection,
          authorized_keys=None, self_names=None, platform=None, out=None, roster=None,
          autolink=None, far_sshd_log=None, launchctl_list=None, relay_ps=None, environ=None, read_key=None,
@@ -1073,6 +1092,9 @@ def main(argv=None, run=subprocess.run, resolve=socket.getaddrinfo, connect=sock
         # Every check below roots at the settings home; unset, it is the one finding.
         print(f"problem: {exc}", file=out)
         return 1
+    if roster._core_module("cloud_door").configured():
+        # Every other line of this report is about ssh links, which a cloud session does not have.
+        return cloud_report(roster._core_module("cloud_door"), run, out)
     mem = al._membership()
     plat = platform or sys.platform
     relay = _load("unimatrix_relay_doctor", "unimatrix-relay.py")

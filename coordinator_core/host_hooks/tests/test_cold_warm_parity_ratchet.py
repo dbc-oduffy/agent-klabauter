@@ -62,7 +62,7 @@ def test_every_irreversible_guard_outside_the_bash_chain_is_a_patch_or_hook_guar
 
     write_modules = {p.stem.replace("_", "-") for p in Path(write_guards.__file__).parent.glob("*.py")}
     hook_modules = {p.stem.replace("_", "-") for p in Path(hooks.__file__).parent.glob("*.py")}
-    outside = _irreversible_registry() - _bash_dispatch_guard_names()
+    outside = _irreversible_registry() - _bash_dispatch_guard_names() - set(deny_registry.RUST_ONLY_GUARDS)
     assert outside <= write_modules | hook_modules, outside - (write_modules | hook_modules)
     assert outside & write_modules == set(cold_chain.PATCH_DENY_GUARDS)
 

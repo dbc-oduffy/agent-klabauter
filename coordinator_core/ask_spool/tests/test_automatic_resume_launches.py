@@ -629,3 +629,68 @@ def test_a_run_that_waited_at_the_switch_on_is_launched_once(tmp_path, monkeypat
     assert fx.fire.calls == starts
     if not starts:
         assert replay.entry(fx)["recovery_retired"] == auto_resume_gate.OLD_CAUSE
+
+
+@pytest.mark.parametrize("incomplete, bar", [([], "landed-then-marked-failed"), (["C2"], None)])
+def test_a_run_whose_fire_landed_everything_is_never_started_again(tmp_path, monkeypatch, incomplete, bar):
+    """Its marker says halted all the same; a partial landing still resumes for its open rows."""
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    run = "ask-20261225T070000-abcdef"
+    fire = {"run_id": run, "outcome": "failed", "error": "RuntimeError: engine criterion is indeterminate",
+            "landing": {"committed": True, "sha": "a" * 40, "criterion_status": "indeterminate"},
+            "result": {"schema": "wake-digest", "completed": True, "incomplete": incomplete}}
+    monkeypatch.setattr(staged_stall, "fire_records_for_run", lambda root, run_id: [(tmp_path / "f.json", fire)])
+    assert auto_resume_gate.barred(tmp_path, run) == bar
+    assert auto_resume_gate.barred(tmp_path, "ask-20261225T070000-fedcba") is None
+
+
+def _engine_made_run(root, run_id, resumed_from, *, stage=None, engine=True, halted_at="2026-12-25T06:21:28+00:00"):
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    _run_records(root, run_id, halted="minted_without_dispatch", halted_at=halted_at, resumed_from=resumed_from)
+    (replay._record_dir(root, run_id) / "run-stage.json").write_text(json.dumps({"stage": "halted", "phase": "review", **stage}), encoding="utf-8")
+    submission = root / RUN_DIR_ROOT / run_id / "submission.json"
+    submission.parent.mkdir(parents=True, exist_ok=True)
+    call = json.dumps([str(root), "dlv", "predecessor", resumed_from]) if engine else "toolu_1"
+    submission.write_text(json.dumps({"run_id": run_id, "session_id": "sess-1", "tool_use_id": call}), encoding="utf-8")
+
+
+@pytest.mark.auto_resume_live
+@pytest.mark.parametrize("engine", [True, False])
+def test_a_run_the_engine_made_before_the_switch_is_as_old_as_the_request_it_continues(tmp_path, monkeypatch, engine):
+    """Seen on 25 December: requests of 19 December, resumed at 05:29Z by the version before, one of which failed at 06:43Z.
+    The owner's own resume that fails after the switch is new work."""
+    switch = datetime(2026, 12, 25, 6, 36, 42, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(auto_resume_gate, "since", lambda: switch)
+    old, made = "ask-20261219T144709-b00aa9", "warp-made-up-20261225T052925-52c606"
+    _run_records(tmp_path, old, halted="room", halted_at="2026-12-19T14:50:00+00:00")
+    _engine_made_run(tmp_path, made, old, stage={"last_activity_at": "2026-12-25T06:43:01Z"}, engine=engine)
+    assert auto_resume_gate.stopped_at(tmp_path, made) > switch
+    assert auto_resume_gate.too_old(tmp_path, made) is engine
+
+
+@pytest.mark.auto_resume_live
+@pytest.mark.parametrize("asked, made, old", [("20261216T100000", "20261225T023100", True), ("20261225T070000", "20261225T080000", False)])
+def test_an_executing_run_the_sweep_halts_after_the_switch_keeps_the_age_of_its_chain(tmp_path, monkeypatch, asked, made, old):
+    """Seen on the Mac: made at 02:31Z for a request of 16 December, still marked executing. What this engine resumes stays free."""
+    switch = datetime(2026, 12, 25, 6, 36, 42, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(auto_resume_gate, "since", lambda: switch)
+    first, middle, last = f"ask-{asked}-aaaaaa", f"warp-m-{asked}-bbbbbb", f"warp-m-{made}-cccccc"
+    _run_records(tmp_path, first, halted="ledger-check", halted_at=f"2026-12-{asked[6:8]}T{asked[9:11]}:30:00+00:00")
+    _run_records(tmp_path, middle, halted="ledger-check", halted_at=f"2026-12-{asked[6:8]}T{asked[9:11]}:40:00+00:00", resumed_from=first)
+    _engine_made_run(tmp_path, last, middle, stage={"phase": "executing", "last_activity_at": "2026-12-25T08:30:00Z"},
+                     halted_at="2026-12-25T09:00:00+00:00")
+    assert auto_resume_gate.too_old(tmp_path, last) is old
+
+
+@pytest.mark.auto_resume_live
+def test_the_sweeps_own_stamp_is_not_the_last_sign_of_the_run(tmp_path, monkeypatch):
+    """Seen on 25 December: a run last started at 03:33Z, halted by the sweep at 06:37:17Z, which stamped its stage too."""
+    switch = datetime(2026, 12, 25, 6, 36, 42, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(auto_resume_gate, "since", lambda: switch)
+    run = "warp-made-up-20261225T031600-0b2541"
+    _engine_made_run(tmp_path, run, "ask-20261225T025551-10f22a", engine=False, halted_at="2026-12-25T06:37:17.181794+00:00",
+                     stage={"last_activity_at": "2026-12-25T06:37:17Z", "wall_started_at": "2026-12-25T03:33:00Z", "started_at": "2026-12-25T03:16:02Z"})
+    assert auto_resume_gate.stopped_at(tmp_path, run) == datetime(2026, 12, 25, 3, 33, tzinfo=timezone.utc).timestamp()
+    assert auto_resume_gate.too_old(tmp_path, run)

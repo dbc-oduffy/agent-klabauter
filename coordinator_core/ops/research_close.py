@@ -1336,17 +1336,19 @@ def _close_archived(
             shared.update(_evidence_refusal("state_unreadable", committed=True))
             shared["halted"] = "criterion_not_met"
     if open_rows:
+        from coordinator_core.ops._research_sizing import close_refire_action
         from coordinator_core.ops.dispatch_emit.ask_compose import HALT_CRITERION_NOT_MET
-        from coordinator_core.warp_fire import fire_command
+
+        next_step, next_action = close_refire_action(worktree, meta["sizing_rel"])
 
         shared.update(
             exit_code=1,
             deliverable=False,
             halted=HALT_CRITERION_NOT_MET,
             fact=_open_rows_fact(open_rows),
-            next="the fire starts the build, not research; or re-run research.close with met_by naming the landed commit per open row",
+            next=next_step,
             open_rows=open_rows,
-            next_action={"op": "engine-ask refire", "fire": fire_command(meta["sizing_rel"])},
+            next_action=next_action,
             close_with={"op": "research.close", "params": {"met_by": {r["id"]: "<landed commit sha>" for r in open_rows}}},
         )
     gaps, pm_decisions = _synthesis_notes(sources)

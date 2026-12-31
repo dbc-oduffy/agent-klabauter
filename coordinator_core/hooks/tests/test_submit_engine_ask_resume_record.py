@@ -152,11 +152,11 @@ def test_stored_gate_halt_is_a_named_refusal(tmp_path: Path, seams) -> None:
     assert spawned == [] and emitted == []
 
 
-def _refused_repo(tmp_path: Path, retry_not_before) -> Path:
+def _refused_repo(tmp_path: Path, retry_not_before, why: str = "needs the PM") -> Path:
     root = _repo(tmp_path, record=False)
     rd = root / RECORD_DIR_ROOT / HALTED_ID
     fp = hrr.fingerprint_for_run(root, rd, SIZING_REL, PLAN_REL)
-    verdict = {"refused": ["needs the PM"], "halt": {"kind": "SizingFireRefused", "reason": "needs the PM"}}
+    verdict = {"refused": [why], "halt": {"kind": "SizingFireRefused", "reason": why}}
     hrr.write(
         rd,
         hrr.build_record(
@@ -236,6 +236,62 @@ def test_a_refire_carrying_its_own_params_is_not_served_the_halt_time_script(tmp
     assert result is None and env is not None
     assert [c.emit_params.get("stop_after") for c in launched] == ["plan"]
     assert spawned == []
+
+
+def test_a_refire_in_the_cloud_is_served_the_halt_time_script(
+    tmp_path: Path, seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cloud approves cross-repo writes for every call, the one that composed the stored script included, so the
+    approval is not the call's own: a refire goes on from the stored script in the same run."""
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    spawned, emitted, emit = seams
+    root = _repo(tmp_path)
+    env = mod.evaluate(_payload(root), emit=emit)
+    assert _hso(env)["updatedInput"]["scriptPath"] == str(root / STORED_REL)
+    assert HALTED_ID in _hso(env)["additionalContext"]
+    assert spawned == [] and emitted == []
+
+
+def test_an_approval_given_on_a_box_reaches_the_launcher(tmp_path: Path, seams) -> None:
+    root = _repo(tmp_path)
+    launched: list = []
+
+    def launch(r, parent_id, children, session_id):
+        launched.extend(children)
+        return r / "scratch" / "launcher.workflow.mjs"
+
+    env, result = mod._resume_route(root, SIZING_REL, _payload(root), {"cross_repo_approved": True}, "s1", launch)
+    assert result is None and env is not None
+    assert [(c.run_id, c.emit_params.get("cross_repo_approved")) for c in launched] == [(HALTED_ID, True)]
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_an_approval_answers_a_stored_refusal_that_asked_for_it(
+    tmp_path: Path, seams, monkeypatch: pytest.MonkeyPatch, cloud
+) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import CrossRepoApprovalNeeded, check_cross_repo_writes
+
+    spawned, emitted, emit = seams
+    root = tmp_path / "home"
+    root.mkdir()
+    (tmp_path / "sibling" / ".git").mkdir(parents=True)
+    row = SimpleNamespace(id="a", writes=[str(tmp_path / "sibling" / "x.py")], writes_under=())
+    with pytest.raises(CrossRepoApprovalNeeded) as needed:
+        check_cross_repo_writes([row], root, env={})
+    _refused_repo(root, time.time() + 600, str(needed.value))
+    assert _hso(mod.evaluate(_payload(root), emit=emit))["permissionDecision"] == "deny"
+    if cloud:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+        payload = _payload(root)
+    else:
+        payload = _payload(root)
+        payload["tool_input"]["args"]["cross_repo_approved"] = True
+    env = mod.evaluate(payload, emit=emit)
+    assert _hso(env)["permissionDecision"] == "allow"
+    assert HALTED_ID in Path(_hso(env)["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
+    assert emitted == []
 
 
 def _sleeping(calls: list, label: str, seconds: float = 1.5):

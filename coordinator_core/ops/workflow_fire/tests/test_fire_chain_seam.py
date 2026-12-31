@@ -25,6 +25,7 @@ _PINNED_ARGV = [
     *CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS,
     "--plugin-dir",
     "/plug",
+    "--disable-slash-commands",
     "--model",
     "haiku",
     "--max-turns",

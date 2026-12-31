@@ -56,17 +56,6 @@ from coordinator_core.bash_guards.tests.guard_message_capture import (
 #: `_EXEMPTION_FIXTURES` below) the exemption covers -- it is not itself
 #: interpreted by this module beyond dead-entry lookup.
 GUARD_MESSAGE_EXEMPTIONS: Dict[Tuple[str, str], str] = {
-    ("guard-repo-setup-claude-home-refusal", "guard-repo-setup-claude-home-refusal-fire"): (
-        "this text is byte-pinned to coordinator-content-repo's cold `guard-repo-setup-"
-        "claude-home-refusal.py`, whose rendered deny "
-        "`test_folded_guard_transport_parity.py::test_case2_repo_setup_"
-        "claude_home_refusal_parity` compares against this warm port after "
-        "normalization. At 233 bytes it clears the cap by 13, and every "
-        "shorter phrasing this side breaks that parity -- the cold script "
-        "is another repo's surface, so the two cannot be trimmed together "
-        "in one change. Shortening belongs in a cross-repo memo that moves "
-        "both texts at once, not a unilateral trim here."
-    ),
     ("block-reviewer-bash-outside-allowlist", "block-reviewer-bash-outside-allowlist-fire"): (
         "the two `Denied:` lines (find write/execute flags, banned "
         "metacharacter set) are structurally pinned, not decorative -- "
@@ -110,6 +99,14 @@ GUARD_MESSAGE_EXEMPTIONS: Dict[Tuple[str, str], str] = {
         "OVERRIDE-WITHHOLDING fact). None can be cut without reopening a fixed "
         "defect or losing what-was-denied information."
     ),
+    ("block-drive-root-new-dir-bash-write", "block-drive-root-new-dir-bash-write-fire"): (
+        "The refusal answers `where instead`, and the folder's name gives no hint, so it lists the four documented "
+        "roots with what each is for and the way to add one. Fewer roots would send a kept file to throwaway space; "
+        "a name that does hint (build, scratch, tools) already gets the one matching root and stays under the cap."
+    ),
+    ("block_drive_root_new_dir_write", "fire"): (
+        "The same text as the shell guard's, from `write_guards._drive_root.deny_reason`."
+    ),
 }
 
 def _mint_scratch(prefix: str) -> Path:
@@ -132,22 +129,6 @@ def _block_reviewer_bash_outside_allowlist_fire_fixture() -> Tuple[str, str, str
         "cwd": cwd,
         "agent_id": "deadbeef0123",
         "agent_type": "coordinator:code-reviewer",
-    }
-    return cmd, session_id, cwd, payload, False
-
-
-def _guard_repo_setup_claude_home_refusal_fire_fixture() -> Tuple[str, str, str, Dict[str, Any], bool]:
-    home = _mint_scratch("guard-message-exemption-home-") / ".claude"
-    home.mkdir(parents=True, exist_ok=True)
-    cmd = "python3 -m coordinator_core.install.scaffold_structure --root %s" % home
-    session_id = "guard-message-exemption-%s" % uuid.uuid4().hex
-    cwd = str(home.parent)
-    payload: Dict[str, Any] = {
-        "tool_name": "Bash",
-        "tool_input": {"command": cmd},
-        "session_id": session_id,
-        "cwd": cwd,
-        "env": {"CLAUDE_CONFIG_DIR": str(home)},
     }
     return cmd, session_id, cwd, payload, False
 
@@ -186,10 +167,6 @@ _EXEMPTION_FIXTURES: Dict[Tuple[str, str], Callable[[], Tuple[str, str, str, Dic
         "block-subagent-destructive-action",
         "block-subagent-destructive-action-fire",
     ): _block_subagent_destructive_action_fire_fixture,
-    (
-        "guard-repo-setup-claude-home-refusal",
-        "guard-repo-setup-claude-home-refusal-fire",
-    ): _guard_repo_setup_claude_home_refusal_fire_fixture,
 }
 
 

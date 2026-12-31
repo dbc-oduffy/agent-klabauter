@@ -37,7 +37,7 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _slot(root: Path) -> Path:
-    return root / "scratch" / "checkout-reuse" / "ccp"
+    return root / "scratch" / "checkout-reuse.noindex" / "ccp"
 
 
 def _fresh_dirs(root: Path) -> list[Path]:

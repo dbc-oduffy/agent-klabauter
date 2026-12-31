@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose, ask_contract, halt_p
 from coordinator_core.ops.dispatch_emit import halted_run_landed, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest, record_dir
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_own_checkpoint_not_peer_held import (  # noqa: F401
     SELF,
@@ -188,7 +189,7 @@ def test_bug39_em_row_owed_at_commit_leaves_a_halted_marker_that_resumes(tmp_pat
     halted_run.write_halt_marker(rd, halted="criterion_not_met", sizing_rel=SIZING, plan_rel="docs/plan.md", run_base_sha="a" * 40)
     assert halted_run.mark_resumed(rd)
 
-    (root / "a.py").write_text("a\n", encoding="utf-8")
+    journaled_write(root, run_id, "a.py", "a\n")
     run_dir = root / RUN_DIR_ROOT / run_id
     run_dir.mkdir(parents=True)
     request = CommitRequest(chunks=(ChunkCommit(id="C3", title="delivered code", paths=("a.py",)),), plan_path="docs/plan.md")

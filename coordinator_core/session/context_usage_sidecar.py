@@ -69,10 +69,8 @@ from __future__ import annotations
 
 import json
 import os
-import uuid
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from coordinator_core._settings_home import settings_home
 
@@ -115,8 +113,7 @@ def sidecar_path(session_id: str) -> Path:
     return settings_home().joinpath(*_SIDECAR_SUBDIR) / f"{_safe_stem(session_id)}.json"
 
 
-@dataclass(frozen=True)
-class UsageReading:
+class UsageReading(NamedTuple):
     """A sidecar reading: the harness's ``context_window`` block plus the
     wall-clock age of the stamp it was written with, computed against the
     ``now`` the caller supplied to `read_usage`."""
@@ -158,7 +155,7 @@ def write_usage(session_id: str, context_window_block: dict[str, Any], *, now: f
     # session-id-keyed corpora core.ensure_session's negative-spec names as
     # explicitly NOT sessions. Minting a meta.json here is the inverse defect.
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    tmp_path = target.parent / f".{target.name}.{os.urandom(16).hex()}.tmp"
     tmp_path.write_bytes(serialised_payload)
     os.replace(tmp_path, target)
 

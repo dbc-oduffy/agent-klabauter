@@ -123,11 +123,13 @@ _HARDCODED_RULE_SPECS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("coordinator_core/ops/",), "ops-flat"),
 )
 
-#: Rules 13-14 — repo-root plugin file; CI glue that gates the cockpit-contract release tag; appended
-#: after rule 12 so they never shadow a lower-ordinal rule.
+#: Rules 13-16 — CI glue that gates the cockpit-contract release tag; repo-root plugin file; the Rust engine with its
+#: proof machine; the function-hook plugins. Appended after rule 12 so they never shadow a lower-ordinal rule.
 _TRAILING_RULE_SPECS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((".github/scripts/",), "contract-schemas"),
     (("drive_root_write_guard.py",), "install-substrate"),
+    (("crates/", "proof/"), "native-engine"),
+    (("hooks-module/",), "hooks"),
 )
 
 _ASSEMBLER_SUFFIXES = ("_assemble", "_complete")

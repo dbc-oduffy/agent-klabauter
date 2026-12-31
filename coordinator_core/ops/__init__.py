@@ -98,6 +98,7 @@ _logger = _logging.getLogger(__name__)
 _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.box_dir_census", 'registers "box.dir_census"'),
     ("coordinator_core.ops.box_root_inventory", 'registers "box.root_inventory"'),
+    ("coordinator_core.ops.box_scratch_inputs", 'registers "box.scratch_inputs"'),
     ("coordinator_core.ops.box_memory_admit", 'registers "box_memory.admit", "box_memory.register", "box_memory.release"'),
     ("coordinator_core.ops.codex_status", 'registers "codex_status.refresh", "codex_status.snapshot"'),
     ("coordinator_core.ops.external_session", 'registers "external_session.handle"'),
@@ -298,6 +299,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.repo_setup", 'registers "repo.setup"'),
     ("coordinator_core.ops.plan_premise_carry", 'registers "plan.premise_scope", "plan.premise_record"'),
     ("coordinator_core.ops.plan_backfill_warp_executing", 'registers "plan.backfill_warp_executing"'),
+    ("coordinator_core.ops.plan_record_landed", 'registers "plan.record_landed"'),
     (
         "coordinator_core.ops.plan_repin_register",
         'registers "plan.repin_register" (2026-10-16, re-pins one plan\'s '

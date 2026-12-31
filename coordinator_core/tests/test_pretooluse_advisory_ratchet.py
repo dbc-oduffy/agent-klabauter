@@ -43,14 +43,14 @@ C0_SITE_BYTES = {
     "write:block_drive_root_new_dir_write": 143,
     "write:guard_doctrine_surface_edits": 429,
     "write:nudge_new_sh_file_naked_python": 260,
+    "write:nudge_windows_subprocess_popup": 820,
 }
 # Sites whose advisory now surfaces because an upstream guard's retired leg no
 # longer pre-empts it; capped explicitly, the totals ceiling still binds.
 FALLTHROUGH_CAPS = {
-    # The former model-pin label accounted for one 186-byte Opus response.
-    "hooks.block_ungranted_opus_subagent:check": 516 + 186,
+    "agent:enforce-agent-model-pin": 186,
+    "hooks.block_ungranted_opus_subagent:check": 516,
     "hooks.enforce_agent_dispatch_mode:_handler": 154,
-    "bash:block-worktree-sentinel-creation": 179,
     "bash:inprocess-search": 846,
     "bash:rewrite-repo-root-search": 345,
     "hooks.preuse_search_dispatch:_chain": 535,

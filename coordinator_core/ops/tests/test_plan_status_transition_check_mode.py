@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.plan_status_transition import main
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.tests.test_plan_status_transition_wiring_refusal import _plan as _wiring_plan
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ _HANDOFF = "state/handoffs/h.md"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "commit.gpgsign=false", *args],
         cwd=str(root), capture_output=True, text=True, check=True, timeout=30,
         **no_console_creationflags(),

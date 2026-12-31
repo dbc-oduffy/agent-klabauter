@@ -6,8 +6,8 @@ count and the reply receipt path when one is named. The bar is `BAR_MS` process 
 not carry `joint-land-started` reports the base shape (the verify or the leg gate runs inside the dispatch).
 `measure()` is the entry a pin test drives.
 
-Run: `python coordinator_core/benchmarks/joint_land_reply_budget.py [--enforce-bar]`. Scratch lives in a managed temp
-dir this script removes.
+Run: `python coordinator_core/benchmarks/joint_land_reply_budget.py [--enforce-bar]`. Scratch lives in a throwaway
+folder this script removes.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -25,7 +24,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
-from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.git.run import run_git
 
 #: The reply bar (DR-344): process ms before the joint call replies.
@@ -102,7 +101,7 @@ def measure() -> dict:
     from coordinator_core.ops.dispatch_emit import land_run
 
     declare_benchmark_origin()
-    scratch = Path(tempfile.mkdtemp(prefix="joint-land-reply-")).resolve()
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="joint-land-reply-").resolve()
     spawns: list = []
     real_spawn = detached_spawn.spawn_detached
     for key in ("AUTHOR", "COMMITTER"):

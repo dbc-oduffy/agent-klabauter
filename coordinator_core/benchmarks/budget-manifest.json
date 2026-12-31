@@ -370,7 +370,7 @@
       "spawn_count_budget": {
         "detached_producer_children": 2
       },
-      "_rationale": "An ordinary Stop starts no process. Each due producer (stop_producers) adds one detached child: the disk-budget sweep once per 6 h, the freshness probes once per 6 h or per HEAD move at least 300 s after the last check. Counted by coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py with exact equality."
+      "_rationale": "An ordinary Stop starts no process. Each due producer (stop_producers) adds one detached child: the disk-budget sweep once per 6 h, the freshness probes once per HEAD move at least 300 s after the last check, and once a day where HEAD does not move. Counted by coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py with exact equality."
     },
     "dispatch.record_halted_run_landed": {
       "target_ms": 300,
@@ -544,7 +544,7 @@
         "plugin_dir_resolved": 1,
         "plugin_dir_shim_fallback": 2
       },
-      "_rationale": "The wait=false path of fire.fire_workflow: in-process plugin-dir resolution (_native_plugin_dir, no spawn) then one detached `claude -p` child Popen; the claude-author --print-plugin-dir shim is a fallback that adds one spawn ahead of the child. Op process time with the child spawn stubbed measured 1.0 to 1.5 ms over five warm runs (time.process_time), so target_ms 20 leaves headroom for load noise and sits far under the 500ms brightline. The detached child and the startup liveness poll are background work outside this row: the row governs the op's own process time and spawn count, never the child's session or wall clock. Counted by coordinator_core/ops/workflow_fire/tests/test_fire_spawn_count.py with exact equality."
+      "_rationale": "The wait=false path of fire.fire_workflow: in-process plugin-dir resolution (registered_coordinator_dir, no spawn) then one detached `claude -p` child Popen; the claude-author --print-plugin-dir shim is a fallback that adds one spawn ahead of the child. Op process time with the child spawn stubbed measured 1.0 to 1.5 ms over five warm runs (time.process_time), so target_ms 20 leaves headroom for load noise and sits far under the 500ms brightline. The detached child and the startup liveness poll are background work outside this row: the row governs the op's own process time and spawn count, never the child's session or wall clock. Counted by coordinator_core/ops/workflow_fire/tests/test_fire_spawn_count.py with exact equality."
     },
     "dispatch.test_leg": {
       "target_ms": 300,

@@ -76,14 +76,12 @@ def _installed_record() -> 'Path | None':
     # invariant: mirrors client._cli_installed_record: None where _settings_home.settings_home() raises
     # ValueError, nothing stripped. This file is installed without coordinator/lib, so it imports nothing.
     try:
-        claude_home = os.environ.get('CLAUDE_HOME', '')
-        if claude_home:
-            trimmed = claude_home.rstrip('/\\')
+        base: 'Path | None' = Path(os.environ.get('CLAUDE_HOME') or Path.home())
+        if os.environ.get('CLAUDE_HOME'):
+            trimmed = os.environ['CLAUDE_HOME'].rstrip('/\\')
             leaf = trimmed[max(trimmed.rfind('/'), trimmed.rfind('\\')) + 1:]
-            refused = leaf.casefold() == '.claude' or not Path(claude_home).root
-            base = None if refused else Path(claude_home)
-        else:
-            base = Path.home()
+            if leaf.casefold() == '.claude' or not base.root:
+                base = None
         override = os.environ.get('COORDINATOR_SETTINGS_HOME', '')
         if override:
             home = Path(override)

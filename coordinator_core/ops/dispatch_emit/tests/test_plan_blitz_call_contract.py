@@ -13,6 +13,7 @@ from pathlib import PurePath
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli, plan_blitz_args
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_op_sizing_emit import REL, _mjs, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.conftest import unshare_consts
 from coordinator_core.win_portability import no_console_creationflags
@@ -48,7 +49,7 @@ _ROUTE_PARAMS = [
 def _arrange(repo, route) -> None:
     if route == "ask":
         return
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, "M")
 
 

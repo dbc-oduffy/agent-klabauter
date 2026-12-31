@@ -18,9 +18,9 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -28,11 +28,6 @@ from typing import Any, Callable
 INSTALL_CLASS = False  # read-only measurement; see door_install.declared_install_class
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import ensure_engine_on_path  # noqa: E402
-
-ensure_engine_on_path(__file__)
 
 THREAD_CAP_VARS = (
     "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -256,6 +251,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=DEFAULT_RUNS)
     parser.add_argument("--child-cold", nargs=2, metavar=("PARENT", "TAG"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
     for var in THREAD_CAP_VARS:
         os.environ.setdefault(var, THREAD_CAP)
     if args.child_cold:
@@ -278,9 +277,10 @@ def main(argv: list[str] | None = None) -> int:
 
     emit(installed_entries())
     with contextlib.ExitStack() as stack:
-        from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: PLC0415
 
-        parent = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="codex-hook-budget-", dir=managed_tempdir(), ignore_cleanup_errors=True)))
+        parent = mkdtemp_for_clone(REPO_ROOT, prefix="codex-hook-budget-")
+        stack.callback(shutil.rmtree, parent, True)
         stack.enter_context(fixture_settings_home(parent))
         for index in range(args.runs):
             emit(measure_cold(parent / f"cold{index}", f"cold{index:02d}"))

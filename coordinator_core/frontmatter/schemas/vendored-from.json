@@ -60,9 +60,9 @@
     "mirror_blob": "3ff80d131038da25e7ec64c24115622ff4a47170"
   },
   "goal.schema.json": {
-    "blob": "3810bd754326a81eaa59fa9f7f4c466a9084cca0",
-    "doe_commit": "ccd0645b195c55122837d6e98f6c749e4d17c363",
-    "mirror_blob": "0a7f05b873553382db467c1f6b11419c95e88dd8"
+    "blob": "47b0fe3a6edcbb5410245b3313e8f4996fd5d94e",
+    "doe_commit": "9e6987ae1b0ca7ce91d5e58b7af22ceb3adf6447",
+    "mirror_blob": "a3f1193023702cedd56abb364d465f4d6cd93b03"
   },
   "handoff-archived.schema.json": {
     "blob": "614054dc6fafab25e44beb78a2aa0825604d1462",
@@ -70,9 +70,9 @@
     "mirror_blob": "28c7233a59ab4a09ef85a9be562a51ea63e1273e"
   },
   "handoff.schema.json": {
-    "blob": "57242e07b1f2f3ec6e240171de9a4e0710d553e4",
-    "doe_commit": "e9af20938ae2737f80f146692ebe0662a0f6503d",
-    "mirror_blob": "f73d157e82770f3a588c4fd653d978a5f516f621"
+    "blob": "55d625ce64c6588b050dcfb14a747c07e8ba87bf",
+    "doe_commit": "9e6987ae1b0ca7ce91d5e58b7af22ceb3adf6447",
+    "mirror_blob": "6a69d48a282ff58bd213b2956ce7194d63b23c4a"
   },
   "health-status.schema.json": {
     "blob": "d31ddbff5b35ca0c760aabe3d02de903d19550d8",
@@ -190,9 +190,9 @@
     "mirror_blob": "467b8cdc9a21013cf518fae9065398d22755d8c6"
   },
   "sizing-object.schema.json": {
-    "blob": "a7ffb2c9f94e9400f830d3ba37ad02c7863ff78c",
-    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
-    "mirror_blob": "a7ffb2c9f94e9400f830d3ba37ad02c7863ff78c"
+    "blob": "6f108bd74e2177f76ab836caca8e2cb713a1f068",
+    "doe_commit": "9e6987ae1b0ca7ce91d5e58b7af22ceb3adf6447",
+    "mirror_blob": "529e9feb846aa23052297dac356113c4b122e8d4"
   },
   "spike-result.schema.json": {
     "blob": "7841a771783db326b190cb7cbf47aa94353d2b65",

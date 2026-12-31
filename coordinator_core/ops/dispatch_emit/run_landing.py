@@ -356,10 +356,8 @@ class _CheckinForm:
         if kind == "raw":
             return data
         if kind == "auto":
-            if b"\r" in data and self._autocrlf():
-                from coordinator_core.git import content_hash
-
-                return content_hash._autocrlf_checkin_normalize(data)
+            if b"\r" in data and self._autocrlf() == "true":
+                return self._gc.autocrlf_checkin_bytes(self.root, rel, data)
             return data
         return self._gc._checkin_bytes(self.root, rel, data, self._autocrlf)
 
@@ -924,12 +922,14 @@ def _after_landing(root: Path, params: dict, request, book: SimpleNamespace, by_
 
 def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set, chunk_ids: list, sha: str,
                  run_id: str, extra_paths: list) -> dict:
-    """RL-11: flip the landed chunks' plan rows `open` -> `coded` at `sha`, and land those plan edits plus the
-    register writes in one in-process follow-up commit. It is a second commit because the stamp names
-    the landing's own sha, which cannot be inside the tree that sha hashes; the first commit carries
-    every trailer and record, so a re-fire sees one landing and one stamp. A row whose chunk landed no
-    changed path closes `coded` with the no-change detail."""
+    """RL-11: flip the landed chunks' plan rows `open` -> `coded` at `sha`, advance a plan with no open row
+    left to `landed`, and land those plan edits plus the register writes in one in-process follow-up
+    commit. It is a second commit because the stamp names the landing's own sha, which cannot be inside
+    the tree that sha hashes; the first commit carries every trailer and record, so a re-fire sees one
+    landing and one stamp. A row whose chunk landed no changed path closes `coded` with the no-change
+    detail. `rows_coded` names only the plans whose rows flipped, not a status-only advance."""
     from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
+    from coordinator_core.ops.dispatch_emit.landed_run_rows import land_if_rows_closed
     from coordinator_core.ops.dispatch_emit.plan_row_coding import NOOP_DETAIL, flip_rows_coded, source_rows_by_plan
     from coordinator_core.ops.spine_dump import SpineWriteRefused
     from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
@@ -958,7 +958,8 @@ def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set
             except SpineWriteRefused as exc:
                 restore()
                 return {"coded_stamp_error": f"{rel}: stamped spine refused: {exc}"}
-            if not flipped:
+            updated = land_if_rows_closed(updated, root)
+            if updated == original:
                 continue
             invalid = check_plan_tasks_source(updated)
             if invalid is not None and check_plan_tasks_source(original) is None:
@@ -966,12 +967,18 @@ def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set
                 return {"coded_stamp_error": f"{rel}: stamped spine fails schema: {invalid}"}
             replace_text(root / rel, updated)
             originals[rel] = original
-            rows_coded[rel] = flipped
-    paths = sorted(set(rows_coded) | set(extra_paths))
+            if flipped:
+                rows_coded[rel] = flipped
+    paths = sorted(set(originals) | set(extra_paths))
     if not paths:
         return {"rows_coded": {}, "coded_sha": None}
     n = sum(len(v) for v in rows_coded.values())
-    message = f"mark {n} rows coded ({sha[:7]})" if n else f"register writeback ({sha[:7]})"
+    if n:
+        message = f"mark {n} rows coded ({sha[:7]})"
+    elif originals:
+        message = f"move plan to landed ({sha[:7]})"
+    else:
+        message = f"register writeback ({sha[:7]})"
     message = _stamp_message(root, message)
     from coordinator_core.session import landing_hold
 

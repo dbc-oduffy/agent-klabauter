@@ -229,7 +229,7 @@ def land_scratch(repo: Path, rels: list, gate: bool = False) -> dict:
                     kind = kinds[key]
                 if kind == "raw":
                     pass
-                elif kind == "auto" and autocrlf():
+                elif kind == "auto" and autocrlf() == "true":
                     data = content_hash._autocrlf_checkin_normalize(data)
                 else:
                     data = gc._checkin_bytes(repo, rel, data, autocrlf)

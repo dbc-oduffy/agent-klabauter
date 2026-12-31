@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm import dispatch_ack, server
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _WAIT_SECS = 60.0
@@ -103,6 +104,13 @@ def here(monkeypatch):
     return frames
 
 
+@pytest.fixture
+def time_for_a_fresh_worker(monkeypatch):
+    """Which worker answers is the question here; on a busy box the replacement starts later than a hook may wait."""
+    monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _WAIT_SECS)
+    monkeypatch.setattr(server, "_HEAL_RETRY_WAIT_SECS", _WAIT_SECS)
+
+
 def _boot(ctx, guard):
     done, _ = server.concurrent.futures.wait(ctx._prewarm_pool(guard), timeout=_WAIT_SECS)
     assert done, "the workers never booted"
@@ -136,7 +144,7 @@ def test_a_real_guard_still_denies_after_the_pool_broke_idle(ctx, tmp_path, shap
 def _repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     return repo
 
 
@@ -256,7 +264,9 @@ def test_a_place_is_given_back_when_no_thread_can_start(ctx, here, monkeypatch):
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
-def test_a_question_whose_worker_died_answering_is_answered_by_a_fresh_worker(ctx, tmp_path, here, shape):
+def test_a_question_whose_worker_died_answering_is_answered_by_a_fresh_worker(
+    ctx, tmp_path, here, shape, time_for_a_fresh_worker
+):
     _boot(ctx, True)
     ran = tmp_path / "ran"
 
@@ -267,7 +277,9 @@ def test_a_question_whose_worker_died_answering_is_answered_by_a_fresh_worker(ct
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
-def test_a_question_that_ends_two_workers_is_sent_cold_never_run_here(ctx, tmp_path, here, shape):
+def test_a_question_that_ends_two_workers_is_sent_cold_never_run_here(
+    ctx, tmp_path, here, shape, time_for_a_fresh_worker
+):
     """It may be what ended them; run in the server process it would end the engine."""
     _boot(ctx, True)
     ran = tmp_path / "ran"
@@ -342,6 +354,7 @@ def _no_worker_for_a_second_ask(ctx, monkeypatch) -> list:
     return log
 
 
+@pytest.mark.deliberate_wall_clock(reason="the worker is gone; the deadline must end the wait for its cause")
 @pytest.mark.parametrize("arrives", [True, False], ids=["late", "never"])
 def test_the_cause_of_a_lost_worker_is_waited_for_within_the_deadline(ctx, tmp_path, here, monkeypatch, arrives):
     from coordinator_core.hooks import _unjudged_work_loss as loss
@@ -412,6 +425,31 @@ def test_a_question_asked_again_stays_inside_the_hook_budget(ctx, tmp_path, here
     assert time.monotonic() - began < 2.0 and not here
 
 
+def test_the_shipped_budget_leaves_a_fresh_worker_time_to_answer(ctx, tmp_path, here, monkeypatch):
+    """The tests that wait for a real replacement widen the budget; this one takes it as it ships."""
+    waited, second = [], []
+    ready = types.SimpleNamespace(wait=lambda secs: waited.append(secs) or True)
+    real = server._ServerContext._pool_dispatch_untimed
+
+    def _ask(msg, **kwargs):
+        if not kwargs.get("_healed_retry"):
+            return real(ctx, msg, **kwargs)
+        second.append(kwargs["_budget_secs"])
+        return {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+    _boot(ctx, True)
+    monkeypatch.setattr(ctx, "_heal_lost_pool", lambda *_a: ready, raising=False)
+    monkeypatch.setattr(ctx, "_pool_dispatch_untimed", _ask, raising=False)
+    began = time.monotonic()
+    out = ctx._pool_dispatch(_question("door", ran=str(tmp_path / "ran"), die=True))
+    took = time.monotonic() - began
+
+    assert "result" in out and not here
+    left = server._HOOK_LANE_BUDGET_SECS - took - 0.1
+    assert max(0.0, left - server._FRESH_WORKER_RUN_SECS) <= waited[0] <= server._HOOK_LANE_BUDGET_SECS - server._FRESH_WORKER_RUN_SECS
+    assert max(server._FRESH_WORKER_RUN_SECS, left) <= second[0] <= server._HOOK_LANE_BUDGET_SECS
+
+
 @pytest.mark.parametrize("fault", ["wedged", "raises"])
 def test_a_guard_that_cannot_finish_here_is_sent_cold_in_time(ctx, monkeypatch, fault):
     release = threading.Event()
@@ -431,7 +469,7 @@ def test_a_guard_that_cannot_finish_here_is_sent_cold_in_time(ctx, monkeypatch, 
         release.set()
 
 
-def test_a_read_only_op_lost_twice_is_sent_cold_never_run_here(ctx, tmp_path, here, monkeypatch):
+def test_a_read_only_op_lost_twice_is_sent_cold_never_run_here(ctx, tmp_path, here, monkeypatch, time_for_a_fresh_worker):
     """In the server process it would share std streams and cwd with the guard answers given meanwhile."""
     _boot(ctx, False)
     ran = tmp_path / "ran"

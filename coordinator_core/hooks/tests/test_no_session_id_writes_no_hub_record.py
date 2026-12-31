@@ -112,7 +112,7 @@ def test_lane_writers_write_nothing_for_a_blank_id(repo, sid) -> None:
     before = _listing(repo)
     assert xlb.open_xs_lane(repo, sid, "a" * 40) is False
     with pytest.raises(RuntimeError, match="no session id"):
-        xlb.count_code_edit(repo, sid, None)
+        xlb.count_code_edit(repo, sid, None, 0.0, lambda: False)
     assert xlb.read_lane(repo, sid) is None
     assert _listing(repo) == before
 

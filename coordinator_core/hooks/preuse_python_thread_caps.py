@@ -529,8 +529,8 @@ def capped_command(command: str, cwd: str, tool: str) -> str | None:
 @register_op("hooks.preuse_python_thread_caps")
 def _handler(params: dict, repo_root=None) -> dict:
     """updatedInput with the capped command for an uncapped script launch; empty for any other call."""
+    payload = payload_of(params)
     try:
-        payload = payload_of(params)
         tool = payload.get("tool_name")
         tool_input = payload.get("tool_input")
         cwd = payload.get("cwd")

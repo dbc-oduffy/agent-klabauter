@@ -78,7 +78,8 @@ def _counted_call(monkeypatch, parent, name: str, paths: int, times: int = 1, ag
 
 @pytest.fixture(scope="module")
 def warmed(tmp_path_factory):
-    with mock.patch.dict(os.environ):
+    # The fixture runs before a test's own settings home is set.
+    with mock.patch.dict(os.environ, COORDINATOR_SETTINGS_HOME=str(tmp_path_factory.mktemp("settings-home"))):
         bench.declare_benchmark_origin()
         warm = bench.build_fixture(tmp_path_factory.mktemp("warm"), "warmup", dirty=8, runs=4, paths=4)
         bench._handler_call(warm)()

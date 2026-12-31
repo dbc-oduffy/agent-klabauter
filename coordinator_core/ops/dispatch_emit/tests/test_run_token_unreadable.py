@@ -15,6 +15,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hr
 from coordinator_core.ops.dispatch_emit import run_token as rt
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process]
@@ -28,7 +29,7 @@ LIVE, CLAIMED, ESCROW = rt._DIR, rt._CLAIMED, rt._ESCROW
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
     root = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     return root
 
 

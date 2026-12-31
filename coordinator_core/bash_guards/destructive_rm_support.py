@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from coordinator_core.bash_guards._command_tokenizer import (
     _extract_command_substitutions,
+    exceeds_tokenizable_ceiling,
 )
 from coordinator_core.bash_guards._dc_shell_text import _RM_WRAPPER_WORDS
 from coordinator_core.protected_rm_target import (  # noqa: F401 -- re-exported to the guard modules
@@ -602,6 +603,8 @@ def _lex_command_line(cmd: str) -> Tuple[List[Tuple[str, str, List[Tuple[int, in
 
 
 def _words(segment: str) -> List[str]:
+    if exceeds_tokenizable_ceiling(segment):
+        return segment.split()
     try:
         return shlex.split(segment, posix=True)
     except ValueError:

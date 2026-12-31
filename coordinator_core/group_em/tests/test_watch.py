@@ -4140,7 +4140,7 @@ class _StdinHost:
         return None
 
 
-def _stdin_python_tick_run(tmp_path, monkeypatch, rows, owner=None, sent=None):
+def _stdin_python_tick_run(tmp_path, monkeypatch, rows, owner=None, sent=None, prefix="ORPHAN"):
     from coordinator_core.bash_guards import _host_probe
     from coordinator_core.box_memory import pressure
     from coordinator_core.group_em import box_send
@@ -4158,7 +4158,7 @@ def _stdin_python_tick_run(tmp_path, monkeypatch, rows, owner=None, sent=None):
     stream = io.StringIO()
     with mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)):
         assert watch.tick_once(str(tmp_path), caller_session_id="w", group_em_session_id="c", stream=stream) == 0
-    return [l for l in stream.getvalue().splitlines() if l.startswith("ORPHAN")]
+    return [l for l in stream.getvalue().splitlines() if l.startswith(prefix)]
 
 
 def test_tick_once_stdin_python_hit_is_reported_to_owning_session_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4207,6 +4207,87 @@ def test_tick_once_stdin_python_failure_never_fails_the_wake(tmp_path: Path, mon
 
     monkeypatch.setattr(orphan_reap, "reap_stdin_python", mock.Mock(side_effect=RuntimeError("x")))
     assert _stdin_python_tick_run(tmp_path, monkeypatch, [_Row(50, "python.exe")], sent=[]) == []
+
+
+@pytest.fixture
+def old_shell(monkeypatch):
+    monkeypatch.setattr(watch, "_shell_facts", lambda pid: (911, "D:/builds/x", "x" * 200 + " tail-\u2713-of-it"))
+    monkeypatch.setitem(globals(), "_NOW", 100_000 * _UNIT)
+    return _NOW - 7 * 3600 * _UNIT
+
+
+@pytest.mark.parametrize(
+    "children, found",
+    [
+        ([], True),
+        (["conhost.exe", "sleep.exe"], True),
+        (["conhost.exe", "python.exe"], False),
+        (["bash.exe"], False),
+    ],
+    ids=["alone", "conhost-and-sleep", "a-running-watcher", "a-subshell"],
+)
+def test_a_shell_waiting_for_six_hours_is_reported(tmp_path, monkeypatch, old_shell, children, found) -> None:
+    census = [_Row(60, "bash.exe", ctime=old_shell)]
+    census += [_Row(70 + i, name, ppid=60, ctime=old_shell + 3600 * _UNIT * 2) for i, name in enumerate(children)]
+    sent: list = []
+    lines = _stdin_python_tick_run(tmp_path, monkeypatch, census, owner="s", sent=sent, prefix="WAITING-SHELL")
+    assert len(lines) == found and sent == []
+    if found:
+        assert "pid=60 age_h=7 cpu_s=911 parent=gone folder='D:/builds/x'" in lines[0]
+        assert "tail-\\u2713-of-it" in lines[0] and "x" * 81 not in lines[0] and lines[0].isascii()
+        assert "tail-" not in json.dumps(watch._load_prev_record(str(tmp_path)))
+
+
+def test_a_failing_shell_lookup_keeps_the_orphan_record(tmp_path, monkeypatch, old_shell) -> None:
+    def fail(pid):
+        raise RuntimeError("lookup")
+
+    monkeypatch.setattr(watch, "_shell_facts", fail)
+    rows = [
+        _Row(50, "python.exe", ppid=7), _Row(7, "claude.exe", ctime=_AGED_CTIME - 1),
+        _Row(60, "bash.exe", ctime=old_shell),
+    ]
+    sent: list = []
+    assert len(_stdin_python_tick_run(tmp_path, monkeypatch, rows, owner="s", sent=sent)) == 1
+    assert _stdin_python_tick_run(tmp_path, monkeypatch, rows, owner="s", sent=sent) == [] and len(sent) == 1
+
+
+def test_shell_facts_reads_this_process_and_survives_a_dead_pid() -> None:
+    cpu, folder, command = watch._shell_facts(os.getpid())
+    assert cpu >= 0 and Path(folder) == Path.cwd() and command
+    assert watch._shell_facts(2**30 + 7) == ("?", "?", "?")
+
+
+def test_a_waiting_shell_is_reported_once_a_day(tmp_path, monkeypatch, old_shell) -> None:
+    clock = [1_000_000.0]
+    monkeypatch.setattr(watch, "time", mock.Mock(wraps=time, time=lambda: clock[0]))
+    seen = []
+    for later in (0, 3600, 86400):
+        clock[0] += later
+        census = [_Row(60, "bash.exe", ctime=old_shell)]
+        seen.append(len(_stdin_python_tick_run(tmp_path, monkeypatch, census, sent=[], prefix="WAITING-SHELL")))
+    assert seen == [1, 0, 1]
+
+
+def test_waiting_shells_reads_age_and_parent_of_the_row(monkeypatch) -> None:
+    from coordinator_core.bash_guards import _host_probe
+    from coordinator_core.box_memory import orphan_reap
+
+    monkeypatch.setattr(_host_probe, "ctime_units_per_second", lambda: _UNIT)
+    now = 100_000 * _UNIT
+    old = now - 7 * 3600 * _UNIT
+    rows = [
+        _Row(60, "bash", ctime=now - 5 * 3600 * _UNIT),
+        _Row(61, "sh", ctime=0),
+        _Row(62, "/bin/sh", ctime=old),
+        _Row(63, "python3", ppid=62, ctime=old - 1),
+        _Row(7, "claude.exe", ctime=1), _Row(8, "WindowsTerminal.exe", ctime=1),
+        _Row(64, "bash.exe", ppid=65, ctime=old + 1), _Row(65, "bash.exe", ppid=7, ctime=old),
+        _Row(66, "bash.exe", ppid=8, ctime=old),
+        _Row(67, "bash.exe", ppid=68, ctime=old), _Row(68, "notepad.exe", ctime=old + 9),
+    ]
+    found = [(r.pid, parent) for r, parent in orphan_reap.waiting_shells(rows, now)]
+    assert found == [(62, "gone"), (64, "claude"), (67, "gone")]
 
 
 def _held_tick_lines(root: Path) -> list:
@@ -5005,6 +5086,7 @@ def test_process_load_budget_override_moves_the_state_beside_it(
     assert (tmp_path / "budget.json.state.json").is_file() and not fake.state.exists()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the check hangs; the call must not wait for it")
 def test_process_load_claims_the_hour_before_the_check_and_returns_while_it_hangs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

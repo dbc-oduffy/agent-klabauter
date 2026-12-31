@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import protected_rm_target
+from coordinator_core.testing import git_setup
 from coordinator_core.warm.door.tests.test_cold_leg_kill_telemetry import (  # noqa: F401 -- fixture
     _HANG,
     _Harness,
@@ -367,7 +368,7 @@ def record_repo(tmp_path, monkeypatch) -> Path:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text("*.log\nstate/handoffs/\ndocs/_build/\ndocs/out/\n" if rel == ".gitignore" else "x\n", encoding="utf-8")
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "seed"]):
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
     return root
 
 

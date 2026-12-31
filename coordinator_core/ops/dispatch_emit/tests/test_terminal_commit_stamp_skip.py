@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -16,12 +17,13 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 RUN = "ask-stampskip"
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 _REVIEWED = reviewed()
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -44,14 +46,17 @@ def repo(tmp_path):
 
 def _record_file(repo: Path) -> str:
     rec = repo / ask_contract.RECORD_DIR_ROOT / RUN
-    rec.mkdir(parents=True)
-    (rec / "note.md").write_text("n\n", encoding="utf-8", newline="")
+    rec.mkdir(parents=True, exist_ok=True)
+    journaled_write(repo, RUN, f"{ask_contract.RECORD_DIR_ROOT}/{RUN}/note.md", "n\n")
     return f"{ask_contract.RECORD_DIR_ROOT}/{RUN}/note.md"
 
 
 def _run(repo: Path, *paths: str) -> dict:
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=tuple(paths)),))
     (repo / "run.mjs").write_text("// emitted\n" + render_marker(request) + "\n", encoding="utf-8", newline="")
+    if "src/a.py" in paths and (repo / ask_contract.RECORD_DIR_ROOT / RUN).is_dir():
+        (repo / "src" / "a.py").unlink()
+        journaled_write(repo, RUN, "src/a.py", "a\n")
     return terminal_commit._handler(
         {"script_path": "run.mjs", "run_id": RUN, "incomplete_chunks": [], "inline_review": _REVIEWED},
         repo_root=repo / ".git",
@@ -91,6 +96,8 @@ def test_workflow_suffixed_run_id_stamps_the_bare_record_dir_landed(repo):
     """The emitted script's `<run>.workflow` id names no record dir; the bare run's dir is stamped."""
     note = _record_file(repo)
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t1", paths=("src/a.py", note)),))
+    (repo / "src" / "a.py").unlink()
+    journaled_write(repo, RUN, "src/a.py", "a\n")
     (repo / "run.mjs").write_text("// emitted\n" + render_marker(request) + "\n", encoding="utf-8", newline="")
     out = terminal_commit._handler(
         {"script_path": "run.mjs", "run_id": RUN + ".workflow", "incomplete_chunks": [], "inline_review": _REVIEWED},

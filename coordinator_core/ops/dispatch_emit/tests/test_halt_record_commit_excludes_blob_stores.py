@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import abandoned_runs, halt_tree_check, halt_tree_evict, kept_work, run_token, run_write_prints
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_close_commit, land_run_halt, stage_dirt_snapshot, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -52,7 +53,7 @@ state/warp/*/*
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

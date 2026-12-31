@@ -583,6 +583,30 @@ def _bump_foreign_repo_write_fire_setup(
     }
 
 
+def _bump_outside_repo_write_fire_setup(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, str]:
+    from coordinator_core.bash_guards import _write_bump_applicability as applicability
+    from coordinator_core.bash_guards import _out_of_repo_allowlist as allowlist
+    from coordinator_core.bash_guards import bump_outside_repo_write as guard
+
+    anchor = _bump_confinement_anchor_repo(scratch_dir)
+    outside = scratch_dir / "outside"
+    outside.mkdir()
+
+    mp.setattr(guard, "bump_applies", lambda *a, **k: True)
+    mp.setattr(guard, "resolve_launch_anchor", lambda *a, **k: str(anchor))
+    mp.setattr(applicability, "resolve_launch_anchor", lambda *a, **k: str(anchor))
+    mp.setattr(allowlist, "target_is_bare_temp_scratch", lambda *a, **k: False)
+
+    src = anchor / "README.md"
+    dest = outside / "newfile.txt"
+    return {
+        _CMD_OVERRIDE_KEY: f"cp {src} {dest}",
+        _CWD_OVERRIDE_KEY: str(anchor),
+    }
+
+
 def _memory_cap_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
@@ -749,24 +773,6 @@ def _rehomed_doctrine_surface_setup(
     return {"plugin_root": str(plugin_root)}
 
 
-def _rehomed_repo_setup_claude_home_setup(
-    scratch_dir: Path, mp: pytest.MonkeyPatch
-) -> Dict[str, Any]:
-    """This guard denies only when the scaffold mechanism's resolved target
-    root EQUALS Claude Home, so both sides must name the same scratch path:
-    `CLAUDE_CONFIG_DIR` declares it and the overridden command targets it. A
-    fixed literal would compare the real machine's Claude Home against an
-    invented path and never fire."""
-    home = scratch_dir / ".claude"
-    home.mkdir(exist_ok=True)
-    return {
-        "env": {"CLAUDE_CONFIG_DIR": str(home)},
-        _CMD_OVERRIDE_KEY: (
-            "python3 -m coordinator_core.install.scaffold_structure --root %s" % home
-        ),
-    }
-
-
 def _p4_verb_fence_setup(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, str]:
@@ -857,6 +863,25 @@ def _heavy_tree_repo_root_setup(
     (scratch_dir / ".git").mkdir()
     (scratch_dir / "scratch").mkdir()
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
+
+
+def _example_retrieval_repo_serving_setup(served: bool):
+    """A git repo at `scratch_dir` plus a example-retrieval-repo verdict file that lists (or omits) it."""
+
+    def setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+        import json
+
+        (scratch_dir / ".git").mkdir(exist_ok=True)
+        state = scratch_dir.parent / (scratch_dir.name + "-lad") / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        sources = [scratch_dir.name] if served else ["unrelated"]
+        (state / "rag-nudge-server.json").write_text(
+            json.dumps({"reachable": True, "sources": sources}), encoding="utf-8"
+        )
+        mp.setenv("COORDINATOR_RAG_STATE_DIR", str(state))
+        return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
+
+    return setup
 
 
 def _perforce_submit_armed_setup(
@@ -957,12 +982,11 @@ def _msys_win32_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[st
 
 
 def _clone_into_work_tree_fire_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
-    """Make the row's cwd a work tree; withhold the registry scratch-root exemption."""
+    """Make the row's cwd a work tree with a name of its own; withhold the registry scratch-root exemption."""
     from coordinator_core.bash_guards import guard_self_clone_into_repo as guard
 
-    (scratch_dir / ".git").mkdir()
     mp.setattr(guard, "_scratch_root", lambda: None)
-    return {}
+    return _repo_cwd_setup(scratch_dir, mp)
 
 
 def _repo_cwd_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
@@ -1322,31 +1346,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         setup=_approval_gate_on_setup,
     ),
     CorpusRow(
-        "block-worktree-sentinel-creation",
-        "block-worktree-sentinel-creation-fire",
-        "touch .coordinator-override-worktree-guard",
-        True,
-        _DENY,
-        False,
-        setup=_from_factory("block-worktree-sentinel-creation"),
-    ),
-    CorpusRow(
-        "block-worktree-sentinel-creation",
-        "block-worktree-sentinel-creation-control",
-        "touch normal_file.txt",
-        False,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
-        "block-worktree-sentinel-creation",
-        "block-worktree-sentinel-creation-indirection",
-        "printf x | xargs touch",
-        True,
-        _DENY,
-        False,
-    ),
-    CorpusRow(
         "deny-subagent-engine-fire",
         "deny-subagent-engine-fire-fire",
         "coordinator-invoke engine_ask.submit",
@@ -1566,23 +1565,6 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         _DENY,
         False,
         setup=_rehomed_doctrine_surface_setup,
-    ),
-    CorpusRow(
-        "guard-repo-setup-claude-home-refusal",
-        "guard-repo-setup-claude-home-refusal-fire",
-        "python3 -m coordinator_core.install.scaffold_structure --root <claude-home>",
-        True,
-        _DENY,
-        False,
-        setup=_rehomed_repo_setup_claude_home_setup,
-    ),
-    CorpusRow(
-        "guard-repo-setup-claude-home-refusal",
-        "guard-repo-setup-claude-home-refusal-control",
-        "python3 -m coordinator_core.install.scaffold_structure --root ./somewhere-else",
-        False,
-        _DENY,
-        False,
     ),
     CorpusRow(
         "guard-subagent-heavy-ue-launch",
@@ -1892,18 +1874,13 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
 #: CONFINEMENT_DENY registrations `CONFINEMENT_GUARDS`/`GUARD_NAMES` do not
 #: yet know about -- the AC2 closer test (bottom of this module) is the one
 #: that must hold by equality against the LIVE chain, not this static bank.
-#: Guards in the static `CONFINEMENT_GUARDS` bank that are registered in
-#: ADVISORY_REWRITE; excluded so the subset check still catches drift for the rest.
-_FLIPPED_TO_ADVISORY_REWRITE = {
-    "check-raw-pid-liveness",
-}
 #: Moved out of module scope into
 #: `test_guard_corpus_registration_invariants.py` (docs/plans/2026-08-07-
 #: install-dogfood-mechanical-residue.md, chunk C3, F13a) -- an import-time
 #: bare `assert` here turned one missing registration into an import
 #: failure for every test module that imports this corpus, masking whatever
 #: was broken behind it. The computation these two invariants depend on
-#: (`_FLIPPED_TO_ADVISORY_REWRITE`, `CONFINEMENT_GUARDS`, `GUARD_NAMES`,
+#: (`CONFINEMENT_GUARDS`, `GUARD_NAMES`,
 #: `CONFINEMENT_ROWS`) stays here; only the assertions moved.
 
 
@@ -1978,6 +1955,19 @@ def _em_post_fire_shell_write_setup(
     (run_dir / "manifest.json").write_text(
         '{"rows": [{"id": "C1", "writes": ["pkg/step_ledger.py"]}], "doc_writes": []}', encoding="utf-8"
     )
+    return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
+
+
+def _em_code_edit_pause_setup(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, str]:
+    from coordinator_core.hooks import nudge_em_code_dispatch as counter
+    from coordinator_core.session import xs_lane_budget
+
+    (scratch_dir / ".git").mkdir(exist_ok=True)
+    mp.setattr(counter, "is_counted_code_path", lambda path: True)
+    paused = xs_lane_budget.CodeEdit(xs_lane_budget.PAUSE_AT, xs_lane_budget.PAUSE_S)
+    mp.setattr(xs_lane_budget, "count_code_edit", lambda *a: paused)
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
@@ -2088,24 +2078,6 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         setup=_headless_plugin_dir_dev_install_setup,
     ),
     CorpusRow(
-        # Advisory leg (indirection) of `block-dev-repo-sentinel-removal`; the
-        # deny leg's row is in `CONFINEMENT_ROWS`.
-        "block-dev-repo-sentinel-removal-advisory",
-        "block-dev-repo-sentinel-removal-advisory-fire",
-        "echo .coordinator-dev-repo | xargs rm",
-        True,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
-        "block-dev-repo-sentinel-removal-advisory",
-        "block-dev-repo-sentinel-removal-advisory-control",
-        "git status",
-        False,
-        _REWRITE,
-        False,
-    ),
-    CorpusRow(
         "offer-git-c",
         "offer-git-c-fire",
         "cd /tmp/repo && git status",
@@ -2214,6 +2186,24 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
+        "em-code-edit-pause",
+        "em-code-edit-pause-fire",
+        "echo x > pkg/mod.py",
+        True,
+        _REWRITE,
+        False,
+        setup=_em_code_edit_pause_setup,
+    ),
+    CorpusRow(
+        "em-code-edit-pause",
+        "em-code-edit-pause-control",
+        "echo hi",
+        False,
+        _REWRITE,
+        False,
+        setup=_em_code_edit_pause_setup,
+    ),
+    CorpusRow(
         "find-exec-rewrite",
         "find-exec-rewrite-fire",
         "find . -name '*.py' -exec cat {} \\;",
@@ -2248,6 +2238,22 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
     CorpusRow(
         "grep-via-bash-rewrite",
         "grep-via-bash-rewrite-control",
+        "echo hi",
+        False,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "trailing-background-ampersand",
+        "trailing-background-ampersand-fire",
+        "sleep 5 &",
+        True,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "trailing-background-ampersand",
+        "trailing-background-ampersand-control",
         "echo hi",
         False,
         _REWRITE,
@@ -2327,6 +2333,22 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
+        "piped-pytest-exit-advisory",
+        "piped-pytest-exit-advisory-fire",
+        "python -m pytest tests/test_x.py | tail -3",
+        True,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "piped-pytest-exit-advisory",
+        "piped-pytest-exit-advisory-control",
+        "git log | head",
+        False,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
         "offer-invoke-params-stdin",
         "offer-invoke-params-stdin-fire",
         "python3 -m coordinator_core.invoke ceremony.scoped_git_commit "
@@ -2343,7 +2365,57 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         _REWRITE,
         False,
     ),
-    # Band-flip reconciliation (X2, 2026-08-06, apply-guard-class-census):
+    CorpusRow(
+        "grep-via-bash-guard",
+        "grep-via-bash-guard-fire",
+        "grep -rnP 'TODO|FIXME' src/ | wc -l",
+        True,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "grep-via-bash-guard",
+        "grep-via-bash-guard-control",
+        "grep -rn TODO src/",
+        False,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "grep-via-bash-guard",
+        "grep-via-bash-guard-example-retrieval-repo-served-fire",
+        "grep -r foo .",
+        True,
+        _REWRITE,
+        False,
+        setup=_example_retrieval_repo_serving_setup(True),
+    ),
+    CorpusRow(
+        "grep-via-bash-guard",
+        "grep-via-bash-guard-example-retrieval-repo-unserved-control",
+        "grep -r foo .",
+        False,
+        _REWRITE,
+        False,
+        setup=_example_retrieval_repo_serving_setup(False),
+    ),
+    CorpusRow(
+        "powershell-via-bash-guard",
+        "powershell-via-bash-guard-fire",
+        'powershell.exe -NoProfile -Command "$p=Get-Process -Id 44448 -EA '
+        'SilentlyContinue; if($p){\\"ALIVE $($p.ProcessName)\\"}else{\'DEAD\'}; ..."',
+        True,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "powershell-via-bash-guard",
+        "powershell-via-bash-guard-control-single-quoted",
+        "pwsh -Command 'Write-Host $HOME'",
+        False,
+        _REWRITE,
+        False,
+    ),
     CorpusRow(
         "check-raw-pid-liveness",
         "check-raw-pid-liveness-fire",
@@ -2398,6 +2470,39 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         False,
         setup=_bump_foreign_repo_write_fire_setup,
     ),
+    CorpusRow(
+        "bump-outside-repo-write",
+        "bump-outside-repo-write-control",
+        "git status",
+        False,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "bump-outside-repo-write",
+        "bump-outside-repo-write-fire",
+        "cp <anchor>/README.md <outside>/newfile.txt",
+        True,
+        _REWRITE,
+        False,
+        setup=_bump_outside_repo_write_fire_setup,
+    ),
+    CorpusRow(
+        "stash-apply-verification-advisory",
+        "stash-apply-verification-advisory-fire",
+        "git stash apply",
+        True,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "stash-apply-verification-advisory",
+        "stash-apply-verification-advisory-control",
+        "git status",
+        False,
+        _REWRITE,
+        False,
+    ),
 
 
     CorpusRow(
@@ -2437,7 +2542,7 @@ _LIVE_CHAIN_FOR_SANITY = dispatch._build_guard_chain(
 #: Moved out of module scope into
 #: `test_guard_corpus_registration_invariants.py` (docs/plans/2026-08-07-
 #: install-dogfood-mechanical-residue.md, chunk C3, F13a) -- same rationale
-#: as `_FLIPPED_TO_ADVISORY_REWRITE` above. `_LIVE_CHAIN_FOR_SANITY` stays
+#: as `CONFINEMENT_ROWS` above. `_LIVE_CHAIN_FOR_SANITY` stays
 #: here as the shared computation both moved assertions depend on.
 
 
@@ -2529,6 +2634,21 @@ def _wg_benign(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     return {
         "tool_name": "Write",
         "tool_input": {"file_path": str(scratch_dir / "benign.txt"), "content": "hello\n"},
+    }
+
+
+def _wg_duplicate_decision_record_id_fire(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    decisions = scratch_dir / "docs" / "decisions"
+    decisions.mkdir(parents=True, exist_ok=True)
+    (decisions / "DR-1-first.md").write_text("---\nid: DR-1\n---\n", encoding="utf-8")
+    return {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(decisions / "DR-1-duplicate.md"),
+            "content": "---\nid: DR-1\n---\n",
+        },
     }
 
 
@@ -2666,10 +2786,17 @@ def _wg_unauthorized_claude_md_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -
     }
 
 
-def _wg_worktree_sentinel_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
+def _wg_check_claude_md_size_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
+    from coordinator_core.claude_md_budget import HARD_LIMIT_BYTES
+
+    #: See `_wg_derived_global_doctrine_fire` above for why USERPROFILE is
+    #: set, not deleted (F13d, C3).
+    mp.setenv("HOME", str(scratch_dir))
+    mp.setenv("USERPROFILE", str(scratch_dir))
+    content = "x" * (HARD_LIMIT_BYTES + 5000)
     return {
         "tool_name": "Write",
-        "tool_input": {"file_path": ".coordinator-override-worktree-guard"},
+        "tool_input": {"file_path": str(scratch_dir / ".claude" / "CLAUDE.md"), "content": content},
     }
 
 
@@ -2728,6 +2855,27 @@ def _wg_em_code_dispatch_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict
     }
 
 
+def _wg_tasks_state_folder_split_fire(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    return {
+        "tool_name": "Write",
+        "tool_input": {"file_path": "tasks/orientation_cache.md", "content": "x"},
+    }
+
+
+def _wg_windows_subprocess_popup_fire(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    return {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": "run.py",
+            "content": 'import subprocess\nsubprocess.run(["powershell.exe", "-Command", "dir"])\n',
+        },
+    }
+
+
 def _wg_peer_notice_unread_fire(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, Any]:
@@ -2752,6 +2900,23 @@ def _wg_peer_notice_unread_fire(
     }
 
 
+def _wg_fleet_delegation_write_fire(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    """Fires `block_fleet_delegation_write.check`: a Write targeting the
+    resolved `<settings_home()>/fleet-delegation.json`. `COORDINATOR_
+    SETTINGS_HOME` (rung 0 of `_settings_home.settings_home`'s own
+    precedence, pure env read, no external call) is redirected to this
+    row's own scratch dir so the guard's target resolves under it rather
+    than the real machine's settings-home."""
+    mp.setenv("COORDINATOR_SETTINGS_HOME", str(scratch_dir))
+    target = scratch_dir / "fleet-delegation.json"
+    return {
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target), "content": "{}"},
+    }
+
+
 def _wg_cross_repo_agent_write_fire(
     scratch_dir: Path, mp: pytest.MonkeyPatch
 ) -> Dict[str, Any]:
@@ -2770,6 +2935,21 @@ def _wg_cross_repo_agent_write_fire(
         "cwd": str(run),
         "agent_id": "deadbeef0123",
         "session_id": "sess-xrepo",
+    }
+
+
+def _wg_hand_set_test_verdict_fire(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    return {
+        "tool_name": "Edit",
+        "tool_input": {
+            "file_path": "state/subagent-share/sess-fff/coordinator-test-runner.abc123def456.md",
+            "old_string": "status: open",
+            "new_string": "test_verdict: pass",
+        },
+        "cwd": str(scratch_dir),
+        "session_id": "sess-fff",
     }
 
 
@@ -2860,8 +3040,17 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         "block_published_engine_mirror_write", "fire", True, _wg_published_engine_mirror_write_fire
     ),
     WriteGuardRow("block_published_engine_mirror_write", "control", False, _wg_benign),
+    WriteGuardRow(
+        "block_duplicate_decision_record_id",
+        "fire",
+        True,
+        _wg_duplicate_decision_record_id_fire,
+    ),
+    WriteGuardRow("block_duplicate_decision_record_id", "control", False, _wg_benign),
     WriteGuardRow("nudge_scratch_needed_file", "fire", True, _wg_scratch_needed_file_fire),
     WriteGuardRow("nudge_scratch_needed_file", "control", False, _wg_benign),
+    WriteGuardRow("check_claude_md_size", "fire", True, _wg_check_claude_md_size_fire),
+    WriteGuardRow("check_claude_md_size", "control", False, _wg_benign),
     WriteGuardRow(
         "bump_out_of_repo_tool_write",
         "control",
@@ -2883,6 +3072,14 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     WriteGuardRow("record_run_own_edit", "control", False, _wg_benign),
     WriteGuardRow("block_disarm_marker_sentinel_write", "fire", True, _wg_disarm_marker_fire),
     WriteGuardRow("block_disarm_marker_sentinel_write", "control", False, _wg_benign),
+    WriteGuardRow(
+        "block_fleet_delegation_write", "fire", True, _wg_fleet_delegation_write_fire
+    ),
+    WriteGuardRow("block_fleet_delegation_write", "control", False, _wg_benign),
+    WriteGuardRow(
+        "block_hand_set_test_verdict", "fire", True, _wg_hand_set_test_verdict_fire
+    ),
+    WriteGuardRow("block_hand_set_test_verdict", "control", False, _wg_benign),
     WriteGuardRow(
         "refuse_session_child_running_custody",
         "fire",
@@ -2920,8 +3117,6 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         "block_unauthorized_claude_md_write", "fire", True, _wg_unauthorized_claude_md_fire
     ),
     WriteGuardRow("block_unauthorized_claude_md_write", "control", False, _wg_benign),
-    WriteGuardRow("block_worktree_sentinel_write", "fire", True, _wg_worktree_sentinel_fire),
-    WriteGuardRow("block_worktree_sentinel_write", "control", False, _wg_benign),
     WriteGuardRow("guard_doctrine_surface_edits", "fire", True, _wg_doctrine_surface_edits_fire),
     WriteGuardRow("guard_doctrine_surface_edits", "control", False, _wg_benign),
     WriteGuardRow("guard_settings_json_write", "fire", True, _wg_settings_json_write_fire),
@@ -2930,6 +3125,14 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     WriteGuardRow("nudge_em_code_dispatch", "control", False, _wg_benign),
     WriteGuardRow("nudge_peer_notice_unread", "fire", True, _wg_peer_notice_unread_fire),
     WriteGuardRow("nudge_peer_notice_unread", "control", False, _wg_benign),
+    WriteGuardRow(
+        "nudge_tasks_state_folder_split", "fire", True, _wg_tasks_state_folder_split_fire
+    ),
+    WriteGuardRow("nudge_tasks_state_folder_split", "control", False, _wg_benign),
+    WriteGuardRow(
+        "nudge_windows_subprocess_popup", "fire", True, _wg_windows_subprocess_popup_fire
+    ),
+    WriteGuardRow("nudge_windows_subprocess_popup", "control", False, _wg_benign),
     WriteGuardRow(
         "p4_checkout_before_edit", "fire", True, _wg_p4_checkout_before_edit_fire
     ),
@@ -2943,7 +3146,7 @@ _WG_NAMES, _WG_IMPORT_FAILED = write_guards_engine.discover_guard_names()
 #: Moved out of module scope into
 #: `test_guard_corpus_registration_invariants.py` (docs/plans/2026-08-07-
 #: install-dogfood-mechanical-residue.md, chunk C3, F13a) -- same rationale
-#: as `_FLIPPED_TO_ADVISORY_REWRITE` above. `_WG_NAMES`/`_WG_IMPORT_FAILED`
+#: as `CONFINEMENT_ROWS` above. `_WG_NAMES`/`_WG_IMPORT_FAILED`
 #: stay here as the shared computation the moved assertions depend on; a
 #: real import failure among the discovered write guards must still surface
 #: loudly, now as a failing test rather than a collection error.
@@ -3104,6 +3307,7 @@ from coordinator_core.hooks import plan_persistence_check as _hook_plan_persiste
 from coordinator_core.hooks import watchdog_undischarged_next_move as _hook_watchdog_undischarged_next_move
 from coordinator_core.session import machinery_paths
 from coordinator_core.hooks import coordinator_reminder as _hook_coordinator_reminder
+from coordinator_core.hooks import enforce_agent_model_pin as _hook_enforce_agent_model_pin
 from coordinator_core.hooks import nudge_em_code_dispatch as _hook_nudge_em_code_dispatch
 from coordinator_core.hooks import nudge_hand_written_plan as _hook_nudge_hand_written_plan
 from coordinator_core.hooks import nudge_foreground_agent_dispatch as _hook_nudge_foreground_agent_dispatch
@@ -3112,6 +3316,7 @@ from coordinator_core.hooks import nudge_unauthorized_handoff as _hook_nudge_una
 from coordinator_core.hooks import postuse_advisory_dispatch as _hook_postuse_advisory_dispatch
 from coordinator_core.hooks import example_retrieval_repo_detect as _hook_example_retrieval_repo_detect
 from coordinator_core.hooks import submit_engine_ask as _hook_submit_engine_ask
+from coordinator_core.hooks import flag_em_poll_in_flight as _hook_flag_em_poll_in_flight
 from coordinator_core.hooks import guard_agent_route_admission as _hook_guard_agent_route_admission
 from coordinator_core.hooks import guard_brief_prescribed_method as _hook_guard_brief_prescribed_method
 from coordinator_core.hooks import guard_editor_python_direct as _hook_guard_editor_python_direct
@@ -3148,16 +3353,19 @@ from coordinator_core.hooks import block_worktree_tool as _hook_block_worktree_t
 from coordinator_core.hooks import guard_agent_route_admission as _hook_guard_agent_route_admission
 from coordinator_core.hooks import guard_brief_prescribed_method as _hook_guard_brief_prescribed_method
 from coordinator_core.hooks import guard_editor_python_direct as _hook_guard_editor_python_direct
+from coordinator_core.hooks import check_claude_md_size as _hook_check_claude_md_size
 from coordinator_core.hooks import derive_global_doctrine_live_copy as _hook_derive_global_doctrine_live_copy
 from coordinator_core.hooks import derive_setup_copies as _hook_derive_setup_copies
+from coordinator_core.hooks import doctrine_changelog_prose as _hook_doctrine_changelog_prose_data
 from coordinator_core.hooks import enforce_agent_dispatch_mode as _hook_enforce_agent_dispatch_mode
 from coordinator_core.hooks import group_em_autofire as _hook_group_em_autofire
 from coordinator_core.hooks import guard_config_change_hookstack_selfdefence as _hook_guard_config_change_hookstack_selfdefence
+from coordinator_core.hooks import guard_doctrine_changelog_prose as _hook_guard_doctrine_changelog_prose
+from coordinator_core.hooks import guard_doctrine_surface_ratio as _hook_guard_doctrine_surface_ratio
 from coordinator_core.hooks import guard_handoff_summary_cap_on_write as _hook_guard_handoff_summary_cap_on_write
 from coordinator_core.hooks import guard_hook_generation_self_probe as _hook_guard_hook_generation_self_probe
 from coordinator_core.hooks import guard_named_dispatch_tool_restriction as _hook_guard_named_dispatch_tool_restriction
 from coordinator_core.hooks import guard_posix_invocation_doctrine_write as _hook_guard_posix_invocation_doctrine_write
-from coordinator_core.hooks import guard_repo_setup_claude_home_refusal as _hook_guard_repo_setup_claude_home_refusal
 from coordinator_core.hooks import guard_test_tree_git_fixture_spawn as _hook_guard_test_tree_git_fixture_spawn
 from coordinator_core.hooks import nudge_cross_repo_cwd_boundary as _hook_nudge_cross_repo_cwd_boundary
 from coordinator_core.warm.skew import _engine_stamp_path
@@ -3464,6 +3672,37 @@ def _fire_sizing_scout_deny_leaf_control() -> Optional[Dict[str, Any]]:
     return _to_envelope_or_none(_leaf.sizing_scout_deny(payload, "coordinator:executor"))
 
 
+def _fire_hand_dispatch_deny(
+    subagent_type: str, prompt: str = "", **extra: Any
+) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import hand_dispatch_deny as _leaf
+
+    payload = {
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": subagent_type, "prompt": prompt},
+        **extra,
+    }
+    return _to_envelope_or_none(_leaf.hand_dispatch_deny(payload, subagent_type))
+
+
+def _fire_hand_dispatch_deny_plan_author() -> Optional[Dict[str, Any]]:
+    return _fire_hand_dispatch_deny("coordinator:plan-author", "Write the plan.")
+
+
+def _fire_hand_dispatch_deny_roadmap_planner() -> Optional[Dict[str, Any]]:
+    return _fire_hand_dispatch_deny("coordinator:roadmap-planner", "Write the roadmap.")
+
+
+def _fire_hand_dispatch_deny_mise_prep_control() -> Optional[Dict[str, Any]]:
+    return _fire_hand_dispatch_deny(
+        "coordinator:plan-author", "Run mise-prep-gate --repo-root . docs/plans/x.md before returning."
+    )
+
+
+def _fire_hand_dispatch_deny_nested_control() -> Optional[Dict[str, Any]]:
+    return _fire_hand_dispatch_deny("coordinator:plan-author", "Write the plan.", agent_id="a1")
+
+
 def _fire_submit_engine_ask_control() -> Optional[Dict[str, Any]]:
     payload = {
         "tool_name": "Agent", "agent_id": "a1", "tool_input": {"subagent_type": "coordinator:sizing-scout"},
@@ -3473,6 +3712,42 @@ def _fire_submit_engine_ask_control() -> Optional[Dict[str, Any]]:
 
 def _fire_context_pressure_precompact_noop() -> Optional[Dict[str, Any]]:
     return _to_envelope_or_none(_hook_context_pressure_precompact._handler({}, repo_root=None))
+
+
+def _fire_enforce_agent_model_pin() -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            _hook_enforce_agent_model_pin,
+            "resolve_model_pins",
+            lambda *, content_root=None: (
+                {
+                    "coordinator:executor": {
+                        "model": "sonnet",
+                        "_source_path": "test-fixture-source/coordinator/agents/executor.md",
+                    }
+                },
+                None,
+            ),
+        )
+        payload = {
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "coordinator:executor", "model": "opus", "prompt": "go"},
+        }
+        return _to_envelope_or_none(_hook_enforce_agent_model_pin.check(payload))
+
+
+def _fire_enforce_agent_model_pin_control() -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            _hook_enforce_agent_model_pin,
+            "resolve_model_pins",
+            lambda *, content_root=None: ({}, None),
+        )
+        payload = {
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "coordinator:executor", "model": "opus", "prompt": "go"},
+        }
+        return _to_envelope_or_none(_hook_enforce_agent_model_pin.check(payload))
 
 
 _NEMCD_REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -3662,6 +3937,35 @@ def _git_scratch_repo(scratch: str) -> None:
     git_setup.run(["git", "init", "-q", scratch], check=True, **no_console_passthrough_kwargs())
 
 
+def _fire_flag_em_poll_in_flight_with(transcript_tools: List[str], run_in_flight: bool) -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-fepif-", dir=_neutral_scratch_parent()) as scratch:
+            session_id = "sess-fepif"
+            if run_in_flight:
+                from coordinator_core import launch_records
+
+                with open(launch_records.record_path(scratch, session_id, "t1"), "w", encoding="utf-8") as fh:
+                    fh.write(_json.dumps({"run_id": "run-1"}))
+            transcript = Path(scratch) / "transcript.jsonl"
+            transcript.write_text(
+                "".join(
+                    _json.dumps(
+                        {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name}]}}
+                    )
+                    + "\n"
+                    for name in transcript_tools
+                ),
+                encoding="utf-8",
+            )
+            mp.setattr(_hook_flag_em_poll_in_flight, "_tmpdir", lambda: scratch)
+            payload = {
+                "tool_name": "TaskList",
+                "session_id": session_id,
+                "transcript_path": str(transcript),
+            }
+            return _to_envelope_or_none(_run_maybe_async(_hook_flag_em_poll_in_flight._handler(payload)))
+
+
 def _fire_resume_plugin_check(em_role: bool) -> Optional[Dict[str, Any]]:
     from coordinator_core.hooks import session_start_resume_plugin_check as mod
 
@@ -3680,6 +3984,14 @@ def _fire_resume_plugin_check_em() -> Optional[Dict[str, Any]]:
 
 def _fire_resume_plugin_check_non_em() -> Optional[Dict[str, Any]]:
     return _fire_resume_plugin_check(False)
+
+
+def _fire_flag_em_poll_in_flight() -> Optional[Dict[str, Any]]:
+    return _fire_flag_em_poll_in_flight_with(["TaskList"], run_in_flight=True)
+
+
+def _fire_flag_em_poll_in_flight_control() -> Optional[Dict[str, Any]]:
+    return _fire_flag_em_poll_in_flight_with(["Bash"], run_in_flight=True)
 
 
 def _fire_submit_engine_ask_with(
@@ -4136,8 +4448,13 @@ def _fire_allow_emitted_workflow_fire_control() -> Optional[Dict[str, Any]]:
 
 
 def _fire_assert_em_role() -> Optional[Dict[str, Any]]:
+    from coordinator_core import env_locality
+
     payload = {"payload": {"cwd": "/tmp", "session_id": "sess-aer"}}
-    return _to_envelope_or_none(_run_maybe_async(_hook_assert_em_role._handler(payload)))
+    with pytest.MonkeyPatch.context() as mp:
+        # The message names the box's own processor; its length is the host's, not the author's.
+        mp.setattr(env_locality, "box_hardware", lambda: env_locality.BoxHardware("Apple M2", 8, 8, 16 * 2**30))
+        return _to_envelope_or_none(_run_maybe_async(_hook_assert_em_role._handler(payload)))
 
 
 def _fire_block_dispatch_suite_invocation() -> Optional[Dict[str, Any]]:
@@ -4436,6 +4753,24 @@ def _fire_block_worktree_tool_control() -> Optional[Dict[str, Any]]:
     )
 
 
+def _fire_check_claude_md_size() -> Optional[Dict[str, Any]]:
+    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ccms-", dir=_neutral_scratch_parent()) as scratch:
+        scratch_dir = Path(scratch)
+        target = scratch_dir / "CLAUDE.md"
+        target.write_text("hello")
+        payload = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "x" * 50000}}
+        return _to_envelope_or_none(_run_maybe_async(_hook_check_claude_md_size._handler(payload)))
+
+
+def _fire_check_claude_md_size_control() -> Optional[Dict[str, Any]]:
+    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ccms-ctrl-", dir=_neutral_scratch_parent()) as scratch:
+        scratch_dir = Path(scratch)
+        target = scratch_dir / "CLAUDE.md"
+        target.write_text("hello")
+        payload = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "small"}}
+        return _to_envelope_or_none(_run_maybe_async(_hook_check_claude_md_size._handler(payload)))
+
+
 def _fire_derive_global_doctrine_live_copy() -> Optional[Dict[str, Any]]:
     with pytest.MonkeyPatch.context() as mp:
         with tempfile.TemporaryDirectory(prefix="guard-message-corpus-dgdlc-", dir=_neutral_scratch_parent()) as scratch:
@@ -4545,6 +4880,90 @@ def _fire_group_em_autofire_control() -> Optional[Dict[str, Any]]:
     return _to_envelope_or_none(_hook_group_em_autofire._handler({"command_name": "not-group-em"}))
 
 
+def _fire_guard_doctrine_changelog_prose() -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gdcp-", dir=_neutral_scratch_parent()) as scratch:
+            skills_dir = Path(scratch) / "skills"
+            skills_dir.mkdir()
+            mp.setattr(_hook_doctrine_changelog_prose_data, "DOCTRINE_MD_DIRS", (skills_dir.resolve(),))
+            target = skills_dir / "foo.md"
+            payload = {
+                "tool_name": "Write",
+                "tool_input": {
+                    "file_path": str(target),
+                    "content": "This rule was retired on 2026-01-01, superseded by DR-047.\n",
+                },
+            }
+            return _to_envelope_or_none(
+                _run_maybe_async(_hook_guard_doctrine_changelog_prose._handler(payload))
+            )
+
+
+def _fire_guard_doctrine_changelog_prose_control() -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gdcp-ctrl-", dir=_neutral_scratch_parent()) as scratch:
+            skills_dir = Path(scratch) / "skills"
+            skills_dir.mkdir()
+            mp.setattr(_hook_doctrine_changelog_prose_data, "DOCTRINE_MD_DIRS", (skills_dir.resolve(),))
+            target = skills_dir / "foo.md"
+            payload = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "This rule requires X.\n"}}
+            return _to_envelope_or_none(
+                _run_maybe_async(_hook_guard_doctrine_changelog_prose._handler(payload))
+            )
+
+
+def _fire_guard_doctrine_surface_ratio() -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gdsr-", dir=_neutral_scratch_parent()) as scratch:
+            wiki_dir = Path(scratch) / "wiki"
+            wiki_dir.mkdir()
+            mp.setattr(_hook_doctrine_changelog_prose_data, "DOCTRINE_MD_DIRS", (wiki_dir.resolve(),))
+            mp.setattr(
+                _hook_guard_doctrine_surface_ratio,
+                "tier_boundaries_for",
+                lambda surface: {
+                    "ceiling": 4000,
+                    "tiers": [
+                        {"max": 4000, "ratio": 2, "credit_scope": "surface"},
+                        {"max": 12000, "ratio": 5, "credit_scope": "file"},
+                        {"max": None, "ratio": 10, "credit_scope": "file"},
+                    ],
+                },
+            )
+            target = wiki_dir / "foo.md"
+            target.write_text("a" * 2000)
+            payload = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "a" * 2000 + "b" * 2000}}
+            return _to_envelope_or_none(
+                _run_maybe_async(_hook_guard_doctrine_surface_ratio._handler(payload))
+            )
+
+
+def _fire_guard_doctrine_surface_ratio_control() -> Optional[Dict[str, Any]]:
+    with pytest.MonkeyPatch.context() as mp:
+        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-gdsr-ctrl-", dir=_neutral_scratch_parent()) as scratch:
+            wiki_dir = Path(scratch) / "wiki"
+            wiki_dir.mkdir()
+            mp.setattr(_hook_doctrine_changelog_prose_data, "DOCTRINE_MD_DIRS", (wiki_dir.resolve(),))
+            mp.setattr(
+                _hook_guard_doctrine_surface_ratio,
+                "tier_boundaries_for",
+                lambda surface: {
+                    "ceiling": 4000,
+                    "tiers": [
+                        {"max": 4000, "ratio": 2, "credit_scope": "surface"},
+                        {"max": 12000, "ratio": 5, "credit_scope": "file"},
+                        {"max": None, "ratio": 10, "credit_scope": "file"},
+                    ],
+                },
+            )
+            target = wiki_dir / "foo.md"
+            target.write_text("a" * 2000)
+            payload = {"tool_name": "Write", "tool_input": {"file_path": str(target), "content": "a" * 2001}}
+            return _to_envelope_or_none(
+                _run_maybe_async(_hook_guard_doctrine_surface_ratio._handler(payload))
+            )
+
+
 def _fire_guard_handoff_summary_cap_on_write() -> Optional[Dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ghsc-", dir=_neutral_scratch_parent()) as scratch:
         target = Path(scratch) / "state" / "handoffs" / "foo.md"
@@ -4641,34 +5060,6 @@ def _fire_guard_posix_invocation_doctrine_write_control() -> Optional[Dict[str, 
         return _to_envelope_or_none(
             _run_maybe_async(_hook_guard_posix_invocation_doctrine_write._handler(payload))
         )
-
-
-def _fire_guard_repo_setup_claude_home_refusal() -> Optional[Dict[str, Any]]:
-    with pytest.MonkeyPatch.context() as mp:
-        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-grschr-", dir=_neutral_scratch_parent()) as scratch:
-            mp.setenv("CLAUDE_CONFIG_DIR", scratch)
-            payload = {
-                "tool_name": "Bash",
-                "tool_input": {"command": "python3 -m coordinator_core.install.scaffold_structure"},
-                "cwd": scratch,
-            }
-            return _to_envelope_or_none(
-                _run_maybe_async(_hook_guard_repo_setup_claude_home_refusal._handler(payload))
-            )
-
-
-def _fire_guard_repo_setup_claude_home_refusal_control() -> Optional[Dict[str, Any]]:
-    with pytest.MonkeyPatch.context() as mp:
-        with tempfile.TemporaryDirectory(prefix="guard-message-corpus-grschr-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-            mp.setenv("CLAUDE_CONFIG_DIR", scratch)
-            payload = {
-                "tool_name": "Bash",
-                "tool_input": {"command": "python3 -m coordinator_core.install.scaffold_structure --dry-run"},
-                "cwd": scratch,
-            }
-            return _to_envelope_or_none(
-                _run_maybe_async(_hook_guard_repo_setup_claude_home_refusal._handler(payload))
-            )
 
 
 def _fire_guard_test_tree_git_fixture_spawn() -> Optional[Dict[str, Any]]:
@@ -4999,7 +5390,9 @@ def _orientation_payload(scratch: str) -> Dict[str, Any]:
 
 
 def _pin_engine_resolved(mp: pytest.MonkeyPatch) -> None:
-    """Resolves the engine so the banner never renders the host-dependent no-engine fetch line."""
+    """Resolves the engine and gives the volume room, so the banner never renders the host-dependent no-engine
+    fetch line or low-disk line."""
+    mp.setattr(_hook_project_orientation, "_free_fraction", lambda repo_root: 0.5)
     mp.setattr(
         _hook_project_orientation,
         "_resolve_engine_root_with_class",
@@ -5745,6 +6138,13 @@ HOOK_ROWS: List[HookRow] = [
     HookRow(
         "context_pressure_precompact", "noop-control", False, _fire_context_pressure_precompact_noop
     ),
+    HookRow("enforce_agent_model_pin", "fire-model-violation", True, _fire_enforce_agent_model_pin),
+    HookRow(
+        "enforce_agent_model_pin",
+        "control-no-pins",
+        False,
+        _fire_enforce_agent_model_pin_control,
+    ),
     HookRow("nudge_em_code_dispatch", "fire-live-run-owned-path", True, _fire_nudge_em_code_dispatch),
     HookRow("nudge_em_code_dispatch", "fire-size-stage-write", True, _fire_nudge_em_code_dispatch_size_stage),
     HookRow(
@@ -5800,6 +6200,8 @@ HOOK_ROWS: List[HookRow] = [
         False,
         _fire_postuse_advisory_dispatch_control,
     ),
+    HookRow("flag_em_poll_in_flight", "fire-second-poll", True, _fire_flag_em_poll_in_flight),
+    HookRow("flag_em_poll_in_flight", "control-intervening-tool", False, _fire_flag_em_poll_in_flight_control),
     HookRow("session_start_resume_plugin_check", "fire-em-without-agents", True, _fire_resume_plugin_check_em),
     HookRow("session_start_resume_plugin_check", "quiet-non-em", False, _fire_resume_plugin_check_non_em),
     HookRow("submit_engine_ask", "fire-scout-while-run-live", True, _fire_submit_engine_ask_scout_live),
@@ -5810,6 +6212,10 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("submit_engine_ask", "fire-scout-no-live-run", True, _fire_submit_engine_ask_scout_idle),
     HookRow("sizing_scout_deny", "fire-hand-dispatch", True, _fire_sizing_scout_deny_leaf),
     HookRow("sizing_scout_deny", "control-other-type", False, _fire_sizing_scout_deny_leaf_control),
+    HookRow("hand_dispatch_deny", "fire-plan-author", True, _fire_hand_dispatch_deny_plan_author),
+    HookRow("hand_dispatch_deny", "fire-roadmap-planner", True, _fire_hand_dispatch_deny_roadmap_planner),
+    HookRow("hand_dispatch_deny", "control-mise-prep-brief", False, _fire_hand_dispatch_deny_mise_prep_control),
+    HookRow("hand_dispatch_deny", "control-nested-dispatch", False, _fire_hand_dispatch_deny_nested_control),
     HookRow("submit_bug_blitz", "fire-on-main", True, _fire_submit_bug_blitz_main),
     HookRow("submit_bug_blitz", "fire-no-targets", True, _fire_submit_bug_blitz_no_targets),
     HookRow("submit_bug_blitz", "fire-unknown-arg", True, _fire_submit_bug_blitz_unknown_arg),
@@ -5958,6 +6364,8 @@ HOOK_ROWS: List[HookRow] = [
     ),
     HookRow("block_worktree_tool", "fire-enter-worktree", True, _fire_block_worktree_tool),
     HookRow("block_worktree_tool", "control-exit-worktree", False, _fire_block_worktree_tool_control),
+    HookRow("check_claude_md_size", "fire-admission-denied", True, _fire_check_claude_md_size),
+    HookRow("check_claude_md_size", "control-small-write", False, _fire_check_claude_md_size_control),
     HookRow(
         "derive_global_doctrine_live_copy", "fire-tracked-write", True, _fire_derive_global_doctrine_live_copy
     ),
@@ -5975,6 +6383,20 @@ HOOK_ROWS: List[HookRow] = [
     ),
     HookRow("group_em_autofire", "fire-claimed", True, _fire_group_em_autofire),
     HookRow("group_em_autofire", "control-not-group-em", False, _fire_group_em_autofire_control),
+    HookRow("guard_doctrine_changelog_prose", "fire-changelog-shaped", True, _fire_guard_doctrine_changelog_prose),
+    HookRow(
+        "guard_doctrine_changelog_prose",
+        "control-present-tense",
+        False,
+        _fire_guard_doctrine_changelog_prose_control,
+    ),
+    HookRow("guard_doctrine_surface_ratio", "fire-ratio-advisory", True, _fire_guard_doctrine_surface_ratio),
+    HookRow(
+        "guard_doctrine_surface_ratio",
+        "control-under-floor",
+        False,
+        _fire_guard_doctrine_surface_ratio_control,
+    ),
     HookRow(
         "guard_handoff_summary_cap_on_write", "fire-over-cap", True, _fire_guard_handoff_summary_cap_on_write
     ),
@@ -6016,18 +6438,6 @@ HOOK_ROWS: List[HookRow] = [
         "control-plain-text",
         False,
         _fire_guard_posix_invocation_doctrine_write_control,
-    ),
-    HookRow(
-        "guard_repo_setup_claude_home_refusal",
-        "fire-claude-home-target",
-        True,
-        _fire_guard_repo_setup_claude_home_refusal,
-    ),
-    HookRow(
-        "guard_repo_setup_claude_home_refusal",
-        "control-dry-run",
-        False,
-        _fire_guard_repo_setup_claude_home_refusal_control,
     ),
     HookRow(
         "guard_test_tree_git_fixture_spawn",
@@ -6449,7 +6859,7 @@ def test_every_confinement_guard_has_a_non_firing_control_row():
     non_firing_guards = {row.guard for row in CONFINEMENT_ROWS if not row.expected_speaker}
     assert non_firing_guards >= {
         name for name, _ in CONFINEMENT_GUARDS
-    } - _FLIPPED_TO_ADVISORY_REWRITE
+    }
 
 
 def test_every_advisory_and_platform_guard_has_a_non_firing_control_row():

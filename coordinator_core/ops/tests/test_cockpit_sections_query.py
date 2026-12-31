@@ -104,6 +104,60 @@ def test_workflow_runs_list_through_ipc_dispatch(tmp_path, pinned):
     assert [m["path"] for m in result["malformed"]] == ["state/warp/r-bad/run-stage.json"]
 
 
+def test_sizings_summary_keeps_the_newest_past_the_cap(tmp_path, pinned, monkeypatch):
+    _seed(tmp_path)
+    monkeypatch.setattr(cockpit_sections_query, "RECORDS_LIMIT", 1)
+    month = tmp_path / "state" / "sizings" / "2026-11"
+    month.mkdir()
+    (month / "2026-11-04-new.yaml").write_text(_SIZING.format(status="routed"), encoding="utf-8")
+    result = _dispatch("sizings.summary", tmp_path)["result"]
+    assert [r["path"] for r in result["records"]] == ["state/sizings/2026-11/2026-11-04-new.yaml"]
+    assert result["records_total"] == 4
+
+
+def test_workflow_runs_list_serves_repo_runs_newest_first_then_the_machines(tmp_path, monkeypatch):
+    def row(run_id, last, scope="repo"):
+        return {"run_id": run_id, "last_activity_at": last, "scope": scope}
+
+    rows = [
+        row("old", "2026-10-01T00:00:00Z"),
+        row("new", "2026-10-24T09:30:00+00:00"),
+        row("mid", "2026-10-24T09:29:00.5Z"),
+        row("c-old", "2026-10-25T00:00:00Z", "machine"),
+        row("c-new", "2026-10-26T00:00:00Z", "machine"),
+    ]
+    monkeypatch.setattr(cockpit_sections_query.resolvers, "resolve_context", lambda root: None)
+    monkeypatch.setattr(cockpit_sections_query, "main_worktree_root", lambda root: root)
+    monkeypatch.setattr(workflow_runs, "collect", lambda ctx: (list(rows), []))
+    result = cockpit_sections_query._workflow_runs_list({}, repo_root=tmp_path)
+    assert [r["run_id"] for r in result["records"]] == ["new", "mid", "old", "c-new", "c-old"]
+    monkeypatch.setattr(cockpit_sections_query, "RECORDS_LIMIT", 2)
+    capped = cockpit_sections_query._workflow_runs_list({}, repo_root=tmp_path)
+    assert [r["run_id"] for r in capped["records"]] == ["new", "mid"]
+    assert capped["records_total"] == 5
+
+
+def test_sizings_summary_cold_read_stays_under_the_500ms_bar(pinned, monkeypatch):
+    if len(list((_REPO_ROOT / "state" / "sizings").glob("**/*.yaml"))) < 1000:
+        pytest.skip("live sizing corpus absent")
+    from coordinator_core.ops import records_query
+
+    class _NoCache(records_query._RecordCache):
+        def __init__(self, root, record_type):
+            self.entries, self.dirty, self.path = {}, False, None
+
+    monkeypatch.setattr(records_query, "_RECORD_CACHES", {})
+    monkeypatch.setattr(records_query, "_RecordCache", _NoCache)
+    records_query._parse_yaml_cached.cache_clear()
+    t = time.process_time()
+    out = cockpit_sections_query._sizings_summary({}, repo_root=_REPO_ROOT)
+    secs = time.process_time() - t
+    print(f"cold sizings.summary {secs * 1000:.0f}ms process")
+    assert len(out["records"]) == cockpit_sections_query.RECORDS_LIMIT
+    assert out["records_total"] > 1000
+    assert secs < _BAR_SECS
+
+
 def test_unpinned_schema_yields_empty_rows(tmp_path, monkeypatch):
     _seed(tmp_path)
     for mod in (sizings, workflow_runs):
@@ -140,9 +194,9 @@ def test_reply_caps_records_and_malformed_and_names_the_totals(tmp_path, monkeyp
     bad = [{"path": f"p{i}", "reason": "r", "extra": 1} for i in range(limit + 3)]
     monkeypatch.setattr(cockpit_sections_query.resolvers, "resolve_context", lambda root: None)
     monkeypatch.setattr(cockpit_sections_query, "main_worktree_root", lambda root: root)
-    over = cockpit_sections_query._serve("x", lambda ctx: (rows, bad), tmp_path)
+    over = cockpit_sections_query._serve("x", lambda ctx: (rows, bad, len(rows)), tmp_path)
     assert len(over["records"]) == limit and over["records_total"] == limit + 7
     assert len(over["malformed"]) == limit and over["malformed_total"] == limit + 3
     assert set(over["malformed"][0]) == {"path", "reason"}
-    at = cockpit_sections_query._serve("x", lambda ctx: (rows[:limit], bad[:limit]), tmp_path)
+    at = cockpit_sections_query._serve("x", lambda ctx: (rows[:limit], bad[:limit], limit), tmp_path)
     assert len(at["records"]) == limit and "records_total" not in at and "malformed_total" not in at

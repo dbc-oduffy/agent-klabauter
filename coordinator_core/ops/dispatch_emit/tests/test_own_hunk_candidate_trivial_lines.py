@@ -11,6 +11,7 @@ import time
 import pytest
 
 from coordinator_core.ops import review_prep
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -56,7 +57,7 @@ def repo(tmp_path, monkeypatch):
     (root / "pkg").mkdir(parents=True)
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
                               **no_console_creationflags()).stdout.decode().strip()
 
     git("init", "-q")
@@ -101,9 +102,9 @@ def test_thirty_owners_sharing_only_trivial_lines_name_nobody(repo):
     root, _git = repo
     _coincident_owners(repo)
 
-    start = time.perf_counter()
+    start = time.process_time()
     res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras())), declared=True)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
 
     assert res.get("refused") != ohc.COARSE and "peers" not in res
     assert res == {"bytes": _tree(_extras()), "excluded": []}

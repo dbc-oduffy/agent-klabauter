@@ -92,6 +92,10 @@ def _append_log_line(line: str) -> None:
     _append_line(path, line)
 
 
+#: The reason of an `unroutable` delivery to an identity that no roster row or live session backs.
+NO_BINDING = "no binding"
+
+
 def _log(event: str, msg: BridgeMessage, reason: str, cause: Optional[str] = None) -> None:
     row = {"ts": _now(), "event": event, "reason": reason, "id": msg.id,
            "from": msg.from_identity, "to": msg.to_identity}
@@ -105,6 +109,13 @@ def make_message(from_identity: str, to_identity: str, content: str) -> BridgeMe
     _checked_id("from_identity", from_identity)
     _checked_id("to_identity", to_identity)
     sender = roster.resolve(from_identity)
+    if from_identity == "workflow.fire":
+        from coordinator_core.agent_pipe import mailbox_advisory
+
+        try:
+            mailbox_advisory.activate(_pipe_root())
+        except (OSError, ValueError):
+            pass
     return BridgeMessage(
         id=uuid.uuid4().hex, from_identity=from_identity,
         from_kind=sender["kind"] if sender else UNKNOWN_KIND,
@@ -404,7 +415,12 @@ def _live_session_binding(name: str) -> Optional[dict]:
         return None
 
 
-def route(msg: BridgeMessage) -> Delivery:
+def binding_of(name: str) -> Optional[dict]:
+    """The binding a message to `name` would take now: its roster row, else its live harness session; None when neither."""
+    return roster.resolve(name) or _live_session_binding(name)
+
+
+def route(msg: BridgeMessage, *, workflow_only: bool = False) -> Delivery:
     """Resolve msg.to_identity now, apply routing control, label, and dispatch to the target's leg.
 
     Refusals and unroutable outcomes are logged, never raised.
@@ -413,10 +429,14 @@ def route(msg: BridgeMessage) -> Delivery:
     if why:
         _log("refused", msg, why)
         return Delivery("refused", why, msg)
-    binding = roster.resolve(msg.to_identity) or _live_session_binding(msg.to_identity)
+    binding = binding_of(msg.to_identity)
     if binding is None or binding.get("kind") not in _LEGS:
-        _log("unroutable", msg, "no binding")
-        return Delivery("unroutable", "no binding", msg)
+        _log("unroutable", msg, NO_BINDING)
+        return Delivery("unroutable", NO_BINDING, msg)
+    if workflow_only and not roster.matches_workflow_recipient(binding):
+        reason = "Workflow recipient changed before delivery"
+        _log("unroutable", msg, reason)
+        return Delivery("unroutable", reason, msg)
     labelled = replace(msg, label=label_line(msg.from_identity, msg.from_kind))
     result = _LEGS[binding["kind"]](binding, labelled)
     if result.status == "unroutable":

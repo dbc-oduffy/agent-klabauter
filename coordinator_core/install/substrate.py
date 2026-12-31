@@ -216,6 +216,7 @@ _MACHINE_MUTATION_DISABLE_ENV = "COORDINATOR_DISABLE_MACHINE_MUTATION"
 SETTINGS_HOME_WRITER_CARVE_OUT = (
     "dep_check",
     "door_uninstall",
+    "engine_floor_decide",
     "engine_interpreter",
     "ensure_venv",
     "first_run",
@@ -365,6 +366,14 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
     "sandbox_check.py": (
         CARVE_OUT_NOT_A_WRITE,
         "writes are confined to a throwaway sandbox dir; live files are only read and backed up into it",
+    ),
+    "engine_floor_decide.py": (
+        CARVE_OUT_INSTALL_PLANE,
+        "runs the plugin's engine-floor-decide.py, which stores one ancestry verdict in <settings_home>/engine-floor-ancestry.json; no other write",
+    ),
+    "rag_fleet_registration.py": (
+        CARVE_OUT_CALLER_GATED,
+        "its only write is the runner lock in the caller's work_dir; setup.py's register_fleet_with_example_retrieval_repo gates",
     ),
     "pruner_runner.py": (
         CARVE_OUT_INSTALL_PLANE,

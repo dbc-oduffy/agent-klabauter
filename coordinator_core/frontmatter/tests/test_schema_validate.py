@@ -2395,7 +2395,7 @@ class TestSizingObjectDeliverableSpineFields:
         """The exact repro from the bug entry: a real on-disk sizing-object
         carrying deliverable_id must validate with zero errors."""
         repo_root = Path(__file__).resolve().parents[3]
-        target = repo_root / 'state' / 'sizings' / '2026-08-10-are-two-thirds-of-healthy-repo-sessions.yaml'
+        target = repo_root / 'state' / 'sizings' / '2026-08/2026-08-10-are-two-thirds-of-healthy-repo-sessions.yaml'
         if not target.exists():
             pytest.skip(f'{target} not present on this checkout')
         content = target.read_text(encoding='utf-8')

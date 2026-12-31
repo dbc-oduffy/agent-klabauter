@@ -92,6 +92,7 @@ from coordinator_core.git import call_io_scope, checkin_attrs
 from coordinator_core.git.content_hash import (
     eol_folded_sha256,
     _autocrlf_checkin_normalize,
+    autocrlf_setting,
     _repo_autocrlf_true,
     _text_attribute_pinned,
 )
@@ -352,7 +353,7 @@ def _unsupported(message: str, shape: str) -> "FilterUnsupported":
 
 
 class IndexFormUndecided(FilterUnsupported):
-    """A `text=auto` path with CR bytes whose check-in form hinges on the index blob, and that blob
+    """A path with CR bytes, under `text=auto` or `core.autocrlf=true`, whose check-in form hinges on the index blob, and that blob
     could not be read. `candidates` are the two byte forms git could have hashed: raw, LF-folded."""
 
     def __init__(self, message: str, candidates: Tuple[bytes, ...], detail: str = "") -> None:
@@ -386,15 +387,15 @@ class StagedRollbackRefused(CommitRefused):
     exempted from refusal."""
 
 
-def _autocrlf_once(root: Path) -> Callable[[], bool]:
-    """A per-call memo of `_repo_autocrlf_true(root)`: a loop over N paths reads
+def _autocrlf_once(root: Path) -> Callable[[], Optional[str]]:
+    """A per-call memo of `autocrlf_setting(root)`: a loop over N paths reads
     the git-config layer stack once, not N times (the shared memo only holds
     inside an open `call_io_scope`)."""
-    cell: List[bool] = []
+    cell: List[Optional[str]] = []
 
-    def resolve() -> bool:
+    def resolve() -> Optional[str]:
         if not cell:
-            cell.append(_repo_autocrlf_true(root))
+            cell.append(autocrlf_setting(root))
         return cell[0]
 
     return resolve
@@ -406,7 +407,7 @@ def _worktree_blob(
     rel: str,
     data: bytes,
     created: Optional[set] = None,
-    autocrlf: Optional[Callable[[], bool]] = None,
+    autocrlf: Optional[Callable[[], Optional[str]]] = None,
 ) -> str:
     """The blob sha `git add` would have produced for `rel`, in process.
     Raises `FilterUnsupported` for the shapes `_checkin_bytes` refuses."""
@@ -512,6 +513,94 @@ def _text_pin_checkin(root: Path, rel: str, data: bytes) -> Optional[bytes]:
     return folded
 
 
+def autocrlf_checkin_bytes(root: Path, rel: str, data: bytes) -> bytes:
+    """git's checkin bytes for `data` at a path no attribute governs, under `core.autocrlf=true`: CRLF becomes LF unless
+    git judges the content binary or the index already holds the path as text with CRLF. The index is the repo's own
+    `.git/index`, the one `git add` reads. Raises `IndexFormUndecided` when that blob cannot be read."""
+    if b"\r\n" not in data or _auto_looks_binary(data):
+        return data
+    folded = data.replace(b"\r\n", b"\n")
+    try:
+        sha = _index_entry_sha(root, rel)
+    except IndexParseError as exc:
+        listed = call_io_scope.memo("index-listed-by-git", str(root), lambda: _index_listed(root))
+        if listed is None:
+            raise IndexFormUndecided(f"{rel}: the git index is unreadable ({exc})", (data, folded), f"the git index is unreadable ({exc})") from exc
+        sha = listed.get(rel)
+    if sha is None:
+        return folded
+    obj = read_object(call_io_scope.memo("pin-common-dir", str(root), lambda: resolve_git_common_dir(root)), sha)
+    if obj is None:
+        detail = f"index blob {sha} is not readable from the object store"
+        raise IndexFormUndecided(f"{rel}: {detail}", (data, folded), detail)
+    return data if b"\r\n" in obj[1] and not _auto_looks_binary(obj[1]) else folded
+
+
+#: The last index git listed for this process: `(index path, identity, {path: blob sha})`. One is enough: a call
+#: works in one repo, and a big index is not worth holding twice.
+_INDEX_LISTED: List[Tuple[Path, bytes, Dict[str, str]]] = []
+_INDEX_LISTED_LOCK = threading.Lock()
+
+
+def _index_identity(index_path: Path) -> Optional[bytes]:
+    """The checksum git ends the index with, which covers the shared index it names; a hash of the whole file under
+    `index.skipHash`."""
+    try:
+        with open(index_path, "rb") as fh:
+            fh.seek(-20, os.SEEK_END)
+            tail = fh.read()
+            if tail != b"\0" * 20:
+                return tail
+            fh.seek(0)
+            return hashlib.sha1(fh.read()).digest()
+    except OSError:
+        return None
+
+
+def _index_listed(root: Path) -> Optional[Dict[str, str]]:
+    """`_index_listed_by_git`, asked again only when the index changed."""
+    index_path = resolve_git_dir(root) / "index"
+    with _INDEX_LISTED_LOCK:
+        identity = _index_identity(index_path)
+        if identity is not None and _INDEX_LISTED and _INDEX_LISTED[0][:2] == (index_path, identity):
+            return _INDEX_LISTED[0][2]
+        listed = _index_listed_by_git(root)
+        if listed is not None and identity is not None and _index_identity(index_path) == identity:
+            _INDEX_LISTED[:] = [(index_path, identity, listed)]
+        return listed
+
+
+def _index_listed_by_git(root: Path) -> Optional[Dict[str, str]]:
+    """`{path: blob sha}` from one `git ls-files -s`, for an index `_index_entry_sha` does not read (split, v4, a
+    conflicted path, where git takes our side); None when git fails."""
+    from coordinator_core.git.run import run_git
+
+    listed = run_git(["ls-files", "-s", "-z"], cwd=str(root), binary=True)
+    if listed.returncode != 0:
+        return None
+    found: Dict[str, str] = {}
+    for row in listed.stdout_bytes.split(b"\0"):
+        head, tab, name = row.partition(b"\t")
+        if tab and head.split()[2] in (b"0", b"2"):
+            found[name.decode("utf-8", "surrogateescape")] = head.split()[1].decode("ascii")
+    return found
+
+
+def _unset_checkin_bytes(root: Path, rel: str, data: bytes, autocrlf: Optional[Callable[[], Optional[str]]] = None) -> bytes:
+    """git's checkin bytes for CR-bearing `data` at a path no attribute governs: `core.autocrlf` alone decides."""
+    setting = autocrlf() if autocrlf is not None else autocrlf_setting(root)
+    if setting == "off":
+        return data
+    if setting == "true":
+        return autocrlf_checkin_bytes(root, rel, data)
+    why = "core.autocrlf is input" if setting == "input" else "git gives no valid core.autocrlf"
+    raise _unsupported(
+        f"{rel}: contains CR bytes and {why}, a conversion not reproduced here. Give the path a text or -text line in "
+        ".gitattributes, or set core.autocrlf to true or false in this repo.",
+        f"CR bytes with no text attribute, and {why}",
+    )
+
+
 def _index_entry_sha(root: Path, rel: str) -> Optional[str]:
     """The stage-0 blob sha the index records for `rel`, None when untracked; `IndexParseError` for any
     index shape `read_index` refuses (v4, split, truncated) or a conflicted `rel`.
@@ -522,12 +611,16 @@ def _index_entry_sha(root: Path, rel: str) -> Optional[str]:
     gitdir = resolve_git_dir(root)
     index_path = gitdir / "index"
     try:
-        raw = cast(bytes, _retry_transient_read(index_path.read_bytes))
+        st = os.stat(index_path)
+        raw, split = call_io_scope.memo(
+            "pin-index-raw", f"{index_path}\x00{st.st_ino}\x00{st.st_mtime_ns}\x00{st.st_size}",
+            lambda: (cast(bytes, _retry_transient_read(index_path.read_bytes)), any(True for _ in gitdir.glob("sharedindex.*"))),
+        )
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise IndexParseError(f"could not read {index_path}: {exc}") from exc
-    if any(True for _ in gitdir.glob("sharedindex.*")):
+    if split:
         raise IndexParseError(f"split index detected alongside {index_path}")
     if len(raw) < 12 or raw[:4] != b"DIRC":
         raise IndexParseError(f"{index_path}: not a git index")
@@ -556,7 +649,7 @@ def _index_entry_sha(root: Path, rel: str) -> Optional[str]:
 
 
 def _checkin_bytes(
-    root: Path, rel: str, data: bytes, autocrlf: Optional[Callable[[], bool]] = None
+    root: Path, rel: str, data: bytes, autocrlf: Optional[Callable[[], Optional[str]]] = None
 ) -> bytes:
     """`_checkin_bytes_uncached` computed once per (root, rel, content) per `call_io_scope`.
 
@@ -575,7 +668,7 @@ def _checkin_bytes(
 
 
 def _checkin_bytes_uncached(
-    root: Path, rel: str, data: bytes, autocrlf: Optional[Callable[[], bool]] = None
+    root: Path, rel: str, data: bytes, autocrlf: Optional[Callable[[], Optional[str]]] = None
 ) -> bytes:
     """The bytes git's checkin filter would hash for `rel`.
 
@@ -589,8 +682,8 @@ def _checkin_bytes_uncached(
     this deliverable once: an LF-only fixture corpus kept a normalizer that
     misclassified 81% of real files on this box fully green.
 
-    `_autocrlf_checkin_normalize` is used rather than reimplemented -- it was
-    proven byte-identical to real `git hash-object` over 14 shapes.
+    Trap: `git hash-object --path` never looks at the index, so it converts a file `git add` keeps with CRLF.
+    Compare this function with a real `git add` only.
 
     REFUSES, never guesses, for the two surfaces it cannot reproduce: a
     `filter.*.clean` driver (git-lfs, which replaces content with a pointer)
@@ -654,21 +747,7 @@ def _checkin_bytes_uncached(
             "an [attr] macro governs this path's check-in attribute",
         )
 
-    # UNSET -- no attribute matched, so `core.autocrlf` decides. A CR byte
-    # here is the shape `_autocrlf_checkin_normalize`'s corpus DID cover
-    # under autocrlf=true; with autocrlf off or unresolvable, git stores the
-    # bytes as-is and so do we.
-    if bytes([13]) in data:
-        if (autocrlf or (lambda: _repo_autocrlf_true(root)))():
-            return _autocrlf_checkin_normalize(data)
-        raise _unsupported(
-            f"{rel}: contains CR bytes -- checkin normalization for this path "
-            "is not reproduced in process, and the raw bytes hash to a blob "
-            "git disagrees with. Refused rather than silently committing "
-            "different content.",
-            "CR bytes with no text attribute and core.autocrlf not true",
-        )
-    return data
+    return _unset_checkin_bytes(root, rel, data, autocrlf) if b"\r" in data else data
 
 
 def checkin_form(root: Path, rel: str, data: bytes) -> Optional[bytes]:

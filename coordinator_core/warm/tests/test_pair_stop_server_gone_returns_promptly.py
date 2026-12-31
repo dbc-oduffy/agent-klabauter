@@ -46,6 +46,7 @@ def _boom(*_a, **_k):
     raise AssertionError("no successor is booted when the recorded server is already gone")
 
 
+@pytest.mark.deliberate_wall_clock(reason="the server is gone; the stop must not wait for it")
 def test_a_gone_server_falls_through_cold_without_booting_a_successor(gone_server_root, monkeypatch) -> None:
     survivor = pair_stop.PairProcess(pid=999999, role=pair_stop.ROLE_SUPERVISOR, cmdline="")
     monkeypatch.setattr(pair_stop, "find_pair_processes", lambda *_a, **_k: [survivor])
@@ -96,6 +97,7 @@ def test_a_live_server_still_takes_the_make_before_break_handover(gone_server_ro
     assert calls == [pair_stop.SUCCESSOR_RETRY_BUDGET_SECS]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the server is dead; the stop must not wait for it")
 def test_the_plain_stop_with_a_dead_server_and_a_stale_pipe_returns_promptly(gone_server_root) -> None:
     started = time.monotonic()
     result = pair_stop.stop_warm_pair(gone_server_root)

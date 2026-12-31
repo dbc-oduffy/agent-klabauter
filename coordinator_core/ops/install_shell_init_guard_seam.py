@@ -1,62 +1,50 @@
 """
-coordinator_core.ops.install_shell_init_guard_seam — rc-eval seam (agent-klabauter-resident;
-install step invoked from DoE's install.md) for agent-klabauter's stdout-emitter shell-init resource-cap guard (DR-047 split).
+coordinator_core.ops.install_shell_init_guard_seam — bakes the shell-init
+resource-cap guard into the operator's interactive rc file.
 
-Port source: coordinator/commands/install.md (coordinator-content-repo repo) Step 3.5b.1,
-the two literal bash fences at lines 932 and 950 of the source doc.
+Agent-klabauter owns both halves (PM ruling 2026-09-30): this installer and
+`bin/shell-init-guard.py`, the one spelling of the guard lines. Coordinator-content-repo
+only invokes the installer, from its install commands.
 
-Purpose (unchanged from the doc): resolve `agent-klabauter`'s root
-(`REPO_PROJECT_MAKIMA` env override, then `machine-local get
-Repos.agent_klabauter`), and — only if `<agent_klabauter_root>/bin/shell-init-guard.py`
-exists and is readable — write an idempotent, sentinel-guarded block into
-the operator's interactive rc (selected from the SHELL env var: zsh picks
-.zshrc, bash picks .bashrc, same selection idiom as install.md's other
-rc-writing steps) that
-`eval`s the guard's stdout at shell start. A machine without agent-klabauter
-checked out is a graceful no-op, not a failure — there is simply no guard to
-source.
+Purpose: resolve the engine root that carries the guard (`REPO_PROJECT_MAKIMA`,
+then the running engine tree, then the machine-local registry), load
+`bin/shell-init-guard.py` from it in-process, and write the guard's two
+shell lines as literals into a sentinel-delimited block in the rc file
+selected from SHELL. A shell start then spawns no interpreter and needs no
+engine checkout. A machine with no guard to load is a graceful no-op.
 
-The resolved agent-klabauter path is BAKED into the written block at install time,
-not re-resolved via `machine-local` at eval time (a cold terminal lacks it
-on PATH) — same principle as the `claude-author`/`claude()` shim blocks.
+`COORDINATOR_OVERRIDE_FSIZE_CAP` is read here, at install time; changing the
+cap later means running this installer again.
 
-Contract: emits the exact `shell_init_guard: <status>` stdout row the DoE
-Phase 7 status table expects on every exit path, folding install.md's own
-if/echo wrapper into this module (M3/D9 pattern,
-docs/plans/2026-07-23-skills-carry-no-code-extirpation.md).
+Contract: emits one `shell_init_guard: <status>` stdout row on every exit
+path (the DoE Phase 7 status table reads it).
+
+Existing blocks:
+    - A block equal to the fresh render is a silent no-op.
+    - A block closed by `SENTINEL_END`, or a pre-C6 block closed by its
+      `unset _cc_fsize_guard` line, is replaced where it stands; every byte
+      outside it is kept.
+    - A `SENTINEL` with neither close cannot be delimited, so nothing is
+      written and the row says so.
 
 Negative-spec:
-    - Replaces a previously-written block whose text differs from the one
-      rendered for the resolved engine (a different clone's path, or the
-      pre-C6 `-x` form); a block that already matches is a silent no-op.
-    - Does NOT itself invoke/import `shell-init-guard.py` — only checks that
-      the file is present and readable, and bakes its path into the written
-      rc snippet;
-      the guard's own stdout-emitter logic is agent-klabauter-resident and entirely
-      out of scope for this seam (DR-047: agent-klabauter owns the engine, DoE owns
-      the rc-eval seam that sources it).
-    - Does NOT gate on the guard script's execute bit, at install time or in
-      the emitted rc block. Agent-klabauter's `bin/` is a pure-Python shop invoked
-      through `python3 <path>`: every file there is committed 100644, and a
-      mode bit does not survive a Windows checkout at all. Readability is the
-      condition that actually decides whether `python3` can run the guard
-      (bug fix, 2026-08-22: an `is_executable()` gate skipped the install on
-      every clone, under a message that named a MISSING REPO).
-
+    - Never spawns `shell-init-guard.py` or a shell to obtain the lines, and
+      never restates them: a second copy would drift from the emitter.
+    - Does NOT gate on the guard script's execute bit. Agent-klabauter's `bin/` is
+      committed 100644, and a mode bit does not survive a Windows checkout.
     - Emits a POSIX-shell block ONLY. There is no PowerShell counterpart, so on
       a Windows box whose shell of record is pwsh this seam covers Git Bash
       sessions and nothing else. The status row says so rather than reporting a
       bare `installed`, which an operator reasonably reads as "my sessions are
-      guarded". Closing the gap needs a `.ps1` emitter contract of its own —
-      that is a plan, not a message fix.
+      guarded".
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
-from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from coordinator_core import machine_resolver as _machine_resolver
 from coordinator_core.install.write_surface import (
     ABSENT_ON_LEGACY_INSTALLS,
@@ -69,12 +57,14 @@ from coordinator_core.session.declared_writes import declare_write
 GENERATES = []
 
 _PROG = "install-shell-init-guard-seam"
+_CAP_ENV = "COORDINATOR_OVERRIDE_FSIZE_CAP"
 
 SENTINEL = "# coordinator-install: interactive-shell resource-cap guard (runaway-file backstop, DR-047 split)"
 SENTINEL_END = "# end coordinator-install: interactive-shell resource-cap guard"
 """Closes the `SENTINEL`-opened block, added by chunk C6
-(docs/plans/2026-08-06-writer-declared-write-surface-manifest.md). A
-BEGIN-only legacy block is replaced by the closed form on the next install;
+(docs/plans/2026-08-06-writer-declared-write-surface-manifest.md), and bounds
+the span a later install replaces. A BEGIN-only legacy block is replaced by the
+closed form on the next install;
 `end_marker` on the legacy declaration reads
 `write_surface.ABSENT_ON_LEGACY_INSTALLS`, not this literal."""
 
@@ -92,8 +82,8 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                     begin_marker=SENTINEL,
                     end_marker=SENTINEL_END,
                     reason=(
-                        "the form of the block main() writes -- both markers present, "
-                        "SENTINEL_END added by chunk C6 of this same plan."
+                        "the form of the block main() writes -- the guard's two lines "
+                        "as literals between both markers."
                     ),
                 ),
                 WriteSurfaceEntry(
@@ -125,7 +115,7 @@ def _running_engine_root() -> str:
     """The engine tree this module executes from, when it carries the guard.
 
     Outranks the registry so an install run from a published engine bakes that
-    engine's guard, not whichever clone `repos.agent_klabauter` still names."""
+    engine's guard lines, not whichever clone `repos.agent_klabauter` still names."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return root if os.path.isfile(os.path.join(root, "bin", "shell-init-guard.py")) else ""
 
@@ -174,47 +164,70 @@ def _resolve_rc_path(override: Optional[str]) -> str:
 _LEGACY_BLOCK_END = "unset _cc_fsize_guard"
 
 
-def _existing_block(rc_path: str) -> Optional[str]:
-    """The block text currently in `rc_path` (BEGIN..END inclusive), or None.
+def _guard_lines(guard_src: str, cap_env: Optional[str]) -> Tuple[List[str], Optional[str]]:
+    """The guard's shell lines for `cap_env`, plus its note on an invalid value.
 
-    The pre-C6 form has no END marker and closes at its `unset` line."""
-    if not os.path.isfile(rc_path):
-        return None
-    try:
-        with open(rc_path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().split("\n")
-    except OSError:
-        return None
-    if SENTINEL not in lines:
-        return None
-    start = lines.index(SENTINEL)
-    for end_marker in (SENTINEL_END, _LEGACY_BLOCK_END):
-        if end_marker in lines[start:]:
-            end = lines.index(end_marker, start)
-            return "\n".join(lines[start : end + 1])
-    return "\n".join(lines[start:])
+    Loaded from the emitter at `guard_src`, whose docstring pins the two names
+    used here."""
+    spec = importlib.util.spec_from_file_location("_shell_init_guard_emitter", guard_src)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"no loader for {guard_src}")
+    emitter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(emitter)
+    ulimit_line, note = emitter._resolve_ulimit_line(cap_env)
+    return [ulimit_line, emitter._FAILGLOB_LINE], note
 
 
-def _render_block(guard_src: str) -> str:
-    return (
-        f"{SENTINEL}\n"
-        "# Graceful no-op if agent-klabauter absent or python3 missing: the -f check + eval's 2>/dev/null +\n"
-        "# the emitter's own fail-open behavior combine to make this safe to source unconditionally.\n"
-        "# -f, not -x: the guard is interpreter-invoked and ships 100644 like the rest of agent-klabauter's bin/.\n"
-        f'_cc_fsize_guard="{guard_src}"\n'
-        'if [ -f "$_cc_fsize_guard" ]; then eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"; fi\n'
-        "unset _cc_fsize_guard\n"
-        f"{SENTINEL_END}"
+def _render_block(guard_lines: List[str]) -> str:
+    return "\n".join(
+        [
+            SENTINEL,
+            f"# Written by {_PROG}. To change the cap, set {_CAP_ENV}",
+            "# and run the installer again; `ulimit -S -f unlimited` lifts it in one shell.",
+            *guard_lines,
+            SENTINEL_END,
+        ]
     )
 
 
-def _strip_existing_block(text: str) -> str:
-    from coordinator_core.install.shell_rc_guard import _strip_block_text
+def _block_spans(rc_bytes: bytes) -> Optional[List[Tuple[int, int]]]:
+    """`(start, end)` byte offsets of every guard block, or None if one has no close.
 
-    lines = text.split("\n")
-    start = lines.index(SENTINEL)
-    end_marker = SENTINEL_END if SENTINEL_END in lines[start:] else _LEGACY_BLOCK_END
-    return _strip_block_text(text, SENTINEL, end_marker)
+    A line's trailing `\r` is ignored when matching markers, so a block in a
+    CRLF rc file is found rather than appended a second time. `end` stops before
+    the closing line's `\n`."""
+    begin, close, legacy_close = (m.encode("utf-8") for m in (SENTINEL, SENTINEL_END, _LEGACY_BLOCK_END))
+    lines: List[Tuple[bytes, int, int]] = []
+    offset = 0
+    for raw in rc_bytes.split(b"\n"):
+        lines.append((raw.rstrip(b"\r"), offset, offset + len(raw)))
+        offset += len(raw) + 1
+
+    begins = [i for i, (text, _, _) in enumerate(lines) if text == begin]
+    spans: List[Tuple[int, int]] = []
+    for n, first in enumerate(begins):
+        body = lines[first : begins[n + 1] if n + 1 < len(begins) else len(lines)]
+        # trap: a pre-bake block holds the `unset` line AND `SENTINEL_END`, so the
+        # END marker is tried first or the close would be left behind.
+        for marker in (close, legacy_close):
+            ends = [stop for text, _, stop in body if text == marker]
+            if ends:
+                spans.append((body[0][1], ends[0]))
+                break
+        else:
+            return None
+    return spans
+
+
+def _with_block(rc_bytes: bytes, spans: List[Tuple[int, int]], block: bytes) -> bytes:
+    """`rc_bytes` with its first guard block replaced by `block` and any further one dropped."""
+    if not spans:
+        separator = b"" if not rc_bytes or rc_bytes.endswith(b"\n") else b"\n"
+        return rc_bytes + separator + b"\n" + block + b"\n"
+    for start, end in reversed(spans[1:]):
+        rc_bytes = rc_bytes[:start] + rc_bytes[end + 1 :]
+    start, end = spans[0]
+    return rc_bytes[:start] + block + rc_bytes[end:]
 
 
 def main(argv: List[str]) -> int:
@@ -253,22 +266,47 @@ def main(argv: List[str]) -> int:
 
     rc_path = _resolve_rc_path(rc_override)
 
-    desired = _render_block(guard_src)
-    existing = _existing_block(rc_path)
+    try:
+        guard_lines, note = _guard_lines(guard_src, os.environ.get(_CAP_ENV))
+    except Exception as exc:
+        print(f"shell_init_guard: failed (cannot load the guard lines from {guard_src}: {exc})")
+        return 1
+    if note:
+        print(note, file=sys.stderr)
+    block = _render_block(guard_lines).encode("utf-8")
 
-    if existing == desired:
+    rc_bytes = b""
+    if os.path.isfile(rc_path):
+        try:
+            with open(rc_path, "rb") as fh:
+                rc_bytes = fh.read()
+        except OSError as exc:
+            print(f"shell_init_guard: failed ({exc})")
+            return 1
+
+    spans = _block_spans(rc_bytes)
+    if spans is None:
+        why = f"the existing block in {rc_path} has no closing line; delete it and run {_PROG} again"
+        if check_only:
+            print(f"shell_init_guard: check failed: {why}")
+            return 1
+        print(f"shell_init_guard: skipped ({why})")
+        return 0
+
+    desired = _with_block(rc_bytes, spans, block)
+    if desired == rc_bytes:
         print(f"shell_init_guard: ready (no-op) ({rc_path}{_shell_coverage_note()})")
         return 0
 
     if check_only:
-        if existing is None:
+        if not spans:
             print(f"shell_init_guard: check failed: sentinel absent in {rc_path} (would install)")
         else:
             print(f"shell_init_guard: check failed: block in {rc_path} differs from the resolved engine's (would update)")
         return 1
 
+    from coordinator_core.atomic_replace import atomic_write_bytes
     from coordinator_core.install import substrate as _substrate_mod
-    from coordinator_core.install.uninstall_legs import _atomic_write_text
 
     blocked = _substrate_mod._refuse_machine_mutation(
         rc_path, what=f"write the shell-init guard block into {rc_path}", check_temp_path=False,
@@ -278,20 +316,15 @@ def main(argv: List[str]) -> int:
         return 1
 
     try:
-        text = ""
-        if os.path.isfile(rc_path):
-            with open(rc_path, "r", encoding="utf-8", errors="replace", newline="") as fh:
-                text = fh.read()
-        if existing is not None:
-            text = _strip_existing_block(text)
-        separator = "" if not text or text.endswith("\n") else "\n"
-        _atomic_write_text(Path(rc_path), f"{text}{separator}\n{desired}\n")
+        # trap: os.replace onto a symlink replaces the link, and a dotfiles-managed
+        # rc file is one; the write goes to its target.
+        atomic_write_bytes(os.path.realpath(rc_path), desired)
     except OSError as exc:
         print(f"{_PROG}: failed to write rc block: {exc}", file=sys.stderr)
         print(f"shell_init_guard: failed ({exc})")
         return 1
 
-    verb = "installed" if existing is None else "updated"
+    verb = "updated" if spans else "installed"
     # DR-276: declared AFTER the write lands, matching the append-integrator-
     # dispositions reference — the contract is a report of what was ACTUALLY
     # written, not of an intended surface.

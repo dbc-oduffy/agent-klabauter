@@ -66,6 +66,7 @@ def _load(name: str, filename: str):
 publish = _load("publish_merge_tip_dirty_tree_under_test", "publish.py")
 publish._bootstrap_engine()
 from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 @pytest.fixture(autouse=True)
@@ -81,13 +82,13 @@ def _no_pin_left():
 
 
 def _git(root: Path, *args: str, check: bool = True) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=check, creationflags=_NO_WINDOW
     ).stdout
 
 
 def _git_bytes(root: Path, *args: str) -> bytes:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, check=True, creationflags=_NO_WINDOW
     ).stdout
 

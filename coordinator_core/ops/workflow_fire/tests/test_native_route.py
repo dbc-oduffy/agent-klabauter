@@ -68,7 +68,8 @@ def test_native_call_is_the_exact_workflow_string() -> None:
 def test_second_handoff_notice_for_the_same_run_is_a_ledger_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[bridge.BridgeMessage] = []
 
-    def route(msg: bridge.BridgeMessage) -> bridge.Delivery:
+    def route(msg: bridge.BridgeMessage, *, workflow_only: bool) -> bridge.Delivery:
+        assert workflow_only
         sent.append(msg)
         return bridge.Delivery("delivered", None, msg)
 
@@ -85,7 +86,8 @@ def test_second_handoff_notice_for_the_same_run_is_a_ledger_no_op(monkeypatch: p
 def _sent_text(monkeypatch: pytest.MonkeyPatch, run_id: str, script: str) -> str:
     sent: list[bridge.BridgeMessage] = []
 
-    def route(msg: bridge.BridgeMessage) -> bridge.Delivery:
+    def route(msg: bridge.BridgeMessage, *, workflow_only: bool) -> bridge.Delivery:
+        assert workflow_only
         sent.append(msg)
         return bridge.Delivery("delivered", None, msg)
 
@@ -109,6 +111,6 @@ def test_notice_for_the_runs_own_script_carries_no_native_workflow_call(monkeypa
 
 def test_undelivered_notice_is_reported_and_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     statuses = iter(["unroutable", "delivered"])
-    monkeypatch.setattr(bridge, "route", lambda msg: bridge.Delivery(next(statuses), None, msg))
+    monkeypatch.setattr(bridge, "route", lambda msg, *, workflow_only: bridge.Delivery(next(statuses), None, msg))
     assert native_route.handoff_notice("run-2", "a/b.js", {}, "em").status == "unroutable"
     assert native_route.handoff_notice("run-2", "a/b.js", {}, "em").status == "delivered"

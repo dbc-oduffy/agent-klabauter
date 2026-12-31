@@ -13,6 +13,7 @@ import tempfile
 import pytest
 
 from coordinator_core.bash_guards import destructive_rm_support
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.event_dispatch import dispatch_event
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -112,7 +113,7 @@ def repo(tmp_path, monkeypatch):
     for d in (root / "coordinator_core" / "warm", root / "coordinator"):
         d.mkdir(parents=True, exist_ok=True)
         (d / "a.py").write_text("a\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(root),
         check=True,

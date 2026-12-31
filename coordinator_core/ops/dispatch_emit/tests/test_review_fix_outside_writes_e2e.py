@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.ops import review_reverify as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, review_edit_source, review_edits
 from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
 from coordinator_core.ops.reverify_scope import select_tests
@@ -41,7 +42,7 @@ _ENV = {
 
 
 def _git(root: Path, *argv: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *argv], check=True, env=_ENV, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

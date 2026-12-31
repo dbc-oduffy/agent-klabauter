@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath
-from typing import Sequence
+from typing import Iterable, Sequence
 
 from coordinator_core.bug_blitz.contract import (
     EXIT_CODES,
@@ -188,6 +188,24 @@ def head_for(repo_root: Path, files: Sequence[str]) -> tuple[str, list[str]] | N
     if head is None or shutil.which(head[0]) is None:
         return None
     return runner, list(head)
+
+
+def runnerless(repo_root: Path, files: Iterable[str]) -> list[str]:
+    """All of ``files`` when each is Python or JS/TS and none has a runner here, else []; reads ``files`` only as far as it must.
+
+    A file of any other language selects no tests (`nothing-to-run`), so its row can be worked without a runner."""
+    has_head: dict[bool, bool] = {}
+    without: list[str] = []
+    for rel in files:
+        py = _is_py(rel)
+        if not py and not _JS_SOURCE_RE.match(PurePosixPath(rel).name):
+            return []
+        if py not in has_head:
+            has_head[py] = head_for(Path(repo_root), [rel]) is not None
+        if has_head[py]:
+            return []
+        without.append(rel)
+    return without
 
 
 def admit(argv: Sequence[str], repo_root: Path) -> bool:

@@ -63,7 +63,7 @@ class Env:
         record = {
             "fire_id": fid, "executor": "headless", "state": "exited", "exit_code": None,
             "outcome": "unknown", "landing": None, "journal_path": "journal.jsonl",
-            "notify_to": PEER, "repo_root": str(self.repo),
+            "notify_to": PEER, "repo_root": str(self.repo), "ended_at": time.time(),
         }
         record.update(fields)
         fire._write_record(self.path(fid), record)

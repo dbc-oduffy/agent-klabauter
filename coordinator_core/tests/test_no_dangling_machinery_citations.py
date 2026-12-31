@@ -19,11 +19,11 @@ blocked on the literal reading). The question this test asks is: "did a
 citation that resolved before this plan stop resolving because of it?"
 
   - The 344 UUIDs recorded live in C4's committed audit
-    (`state/audits/2026-09-02-cited-subagent-share-sidecars.md`) MUST still
+    (`state/audits/2026-09/2026-09-02-cited-subagent-share-sidecars.md`) MUST still
     resolve on disk under `state/subagent-share/`. One of those going
     dangling is exactly the regression this guard exists to catch.
   - The pre-existing dangling set (435 UUIDs, ~3,470 review-trail paths) is
-    recorded ONCE in `state/audits/2026-09-02-dangling-citation-baseline.json`
+    recorded ONCE in `state/audits/2026-09/2026-09-02-dangling-citation-baseline.json`
     and carried as a baseline this test ignores -- it is not this test's
     job to shrink it.
   - Any dangling citation found in the corpus that is in NEITHER the live
@@ -78,8 +78,8 @@ _REVIEW_TRAIL_RE = re.compile(
     r"(?:state|\.coordinator-local)/review-trail/[A-Za-z0-9_.\-/]+[A-Za-z0-9_]"
 )
 
-_LIVE_AUDIT_PATH = "state/audits/2026-09-02-cited-subagent-share-sidecars.md"
-_BASELINE_PATH = "state/audits/2026-09-02-dangling-citation-baseline.json"
+_LIVE_AUDIT_PATH = "state/audits/2026-09/2026-09-02-cited-subagent-share-sidecars.md"
+_BASELINE_PATH = "state/audits/2026-09/2026-09-02-dangling-citation-baseline.json"
 
 _LIVE_UUID_HEADER_RE = re.compile(r"^## ([0-9a-fA-F-]{8,36})$", re.MULTILINE)
 

@@ -158,9 +158,10 @@ GUARD_CAUSE = {"no_root": "no_engine_root", "missing_module": "import_error", "i
 
 
 @pytest.mark.parametrize("kind", GUARD_KINDS)
-def test_guard_handled_degrade_keeps_neutral_answer_and_logs(tmp_path, monkeypatch, kind):
+def test_guard_handled_degrade_allows_with_a_notice_and_logs(tmp_path, monkeypatch, kind):
     proc, _ = _run(tmp_path, monkeypatch, "guard", kind)
-    assert json.loads(proc.stdout.strip()) == {}
+    inner = json.loads(proc.stdout.strip())["hookSpecificOutput"]
+    assert "permissionDecision" not in inner and f"DEGRADED ({GUARD_CAUSE[kind]})" in inner["additionalContext"]
     assert proc.stderr.strip().splitlines()[-1] == "degraded"
     log = tmp_path / "settings" / "host-hooks" / "host-guard-degrades.jsonl"
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]

@@ -14,13 +14,6 @@
 - Override: none found in the module
 - Channels: none
 
-## gr:block-dev-repo-sentinel-removal-advisory
-
-- Bash: `coordinator_core/bash_guards/block_dev_repo_sentinel_removal.py` (band advisory-rewrite, fail-open)
-- Purpose: PreToolUse (Bash) guard protecting `.coordinator-dev-repo` (the coordinator-content-repo repo-root dev-vs-OSS discriminant) from Bash-level removal or relocation.
-- Override: `COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL`
-- Channels: none
-
 ## gr:block-em-post-fire-product-write
 
 - Bash: `coordinator_core/bash_guards/guard_em_post_fire_shell_write.py` (band advisory-rewrite, fail-open)
@@ -35,6 +28,13 @@
 - Override: none found in the module
 - Channels: sentinel-eligible, EM-grantable
 
+## gr:bump-outside-repo-write
+
+- Bash: `coordinator_core/bash_guards/bump_outside_repo_write.py` (band advisory-rewrite, fail-open)
+- Purpose: the Bash-surface OUTSIDE-REPO write-confinement speed bump (C5): a well-meaning session writes somewhere that resolves under NO git root at all -- a throwaway ...
+- Override: none found in the module
+- Channels: none
+
 ## gr:check-raw-pid-liveness
 
 - Bash: `coordinator_core/bash_guards/check_raw_pid_liveness.py` (band advisory-rewrite, fail-open)
@@ -47,6 +47,13 @@
 - Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
 - Purpose: Returns ``(deny_or_none, advisory_or_none)``.
 - Override: `COORDINATOR_OVERRIDE_GIT_REVERT`
+- Channels: none
+
+## gr:em-code-edit-pause
+
+- Bash: `coordinator_core/bash_guards/em_code_edit_pause.py` (band advisory-rewrite, fail-open)
+- Purpose: Counts an EM's shell command that writes code files as one code edit, in the Edit/Write count.
+- Override: none found in the module
 - Channels: none
 
 ## gr:find-exec-rewrite
@@ -70,6 +77,13 @@
 - Override: `COORDINATOR_ALLOW_OPTIONAL_LOCKS`
 - Channels: none
 
+## gr:grep-via-bash-guard
+
+- Bash: `coordinator_core/bash_guards/guard_grep_via_bash.py` (band advisory-rewrite, fail-open)
+- Purpose: PreToolUse(Bash) advisory-only guard for the GREP_VIA_BASH shape (BX-6, docs/plans/2026-07-29-windows-viability-stop-the-spawn-storms.md, the 50.9%-of-forks ...
+- Override: `COORDINATOR_OVERRIDE_GREP_VIA_BASH_GUARD`
+- Channels: none
+
 ## gr:grep-via-bash-rewrite
 
 - Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
@@ -81,7 +95,7 @@
 
 - Bash: `coordinator_core/bash_guards/bump_outside_repo_write.py` (band advisory-rewrite, fail-open)
 - Write: `coordinator_core/write_guards/guard_memory_store_cap.py`
-- Purpose: Shared shell write targets and the Bash memory cap.
+- Purpose: the Bash-surface OUTSIDE-REPO write-confinement speed bump (C5): a well-meaning session writes somewhere that resolves under NO git root at all -- a throwaway ...
 - Override: none found in the module
 - Channels: none
 
@@ -95,7 +109,7 @@
 ## gr:headless-claude-plugin-dir
 
 - Bash: `coordinator_core/bash_guards/guard_headless_claude_plugin_dir.py` (band advisory-rewrite, fail-open)
-- Purpose: ``check_headless_claude_plugin_dir``: a headless ``claude -p`` / ``--print`` / ``--bg`` launch that carries no ``--plugin-dir`` is rewritten to carry the ...
+- Purpose: ``check_headless_claude_plugin_dir``: a headless ``claude -p`` / ``--print`` / ``--bg`` launch that carries no ``--plugin-dir`` is rewritten to load the ...
 - Override: none found in the module
 - Channels: none
 
@@ -109,7 +123,7 @@
 ## gr:move-from-inside-cwd
 
 - Bash: `coordinator_core/bash_guards/dispatch_checks.py` (band advisory-rewrite, fail-open)
-- Purpose: check function check_removal_from_cwd
+- Purpose: check function check_move_from_inside_cwd
 - Override: none found in the module
 - Channels: none
 
@@ -134,6 +148,20 @@
 - Override: `COORDINATOR_ALLOW_INVOKE_ARGV_PARAMS`
 - Channels: none
 
+## gr:piped-pytest-exit-advisory
+
+- Bash: `coordinator_core/bash_guards/guard_piped_pytest_exit.py` (band advisory-rewrite, fail-open)
+- Purpose: ``check_piped_pytest_exit``: advisory (never a deny) when a command pipes ``pytest`` into ``tail``/``head``/``grep`` (PowerShell: ``Select-Object``/ ...
+- Override: none found in the module
+- Channels: none
+
+## gr:powershell-via-bash-guard
+
+- Bash: `coordinator_core/bash_guards/guard_powershell_via_bash.py` (band advisory-rewrite, fail-open)
+- Purpose: PreToolUse(Bash) advisory-only guard for the POWERSHELL-VIA-BASH-DOUBLE-QUOTE shape: the Bash tool invoking ``powershell.exe``/``powershell``/``pwsh`` with an ...
+- Override: `COORDINATOR_OVERRIDE_POWERSHELL_VIA_BASH_GUARD`
+- Channels: none
+
 ## gr:reap-stale-git-lock
 
 - Bash: `coordinator_core/bash_guards/guard_reap_stale_git_lock.py` (band advisory-rewrite, fail-open)
@@ -146,6 +174,20 @@
 - Bash: `coordinator_core/bash_guards/rewrite_repo_root_search.py` (band advisory-rewrite, fail-open)
 - Purpose: PreToolUse(Bash, PowerShell) ADVISORY_REWRITE leg: a recursive search rooted at a repo root (the target, `.` when none, holds `.git`) is rewritten to `git ...
 - Override: none found in the module
+- Channels: none
+
+## gr:stash-apply-verification-advisory
+
+- Bash: `coordinator_core/bash_guards/block_stash_destruction.py` (band advisory-rewrite, fail-open)
+- Purpose: PreToolUse(Bash) hard-deny guard closing the `git stash drop`/`git stash clear` main-loop gap.
+- Override: none found in the module
+- Channels: none
+
+## gr:trailing-background-ampersand
+
+- Bash: `coordinator_core/bash_guards/guard_trailing_background_ampersand.py` (band advisory-rewrite, fail-open)
+- Purpose: Advisory for a foreground Bash call whose command ends in a job-control `&`.
+- Override: `COORDINATOR_ALLOW_TRAILING_AMPERSAND`
 - Channels: none
 
 ## gr:validate-commit

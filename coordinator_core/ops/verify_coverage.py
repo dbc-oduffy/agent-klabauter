@@ -600,14 +600,14 @@ REF_ALLOWLIST: Set[str] = {
     "coordinator:reviewer",
     "schema-migration-auditor",
     "coordinator:hook-doctor",
-    # Real artifact (example-retrieval-repo:example-retrieval-repo-context-builder exists), but the
+    # Real artifact (example-retrieval-repo:project-rag-context-builder exists), but the
     # bare-name occurrence flagged here is inside prose DOCUMENTING a failure
-    # mode ("subagent_type: example-retrieval-repo-context-builder errors with `Agent
+    # mode ("subagent_type: project-rag-context-builder errors with `Agent
     # type not found`" -- docs/wiki/example-retrieval-repo.md), not a dispatch site.
     # Qualifying it there would falsify the quoted error text. Allowlisted
     # rather than teaching the sweep to recognize an inline-code-span-in-prose
     # context (broader parser change, not worth it for one project-local ref).
-    "example-retrieval-repo-context-builder",
+    "project-rag-context-builder",
     "str",
     # RETIRED-agent: doctrine fixtures quote these two retired agent ids by
     # name (post-mortem/history context) without a live agent artifact.

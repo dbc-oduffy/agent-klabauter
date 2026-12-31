@@ -9,13 +9,15 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import gated_rows
-from coordinator_core.ops.dispatch_emit.emit import _JUDGE_VERDICT_RULES_JS
+from coordinator_core.ops.dispatch_emit.emit import _JUDGE_VERDICT_RULES_JS, _withheld_judge_rows
 from coordinator_core.ops.dispatch_emit.register_gate import register_gate, withheld_register_rows
 from coordinator_core.ops.review_mint.execute_review import (
     WITHHELD_CLAUSES_KEY,
     _widen_judge_schema,
+    compose_criterion_judge,
     withheld_rows_clause,
 )
+from coordinator_core.ops.review_mint.tests.test_execute_review import _STAGE_SCHEMAS, _judge_review
 from pathlib import Path
 
 _PLAN = "docs/plans/2026-10-22-w.md"
@@ -106,6 +108,30 @@ def test_judge_prompt_clause_names_withheld_rows_and_register_rows() -> None:
     text = withheld_rows_clause([{"id": "C12", "title": "switch callers", "register_rows": ["R1"]}])
     assert "C12 (switch callers) [register R1]" in text and WITHHELD_CLAUSES_KEY in text
     assert withheld_rows_clause([]) == ""
+
+
+def _judge_call(**kw) -> str:
+    return compose_criterion_judge(
+        _judge_review(),
+        stage_schemas={**_STAGE_SCHEMAS, "judge-result": {"type": "object"}},
+        plan_path=_PLAN,
+        run_base_sha="a" * 40,
+        falsifier=None,
+        **kw,
+    )
+
+
+def test_the_plan_runs_judge_prompt_names_the_rows_the_emitter_withheld() -> None:
+    rows = _withheld_judge_rows(_PLAN_TEXT, [{"id": "C12", "reason": "external_gate"}])
+    assert [r["id"] for r in rows] == ["C12"]
+    call = _judge_call(withheld_rows=rows)
+    assert "Withheld rows: C12 (switch callers) [register R1]" in call
+    assert "return it in `withheld_clauses`" in call
+
+
+def test_no_withheld_row_leaves_the_judge_prompt_unchanged() -> None:
+    assert _judge_call(withheld_rows=[]) == _judge_call()
+    assert "Withheld rows: " not in _judge_call()
 
 
 def test_judge_schema_accepts_withheld_clauses() -> None:

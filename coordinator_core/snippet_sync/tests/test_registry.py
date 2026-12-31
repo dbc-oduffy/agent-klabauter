@@ -178,7 +178,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
 ):
     """Regression for the agent-klabauter-consolidation drop: a example-game-workbench-repo
     sibling-plugin file-exists conditional must resolve against the live-install
-    plugins root ($CLAUDE_HOME-or-$HOME/.claude/plugins/example-game-workbench-repo/...)
+    plugins root ($CLAUDE_HOME-or-$HOME/.claude/plugins/claude-unreal-holodeck/...)
     in BOTH production contexts — plugin_root == the live-install itself, and
     plugin_root == the DoE SOURCE tree (the real --plugin-dir resolution path).
     Prior to the fix, only the live-install plugin_root happened to resolve
@@ -202,7 +202,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
         sentinel_end = "e"
         consumers = []
         [[snippet.foo.conditional_consumer]]
-        path = "../../example-game-workbench-repo/game-dev/agents/x.md"
+        path = "../../claude-unreal-holodeck/game-dev/agents/x.md"
         condition_type = "file-exists"
         """,
     )
@@ -243,7 +243,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_home_fallback_when_no_clau
         sentinel_end = "e"
         consumers = []
         [[snippet.foo.conditional_consumer]]
-        path = "../../example-game-workbench-repo/game-dev/agents/x.md"
+        path = "../../claude-unreal-holodeck/game-dev/agents/x.md"
         condition_type = "file-exists"
         """,
     )
@@ -270,7 +270,7 @@ def test_list_for_sibling_plugin_file_exists_matches_in_both_contexts(tmp_path, 
         sentinel_end = "e"
         consumers = []
         [[snippet.foo.conditional_consumer]]
-        path = "../../example-game-workbench-repo/game-dev/agents/x.md"
+        path = "../../claude-unreal-holodeck/game-dev/agents/x.md"
         condition_type = "file-exists"
         """,
     )

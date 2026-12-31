@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import (
@@ -164,11 +165,11 @@ def halted_repo(tmp_path):
     root.mkdir()
     for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"],
                  ["config", "commit.gpgsign", "false"]):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     (root / "seed.txt").write_text("seed\n", encoding="utf-8")
     (root / _SCRIPT).write_text("// script\n", encoding="utf-8")
     for args in (["add", "seed.txt"], ["commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     record = root / RECORD_DIR_ROOT / HALT_RUN
     record.mkdir(parents=True)
     (record / "ask.md").write_text("ask\n", encoding="utf-8")
@@ -201,7 +202,7 @@ def test_a_halt_rerun_after_the_tip_moved_leaves_the_marker_bytes_alone(halted_r
     first = _halt_call(halted_repo, token)
     marker = halted_repo / RECORD_DIR_ROOT / HALT_RUN / "halted.json"
     before = marker.read_bytes()
-    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "peer"], cwd=str(halted_repo), check=True,
+    git_setup.run(["git", "commit", "-q", "--allow-empty", "-m", "peer"], cwd=str(halted_repo), check=True,
                    capture_output=True, **no_console_creationflags())
     count = _count(halted_repo)
 

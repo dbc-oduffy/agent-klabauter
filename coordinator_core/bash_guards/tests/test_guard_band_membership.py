@@ -68,7 +68,6 @@ CONFINEMENT_DENY_NAMES = [
     "guard-ue-automation-nullrhi",
     "block-approval-sentinel-creation",
     "block-doctrine-guard-lowering",
-    "block-worktree-sentinel-creation",
     "block-drive-root-new-dir-bash-write",
     "block-dev-repo-sentinel-removal",
     "block-noncanonical-branch-creation",
@@ -79,7 +78,6 @@ CONFINEMENT_DENY_NAMES = [
     "check-test-suite-invocation",
     "guard-heavy-command-admission",
     "guard-disk-fill",
-    "guard-repo-setup-claude-home-refusal",
     "guard-subagent-heavy-ue-launch",
     "guard-doctrine-surface-bash-write",
     # C6 (D6/D7/S4, docs/plans/2026-09-12-perforce-second-class-commit-and-
@@ -110,15 +108,17 @@ ADVISORY_REWRITE_NAMES = [
     # `state/audits/2026-08-05-confinement-deny-band-return-shapes.md`).
     # Registered immediately after `destructive-git-revert-advisory` and
     # before `offer-git-c`.
-    "block-dev-repo-sentinel-removal-advisory",
     # ADVISORY, not CONFINEMENT_DENY, and argued that way per DR-277: `git
     # stash apply` read as a data-loss check yields a false green, but the
     # harm is a wrong conclusion rather than lost work, and a deny would also
     # block the EM inspecting an entry it owns. Incident:
     # state/audits/2026-08-30-why-the-stash-guards-did-not-fire.md.
+    "stash-apply-verification-advisory",
     # Live-run ownership: fail_closed=False (DR-402), registered ahead of `offer-git-c` so its
     # rewrite cannot shadow it.
     "block-em-post-fire-product-write",
+    # The timed pause's shell half: same place for the same reason, and a crash allows the command.
+    "em-code-edit-pause",
     "offer-git-c",
     "git-no-optional-locks",
     "background-publish",
@@ -136,6 +136,7 @@ ADVISORY_REWRITE_NAMES = [
     "inprocess-search",
     "find-exec-rewrite",
     "grep-via-bash-rewrite",
+    "trailing-background-ampersand",
     "move-from-inside-cwd",
     "git-commit-safe-commit-advise",
     "multiprobe-banner-rewrite",
@@ -151,10 +152,12 @@ ADVISORY_REWRITE_NAMES = [
     # PLATFORM_CONDITIONED_DENY guards, matching its physical chain
     # position (band contiguity requires the physical move, not just the
     # label -- see dispatch.py's own comment at this guard's entry).
+    "grep-via-bash-guard",
     # cross-repo/inbox/ dispatch, "Guard powershell-via-bash mangling"
     # (2026-08-08) -- registered immediately after `grep-via-bash-guard`
     # (same physical chain position, dispatch.py). Same "never denies"
     # shape as its neighbor, so this band, not PLATFORM_CONDITIONED_DENY.
+    "powershell-via-bash-guard",
     # docs/plans/2026-08-02-write-confinement-guards.md (coordinator-content-repo), chunk
     # C4 -- the Bash-surface cross-repo write-confinement speed bump.
     # `ADVISORY_REWRITE`, deliberately NOT `CONFINEMENT_DENY`: the blanket-
@@ -168,9 +171,11 @@ ADVISORY_REWRITE_NAMES = [
     # rather than a DIFFERENT one). Same `ADVISORY_REWRITE` rationale,
     # registered immediately after C4's entry in `dispatch.py` (AC19).
     "guard-memory-store-cap",
+    "bump-outside-repo-write",
     # Deny-returning, but no confinement: band tail, behind the rewrites.
     "check-raw-pid-liveness",
     "headless-claude-plugin-dir",
+    "piped-pytest-exit-advisory",
 ]
 
 _EXPECTED_BAND_BY_NAME = {
@@ -265,6 +270,23 @@ def test_bands_are_contiguous_and_in_fixed_sequence():
         "confinement-deny -> advisory-rewrite -> platform-conditioned-deny: %r"
         % list(zip(bands_in_order, [entry.name for entry in chain]))
     )
+
+
+#: Hard denies whose own crash must deny too: a guard that breaks here may not turn into an open door.
+_MUST_FAIL_CLOSED = (
+    "block-subagent-commit",
+    "block-stash-destruction",
+    "block-approval-sentinel-creation",
+    "block-reviewer-bash-outside-allowlist",
+    "check-test-suite-invocation",
+    "block-subagent-destructive-action",
+)
+
+
+@pytest.mark.parametrize("name", _MUST_FAIL_CLOSED)
+def test_named_hard_denies_fail_closed(name):
+    (entry,) = [e for e in _dummy_chain() if e.name == name]
+    assert entry.fail_closed is True
 
 
 def test_advisory_rewrite_guards_never_fail_closed():

@@ -56,7 +56,39 @@ def _kebab_names_in_tree() -> set[str]:
     from coordinator_core.bash_guards.roster import guard_roster
 
     names |= {e.id for e in guard_roster()}
+    names |= set(dr.RUST_ONLY_GUARDS)
     return names
+
+
+def _not_held_by_rust(guards: dict[str, str]) -> list[str]:
+    repo = ROOT.parent
+    return sorted(
+        name
+        for name, source in guards.items()
+        if not (repo / source).is_file() or f'"{name}"' not in (repo / source).read_text(encoding="utf-8")
+    )
+
+
+def test_every_rust_only_guard_is_registered_and_held_by_its_rust_source() -> None:
+    from coordinator_core.bash_guards.roster import guard_roster
+
+    names = set(dr.RUST_ONLY_GUARDS)
+    assert names <= set(dr.GUARD_DENY_CLASS) | set(dr.SUBAGENT_DENY_CLASS)
+    assert not names & {e.id for e in guard_roster()}, "a guard with a Python body is not Rust only"
+    assert all(source.endswith(".rs") for source in dr.RUST_ONLY_GUARDS.values())
+    assert _not_held_by_rust(dr.RUST_ONLY_GUARDS) == []
+
+
+def test_a_rust_only_name_the_source_does_not_hold_is_red() -> None:
+    source = next(iter(dr.RUST_ONLY_GUARDS.values()))
+    assert _not_held_by_rust({"block-injected-new-deny": source}) == ["block-injected-new-deny"]
+    assert _not_held_by_rust({"block-perforce-submit": "crates/nope.rs"}) == ["block-perforce-submit"]
+
+
+def test_a_registered_guard_in_no_roster_and_not_rust_only_is_red(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(dr.GUARD_DENY_CLASS, "block-injected-new-deny", dr.BOX_DEGRADING)
+    with pytest.raises(AssertionError, match="block-injected-new-deny"):
+        test_every_registered_guard_names_a_real_guard()
 
 
 def test_registry_is_internally_consistent() -> None:
@@ -198,6 +230,8 @@ def test_cross_repo_is_a_guard_only_class_and_the_foreign_repo_bumps_are_registe
         assert dr.guard_deny_class(guard) == "cross-repo"
         assert guard not in dr.ADVISORY_BY_RULING
         assert guard in mp.FLOOR_GUARDS
+    assert "bump-outside-repo-write" in dr.ADVISORY_BY_RULING
+    assert dr.guard_deny_class("bump-outside-repo-write") is None
 
 
 def test_restricted_source_is_a_guard_only_class_held_by_the_engine_corpus_guard() -> None:

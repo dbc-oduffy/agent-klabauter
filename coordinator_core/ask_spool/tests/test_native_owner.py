@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from coordinator_core.ask_spool import drain, minted_bound, record
+from coordinator_core.ask_spool import drain, record
 from coordinator_core.ask_spool.tests.test_drain import Engine, _spool, _spool_ask
 
 SWITCH = "MACHINE_LOCAL_ENGINE_NATIVE_ASKS"
@@ -84,9 +84,6 @@ def test_no_owed_start_and_no_halt(tmp_path, monkeypatch):
     monkeypatch.setenv(SWITCH, "true")
     before = _files(tmp_path)
     drain._fire_minted(str(tmp_path), boom, time.time() + 1)
-    for name in ("_sweep_minted_without_dispatch", "_sweep_stalled_launcher_children"):
-        monkeypatch.setattr(drain, name, boom)
-    minted_bound._run_sweeps(str(tmp_path), time.time() + 10_000)
     assert _files(tmp_path) == before
 
 

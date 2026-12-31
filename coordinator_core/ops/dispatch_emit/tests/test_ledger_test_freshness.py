@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from coordinator_core.git import commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import (
     STALE_TESTS_REASON,
@@ -573,11 +574,11 @@ def test_a_run_json_cycle_does_not_loop(tmp_path):
 def _committed_repo(tmp_path):
     import subprocess
 
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (tmp_path / "a.py").write_bytes(b"x = 1\n")
     (tmp_path / "b.py").write_bytes(b"y = 1\n")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "a.py", "b.py"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run(
+    git_setup.run(["git", "-C", str(tmp_path), "add", "a.py", "b.py"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(
         ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit import ask_fanout, terminal_commit
+from coordinator_core.ops.dispatch_emit import ask_fanout, land_run_fanout, terminal_commit
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit.ask_contract import FANOUT_RECORD_PARAM
 from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
@@ -30,7 +30,7 @@ pytestmark = pytest.mark.spawns_process
 PRIME_CRITERION = "every planned component lands and the seams hold"
 _JUDGED = {
     "status": "met", "observation": "the planned components landed at HEAD", "sidecar": "j.md",
-    "authored_by": JUDGE_AGENT, "falsifier": {"verdict": "pass", "output": "pytest -q\n3 passed"},
+    "authored_by": JUDGE_AGENT, "falsifier": {"verdict": "pass", "output": "pytest -q\n3 passed", "engine_run": {"status": "pass"}},
 }
 _TESTS = {"status": "pass", "run": 3, "failed": 0, "sidecar": "t.md"}
 BLOCKER = "verdict not judge-authored"
@@ -76,6 +76,27 @@ def test_an_xl_or_xxl_roadmap_run_without_a_judge_ruling_reports_the_completion_
     gate = out.get("completion_gate")
     assert gate is not None, f"{tshirt} roadmap run reported done with no completion gate over its prime criterion: {sorted(out)}"
     assert BLOCKER in gate["blockers"], gate
+
+
+@pytest.mark.parametrize("tshirt", ["XL", "XXL"])
+def test_the_landing_op_the_composed_script_calls_reports_the_same_gate(repo, stubbed_fanout, tshirt):
+    _make_plan(repo, "a")
+    _record(repo)
+    params = {"run_id": RUN, FANOUT_RECORD_PARAM: {"plans": [PLANS["a"]], c.PARENT_SIZING_KEY: _parent(repo, tshirt)}}
+
+    out = land_run_fanout.land(repo, repo / ".git", params)
+
+    assert out["committed"] is True, out
+    assert BLOCKER in out["completion_gate"]["blockers"], out
+
+
+def test_a_roadmap_run_below_xl_reports_no_gate(repo, stubbed_fanout):
+    _make_plan(repo, "a")
+    _record(repo)
+
+    out = _done_step(repo, "L")
+
+    assert out["committed"] is True and "completion_gate" not in out, out
 
 
 @pytest.mark.parametrize("tshirt", ["XL", "XXL"])

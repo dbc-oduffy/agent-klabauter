@@ -64,6 +64,8 @@ def _live(row, now) -> bool:
     """A row that is not ended or opted out and, when a mirror, carries a fresh stamp of the kind it has."""
     if not isinstance(row, dict) or not isinstance(row.get("name"), str):
         return False
+    if row.get("unimatrixCloud"):  # a cloud session never holds the seat, whatever its name or session id says
+        return False
     if row.get("status") in _ENDED or row.get(sender_role.ROLE_FIELD) == "none":
         return False
     if not _is_mirror(row):

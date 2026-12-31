@@ -35,6 +35,7 @@ PLATFORMS = [
 ]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the mount hangs; the deadline must end each read")
 @pytest.mark.parametrize("platform,path_a,path_b", PLATFORMS)
 def test_hung_mount_warns_once_inside_bound(platform, path_a, path_b, monkeypatch, capsys, release):
     monkeypatch.setattr(brp.sys, "platform", platform)

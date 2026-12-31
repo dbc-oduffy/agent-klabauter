@@ -10,6 +10,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import (
     co_tenant_owner, hunk_provenance, landing_refusal_kinds as kinds, land_refusal_registry, peer_hunk_gate,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.write_baseline import WITHHELD_PRINTS_FILE
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ PATH = "pkg/shared.py"
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     def git(*a) -> None:
-        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        git_setup.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
     git("config", "user.email", "a@b.c")

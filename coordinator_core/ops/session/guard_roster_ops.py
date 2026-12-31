@@ -40,27 +40,16 @@ See also: docs/reference/hook-delivery-manifest.md § Natural emitter source
 ("postuse-advisory-dispatch.py ... resolves into coordinator_core.hooks,
 whose ops register by import-time side effect with no listing API").
 
-Scope of "the advisory op set" (read from agent-klabauter's tree, not asserted from
-outside it): `coordinator_core/hooks/__init__.py`'s own module docstring
-names exactly five ops under "Advisory hook ops ported from ~/.claude
-advisory/nudge command hooks (pcore-04, D4)" —
-nudge_foreground_agent_dispatch, suggest_sonnet_research,
-nudge_unauthorized_handoff, postuse_advisory_dispatch,
-nudge_named_agent_report_delivery. That prose
-grouping is the only boundary agent-klabauter's tree draws between "advisory" and
-the package's other two populations — bookkeeping ops that write
-`.coordinator-local/coordinator-sessions/`, and the zero-tool-use/arrival-check detection
-ops — there is no data structure encoding it anywhere in this tree, only
-that docstring. `_PORTED_ADVISORY_HOOK_OP_NAMES` below mirrors it as data
-rather than re-deriving it structurally — and that grouping is *originating*,
-not current: three of the five were given their own independent DoE
-registrations after the port, which is precisely the
+`_PORTED_ADVISORY_HOOK_OP_NAMES` below defines "the advisory op set": the five advisory hooks that came from
+the command hooks of `~/.claude`. Not in it are the ops that keep books under
+`.coordinator-local/coordinator-sessions/` and those that watch subagents. The set names where the ops came from,
+not how they are registered now: three of the five have their own registration in the plugin, which is the
 divergence the NEGATIVE SPEC above records.
 
 Deliberately does NOT use `coordinator_core.authz.classification.OP_CLASSIFICATION`
 as the boundary — that table's COMPUTE_ONLY/MUTATING axis is orthogonal to
 carrier membership. `hooks.postuse_advisory_dispatch` and
-`hooks.nudge_foreground_agent_dispatch` are both grouped "advisory" above
+`hooks.nudge_foreground_agent_dispatch` are both in the set
 despite being classified MUTATING there; `hooks.subagent_zero_tool_use_resolve`
 is COMPUTE_ONLY but belongs to the separate zero-tool-use-detection
 population, not this one.

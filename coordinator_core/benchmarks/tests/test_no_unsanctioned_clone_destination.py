@@ -26,9 +26,21 @@ The two halves are not redundant, and neither subsumes the other:
 Together they cover the incident. Spike verdict:
 `docs/research/spike-verdicts/2026-08-27-the-choke-point-cannot-see-its-own-bypass.md`.
 
-NO BURN-DOWN LEG, DELIBERATELY. The measured population is 8 files; at that
-size a flat allowlist is reviewable in one sitting and a `designed_red`
-burn-down list is a list nobody works. This is NOT the shape of
+THE REPO-COPY LEG. A second predicate covers trees that are copies of a repo:
+every `copytree` call, and every git command whose first git word is `clone`, or
+`worktree` then `add` (written as a list or tuple literal, or as the arguments of
+a call that names git). It reads tracked source under `coordinator_core`,
+`coordinator/bin`, `coordinator/lib` and `scripts`. Whether a `copytree` copies a
+repo cannot be read from syntax, so every one is a site; `_SANCTIONED_COPY_SITES`
+says why each production one is allowed. A test module is accepted as a whole
+when a function in it takes `tmp_path` or `tmp_path_factory`, or it uses a
+sanctioned helper: the limit is per module, so one site in such a module that
+ignores both passes unseen. Not seen either: a shell string (`"git clone x"`),
+an argv built by concatenation or `append`, a verb held in a variable, and an
+aliased `copytree`.
+
+NO BURN-DOWN LEG, DELIBERATELY. A flat allowlist is reviewable in one sitting
+and a `designed_red` burn-down list is a list nobody works. This is NOT the shape of
 `tests/test_no_unbatched_per_item_git_spawn.py` (7966 lines, thirteen-plus
 discriminators, 154 sites) -- that artifact is a reference for its
 measure-don't-assert discipline only, and copying its machinery here would be
@@ -51,10 +63,14 @@ written, not a security boundary against someone deliberately evading it.
 from __future__ import annotations
 
 import ast
+import functools
+import re
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
 import pytest
+
+from coordinator_core.git.run import run_git
 
 pytestmark = pytest.mark.complete
 
@@ -88,7 +104,6 @@ class _Site(NamedTuple):
 
 
 # (relpath, sink) -> why this site is allowed to name its own destination.
-# Measured 2026-08-27: 19 explicit-destination calls across these 8 files.
 _SANCTIONED_SITES: dict[tuple[str, str], str] = {
     ("coordinator_core/bash_guards/tests/guard_message_corpus.py", "TemporaryDirectory"): (
         "guard-message corpus fixtures; destination is `_neutral_scratch_parent()`, "
@@ -177,6 +192,9 @@ _SANCTIONED_SITES: dict[tuple[str, str], str] = {
             "coordinator_core/warm/tests/test_client_single_delay_no_fail_open_burst.py",
             "coordinator_core/warm/tests/test_client_unanswering_restart.py",
             "coordinator_core/warm/tests/test_cold_hook_crowd_starts_one_server.py",
+            "coordinator_core/warm/door/tests/test_foreign_hook_through_door.py",
+            "coordinator_core/warm/tests/test_forkserver_health.py",
+            "coordinator_core/warm/tests/test_sweeps_keep_live_pymp_dir.py",
         )
     },
     ("coordinator_core/codex_status/session_server.py", "mkdtemp"): (
@@ -202,12 +220,221 @@ _SANCTIONED_SITES: dict[tuple[str, str], str] = {
     ("coordinator_core/percolate/bench_shadow_discard.py", "mkdtemp"): (
         "bench scratch under `coordinator_temp_root`, the managed temp root; not an engine clone"
     ),
-    ("coordinator_core/percolate/test_transform_parity.py", "mkdtemp"): (
-        "fixture scratch under the registry `paths.scratch_root` key, else the default temp dir; "
+    ("coordinator_core/benchmarks/submit_bug_blitz_door_outcomes.py", "mkdtemp"): (
+        "runtime base takes the shortest of `/tmp` and the temp dir for the AF_UNIX sun_path byte budget; "
         "not an engine clone"
     ),
-    ("coordinator_core/tui_status/status_read_scale.py", "mkdtemp"): (
-        "scenario scratch under the registry scratch-root key; not an engine clone"
+    ("coordinator_core/benchmarks/warm_handover_converge_bench.py", "mkdtemp"): (
+        "warm runtime base under `/tmp` for the AF_UNIX sun_path byte budget; the clone itself comes "
+        "from `mkdtemp_for_clone`"
+    ),
+    ("coordinator_core/git/tests/test_commit_sshsig_agent.py", "mkdtemp"): (
+        "`/tmp` socket directory for the AF_UNIX sun_path byte budget; not an engine clone"
+    ),
+    ("coordinator_core/ops/tests/test_warm_request_status_resident.py", "mkdtemp"): (
+        "`/tmp` socket directory for the AF_UNIX sun_path byte budget; not an engine clone"
+    ),
+    ("coordinator_core/warm/door/tests/test_door_statusline_relay.py", "mkdtemp"): (
+        "`/tmp` runtime base for the AF_UNIX sun_path byte budget; not an engine clone"
+    ),
+    ("coordinator_core/warm/tests/test_measured_rev_survives_engine_restart.py", "TemporaryDirectory"): (
+        "`/tmp` runtime base for the AF_UNIX sun_path byte budget; not an engine clone"
+    ),
+    ("coordinator_core/install/host_install_grok.py", "mkdtemp"): (
+        "build directory beside the managed plugin copy so the swap is a same-volume rename; an install "
+        "product, not throwaway"
+    ),
+    ("coordinator_core/percolate/tests/test_test_transform_parity.py", "mkdtemp"): (
+        "fixture scratch under pytest `tmp_path`; not an engine clone"
+    ),
+    ("coordinator_core/ops/dispatch_emit/research_resume.py", "mkdtemp"): (
+        "partial copy beside the research folder it keeps, so the finishing rename stays on one volume; "
+        "not an engine clone"
+    ),
+    ("coordinator_core/testing/git_template.py", "mkdtemp"): (
+        "test-support: staging beside the template store, so the publishing rename stays on one volume"
+    ),
+    ("coordinator_core/warm/door/build_posix.py", "mkdtemp"): (
+        "build directory beside the door binary, so the swap is a same-volume rename; an install product"
+    ),
+    ("coordinator_core/warm/tests/storage_root_forms.py", "mkdtemp"): (
+        "`/dev/shm`: the storage tests need a folder with no `tmp`, `temp` or `scratch` in its path; removed after use"
+    ),
+    ("coordinator_core/write_guards/_memory_evict.py", "mkdtemp"): (
+        "holds one memory file beside its place, so taking it away and putting it back are same-volume renames"
+    ),
+}
+
+
+_COPY_SCAN_ROOTS = ("coordinator_core", "coordinator/bin", "coordinator/lib", "scripts")
+_COPY_PREFILTER = re.compile(r"""copytree|["'](?:clone|worktree)["']""")
+_HELPERS = frozenset({
+    "mkdtemp_for_clone",
+    "fresh_git_clone",
+    "record_fixture_repo",
+    "verified_reuse_checkout",
+    "throwaway_dir",
+    "ensure_throwaway_dir",
+})
+_GIT_CLONE = "git-clone"
+_GIT_WORKTREE = "git-worktree-add"
+_COPYTREE = "copytree"
+
+# (relpath, kind) -> what this production site makes, and why it does not go through the helper
+# (or how it does).
+_SANCTIONED_COPY_SITES: dict[tuple[str, str], str] = {
+    ("coordinator/bin/idle-tick-git-census.py", _GIT_CLONE): (
+        "clones its own fixture origin inside a `mkdtemp_for_clone` directory"
+    ),
+    ("coordinator/bin/klabauter-reconcile.py", _GIT_CLONE): (
+        "reconcile clones the remote into its own prefixed directory, which its orphan sweep reclaims"
+    ),
+    ("coordinator/bin/publish.py", _GIT_CLONE): (
+        "owned publish rounds: mirror clones live in the round directory the publish lifecycle reclaims"
+    ),
+    ("coordinator/bin/refresh-plugin-live-install.py", _COPYTREE): (
+        "snapshot and restore of the live plugin install; a rollback copy of an install, not of a repo"
+    ),
+    ("coordinator/bin/unimatrix-doctrine-seed.py", _COPYTREE): "installs one skill directory, when linking fails",
+    ("coordinator/lib/percolate/allowlist.py", _COPYTREE): (
+        "stages the allowlisted publish payload; the publish pipeline owns and removes it"
+    ),
+    ("coordinator/lib/percolate/staged_root.py", _COPYTREE): (
+        "copies one linked directory inside a publish staged root when a symlink cannot be made"
+    ),
+    ("coordinator_core/benchmarks/amp_corpus_setup.py", _COPYTREE): (
+        "copies gate-scope sources into a corpus under its `mkdtemp_for_clone` work directory"
+    ),
+    ("coordinator_core/benchmarks/bash_dispatch_probe.py", _GIT_CLONE): (
+        "locked reusable sandbox clone placed by `ensure_throwaway_dir`"
+    ),
+    ("coordinator_core/benchmarks/bash_guard_commit_path_spawns.py", _GIT_CLONE): (
+        "sparse shared clone inside a `mkdtemp_for_clone` directory"
+    ),
+    ("coordinator_core/benchmarks/ended_run_hunk_owner_replay.py", _COPYTREE): (
+        "copies the engine-root shim into its `mkdtemp_for_clone` clone"
+    ),
+    ("coordinator_core/benchmarks/fleet_memo_claim_replay.py", _GIT_CLONE): (
+        "clones its own bare remote inside a `mkdtemp_for_clone` directory"
+    ),
+    ("coordinator_core/benchmarks/halted_stage_kept_paths_budget.py", _GIT_CLONE): (
+        "sparse shared clone inside a `mkdtemp_for_clone` directory"
+    ),
+    ("coordinator_core/benchmarks/isolated_clone.py", _GIT_CLONE): "the sanctioned helper itself",
+    ("coordinator_core/benchmarks/percolate_publish_git_native_cost.py", _GIT_CLONE): (
+        "clones its fixture mirror under the `mkdtemp_for_clone` work directory"
+    ),
+    ("coordinator_core/ops/dispatch_emit/tests/test_upstream_behind_self_merge.py", _GIT_CLONE): (
+        "clones a fixture origin under pytest `tmp_path`, taken through the imported `world` fixture"
+    ),
+    ("coordinator_core/tests/git_seed.py", _COPYTREE): (
+        "test-support: copies a one-commit seed repo to the caller's destination"
+    ),
+    ("coordinator_core/tests/test_pickup_assemble_git_readmodel_parity.py", _GIT_WORKTREE): (
+        "linked-worktree fixture of a fixture repo inside a `TemporaryDirectory` it removes"
+    ),
+    ("coordinator_core/benchmarks/land_gate_reach_profile.py", _COPYTREE): (
+        "copies `coordinator_core` into its fixture under the `mkdtemp_for_clone` work directory"
+    ),
+    ("coordinator_core/benchmarks/land_run_leg_budget_profile.py", _COPYTREE): (
+        "owned by ask-20261223T200449-d72319; copies run records into its `record_fixture_repo` fixture"
+    ),
+    ("coordinator_core/benchmarks/op_fixtures.py", _COPYTREE): (
+        "copies the checked-in fixture content to the destination its caller provisions"
+    ),
+    ("coordinator_core/benchmarks/op_fixtures.py", _GIT_CLONE): (
+        "bare origin of that fixture repo, inside the caller's destination"
+    ),
+    ("coordinator_core/benchmarks/percolate_publish_git_native_cost.py", _COPYTREE): (
+        "copies a staged row into its fixture mirror under the `mkdtemp_for_clone` work directory"
+    ),
+    ("coordinator_core/benchmarks/percolate_round_ab.py", _GIT_CLONE): (
+        "disposable mirror clones in a `mkdtemp_for_clone` directory, or under the `--scratch-root` "
+        "the person running it names"
+    ),
+    ("coordinator_core/benchmarks/publish_under_live_engine.py", _COPYTREE): (
+        "copies the engine tree into its fixture under the `mkdtemp_for_clone` work directory"
+    ),
+    ("coordinator_core/benchmarks/swap_submit_caller.py", _COPYTREE): (
+        "links hook libraries into its `mkdtemp_for_clone` fixture root"
+    ),
+    ("coordinator_core/benchmarks/warm_pair_boot_process_time.py", _COPYTREE): (
+        "builds an engine root under its `mkdtemp_for_clone` directory"
+    ),
+    ("coordinator_core/codex_runner/codex_spawn_env.py", _COPYTREE): (
+        "copies generated skills into a Codex home, not a repo"
+    ),
+    ("coordinator_core/codex_runner/review.py", _COPYTREE): "stages one review artifact, not a repo",
+    ("coordinator_core/install/clone_sibling_repo.py", _GIT_CLONE): (
+        "user-requested clone of a sibling repo; it is kept, not throwaway"
+    ),
+    ("coordinator_core/install/host_install_grok.py", _COPYTREE): (
+        "managed plugin copy and its rollback snapshot; an install, not throwaway"
+    ),
+    ("coordinator_core/install/uninstall_legs.py", _COPYTREE): (
+        "lays down the flat plugin directory during uninstall; an install, not throwaway"
+    ),
+    ("coordinator_core/ops/dev_sync.py", _COPYTREE): "syncs a plugin source into its cache directory",
+    ("coordinator_core/ops/external_workspace_rehydrate.py", _GIT_CLONE): (
+        "rehydrates a registered external workspace at its own path; it is kept, not throwaway"
+    ),
+    ("coordinator_core/ops/new_project_scaffold.py", _COPYTREE): (
+        "writes the rendered scaffold into the new project; it is kept, not throwaway"
+    ),
+    ("coordinator_core/ops/render_template_tree.py", _COPYTREE): (
+        "copies a template tree to the caller's destination, not a repo"
+    ),
+    ("coordinator_core/ops/research_archive_workdir.py", _COPYTREE): (
+        "moves a research workdir into its archive across volumes, not a repo"
+    ),
+    ("coordinator_core/percolate/engine.py", _COPYTREE): (
+        "seeds a marketplace cache into a hermetic gate home, not a repo"
+    ),
+    ("coordinator_core/percolate/inject.py", _COPYTREE): (
+        "overlays and backs up named publish destination entries, not a whole repo"
+    ),
+    ("coordinator_core/percolate/round.py", _COPYTREE): (
+        "copies a publish row's source into the round's staging directory, which the round owns"
+    ),
+    ("coordinator_core/percolate/shadow_store.py", _COPYTREE): (
+        "stages an extracted entry under the store root for a same-volume rename, not a repo"
+    ),
+    ("coordinator_core/prior_art_recall/benchmark.py", _COPYTREE): (
+        "copies checked-in corpus files into the caller's work directory, not a repo"
+    ),
+    ("coordinator_core/publish/dry_refire_gate.py", _COPYTREE): (
+        "copies one run's records into its `ensure_throwaway_dir` tree"
+    ),
+    ("coordinator_core/testing/git_template.py", _COPYTREE): (
+        "test-support: copies an empty repo template to the caller's destination"
+    ),
+    ("scripts/c6b39c_union_verify/isolated_retest.py", _COPYTREE): (
+        "hardlink copy into its `mkdtemp_for_clone` directory"
+    ),
+    ("scripts/cloud_setup.py", _GIT_CLONE): (
+        "cloud bootstrap clones the repos it installs; they are kept, not throwaway"
+    ),
+    ("scripts/measure_submit_path_cpu.py", _COPYTREE): (
+        "copies ruling files into its fixture under the `mkdtemp_for_clone` work directory"
+    ),
+    ("coordinator/bin/check-dispatch-event-parity.py", _COPYTREE): (
+        "copies its own one-commit fixture repo into the temp directory of a case, which the case removes"
+    ),
+    ("coordinator_core/ops/dispatch_emit/research_resume.py", _COPYTREE): (
+        "keeps the evidence of a halted research run beside its folder, not a repo"
+    ),
+    ("coordinator_core/testing/git_setup.py", _COPYTREE): (
+        "test-support: answers a fixture's `git init` with a copy of the empty repo template"
+    ),
+    ("scripts/flip/fresh/empty_box.py", _COPYTREE): (
+        "copies the engine and the plugin without `.git` onto a tmpfs that ends with the trial's mount namespace"
+    ),
+    ("scripts/flip/hosts/sizing_live.py", _COPYTREE): "copies the plugin's workflow stubs into the trial folder, not a repo",
+    ("scripts/flip/real/box.py", _COPYTREE): (
+        "installs the plugin into the home folder of the box that the person running it names"
+    ),
+    ("scripts/measure_submit_hook_limit.py", _COPYTREE): (
+        "copies run records and plans into its throwaway fixture engine"
     ),
 }
 
@@ -254,13 +481,196 @@ def _iter_sites() -> Iterator[_Site]:
             yield _Site(relpath, node.lineno, sink, dest)
 
 
-def test_no_unsanctioned_explicit_write_destination() -> None:
-    """Every explicit write destination in the engine is a sanctioned site.
+def _word(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
 
-    Measured at authoring (2026-08-27): 19 calls, 8 files, all sanctioned --
-    this gate is green on a clean tree with zero false positives, because the
-    predicate is exact rather than a proxy.
-    """
+
+def _is_git_executable(node: ast.expr) -> bool:
+    if _word(node) == "git":
+        return True
+    if _word(node) is not None:
+        return False
+    if isinstance(node, ast.Starred):
+        node = node.value
+    return isinstance(node, (ast.Name, ast.Attribute)) and "git" in ast.unparse(node).lower()
+
+
+def _git_kind(words: list[ast.expr]) -> str | None:
+    """The kind of the git command these argv words spell, skipping leading options."""
+    i = 0
+    while i < len(words):
+        word = _word(words[i])
+        if word in ("-c", "-C"):
+            i += 2
+        elif word is not None and word.startswith("-"):
+            i += 1
+        else:
+            break
+    rest = [_word(w) for w in words[i:]]
+    # Verbs with no operand are words, not a command.
+    if rest[:1] == ["clone"] and len(rest) > 1:
+        return _GIT_CLONE
+    if rest[:2] == ["worktree", "add"] and len(rest) > 2:
+        return _GIT_WORKTREE
+    return None
+
+
+def _literal_kind(elts: list[ast.expr]) -> str | None:
+    if elts and _is_git_executable(elts[0]):
+        return _git_kind(elts[1:])
+    # A tuple or list of bare constants with no option or path is a table of verbs.
+    words = [_word(e) for e in elts]
+    if all(w is not None and w.isalpha() for w in words):
+        return None
+    return _git_kind(elts)
+
+
+def _copy_kind(node: ast.AST) -> str | None:
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return _literal_kind(node.elts)
+    if not isinstance(node, ast.Call):
+        return None
+    name = _sink_name(node)
+    if name == _COPYTREE:
+        return _COPYTREE
+    args = list(node.args)
+    if args and _word(args[0]) == "git":
+        return _git_kind(args[1:])
+    if not name or "git" not in name.lower():
+        return None
+    # A git helper takes the repo or cwd first; those are not argv words.
+    while args and _word(args[0]) is None:
+        args = args[1:]
+    return _git_kind(args)
+
+
+def _is_test_module(relpath: str) -> bool:
+    name = relpath.rsplit("/", 1)[-1]
+    return "/tests/" in relpath or name.startswith("test_") or name == "conftest.py"
+
+
+def _test_module_is_accepted(tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            params = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            if any(p.arg in ("tmp_path", "tmp_path_factory") for p in params):
+                return True
+        elif isinstance(node, ast.Name) and node.id in _HELPERS:
+            return True
+        elif isinstance(node, ast.Attribute) and node.attr in _HELPERS:
+            return True
+    return False
+
+
+def _copy_sites(relpath: str, text: str) -> Iterator[_Site]:
+    """Repo-copy sites in one source file that no module-level rule accepts."""
+    if not _COPY_PREFILTER.search(text):
+        return
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    if _is_test_module(relpath) and _test_module_is_accepted(tree):
+        return
+    for node in ast.walk(tree):
+        kind = _copy_kind(node)
+        if kind is not None:
+            yield _Site(relpath, node.lineno, kind, ast.unparse(node)[:100])
+
+
+@functools.lru_cache(maxsize=1)
+def _iter_copy_sites() -> tuple[_Site, ...]:
+    repo = _ENGINE_PKG.parent
+    listed = run_git(["ls-files", "-z", "--", *_COPY_SCAN_ROOTS], cwd=str(repo))
+    assert listed.ok, f"git ls-files failed: {listed.stderr}"
+    sites: list[_Site] = []
+    for relpath in filter(None, listed.stdout.split("\0")):
+        suffix = Path(relpath).suffix
+        if suffix not in ("", ".py"):
+            continue
+        try:
+            text = (repo / relpath).read_text(encoding="utf-8")
+        except (FileNotFoundError, UnicodeDecodeError):
+            continue
+        if suffix == "" and not (text.startswith("#!") and "python" in text.partition("\n")[0]):
+            continue
+        sites.extend(_copy_sites(relpath, text))
+    return tuple(sites)
+
+
+def _unlisted(sites) -> list[_Site]:
+    return [s for s in sites if (s.relpath, s.sink) not in _SANCTIONED_COPY_SITES]
+
+
+def test_no_unsanctioned_repo_copy_site() -> None:
+    violations = _unlisted(_iter_copy_sites())
+    assert not violations, (
+        "git clone / git worktree add / copytree site(s) outside the sanctioned helper:\n"
+        + "\n".join(f"  {s.relpath}:{s.lineno}  {s.sink}  {s.dest}" for s in violations)
+        + "\n\nPut the tree in the throwaway folder with `benchmarks.isolated_clone` "
+        "(`fresh_git_clone`, `mkdtemp_for_clone`, `record_fixture_repo`). If it copies "
+        "something that is not a throwaway repo, add it to `_SANCTIONED_COPY_SITES` with "
+        "that reason, in this same commit."
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ('subprocess.run(["git", "clone", url, dest])', _GIT_CLONE),
+        ('run_git(["-c", "core.longpaths=true", "clone", "-q", src, dest])', _GIT_CLONE),
+        ('_git("clone", "-q", src, dest)', _GIT_CLONE),
+        ('subprocess.run(["git", "-C", str(root), "worktree", "add", str(wt)])', _GIT_WORKTREE),
+        ('subprocess.run([git, "-C", str(root), "worktree", "add", str(wt)])', _GIT_WORKTREE),
+        ('_git(repo, "worktree", "add", "-q", str(wt))', _GIT_WORKTREE),
+        ('cmd = ["git", "clone", url, dest]\nsubprocess.run(cmd)', _GIT_CLONE),
+        ('cmd = ("clone", "--progress", url)\nrun_git(cmd)', _GIT_CLONE),
+        ("shutil.copytree(repo, dest)", _COPYTREE),
+    ],
+)
+def test_a_new_repo_copy_site_in_an_unlisted_file_is_refused(source: str, kind: str) -> None:
+    found = _unlisted(_copy_sites("coordinator_core/new_module.py", source))
+    assert [s.sink for s in found] == [kind]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'VERBS = {"clone", "worktree", "add"}',
+        'VERBS = ("clone", "fetch", "push")',
+        'report.get("clone")',
+        'ap.add_argument("clone")',
+        'subprocess.run(["git", "worktree", "list"])',
+        'subprocess.run(["git", "log", "--grep", "clone"])',
+    ],
+)
+def test_a_bare_git_word_is_not_a_site(source: str) -> None:
+    assert list(_copy_sites("coordinator_core/new_module.py", source)) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "refused"),
+    [
+        ("def test_x(tmp_path):\n    shutil.copytree(a, tmp_path)", False),
+        ("def fixture(tmp_path_factory):\n    shutil.copytree(a, b)", False),
+        ("with fresh_git_clone(r, prefix='p', label='l') as c:\n    shutil.copytree(a, c)", False),
+        ("def test_x():\n    shutil.copytree(a, b)", True),
+        ("# tmp_path\nshutil.copytree(a, b)", True),
+    ],
+)
+def test_a_test_module_needs_tmp_path_or_a_helper(source: str, refused: bool) -> None:
+    assert bool(list(_copy_sites("coordinator_core/tests/test_new.py", source))) is refused
+
+
+def test_a_production_module_is_not_excused_by_tmp_path() -> None:
+    source = "def build(tmp_path):\n    shutil.copytree(a, tmp_path)"
+    assert list(_copy_sites("coordinator_core/new_module.py", source))
+
+
+def test_no_unsanctioned_explicit_write_destination() -> None:
+    """Every explicit write destination in the engine is a sanctioned site."""
     violations = [
         site
         for site in _iter_sites()
@@ -283,8 +693,8 @@ def test_sanctioned_allowlist_has_no_dead_entries() -> None:
     """An allowlist entry whose site no longer exists is a licence nobody is
     using -- and the next file at that path inherits it silently. The 2026-08-27
     incident is what a silently-inherited licence looks like."""
-    live = {(s.relpath, s.sink) for s in _iter_sites()}
-    dead = sorted(set(_SANCTIONED_SITES) - live)
+    live = {(s.relpath, s.sink) for s in (*_iter_sites(), *_iter_copy_sites())}
+    dead = sorted((set(_SANCTIONED_SITES) | set(_SANCTIONED_COPY_SITES)) - live)
     assert not dead, (
         "sanctioned-site entries matching nothing on disk (remove them):\n"
         + "\n".join(f"  {relpath}  {sink}" for relpath, sink in dead)
@@ -317,3 +727,21 @@ def test_the_2026_08_27_defect_would_be_caught() -> None:
         "the fixture that carried the 2026-08-27 defect must not be sanctioned "
         "-- it goes through `mkdtemp_for_clone` now"
     )
+
+
+# Benchmarks whose fixture is a repo or an extracted tree.
+_THROWAWAY_FIXTURE_BENCHMARKS = (
+    "ask_gate_warm_process_time.py",
+    "cold_operation_ask_gate_split.py",
+    "headless_fire_ask_gate_route.py",
+    "test_leg_claim_index_budget.py",
+    "terminal_commit_ab.py",
+)
+
+
+@pytest.mark.parametrize("name", _THROWAWAY_FIXTURE_BENCHMARKS)
+def test_a_fixture_tree_benchmark_mints_in_the_throwaway_folder(name: str) -> None:
+    tree = ast.parse((_ENGINE_PKG / "benchmarks" / name).read_text(encoding="utf-8"))
+    calls = {_sink_name(node) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    assert "mkdtemp_for_clone" in calls
+    assert "make_managed_temp_dir" not in calls

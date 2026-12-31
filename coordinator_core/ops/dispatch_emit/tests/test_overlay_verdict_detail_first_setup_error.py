@@ -256,6 +256,8 @@ def test_a_zero_test_reverify_names_the_pytest_process_and_the_unrun_files(tmp_p
     spawned: list = []
 
     def usage_error(*args, **kwargs):
+        if args[0][1:] == ["-c", "import pytest"]:  # the interpreter check that precedes the leg
+            return subprocess.CompletedProcess(args[0], 0, b"", b"")
         spawned.append((args[0], kwargs["cwd"]))
         return subprocess.CompletedProcess(args[0], 4, "", _CONFTEST_LOAD)
 

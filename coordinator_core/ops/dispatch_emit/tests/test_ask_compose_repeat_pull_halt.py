@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.ask_compose import _PIVOT_HALT_SPREAD_JS, compose_ask_script
+from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_RESEARCH
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
@@ -52,5 +52,5 @@ def test_repeat_halt_is_a_research_halt_carrying_the_findings():
 def test_old_halt_string_and_emission_unchanged():
     script = _script()
     assert "('plan-blitz reported no ready plan' + ((_blitz?.regate ?? _blitz)?.pulled ?? [])" in script
-    assert f", blitz: _blitz, {_PIVOT_HALT_SPREAD_JS}sizing: _sizingRel, run_id: _runId }};" in script
+    assert ", blitz: _blitz, ..._pulledPivot, sizing: _sizingRel, run_id: _runId };" in script
     assert script.index("plan-blitz reported no ready plan") < script.index("if (_replanCapped && !_pullSplit && !_halted.next_action)")

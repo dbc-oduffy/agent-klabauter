@@ -8,6 +8,7 @@ import time
 import pytest
 
 from coordinator_core.hooks import example_retrieval_repo_detect as hook
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import rag_freshness
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -55,7 +56,7 @@ def test_current_verdict_without_a_recorded_commit_claims_nothing(tmp_path):
 
 
 def _run_git(root, *args):
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         capture_output=True,
         text=True,

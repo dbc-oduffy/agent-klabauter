@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops import sizing_intake
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_gates
 from coordinator_core.ops.sizing_verbatim_citation import dump_sizing, recite_marked_paths
 
@@ -23,7 +24,7 @@ _BRIEF = f"EM note: the file {_PATH} is the repro."
 
 
 def _git(args: list[str], cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

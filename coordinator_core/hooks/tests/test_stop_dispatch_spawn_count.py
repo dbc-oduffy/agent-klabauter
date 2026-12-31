@@ -95,7 +95,7 @@ def test_both_producers_due_adds_exactly_the_budgeted_detached_children(
     asyncio.run(stop_dispatch._handler({"payload": {"session_id": session_id, "cwd": str(repo)}}))
 
     assert len(spawned) == _budget()["detached_producer_children"], spawned
-    children = sorted(Path(argv[1]).name for argv in spawned if "--child" in argv)
+    children = sorted(Path(argv[argv.index("--child") - 1]).name for argv in spawned if "--child" in argv)
     assert children == sorted([stop_producers._SWEEP_CHILD, stop_producers._FRESHNESS_CHILD])
 
 

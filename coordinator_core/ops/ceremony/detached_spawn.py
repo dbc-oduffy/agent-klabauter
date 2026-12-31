@@ -305,7 +305,7 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None, engine_root: "st
     process's cwd and this box's ambient editable-install pin.
 
     `site_free=True` starts the child with `-S` (no site import, ~30ms saved) and appends the
-    parent's purelib and platlib to `PYTHONPATH`; `.pth`-based editable installs are NOT
+    parent's purelib, platlib and user site to `PYTHONPATH`; `.pth`-based editable installs are NOT
     processed, so only enable it for a script whose imports resolve from `repo_root` plus
     site-packages.
 
@@ -545,12 +545,15 @@ def spawn_detached(
     child_env = _child_env(repo_root, env_extra, engine_root)
     if site_free:
         # `-S` skips site import; never `-I`, which would drop the PYTHONPATH above. The
-        # parent's purelib is appended so third-party imports still resolve.
+        # parent's package folders are appended so third-party imports still resolve.
+        import site
         import sysconfig
 
         argv.insert(1, "-S")
         paths = sysconfig.get_paths()
-        for key in dict.fromkeys((paths["purelib"], paths["platlib"])):
+        # trap: `pip install --user` puts packages in the user site alone, and `-S` drops that too.
+        user_site = [site.getusersitepackages()] if site.ENABLE_USER_SITE else []
+        for key in dict.fromkeys((paths["purelib"], paths["platlib"], *user_site)):
             child_env["PYTHONPATH"] += os.pathsep + key
     if low_priority and posix:
         nice_exe = _posix_nice_exe()

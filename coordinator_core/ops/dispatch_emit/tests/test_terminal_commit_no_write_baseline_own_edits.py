@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import hand_edit_record, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
@@ -36,7 +37,7 @@ _REVIEWED = reviewed()
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -116,7 +117,7 @@ def test_a_row_that_adopts_stranded_work_lands_it_unless_a_peer_holds_the_path(t
     doc = json.loads(manifest.read_text(encoding="utf-8"))
     doc["rows"][0]["adopts_stranded"] = True
     manifest.write_text(json.dumps(doc), encoding="utf-8")
-    (root / DECLARED).write_text("a = 1\nb = 3\n", encoding="utf-8")
+    journaled_write(root, RUN, DECLARED, "a = 1\nb = 3\n")
 
     if peer_holds:
         assert hp._declared_proven_own(root, RUN, DECLARED, ["another-run"]) is False

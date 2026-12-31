@@ -198,6 +198,10 @@ _REMEDY_CARRIED_IN_THE_RECORD = {
     ("export_missing_imports", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
     ("executor_error", "ops/dispatch_emit/executor_error_halt.py", "next_action_for"),
     ("land-deadline", "ops/dispatch_emit/land_run.py", "_deadline_halt"),
+    # Name the marker's kind; `write_halt_marker` adds the refire to every sized halt.
+    ("executor_error", "ops/dispatch_emit/executor_error_halt.py", "true_stop_kind"),
+    ("executor_null_reply", "ops/dispatch_emit/executor_error_halt.py", "true_stop_kind"),
+    ("ledger-check", "ops/dispatch_emit/land_run_halt.py", "marker_kind"),
     # The headless outcome label of a halt record the run wrote; its basis is built from `parked_refire_next_action`.
     ("parked", "ops/workflow_fire/fire.py", "classify_returned_segment_halts"),
     # Classifies the digest's own `halted_by` record (which carries the refire next_action) into an outcome label.
@@ -226,7 +230,7 @@ _PAUSE_THE_ENGINE_RESUMES = {
 _SAME_WORD_UNRELATED_VALUE = {
     ("cancelled", "ops/dispatch_emit/land_run.py", "_dispatch"),
     ("refusal", "ops/engine_ask_submit.py", "_own_start_route"),
-    ("cancelled", "ops/dispatch_emit/unlanded_ask.py", "_fresh_stop"),
+    ("cancelled", "ops/dispatch_emit/unlanded_ask.py", "_recorded_stop"),
     ("refusal", "ops/dispatch_emit/land_run.py", "_land_inner"),
     ("refusal", "ops/dispatch_emit/terminal_commit.py", "_terminal_commit_inner"),
     ("parked", "ops/dispatch_emit/clean_overlay_verify.py", "_verify_seeds"),
@@ -241,6 +245,20 @@ _SAME_WORD_UNRELATED_VALUE = {
     ("indeterminate", "ops/introspect/verify_shipped.py", "verify_shipped"),
     # The `refusal` key of a `start_args` reply quoted in a housekeeping line; no halt record is emitted.
     ("refusal", "ops/dispatch_emit/detached_emit.py", "start_minted"),
+    # The git verb, a workflow phase label, a commit sha field, or a landing reply's `refused` stage: no halt marker.
+    ("commit", "ops/ceremony/git_native.py", "commit_with_message_file"),
+    ("commit", "ops/ceremony/git_native.py", "commit_with_message_file_pathspec_scoped"),
+    ("commit", "ops/ceremony/hand_land.py", "hand_land"),
+    ("commit", "ops/dispatch_emit/ask_compose.py", "_futile_close_call"),
+    ("commit", "ops/dispatch_emit/ask_compose.py", "_invariant_retest_call"),
+    ("commit", "ops/dispatch_emit/ask_compose.py", "_retest_await_call"),
+    ("commit", "ops/dispatch_emit/ask_compose.py", "_stale_rerun_wait_call"),
+    ("commit", "ops/dispatch_emit/grind_stages.py", "_compose_commit_agent_call"),
+    ("commit", "ops/dispatch_emit/land_run.py", "_land_inner"),
+    ("commit", "ops/dispatch_emit/run_close_parts.py", "part_from_row"),
+    ("commit", "ops/plan_tasks_mutate.py", "_handler_core"),
+    ("commit", "ops/plan_tasks_mutate.py", "em_discharge_closes"),
+    ("commit", "ops/reconcile_merge_conclude.py", "_commit_merge"),
 }
 _NOT_A_REMEDY_SITE = _REMEDY_CARRIED_IN_THE_RECORD | _PAUSE_THE_ENGINE_RESUMES | _SAME_WORD_UNRELATED_VALUE
 

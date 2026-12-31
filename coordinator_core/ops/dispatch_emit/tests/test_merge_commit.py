@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import refusal_brief
 from coordinator_core.ops.dispatch_emit import merge_commit
 from coordinator_core.win_portability import no_console_creationflags
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -390,7 +391,7 @@ def test_unexpected_staged_path_refuses_with_head_unmoved_and_sync_restored(tmp_
 
     def stage_extra(args):
         if "checkout" in args:
-            subprocess.run(["git", "-C", str(root), "add", "extra.txt"], check=True, **no_console_creationflags())
+            git_setup.run(["git", "-C", str(root), "add", "extra.txt"], check=True, **no_console_creationflags())
 
     _spy(monkeypatch, after=stage_extra)
 
@@ -413,7 +414,7 @@ def test_failure_after_the_dirty_fold_restores_the_original_bytes(tmp_path, monk
 
     def stage_extra(args):
         if "checkout" in args:
-            subprocess.run(["git", "-C", str(root), "add", "extra.txt"], check=True, **no_console_creationflags())
+            git_setup.run(["git", "-C", str(root), "add", "extra.txt"], check=True, **no_console_creationflags())
 
     def lose_cas(args):
         if "update-ref" in args:
@@ -444,7 +445,7 @@ def test_restore_never_overwrites_a_peer_edit_made_after_the_fold(tmp_path, monk
 
     def stage_extra_and_peer_edit(args):
         if "checkout" in args:
-            subprocess.run(["git", "-C", str(root), "add", "extra.txt"], check=True, **no_console_creationflags())
+            git_setup.run(["git", "-C", str(root), "add", "extra.txt"], check=True, **no_console_creationflags())
             _write(root, "clean.txt", peer)
 
     _spy(monkeypatch, after=stage_extra_and_peer_edit)

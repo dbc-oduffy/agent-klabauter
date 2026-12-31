@@ -232,7 +232,13 @@ def test_settings_home_status_line_is_removed(sandbox: Path, capsys: pytest.Capt
     assert "statusLine" not in paths["c-statusline-settings"].read_text()
 
 
-def test_autolink_launch_agent_plist_is_removed(sandbox: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_autolink_launch_agent_plist_is_removed(
+    sandbox: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The login agent is a macOS surface: the uninstaller leaves it alone elsewhere. The mutation switch
+    # keeps launchctl out of the test and still unlinks the plist.
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
     paths = dogfood_residue_paths(sandbox)
     _run([], capsys)
     assert not paths["e-autolink-plist"].exists()

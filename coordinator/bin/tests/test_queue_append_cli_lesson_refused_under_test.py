@@ -47,8 +47,10 @@ def live_repo():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _run(cwd: Path, *, redirect: "Path | None" = None):
+def _run(cwd: Path, *, redirect: "Path | None" = None, temp_root: "Path | None" = None):
     env = {**os.environ, "COORDINATOR_WARM": "0"}
+    if temp_root is not None:
+        env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temp_root)))
     env.pop(_REDIRECT, None)
     env.pop(op_latency.ROUTE_ENV, None)
     if redirect is not None:
@@ -103,13 +105,13 @@ def test_legacy_writer_refuses_a_non_temporary_redirect(live_repo: Path) -> None
 
 
 def test_temporary_redirect_is_written(tmp_path: Path) -> None:
-    result = _run(tmp_path, redirect=tmp_path)
+    result = _run(tmp_path, redirect=tmp_path, temp_root=tmp_path)
     assert result.returncode == 0, result.stderr
     assert len(list((tmp_path / "state" / "lessons").glob("*.yaml"))) == 1
 
 
 def test_temporary_repo_is_written_without_a_redirect(tmp_path: Path) -> None:
     _git_init(tmp_path)
-    result = _run(tmp_path)
+    result = _run(tmp_path, temp_root=tmp_path)
     assert result.returncode == 0, result.stderr
     assert len(list((tmp_path / "state" / "lessons").glob("*.yaml"))) == 1

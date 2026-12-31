@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_refuses_blob_
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_revise_leg_not_drift import _agent
 from coordinator_core.session import touch_record
 from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -38,6 +39,9 @@ def _executor_then_review_edit(repo, monkeypatch, *, final: str, review_in_ledge
         review_edits, "review_writes",
         lambda root, sid, since: {"a.py": "rv1"} if review_named else {},
     )
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
+    if final != "B\n":
+        journaled_write(repo, RUN_ID, "a.py", "C\n")
     (repo / "a.py").write_bytes(final.encode("utf-8"))
     _record_at(repo, "a.py", _sha("A\n"), 1000.0)
     _agent(repo, "ex1", [("a.py", _sha("B\n"), 1500.0)])
@@ -84,7 +88,7 @@ def test_a_foreign_write_after_the_review_pass_edit_still_refuses(repo, monkeypa
     head = _git(["rev-parse", "HEAD"], repo)
     out, _ = _fire(repo, monkeypatch, _WITH_BASE)
     assert out["committed"] is False
-    assert out["refused"] == "blob-drift"
+    assert out["refused"] == "no-record-of-a-run-write"
     assert_no_product_landed(repo, head)
 
 
@@ -108,7 +112,7 @@ def test_no_ledger_at_all_the_measured_record_after_a_stale_kept_blob_owns_the_r
     """The shape of a workflow run whose executor and review-pass writes reach no touch ledger:
     ``kept.json`` holds the executor's first blob, ``measured-rev.json`` the later bytes."""
     monkeypatch.setattr(review_edits, "review_writes", lambda root, sid, since: {})
-    (repo / "a.py").write_bytes(b"C\n")
+    journaled_write(repo, RUN_ID, "a.py", "C\n")
     _record_at(repo, "a.py", _sha("A\n"), 1000.0)
     record_dir = ask_contract.record_dir(repo, RUN_ID)
     assert kept_work.write(record_dir, {"C4": {"paths": {"a.py": kept_work.blob_sha(b"B\n")}}}, None) is not None
@@ -120,11 +124,12 @@ def test_no_ledger_at_all_the_measured_record_after_a_stale_kept_blob_owns_the_r
 
 def test_no_ledger_and_bytes_past_the_measured_record_still_refuse(repo, monkeypatch):
     monkeypatch.setattr(review_edits, "review_writes", lambda root, sid, since: {})
+    journaled_write(repo, RUN_ID, "a.py", "C\n")
     (repo / "a.py").write_bytes(b"FOREIGN\n")
     _record_at(repo, "a.py", _sha("A\n"), 1000.0)
     _measured(repo, "C\n")
     out, _ = _fire(repo, monkeypatch, _WITH_BASE)
-    assert out["refused"] == "blob-drift"
+    assert out["refused"] == "no-record-of-a-run-write"
 
 
 def test_the_kept_record_alone_does_not_own_a_later_unrecorded_edit(repo, monkeypatch):
@@ -132,7 +137,7 @@ def test_the_kept_record_alone_does_not_own_a_later_unrecorded_edit(repo, monkey
     record = json.loads((ask_contract.record_dir(repo, RUN_ID) / "kept.json").read_text(encoding="utf-8"))
     assert record["chunks"]["C4"]["paths"]["a.py"] == kept_work.blob_sha(b"B\n")
     out, _ = _fire(repo, monkeypatch, _WITH_BASE)
-    assert out["refused"] == "blob-drift"
+    assert out["refused"] == "no-record-of-a-run-write"
 
 
 def _revise_note(repo, text: str = "Blob drift is this run's own earlier pass; move the expectation and land.") -> None:
@@ -146,7 +151,7 @@ def test_revise_note_then_refire_whose_review_read_the_new_bytes_lands(repo, mon
     """A first pass left a kept blob and a ledger write; the revise leg rewrote the path with no
     ledger event; the refire's review pass read those bytes: the expectation is that read."""
     monkeypatch.setattr(review_edits, "review_writes", lambda root, sid, since: {})
-    (repo / "a.py").write_bytes(b"D\n")
+    journaled_write(repo, RUN_ID, "a.py", "D\n")
     _record_at(repo, "a.py", _sha("A\n"), 1000.0)
     record_dir = ask_contract.record_dir(repo, RUN_ID)
     assert kept_work.write(record_dir, {"C4": {"paths": {"a.py": kept_work.blob_sha(b"B\n")}}}, None) is not None
@@ -160,13 +165,14 @@ def test_revise_note_then_refire_whose_review_read_the_new_bytes_lands(repo, mon
 
 def test_revise_note_does_not_own_bytes_nothing_on_the_run_recorded(repo, monkeypatch):
     monkeypatch.setattr(review_edits, "review_writes", lambda root, sid, since: {})
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
     (repo / "a.py").write_bytes(b"FOREIGN\n")
     _record_at(repo, "a.py", _sha("A\n"), 1000.0)
     _measured(repo, "B\n")
     _revise_note(repo)
     _review(repo, {"a.py": _sha("D\n")}, 3000.0)
     out, _ = _fire(repo, monkeypatch, _WITH_BASE)
-    assert out["refused"] == "blob-drift"
+    assert out["refused"] == "no-record-of-a-run-write"
 
 
 def test_a_stale_commit_prep_read_does_not_mask_the_run_keyed_review_read(repo, monkeypatch):

@@ -488,9 +488,9 @@ def _fix_leg_wrote(
 
 
 def _agent_events(repo, review, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
+    from coordinator_core.ops.dispatch_emit import terminal_commit, terminal_commit_review as tcr
 
-    monkeypatch.setattr(tcr, "_review_since", lambda root, run_id, inline: 0.0)
+    monkeypatch.setattr(terminal_commit, "_review_since", lambda root, run_id, inline: 0.0)
     return tcr.run_agent_pin_events(repo, _SESSION, "run-1", review)
 
 
@@ -616,4 +616,20 @@ def test_wake_digest_sidecarless_reverify_uses_halt_reverify_stamp_and_own_edits
     assert verdict_pin_mismatches(prep_repo, review, None, events) == ["b.py"]
 
 
+def test_the_reverify_finish_is_read_from_the_scratch_run_dir_beside_a_state_record(tmp_path) -> None:
+    import os
 
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.terminal_commit_review import _reverify_finished_at
+
+    state = tmp_path / RECORD_DIR_ROOT / "run-1" / "run.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("{}", encoding="utf-8")
+    review = {"reverify": dict(_PASS)}
+    assert _reverify_finished_at(tmp_path, review, run_id="run-1") is None
+
+    record = tmp_path / RUN_DIR_ROOT / "run-1" / "halt-reverify-tests.json"
+    record.parent.mkdir(parents=True)
+    record.write_text("{}", encoding="utf-8")
+    os.utime(record, (_REVERIFY_FINISHED, _REVERIFY_FINISHED))
+    assert _reverify_finished_at(tmp_path, review, run_id="run-1") == _REVERIFY_FINISHED

@@ -8,6 +8,7 @@ the sender, never with plain text to the human at the keyboard.
     unimatrix-send.py --list
     unimatrix-send.py --gem
     unimatrix-send.py --status <msg-id>
+    unimatrix-send.py --inbox
 
 The sender is identified from the shell this runs in: CODEX_THREAD_ID (Codex),
 ANTIGRAVITY_CONVERSATION_ID (agy), the enrolled Muse shell owner, VIBE_SESSION_ID,
@@ -418,14 +419,28 @@ def _idle_queued_line(to, resp) -> "str | None":
 
 
 def _muse_state(resp, outcome=None) -> str:
-    """The Muse delivery state the receipt (or, failing that, the far relay's row) carries, or a plain statement that none was reported; never 'reached'."""
-    state = resp.get("delivery_state")
-    if not (isinstance(state, str) and state) and isinstance(outcome, dict):
-        state = outcome.get("delivery_state")
+    """Return the reported transport state, without asserting receiver visibility."""
+    state = resp.get("delivery_state") or (outcome or {}).get("delivery_state")
     if isinstance(state, str) and state:
         return state
-    return ("delivery state not reported by the receiving box (native push or next-turn queue); "
-            "no read confirmation, verify a reply before relying on it")
+    return "delivery state not reported by the receiving box"
+
+
+def _muse_queue_note(resp, outcome=None) -> str:
+    """Describe the receiver's reported queue condition without claiming model visibility."""
+    outcome = outcome or {}
+    mode = resp.get("delivers_on") or outcome.get("delivers_on")
+    condition = {
+        "next-boundary": "adapter handoff at the next tool-result or LLM-call boundary; model visibility unknown",
+        "inbox": "pending authenticated unimatrix-send --inbox read",
+        "next-prompt": "delivers on the leg's next prompt",
+    }.get(mode)
+    custody = resp.get("custody") or outcome.get("custody") or "not written"
+    if condition is None:
+        condition = "receiver boundary and model visibility unknown"
+        if not (resp.get("delivery_state") or outcome.get("delivery_state")):
+            condition = f"{_muse_state(resp, outcome)}; {condition}"
+    return f" ({condition}; custody {custody})"
 
 
 def _advisory_note(outcome) -> str:
@@ -678,6 +693,12 @@ def _held_overdue_cell(pending) -> str:
     return f"mid-turn/held, oldest {_age(oldest)}" if n > 0 and (late or overdue) else ""
 
 
+MUSE_STATE_NOTE = ("muse queue: enrolled root steering hands off at the next tool-result or LLM-call boundary, without "
+                   "interrupting tools; model visibility requires exact receiver evidence. "
+                   "Poll mode holds mail for unimatrix-send --inbox from the authenticated current Muse root; "
+                   "pending mail is read once and explicit inbox read is a separate receipt. "
+                   "A remote Muse row's boundary may be unverified.")
+
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
           "the peer's next turn; mid-turn/held, oldest <age>: a Codex peer mid-turn whose held messages are past "
           "the router's delivery bound, not a delivery break, the text lands at the start of its next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
@@ -689,7 +710,8 @@ LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to i
           "with no recorded process of its own, "
           "not a live session; unreachable: an off-box row whose "
           "own recent send missed with no registration, so a send returns unreachable naming a relay route; "
-          "unregistered: a name the router lists with no box, vendor or session row behind it, a dead entry, not a peer.")
+          "unregistered: a name the router lists with no box, vendor or session row behind it, a dead entry, not a peer. "
+          + MUSE_STATE_NOTE)
 
 
 def _host_session_id(provider, prefix, name) -> "tuple[str, bool]":
@@ -924,13 +946,15 @@ def _listed_claude_names(reachable, agents, owners) -> dict:
 
     invariant: idempotent over a router that already lists the suffixed name; the router name stays the lookup key.
     trap: a mirror suffix that is not the owning box's slug is no alias to drop, so that row keeps the router's name."""
-    protocol = _core_module("protocol")
+    protocol, door = _core_module("protocol"), _core_module("cloud_door")
+    # A cloud session has another name in the fleet than in its own registry, and the list must show the one that works.
+    fleet = {e.get("name"): door.mirror_name(e) for e in _session_entries()} if door.configured() else {}
     shown = {}
     for name in reachable:
         row = agents.get(name, {})
         listed = name
         if row.get("vendor") == "claude" and isinstance(name, str) and protocol.BOX_QUALIFIED_MARK not in name:
-            listed = protocol.listed_name(name, owners.get(name))
+            listed = protocol.listed_name(fleet.get(name, name), owners.get(name))
             if "." in name and listed.startswith(name):
                 listed = name
         shown[name] = listed
@@ -1140,6 +1164,8 @@ def _list_from_sessions() -> None:
         r["box"] = _owning_box(r["name"], r["box"], box, by_minted_name.get(r["name"]))
     _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-", "-") for r in rows])
     _print_down_bridges()
+    if any(r["vendor"] == "muse" for r in rows):
+        print(MUSE_STATE_NOTE)
     print("When the router is reachable, use unimatrix-send.py --to <listed-name> <message>.")
 
 
@@ -1354,6 +1380,24 @@ def _print_status(msg_id) -> int:
     return 0
 
 
+def _print_inbox() -> int:
+    """Read the current authenticated Muse root's pending batch through its adapter."""
+    muse = _core_module("adapters.muse")
+    emitted = False
+
+    def emit(messages):
+        nonlocal emitted
+        print("\n\n".join(muse._context(message) for message in messages), flush=True)
+        emitted = True
+
+    if not muse.poll_inbox(emit):
+        print("inbox refused: requires the authenticated current Muse root", file=sys.stderr)
+        return 1
+    if not emitted:
+        print("Muse inbox empty")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-send.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--to", help="name of the agent to message (see --list)")
@@ -1361,7 +1405,8 @@ def main(argv=None) -> int:
     p.add_argument("--list", action="store_true", help="list the agents you can message")
     p.add_argument("--roles", action="store_true", help="with --list, add a ROLE column (em or agent, from session_role)")
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
-    p.add_argument("--status", metavar="MSG_ID", help="furthest observed state of a message id or wire digest (handed to, queued, seen at hook, replied; unknown when nothing on this box proves it)")
+    p.add_argument("--status", metavar="MSG_ID", help="furthest observed state of a message id or wire digest (Muse adapter handoff, model shown or inbox read when receiver evidence exists; unknown when no evidence is available)")
+    p.add_argument("--inbox", action="store_true", help="read pending messages once from the authenticated current Muse root; records inbox read")
     p.add_argument("--resend", metavar="MSG_ID", help="re-send the kept text of a message the router reported undelivered (once per id; only its original sender)")
     p.add_argument("--from", dest="sender_from", metavar="NAME", default=None,
                    help="a stable replyable name for an anonymous cli sender; replies to it route to that name's inbox")
@@ -1373,6 +1418,12 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     global _SHOW_ROLES
     _SHOW_ROLES = bool(a.roles and a.list)
+    if a.inbox:
+        if any((a.text, a.to is not None, a.sid is not None, a.list, a.roles, a.gem,
+                a.status is not None, a.resend is not None, a.sender_from is not None,
+                a.engine_notice, a.endpoint_dir is not None, a.broadcast_box is not None)):
+            p.error("--inbox takes no target, text or other mode/options")
+        return _print_inbox()
     if a.engine_notice:
         if not (a.to and a.text) or any((a.sender_from is not None, a.sid, a.list, a.roles,
                                         a.gem, a.status is not None, a.resend is not None,
@@ -1566,6 +1617,7 @@ def _listing_row(name, roster) -> dict:
              else "pending" if row.get("leg_mode") == "pending"
              else "session" if row.get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
              else "unreachable" if _listed_unreachable(name, row, owner, local, peers, entries)
+             else "muse queue" if name in peers and row.get("vendor") == "muse"
              else "queued-only" if name in peers and _grok_queued_only(name, row, owner)
              else (_held_overdue_cell(pend.get(name)) or "ready") if name in peers
              else far_grok if far_grok
@@ -1875,6 +1927,10 @@ def _send_one_reply_to(r, ctl, to, text, seen, sender_from="", *, engine_notice=
         return 1
     _clear_send_miss(to)
     if resp.get("queued") is True:
+        if _muse_target(resp) or _MUSE_ROUTE.match(to or ""):
+            print(_sender_line("queued", to, resp) + _muse_queue_note(resp))
+            took["accepted"] = True
+            return 0
         note = ""
         if resp.get("delivers_on") == "next-prompt":
             path = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
@@ -1890,8 +1946,6 @@ def _send_one_reply_to(r, ctl, to, text, seen, sender_from="", *, engine_notice=
             print(_sender_line("queued", to, resp))
         elif _vibe_shaped_reply(resp):
             print(_sender_line("queued", to, resp) + " (no spool or journal row found)")
-        elif _muse_target(resp) or _MUSE_ROUTE.match(to or ""):
-            print(_sender_line("queued", to, resp) + note)
         else:
             print(f"queued for {to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
         took["accepted"] = True
@@ -1956,12 +2010,12 @@ def _send_one_reply_to(r, ctl, to, text, seen, sender_from="", *, engine_notice=
             # trap: injected:true from a far relay only means the Muse adapter wrote its queue; only delivered-native is a native hand-off, and neither is seen.
             word = "handed" if (not muse or state == "delivered-native") else "queued"
             print(_sender_line(word, shown, resp) + ("" if muse else _reached_note(resp))
-                  + (f" ({_muse_state(resp, outcome)})" if muse and state not in ("delivered-native", "queued-until-next-turn") else "")
+                  + (_muse_queue_note(resp, outcome) if muse and word == "queued" else "")
                   + _route_note(outcome) + _advisory_note(outcome))
         elif _muse_target(resp):
             native = resp.get("delivery_state") == "delivered-native"
             print(_sender_line("handed" if native else "queued", shown, resp)
-                  + (f" ({_muse_state(resp)})" if resp.get("delivery_state") not in ("delivered-native", "queued-until-next-turn") else "")
+                  + ("" if native else _muse_queue_note(resp))
                   + _advisory_note(outcome))
         elif resp.get("channel") == "agent-inbox":
             print(_sender_line("queued", shown, resp) + "; waiting, not yet shown to the session" + _advisory_note(outcome))

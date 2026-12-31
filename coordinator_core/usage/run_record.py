@@ -78,10 +78,11 @@ def record(
             missing = usage_record.defects(body)
             if missing:
                 reason = body["usage_reason"] = "usage empty: " + "; ".join(missing)
+        _enrich_identity(root, target, run_id, body)
         _write_body(target, body, figures_as_of)
         return _result(True, reason, figures)
     except Exception as exc:  # noqa: BLE001 - telemetry never fails a close or a halt
-        return _record_failure(target, figures_as_of, exc)
+        return _record_failure(root, target, run_id, figures_as_of, exc)
 
 
 def _result(written: bool, reason: str, scan: Optional[dict] = None) -> dict[str, Any]:
@@ -108,7 +109,17 @@ def _left_alone(body: dict, figures_as_of: str) -> bool:
     return figures_as_of == "halt" or (figures_as_of == "close" and not usage_record.defects(body))
 
 
-def _record_failure(target: Path, figures_as_of: str, exc: BaseException) -> dict[str, Any]:
+def _enrich_identity(root: Path, target: Path, run_id: str, body: dict) -> None:
+    """Identity is independent of figures and is published in the same atomic replacement."""
+    try:
+        identity = run_locate.run_identity(Path(root), target.parent, run_id)
+    except Exception:  # noqa: BLE001 - identity never prevents recording usage
+        identity = run_locate.unknown_identity()
+    body.update(identity)
+
+
+def _record_failure(root: Path, target: Path, run_id: str, figures_as_of: str,
+                    exc: BaseException) -> dict[str, Any]:
     """Best effort: stamp ``usage_reason`` onto ``usage.json``; never raises."""
     note = f"usage scan failed: {type(exc).__name__}"
     try:
@@ -118,6 +129,7 @@ def _record_failure(target: Path, figures_as_of: str, exc: BaseException) -> dic
         if figures_as_of == "halt" and body.get("figures_as_of") == "close":
             return _result(False, "")
         body["usage_reason"] = run_close.scrub_detail(f"usage scan failed: {exc!r}")
+        _enrich_identity(root, target, run_id, body)
         _write_body(target, body, figures_as_of)
         return _result(True, body["usage_reason"])
     except Exception:  # noqa: BLE001 - the reason write is best effort too

@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
@@ -40,6 +41,7 @@ from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -54,7 +56,7 @@ _MET = {"items": [
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -156,6 +158,10 @@ def _replay_own_hunks(root: Path, run: str, shapes: dict) -> dict:
         _author(root, p, work, eol)
     paths = tuple(shapes)
     token = _declare(root, run, paths, baseline)
+    for p, (_h, base, work, eol) in shapes.items():
+        _put(root, p, base, eol)
+        journaled_write(root, run, p, work)
+        _put(root, p, work, eol)
     return land_run._handler(
         {
             "script_path": f"{run}.mjs", "incomplete_chunks": ["C1"], "inline_review": _review(list(paths)),
@@ -414,6 +420,11 @@ def test_met_ledger_chunk_a_blocked_report_the_remnant_pass_superseded_is_credit
     _put(repo, f"{RUN_DIR_ROOT}/{RUN3}/manifest.json", json.dumps(manifest.to_json()))
     _put(repo, f"{RUN_DIR_ROOT}/{RUN3}/recovery.json", json.dumps(RECOVERY))
     _put(repo, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN3}/manifest.json\n")
+    for p in C1_PATHS:
+        _put(repo, p, "v1\n")
+        journaled_write(repo, RUN3, p, "v2\n")
+    (repo / "docs" / "note.md").unlink()
+    journaled_write(repo, RUN3, "docs/note.md", "note\n")
     rl.start(repo, RUN3, all_of_pm_ask=False)
     rl.bind(repo, RUN3, SIZING)
 

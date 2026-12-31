@@ -43,12 +43,8 @@ DESIGN
      `block-dev-repo-sentinel-removal` used to return an `allow`+
      `additionalContext` envelope on its own "genuinely unexaminable
      indirection" leg directly from its CONFINEMENT_DENY-registered
-     `check()`. Split into `check()` (deny-or-None only, stays in
-     CONFINEMENT_DENY) and `check_advisory()` (its own ADVISORY_REWRITE
-     entry, `block-dev-repo-sentinel-removal-advisory`, registered after
-     every CONFINEMENT_DENY guard) -- mirrors `check_destructive_git_
-     revert` / `check_destructive_git_revert_advisory`'s split, commit
-     `e63c42e39`. `_KNOWN_ALLOW_WITH_CONTENT_EXCEPTIONS` below is now the
+     `check()`. The direct leg now returns only a refusal or `None`.
+     `_KNOWN_ALLOW_WITH_CONTENT_EXCEPTIONS` below is now the
      empty frozenset -- kept as a named, typed constant (not deleted
      outright) so a future violator has an obvious, already-wired place to
      register a NEW named exception rather than reaching for a blanket
@@ -461,9 +457,8 @@ def test_no_confinement_deny_guard_is_currently_exempted():
     The formerly-exempted xargs-indirection shape must now classify CLEAN
     with NO exceptions applied at all: the deny leg (`check()`, the only
     function this file's `_classify_chain` exercises) no longer returns
-    the advisory envelope for it -- see `test_block_dev_repo_sentinel_
-    removal.py::TestAdvisoryLegAtItsNewChainPosition` for the guard-level
-    proof of both legs. Asserting this here (rather than trusting an
+    the advisory envelope for it. The separate advisory leg has since
+    been retired. Asserting this here (rather than trusting an
     empty-set default to pass vacuously -- the exact `all()`-over-nothing
     hazard `test_guard_message_size.py::test_gate_fails_on_deliberately_
     vacuous_population` exists to catch) proves the clean result comes

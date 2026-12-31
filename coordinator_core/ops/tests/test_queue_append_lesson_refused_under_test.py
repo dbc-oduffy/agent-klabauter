@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import temp_layout
 from coordinator_core.ops import queue_append
 from coordinator_core.telemetry import op_latency
 
@@ -67,5 +68,6 @@ def test_without_a_test_marker_nothing_is_refused(roots, monkeypatch) -> None:
     assert Path(_write(repo)["out_path"]).is_file()
 
 
-def test_real_temp_roots_admit_tmp_path(tmp_path: Path) -> None:
-    queue_append._refuse_live_lesson_write(str(tmp_path / "state" / "lessons" / "x.yaml"))
+def test_real_temp_roots_admit_the_default_basetemp() -> None:
+    basetemp = temp_layout.pytest_basetemp_root(Path(__file__).parents[3])
+    queue_append._refuse_live_lesson_write(str(basetemp / "1-abc" / "state" / "lessons" / "x.yaml"))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -35,7 +36,9 @@ def assert_complete_hand_offs(root: Path, handed: list, session_id: str, writes:
         assert (root / params["sizing_path"]).is_file(), params
         assert params["session_id"] == session_id, params
         assert Path(params["target_root"]) == root, params
-    assert sorted(w for w in writes for text in sizings if w in text) == sorted(writes), sizings
+    # A run's random id can hold a short path's letters, so only a whole word counts.
+    named = [w for w in writes for text in sizings if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text)]
+    assert sorted(named) == sorted(writes), sizings
 
 
 def assert_child_writes_script(root: Path, run_id: str, params: dict) -> None:

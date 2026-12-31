@@ -50,7 +50,7 @@ Usage: check-dispatch-event-parity.py --script-legs
 Runs each hosted plugin script (plugin_script_legs.SCRIPT_LEGS) directly and through the installed
 hook-run on every script_leg_cases.json case and every saved_corpus payload the leg's rule admits,
 twice each, after one unmeasured call per host lane. The script's deny reason, context or thread caps
-must appear in the engine answer, and the engine's request row must say `script_leg_<leg>=done` with
+must appear in the engine answer (as context where the engine makes a refusal advice), and the engine's request row must say `script_leg_<leg>=done` with
 no `script_leg_miss`, unless another leg denied first. A row with `started_host`, or none, is a start.
 Ends `script-legs: <N> cases, <M> unexplained, <P> starts`; exit 1 when M or P is not 0.
 Under `--corpus --tree` a hosted leg has no host, so a diff on a payload its rule admits is recorded.
@@ -59,7 +59,9 @@ Under `--corpus --tree` a hosted leg has no host, so a diff on a payload its rul
 from __future__ import annotations
 
 import argparse
+import atexit
 import difflib
+import functools
 import importlib.util
 import json
 import os
@@ -319,6 +321,14 @@ def _scratch_parent() -> Path:
     return managed_tempdir()
 
 
+def make_fixture_parent(prefix: str) -> Path:
+    """A fresh folder under the throwaway folder, to hold a fixture git repo."""
+    _scratch_parent()  # bootstraps the engine onto sys.path
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: PLC0415
+
+    return mkdtemp_for_clone(_REPO_ROOT, prefix=prefix).resolve()
+
+
 def make_foreign_cwd() -> Path:
     """A fresh temp dir with no `.git` in it or any ancestor."""
     tmp = Path(tempfile.mkdtemp(prefix="dispatch-parity-", dir=_scratch_parent())).resolve()
@@ -405,7 +415,20 @@ def split_parity(payload: dict) -> tuple[dict, dict]:
     return sent, parity
 
 
-def _init_git_cwd(repo: Path) -> None:
+@functools.cache
+def _template(build) -> Path:
+    """A folder that `build(folder)` fills once per run of this tool; the repos of the cases are copies of it."""
+    folder = make_foreign_cwd()
+    atexit.register(_remove_tree, folder)
+    build(folder)
+    return folder
+
+
+def _copy_template(build, cwd: Path) -> None:
+    shutil.copytree(_template(build), cwd, dirs_exist_ok=True)
+
+
+def _build_plans_repo(repo: Path) -> None:
     """A repo on branch main with docs/plans/, a docs/README.md Plans heading and one commit."""
     (repo / "docs" / "plans").mkdir(parents=True)
     (repo / "docs" / "README.md").write_text("# Docs\n\n## Plans\n", encoding="utf-8")
@@ -414,13 +437,27 @@ def _init_git_cwd(repo: Path) -> None:
     _git(["commit", "-qm", "init"], repo)
 
 
+def _build_plain_repo(repo: Path) -> None:
+    (repo / "tracked.txt").write_text("a\n", encoding="utf-8")
+    _git(["init", "-q"], repo)
+    _git(["add", "tracked.txt"], repo)
+    _git(["commit", "-qm", "init"], repo)
+
+
+def _build_split_repo(repo: Path) -> None:
+    """The plain repo and, committed, a split directory `docs/` whose README is stale."""
+    _copy_template(_build_plain_repo, repo)
+    (repo / "docs").mkdir()
+    for name, text in _SPLIT_FILES.items():
+        (repo / "docs" / name).write_text(text, encoding="utf-8", newline="\n")
+    _git(["add", "docs"], repo)
+    _git(["commit", "-qm", "split"], repo)
+
+
 def _setup_cwd(cwd: Path, parity: dict, agent_id: object, session_id: str) -> None:
     """Builds what the fixture's `_parity` `git` and `dispatched_type` ask for in one side's cwd."""
     if parity.get("git"):
-        (cwd / "tracked.txt").write_text("a\n", encoding="utf-8")
-        _git(["init", "-q"], cwd)
-        _git(["add", "tracked.txt"], cwd)
-        _git(["commit", "-qm", "init"], cwd)
+        _copy_template(_build_plain_repo, cwd)
     agent_type = parity.get("dispatched_type")
     if agent_type and agent_id:
         hub = cwd / ".coordinator-local" / "coordinator-sessions"
@@ -486,7 +523,8 @@ def _side_env(session_id: str, git_cwd: bool) -> dict:
 
 def _run_side(argv: list[str], payload: dict, side: str, parity: dict | None = None, env: dict | None = None, *,
               tree: bool = False, session_env: str | None = None, before=None,
-              after=None, plugin_root: Path | None = None) -> tuple[object, str, dict]:
+              after=None, plugin_root: Path | None = None,
+              beside: list[str] | None = None) -> tuple[object, str, dict]:
     """(normalised masked stdout, stderr, files) of one side run with its own cwd and session id.
 
     `parity` adds to the payload's own `_parity`. `env` None builds the harness environment
@@ -494,18 +532,20 @@ def _run_side(argv: list[str], payload: dict, side: str, parity: dict | None = N
     `tree` puts the side's door-forwarded env in the payload, as the door does. `session_env` names a
     variable set to the session id, then a UUID: the engine records no other shape. `before(cwd)` runs
     on the built cwd and `after(cwd, session_id)` once the call returned, both while the cwd exists.
+    `beside` is a second program that gets the same input in the same cwd at the same time, and once more when both
+    have ended; `after` is then called a second time. Its answers are not read.
     """
     payload, control = split_parity(payload)
     control = {**control, **(parity or {})}
     git_cwd = control.get("cwd") == "git"
-    tmp = make_foreign_cwd()
+    tmp = make_fixture_parent("dispatch-parity-") if git_cwd else make_foreign_cwd()
     # trap: the scaffolder writes the repo's folder name into a plan, so both sides' repos share one.
     cwd = tmp / _GIT_CWD_NAME if git_cwd else tmp
     session_id = str(uuid.uuid4()) if session_env else _session_id(side)
     files: dict = {}
     try:
         if git_cwd:
-            _init_git_cwd(cwd)
+            _copy_template(_build_plans_repo, cwd)
         if env is None:
             env = _side_env(session_id, git_cwd)
             if plugin_root:
@@ -527,9 +567,18 @@ def _run_side(argv: list[str], payload: dict, side: str, parity: dict | None = N
         _setup_cwd(cwd, control, sent.get("agent_id"), session_id)
         if before:
             before(cwd)
-        stdout, stderr = _run(argv, _body(sent, control.get("cut_after")), cwd, env)
+        body = _body(sent, control.get("cut_after"))
+        with ThreadPoolExecutor(1) as pool:
+            other = pool.submit(_run, beside, body, cwd, env) if beside else None
+            stdout, stderr = _run(argv, body, cwd, env)
+            if other:
+                other.result()
         if after:
             after(cwd, session_id)
+        if beside:
+            _run(beside, body, cwd, env)
+            if after:
+                after(cwd, session_id)
         if git_cwd or control.get("git"):
             files = _side_files(cwd, mask, contents=git_cwd)
     finally:
@@ -746,10 +795,7 @@ def _arm(work: Path, plugin_root: Path) -> tuple[Path, dict]:
     EM-role variables, probe hubs inside the temp dir."""
     repo = work / "repo"
     repo.mkdir(parents=True)
-    (repo / "tracked.txt").write_text("a\n", encoding="utf-8")
-    _git(["init", "-q"], repo)
-    _git(["add", "tracked.txt"], repo)
-    _git(["commit", "-qm", "init"], repo)
+    _build_plain_repo(repo)
     home = work / "home"
     (home / "machine-local").mkdir(parents=True)
     (home / "machine-local" / "registry.toml").write_text("[policy]\np4_no_submit = true\n", encoding="utf-8")
@@ -817,7 +863,7 @@ def check_applicability(plugin_root: Path, corpus_dir: Path | None = None, cases
     legs = sorted(leg for leg, entry in load_ledger().items() if entry.reason)
     hook_run = hook_run_argv()[:2]
     rows, files = _applicability_cases(corpus_dir, cases_path)
-    work = Path(tempfile.mkdtemp(prefix="dispatch-applicability-", dir=_scratch_parent())).resolve()
+    work = make_fixture_parent("dispatch-applicability-")
     lines: list[str] = []
     checks = skipped = wrong = 0
     try:
@@ -958,6 +1004,10 @@ def _command_of(answer: object) -> str:
     return str(updated.get("command") or "") if isinstance(updated, dict) else ""
 
 
+#: Legs whose refusal the engine passes on as advice -> the words of the reason it leaves out.
+_ADVICE_LEGS = {"guard-python-syntax-on-write": ", so it cannot land"}
+
+
 def judge_script_leg(leg: str, case: dict, script: object, engine: object, row: dict | None) -> tuple[str | None, str]:
     """(why the case is unexplained or None, how it was answered).
 
@@ -981,7 +1031,12 @@ def judge_script_leg(leg: str, case: dict, script: object, engine: object, row: 
         return f"the engine answer holds {forbidden}", kind
     if engine_deny is not None and (script_deny is None or script_deny not in engine_deny) and not ran:
         return None, "denied first by " + (engine_deny.strip().splitlines() or ["(no reason)"])[0][:100]
-    if kind == "deny" and (engine_deny is None or script_deny not in engine_deny):
+    advised = kind == "deny" and leg in _ADVICE_LEGS
+    if advised:
+        if engine_deny is not None and script_deny in engine_deny:
+            return f"the engine refuses what is advice: {script_deny[:200]!r}", kind
+        context = script_deny.replace(_ADVICE_LEGS[leg], "")
+    elif kind == "deny" and (engine_deny is None or script_deny not in engine_deny):
         return f"deny reason differs or is missing: {script_deny[:200]!r} vs {str(engine_deny)[:200]!r}", kind
     if engine_deny is None:
         if context and str(context) not in str(_specific(engine).get("additionalContext") or ""):
@@ -998,7 +1053,7 @@ def judge_script_leg(leg: str, case: dict, script: object, engine: object, row: 
         return f"request row lacks {field}=done (got {row.get(field)!r}, miss {row.get('script_leg_miss')!r})", kind
     if row.get("script_leg_miss"):
         return f"request row carries script_leg_miss={row['script_leg_miss']}", kind
-    if engine_deny is not None and kind != "deny":
+    if engine_deny is not None and (kind != "deny" or advised):
         return None, "denied first by " + (engine_deny.strip().splitlines() or ["(no reason)"])[0][:100]
     return None, kind
 
@@ -1038,12 +1093,7 @@ def _plain_case(script_argv: list[str], case: dict, env: dict) -> tuple[object, 
 
 
 def _build_split(cwd: Path) -> None:
-    """A committed split directory `docs/` under `cwd` whose README is stale."""
-    (cwd / "docs").mkdir(parents=True, exist_ok=True)
-    for name, text in _SPLIT_FILES.items():
-        (cwd / "docs" / name).write_text(text, encoding="utf-8", newline="\n")
-    _git(["add", "docs"], cwd)
-    _git(["commit", "-qm", "split"], cwd)
+    _copy_template(_build_split_repo, cwd)
 
 
 def _readme(cwd: Path) -> str:
@@ -1068,41 +1118,22 @@ def _autosync_case(script_argv: list[str], case: dict, env: dict) -> tuple[str |
     expected = _regenerated_readme(script_argv, case, env)
     if expected == _SPLIT_FILES["README.md"]:
         return "the script left the stale README as it was", "silent", "", None
-    seen: dict = {}
-    if case["mode"] == "autosync-engine":
-        def after(cwd: Path, session_id: str) -> None:
-            seen.update(row=_request_row(cwd, session_id), readme=_readme(cwd))
+    seen: list = []
 
-        engine, stderr, _ = _run_side(hook_run_argv(), case["payload"], "nati", {"git": True}, env,
-                                      session_env=_SESSION_VAR, before=_build_split, after=after)
-        further = False
-    else:
-        cwd = make_foreign_cwd()
-        try:
-            _setup_cwd(cwd, {"git": True}, None, "")
-            _build_split(cwd)
-            session_id = str(uuid.uuid4())
-            body = json.dumps(side_payload(_fill_cwd(case["payload"], cwd), cwd, session_id))
-            side_env = {**env, _SESSION_VAR: session_id}
-            with ThreadPoolExecutor(2) as pool:
-                direct = pool.submit(_run, script_argv, body, cwd, side_env)
-                hosted = pool.submit(_run, hook_run_argv(), body, cwd, side_env)
-                direct.result()
-                stdout, stderr = hosted.result()
-            engine = normalise(stdout)
-            seen.update(row=_request_row(cwd, session_id), readme=_readme(cwd))
-            target = cwd / "docs" / "README.md"
-            stamp = target.stat().st_mtime_ns
-            _run(script_argv, body, cwd, side_env)
-            further = target.stat().st_mtime_ns != stamp or _readme(cwd) != seen["readme"]
-        finally:
-            _remove_tree(cwd)
-    why, how = judge_script_leg("postuse-split-readme-autosync", {"payload": case["payload"]}, {}, engine, seen["row"])
-    if seen["readme"] != expected:
+    def after(cwd: Path, session_id: str) -> None:
+        stamp = (cwd / "docs" / "README.md").stat().st_mtime_ns
+        seen.append((_readme(cwd), stamp, seen[0][2] if seen else _request_row(cwd, session_id)))
+
+    engine, stderr, _ = _run_side(
+        hook_run_argv(), case["payload"], "nati", {"git": True}, env, session_env=_SESSION_VAR, before=_build_split,
+        after=after, beside=None if case["mode"] == "autosync-engine" else script_argv)
+    readme, _, row = seen[0]
+    why, how = judge_script_leg("postuse-split-readme-autosync", {"payload": case["payload"]}, {}, engine, row)
+    if readme != expected:
         why = "README differs from the script's own regeneration"
-    elif further:
+    elif seen[-1] != seen[0]:
         why = "a further pass wrote the README again"
-    return why, how if how.startswith("denied first") else "readme", stderr, seen["row"]
+    return why, how if how.startswith("denied first") else "readme", stderr, row
 
 
 def script_leg_cases(corpus_dir: Path, cases_path: Path, legs: tuple) -> tuple[list[dict], set]:

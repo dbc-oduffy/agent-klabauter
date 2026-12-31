@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_stage import MERGE_HELD_KEY, AskStageError, _handler, stage
+from coordinator_core.testing import git_setup
 from coordinator_core.session import touch_record
 
 SIZING_REL = "state/sizings/2026-12-11-merge-fixture.yaml"
@@ -16,7 +17,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, check=True, capture_output=True, creationflags=NO_WINDOW,
     )
@@ -268,3 +269,59 @@ def test_the_branch_merged_into_adds_no_writes(tmp_path: Path) -> None:
     _sizing(repo, "Merge branch `feature/side` into the `release` branch.")
     m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
     assert sorted(_x1_writes(m)) == ["b.txt", "pkg/a.py"]
+
+
+def _x1_body(repo: Path) -> str:
+    return next((repo / "state" / "warp" / "r1").glob("*.spine.md")).read_text(encoding="utf-8")
+
+
+def test_a_pure_merge_records_why_it_has_no_test(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, MERGE_INTENT)
+    for _ in ("first stage", "refire, whose writes come from the record"):
+        m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
+        assert sorted(_x1_writes(m)) == ["b.txt", "pkg/a.py"]
+        body = _x1_body(repo)
+        assert "write the failing test" not in body and "test_a.py" not in body
+        assert '"kind":"xs_none"' in body and "A conflict resolved by hand" in body and "xs_test" in body
+
+
+@pytest.mark.parametrize("tail", [
+    "", ".", ", do not push.", " and push.", " and push it to origin.", " without squashing.", ". Do not change any other file.",
+])
+def test_a_merge_with_a_push_or_a_prohibition_stays_pure(tmp_path: Path, tail: str) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, "Merge the local branch `feature/side` into main" + tail)
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
+    assert sorted(_x1_writes(m)) == ["b.txt", "pkg/a.py"]
+    assert '"kind":"xs_none"' in _x1_body(repo)
+
+
+@pytest.mark.parametrize("intent", [
+    "Merge the local branch `feature/side` into main and fix the parser.",
+    "Merge the local branch `feature/side` into main. Rename the option in pkg/a.py.",
+    "Merge the local branch `feature/side` into main. The parser must accept tabs.",
+    "Merge the local branch `feature/side` into main, then refactor pkg/a.py.",
+    "Merge the local branch `feature/side` into main without conflicts and fix the parser.",
+    "Merge the local branch `feature/side` into main and do not push it but rename the option in pkg/a.py.",
+    "Merge the local branch `feature/side` into main without squashing and update the docs.",
+    "Merge the local branch `feature/side` into main so that the parser accepts tabs.",
+    "Merge the local branch `feature/side` into main with tabs accepted by the parser.",
+    "Merge the local branch `feature/side` into main, do not let the parser reject tabs.",
+    "Merge the local branch `feature/side` into main and push `strict_tabs` into the parser.",
+])
+def test_a_merge_plus_a_change_keeps_its_test(tmp_path: Path, intent: str) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, intent)
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=[])
+    assert sorted(_x1_writes(m)) == ["b.txt", "pkg/a.py", "pkg/test_a.py"]
+    assert "Order: write the failing test" in _x1_body(repo)
+
+
+@pytest.mark.parametrize("intent", ["Fix the thing in pkg/a.py.", "Merge the duplicate branches in `parse_args`."])
+def test_an_ask_that_is_no_git_merge_keeps_its_test(tmp_path: Path, intent: str) -> None:
+    repo = _repo(tmp_path)
+    _sizing(repo, intent)
+    m = stage(repo, run_id="r1", sizing_rel=SIZING_REL, writes=["pkg/a.py"])
+    assert _x1_writes(m) == ["pkg/a.py", "pkg/test_a.py"]
+    assert "Order: write the failing test" in _x1_body(repo)

@@ -33,7 +33,8 @@ def _compose(root: Path, text: str, staged_out: dict | None) -> str:
 
 
 def _with_template_pad(text: str) -> str:
-    return text + "\nconst __pad_more = `" + _PAD_BODY + "`;\n"
+    # A const nothing reads is dropped from the packed script.
+    return text + "\nconst __pad_more = `" + _PAD_BODY + "`;\nvoid __pad_more;\n"
 
 
 def test_the_production_m_plus_parent_is_under_the_shared_ceiling(tmp_path, _production_inputs):

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.architecture_survey import file_index_regen as regen
+from coordinator_core.testing import git_setup
 from coordinator_core.architecture_survey import mechanical_report as mr
 from coordinator_core.git import run as git_run
 
@@ -83,7 +84,7 @@ Hand-written note: 41 files.
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
          "-c", "core.hooksPath=", *args],
         check=True, capture_output=True, text=True,

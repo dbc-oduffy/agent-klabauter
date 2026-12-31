@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.contract.emit_op_catalog import render_contracts
+from coordinator_core.testing import git_setup
 from coordinator_core.contract.landing_render import GENERATED
 from coordinator_core.git import checkpoint_hunks as ch
 from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -31,7 +32,7 @@ _KEYS = ("op-catalog.json", "mcp-tools.json", "op-catalog.md")
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], input=data, capture_output=True, check=True, **no_console_creationflags()
     ).stdout.decode().strip()
 

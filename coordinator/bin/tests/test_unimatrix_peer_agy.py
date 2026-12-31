@@ -194,6 +194,12 @@ def test_leg_main_exits_without_a_conversation_id(monkeypatch, tmp_path):
         leg.main(str(tmp_path / "s.sock"))
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _log_of_a_leg_whose_test_is_over(tmp_path_factory):
+    # trap: a leg's thread outlives its test; without the test's patch it would log below the box's settings home.
+    leg.LOG = str(tmp_path_factory.mktemp("legs") / "late.log")
+
+
 def start_leg(monkeypatch, tmp_path, token):
     """Run leg.main in a daemon thread on a relative socket; returns the spool path."""
     monkeypatch.chdir(tmp_path)

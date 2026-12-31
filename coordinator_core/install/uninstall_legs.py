@@ -2133,6 +2133,14 @@ FULL_REMOVE_LEGS: tuple[LegSpec, ...] = (
         remediation="Check stderr above for the launchctl bootout command to run by hand, then re-run (idempotent).",
     ),
     LegSpec(
+        "unregister-allowance-job",
+        "remove the periodic subscription-allowance job (launchd bootout + plist / schtasks / systemd units)",
+        "coordinator_core.install.allowance_scheduler:unregister_allowance_job",
+        modes=("full-remove",),
+        surface="subscription-allowance scheduler registration",
+        remediation="Check stderr above for the launchctl bootout command to run by hand, then re-run (idempotent).",
+    ),
+    LegSpec(
         "remove-engine-install",
         "remove editable coordinator_core/coordinator_whoami installs from every interpreter that holds one",
         "coordinator_core.install.uninstall_engine_install:remove_editable_installs",

@@ -22,9 +22,9 @@ from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose_research_bel
 
 SHA = "a" * 40
 ONLY = CodeLookup(mode="engine_corpus_only", commit=SHA, source="param")
-FIRST = CodeLookup(mode="example_retrieval_repo_first", commit=None, source="default")
+FIRST = CodeLookup(mode="project_rag_first", commit=None, source="default")
 FORBIDDEN = (
-    "example-retrieval-repo-first", "EXAMPLE-RETRIEVAL-REPO-FIRST", "example-retrieval-repo repo key", "cadence: ", "rag-prefetch", "_ragBlock",
+    "example-retrieval-repo-first", "PROJECT-RAG-FIRST", "example-retrieval-repo repo key", "cadence: ", "rag-prefetch", "_ragBlock",
     "_beltLeg", "pre-planning-research", "end-of-run-research", "run the same questions against the project itself",
     "never skip the project pass",
 )
@@ -49,7 +49,7 @@ def _compose(repo: Path, code_lookup, *, belts=None) -> str:
 def _assert_engine_only(script: str) -> None:
     for text in FORBIDDEN:
         assert text not in script, text
-    assert f"{CODE_LOOKUP_MARK} There is no example-retrieval-repo for this repo's code" in script
+    assert f"{CODE_LOOKUP_MARK} There is no project-rag for this repo's code" in script
     assert f"git grep and git show at {SHA}" in script
     stages = len(agent_graph(script)) - script.count("label: 'research-close'")
     assert script.count("(RELAY + REVISIONS") == stages

@@ -250,6 +250,34 @@ def test_native_writer_lock_is_live_only_while_held(tmp_path):
         assert router.lock_held(path) is False
 
 
+@pytest.mark.parametrize("held_for, starts", [(0.3, True), (None, False)])
+def test_a_router_waits_out_a_probe_that_holds_its_lease_for_a_moment(tmp_path, monkeypatch, held_for, starts) -> None:
+    """`router_lock_held` takes the lease to look at it; a router that starts just then must not give up."""
+    router = load("unimatrix-peer-router")
+    monkeypatch.setattr(router, "LEASE_WAIT_SECONDS", 5 if starts else 0.2)
+    state = tmp_path / "state"
+    state.mkdir()
+    r = router.Router([], str(tmp_path / "sessions"), str(state), str(tmp_path / "endpoints"))
+
+    class Leased(Exception):
+        """The router got past its lease."""
+
+    def leased() -> None:
+        raise Leased
+
+    monkeypatch.setattr(router, "code_digest", leased)
+
+    async def run() -> None:
+        with (state / "router.lock").open("a+b") as probe:
+            assert router._transport().lock_file(probe)
+            if held_for is not None:
+                asyncio.get_running_loop().call_later(held_for, router._transport().unlock_file, probe)
+            with pytest.raises(Leased if starts else RuntimeError):
+                await r.start()
+
+    asyncio.run(run())
+
+
 def test_windows_main_dispatches_router_instead_of_declining(monkeypatch):
     router = load("unimatrix-peer-router")
     monkeypatch.setattr(router.sys, "platform", "win32")

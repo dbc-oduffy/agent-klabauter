@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_plan, kept_work, resume_snapshot, stranded_sibling
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 from coordinator_core.ops.dispatch_emit.tests import test_refire_brief_carries_halted_revise_note as refire
 
@@ -24,7 +25,7 @@ RUN_TST = b"def test_a():\n    assert _RECEIPT_PATH_JS\n"
 
 
 def _git(repo, *a):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
+    git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

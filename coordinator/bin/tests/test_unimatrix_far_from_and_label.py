@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.complete
+pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("ssh_reaches_no_box")]
 
 BIN = Path(__file__).resolve().parents[1]
 FAR_SOCK = "/tmp/cc-socks/4242.sock"

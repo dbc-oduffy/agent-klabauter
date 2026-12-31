@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git as _git_out, repo  # noqa: F401
@@ -31,7 +32,7 @@ def _own(text: str) -> str:
 
 
 def _git(root, *args) -> None:
-    subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags())
 
 
 def _blob(root, text) -> str:

@@ -16,7 +16,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -93,9 +92,9 @@ def main(argv=None) -> int:
         push_mod.PUSH_JOB_MAX_ATTEMPTS * (budget + KILL_GRACE_SECS) + sum(push_mod.PUSH_JOB_BACKOFF_SECS)
     )
 
-    from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: PLC0415
 
-    base = Path(tempfile.mkdtemp(prefix="push-cadence-probe-", dir=managed_tempdir()))
+    base = mkdtemp_for_clone(ENGINE_ROOT, prefix="push-cadence-probe-")
     outcome = "unconfirmed"
     matches = False
     try:

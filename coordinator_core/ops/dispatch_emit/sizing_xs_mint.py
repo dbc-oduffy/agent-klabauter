@@ -208,11 +208,16 @@ def _is_python_test(path: str) -> bool:
 
 
 def _xs_test_path(paths: Sequence[str], repo_root: Path | None, excluded) -> tuple[str | None, bool]:
-    """`(test file, is_new)`: a Python test already in `paths`, else a new path beside the first
-    Python source there; `(None, False)` when neither exists."""
+    """`(test file, is_new)`: a Python test already in `paths`, else the path beside the first Python
+    source there; `(None, False)` when there is no such source. New means absent from the tree, also
+    for a listed path: a re-fire lists the test file its first run never created."""
+
+    def absent(rel: str) -> bool:
+        return repo_root is not None and not (Path(repo_root) / rel).is_file()
+
     for path in paths:
         if _is_python_test(path):
-            return path, False
+            return path, absent(path)
     for path in paths:
         source = PurePosixPath(path)
         if source.suffix != ".py" or source.name == "conftest.py":
@@ -223,7 +228,7 @@ def _xs_test_path(paths: Sequence[str], repo_root: Path | None, excluded) -> tup
             parent = parent / "tests"
         candidate = (parent / f"test_{re.sub(r'[^A-Za-z0-9_]', '_', stem)}.py").as_posix()
         if not is_excluded(candidate, excluded) and not gated_paths([candidate]):
-            return candidate, True
+            return candidate, repo_root is None or absent(candidate)
     return None, False
 
 
@@ -254,6 +259,22 @@ def _failing_test_clause(run_id: str, test_path: str | None, is_new: bool) -> st
             if is_new
             else ""
         )
+    )
+
+
+def _merge_clause(run_id: str) -> str:
+    """The X1 body text of a pure merge. invariant: an XS run with no falsifier record closes as
+    indeterminate, so the merge records why it has none."""
+    xs_none = (
+        f'{{"run_id":"{run_id}","kind":"xs_none","authored_by":"<your agent name>",'
+        '"reason":"the run only merges existing commits"}'
+    )
+    return (
+        "This run only merges existing commits: a merge without conflicts needs no new test. Record that: "
+        f"coordinator-invoke dispatch.record_falsifier '{xs_none}'\n"
+        "A conflict resolved by hand changes content. Then, instead of that record and before you resolve it, "
+        "record a failing test for the resolved behaviour (kind xs_test, a pytest command in how, "
+        "expected_when_true), or give as the xs_none reason why none is possible for that conflict.\n"
     )
 
 
@@ -309,6 +330,7 @@ def mint_xs_spine(
     gated: Sequence[Mapping] = (),
     repo_root: Path | None = None,
     conflicts: list[dict[str, str]] | None = None,
+    pure_merge: bool = False,
 ) -> tuple[str, Path]:
     """Return `(spine_text, out_dir / "<sizing-stem>.spine.md")`; raises the inventory_mint
     footprint errors for a glob or directory-shaped `writes` entry, `ValueError` for empty writes.
@@ -318,7 +340,9 @@ def mint_xs_spine(
 
     Each `gated` entry (`title`, `owner_repo`, optional `requires`/`id`) is minted as a pathless
     row carrying an uncleared `external_gate`, so a declared external deliverable surfaces as
-    withheld instead of vanishing."""
+    withheld instead of vanishing.
+
+    `pure_merge` marks an ask that only merges existing commits: no test path, no test-first order."""
     sizing_rel = str(sizing_rel).replace("\\", "/")
     stem = PurePosixPath(sizing_rel).stem
     paths = [str(w).replace("\\", "/") for w in writes]
@@ -387,9 +411,13 @@ def mint_xs_spine(
 
     rows: list[dict] = []
     if paths:
-        test_path, is_new = _xs_test_path(paths, repo_root, excluded)
-        if is_new:
-            paths = [*paths, test_path]
+        if pure_merge:
+            proof = _merge_clause(Path(out_dir).name)
+        else:
+            test_path, is_new = _xs_test_path(paths, repo_root, excluded)
+            if test_path and test_path not in paths:
+                paths = [*paths, test_path]
+            proof = _failing_test_clause(Path(out_dir).name, test_path, is_new)
         rows.append(
             {
                 "id": XS_ROW_ID,
@@ -401,7 +429,7 @@ def mint_xs_spine(
                     f"Intent:\n{intent}\n"
                     f"Verification (run acceptance criterion): {statement}\n"
                     + post_commit
-                    + _failing_test_clause(Path(out_dir).name, test_path, is_new)
+                    + proof
                     + "".join(
                         f"{body} is routed to {sidecar}: record plan evidence with coordinator-invoke "
                         "plan.tasks.mutate evidence-append; an executor row never edits a plan body.\n"

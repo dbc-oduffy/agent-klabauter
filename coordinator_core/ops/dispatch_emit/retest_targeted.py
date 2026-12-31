@@ -145,6 +145,8 @@ def _run_argv(
         baseline_export.export_env(cwd) if _is_export_root(Path(cwd)) else os.environ,
         cwd=cwd,
     )
+    # Every pass and skip prints a summary line for _logged_results; an explicit -r on the command line still wins.
+    env["PYTEST_ADDOPTS"] = f"{env.get('PYTEST_ADDOPTS', '')} -rap".strip()
     home = next((d for d in (Path(cwd), *Path(cwd).parents) if (d / "coordinator_core" / "__init__.py").is_file()), None)
     if home is not None:
         env["COORDINATOR_ENGINE_ROOT"] = str(home)
@@ -731,7 +733,8 @@ def _launch_plan(root: Path, tests: list[str], *, keep_tier: bool = False) -> "t
         return f"fast_test_cmd unresolved (read {config.as_posix()}/coordinator.local.md): {resolved.stderr.strip()}"
     base = _cap_workers(_strip_collection_roots(root, resolved.stdout.strip()), cap)
     runs_pytest = ["-m", "pytest"] in [base[i:i + 2] for i in range(len(base) - 1)]
-    if ti.is_foreign(config) and _declared_bare_python(config) and runs_pytest:
+    pinned = bool(resolve_validation_cmd.read_local_md_key(str(config), ti.SOURCE_KEY).strip())
+    if ti.is_foreign(config) and _declared_bare_python(config) and (runs_pytest or pinned):
         pin = ti.resolve_test_runner_python(config)
         if pin.source != ti.SOURCE_NONE or pin.command:
             if not (pin.command and pin.defect is None):
@@ -907,6 +910,34 @@ def _ran_total(log: Path) -> Optional[int]:
                 total += int(count)
                 seen = True
     return total if seen else None
+
+
+_SKIP_LINE = re.compile(r"^SKIPPED \[(\d+)\] (.+?\.py)(?::(\d+))?: (.*)$", re.MULTILINE)
+_PASSED_LINE = re.compile(r"^PASSED (\S+?\.py)(::.+?)\s*$", re.MULTILINE)
+#: ``{log path: [(byte offset, session cwd relative to the pass root)]}``: a session prints paths relative to its own cwd.
+_LOG_SESSIONS: dict[str, list[tuple[int, str]]] = {}
+
+
+def _logged_results(log: Path) -> tuple[list[str], list[dict]]:
+    """``(passed node ids, skips)`` over the sessions ``_run_pass`` wrote to ``log``, files relative to the pass
+    root. A skip is ``{file, line, count, reason}`` with the file it was raised in (a fixture's skip names its conftest)."""
+    try:
+        raw = log.read_bytes()
+    except OSError:
+        return [], []
+    sessions = _LOG_SESSIONS.get(str(log), [])
+    passed: list[str] = []
+    skips: list[dict] = []
+    for (start, cwd), end in zip(sessions, [s for s, _ in sessions[1:]] + [len(raw)]):
+        text = raw[start:end].decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+        def rel(file: str) -> str:
+            return os.path.normpath(os.path.join(cwd, file)).replace(os.sep, "/")
+
+        passed += [rel(file) + rest for file, rest in _PASSED_LINE.findall(text)]
+        skips += [{"file": rel(file), "line": int(n) if n else None, "count": int(count), "reason": why.strip()}
+                  for count, file, n, why in _SKIP_LINE.findall(text)]
+    return list(dict.fromkeys(passed)), skips
 
 
 def _deselected_total(log: Path, offset: int = 0) -> int:
@@ -1518,6 +1549,8 @@ def _stamp_session_facts(record: dict, log: Path, log_used: bool, codes: list, c
     plus the first setup error's text as ``first_setup_error`` (and as ``reason`` when the record has none).
     A pack read deadline types the pass ``pack-read-stall`` instead."""
     record["argv"] = list(_LAUNCHED_ARGV)
+    if log_used:
+        record["passed_tests"], record["skips"] = _logged_results(log)
     if cwd is not None:
         _stamp_infra_exits(record, codes, cwd)
     _stamp_path_fault(record, log, log_used, codes)
@@ -1657,6 +1690,9 @@ def _run_pass(
         cwd, ids = _session_dir(root, group)
         sbase = _from_dir(root, cwd, base)
         offset = _log_size(log_path) if n > 0 else 0
+        if n == 0:
+            _LOG_SESSIONS[str(log_path)] = []
+        _LOG_SESSIONS[str(log_path)].append((offset, os.path.relpath(cwd, root)))
         ran = argv = [*sbase, *ids]
         rc, err = _run_session(argv, run, cwd, log_path, deadline, n > 0)
         if rc == 2 and not _collection_failed_since(log_path, offset):

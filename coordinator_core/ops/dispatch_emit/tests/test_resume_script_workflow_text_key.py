@@ -81,7 +81,8 @@ def _kept(tmp_path: Path, drop: str | None = None) -> Path:
         "session_id": hrr.recorded_session_id(tmp_path, RUN),
     }
     fingerprint.pop(drop, None)
-    hrr.write(kept.parent, {"schema": hrr.SCHEMA, "fingerprint": fingerprint})
+    rel = kept.relative_to(tmp_path).as_posix()
+    hrr.write(kept.parent, {"schema": hrr.SCHEMA, "composed_script_rel": rel, "fingerprint": fingerprint})
     return kept
 
 

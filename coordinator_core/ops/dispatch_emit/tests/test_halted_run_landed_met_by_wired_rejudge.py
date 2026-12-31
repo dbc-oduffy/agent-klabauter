@@ -11,6 +11,7 @@ import yaml
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit import requirements_ledger
 from coordinator_core.ops.dispatch_emit.reverify_delivery import REJUDGE_KIND, VERDICT_DIR
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import finished_falsifier_jobs
 from coordinator_core.ops.dispatch_emit.tests.test_halted_run_landed_met_by_wired_close import (
     CLOSE_LEGS_UNDER_TEST,
     RUN,
@@ -29,6 +30,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 def _no_launch(monkeypatch):
     monkeypatch.setattr(op, "_launch", lambda root, run_id: True)
     monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+    finished_falsifier_jobs(monkeypatch)
 
 
 def _records(root: Path) -> list:

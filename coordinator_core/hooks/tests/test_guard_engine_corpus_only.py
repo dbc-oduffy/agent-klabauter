@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit.code_lookup import CODE_LOOKUP_MARK, Cod
 
 SHA = "b" * 40
 MARKED = "Do the stage.\n\n" + brief_line(CodeLookup("engine_corpus_only", SHA, "param"))
-COLLECTOR = "python -m example_retrieval_repo_ue_addon.research_belts collect --calls calls.json --out envelopes.json"
+COLLECTOR = "python -m project_rag_ue_addon.research_belts collect --calls calls.json --out envelopes.json"
 REPO_CALL = ("mcp__project-rag__project_semantic_search", {"query": "q", "source": "project"})
 
 

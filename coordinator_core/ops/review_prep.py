@@ -57,6 +57,10 @@ Both modes write a write-once pre-review snapshot beside the sidecar (``review.r
 path -> sha256) and one blob per distinct hash holding the bytes frozen. The reply names the manifest
 as ``pre_review_manifest`` (outside ``_STORED_KEYS``, like ``reviewed_sha256``).
 
+With ``run_id`` a file whose shared hunks cannot be attributed leaves review alone: the other files are frozen, the
+reply names it under ``left_out`` (``{path, reason, owners}``) and the landing withholds it, so its row stays open. Only
+when nothing froze does the reply refuse, naming ``unfrozen_paths``.
+
 With ``run_id`` the handler also adds ``undeclared_edits``: paths dirty now with bytes the run's
 ``stage-dirt.json`` (``stage_dirt_snapshot``) did not hold, covered by no declared path and held by no
 live peer. They join ``paths``, and the reply and sidecar list them as ``undeclared_edits``. A run
@@ -3707,6 +3711,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     own_deltas = _OwnDeltas({}, [], [])
     foreign_withheld: List[str] = []
     unfrozen: Dict[str, Tuple[str, List[str]]] = {}
+    left_out: Dict[str, Tuple[str, List[str]]] = {}
     declared_set = {str(p).removeprefix(":(literal)").replace("\\", "/") for p in declared_pins}
 
     def _declared(p: object) -> bool:
@@ -3783,9 +3788,27 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             for outcome, owner in views[p].named if outcome in failures
             if _declared(p)
         }
-        if failed_peer_views and any(_inside_repo(str(p)) and not is_record_path(str(p)) for p in paths):
-            refusal = _unfrozen_reply(failed_peer_views, shared_hunks)
+        if not any(_inside_repo(str(p)) and not is_record_path(str(p)) for p in paths):
+            failed_peer_views = {}
+        from coordinator_core.ops.dispatch_emit import landing_remedy
+
+        try:
+            landing_remedy.record_review_left_out(repo_root, run_id, paths, failed_peer_views)
+        except (OSError, ValueError):
+            refusal = _unfrozen_reply(failed_peer_views, shared_hunks) if failed_peer_views else _fail(
+                f"review.prep: {landing_remedy.REVIEW_LEFT_OUT_FILE} of run {run_id} cannot be read or written"
+            )
             return _with_unattributed(repo_root, run_id, refusal, [p for p in declared_pins if not _catalog(p)], {})
+        if failed_peer_views:
+            left_out = failed_peer_views
+            unfrozen.update(left_out)
+            paths = [p for p in paths if str(p) not in left_out]
+            held_by_peer = {p: v for p, v in held_by_peer.items() if p not in left_out}
+            undeclared = [p for p in undeclared if p not in left_out]
+            held = {p: r for p, r in held.items() if p not in left_out}
+            halted_foreign = [p for p in halted_foreign if p not in left_out]
+            evidence = {p: v for p, v in evidence.items() if p not in left_out}
+            views = {p: v for p, v in views.items() if p not in left_out}
         from coordinator_core.ops.dispatch_emit import measured_rev
 
         own_measured = set(measured_rev.touched_paths(repo_root, run_id))
@@ -3881,6 +3904,10 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             }
     if not reply.get("error"):
         reply = {**reply, "shared_hunks": shared_hunks, "negative_space": [p for p in negative if p in paths]}
+    if left_out and not reply.get("error"):
+        reply = {**reply, "left_out": [
+            {"path": p, "reason": why, "owners": owners} for p, (why, owners) in sorted(left_out.items())
+        ]}
     if unclaimed_dirt and not reply.get("error"):
         reply = {**reply, "unclaimed_dirt": unclaimed_dirt}
     if pin_reconcile in ("no-measured-delta", "measured-delta-only", "base-unreadable") and not reply.get("error"):
@@ -3892,7 +3919,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     if run_id and not head:
         with review_prep_legs.leg("handler.unattributed_edits"):
             reply = _with_unattributed(
-                repo_root, run_id, reply, [p for p in declared_pins if not _catalog(p)], own_hunk_bytes
+                repo_root, run_id, reply,
+                [p for p in declared_pins if not _catalog(p) and (reply.get("error") or p not in left_out)], own_hunk_bytes,
             )
     if bind_run_id is not None and not reply.get("error"):
         reply = _record_bind(repo_root, bind_run_id, base, slice_prefix, paths, bind_added, reply)

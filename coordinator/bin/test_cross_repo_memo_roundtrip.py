@@ -95,8 +95,13 @@ def _resolve_content_root_for_tests() -> str:
 
 
 _CONTENT_ROOT_FOR_TESTS = _resolve_content_root_for_tests()
-if _CONTENT_ROOT_FOR_TESTS:
-    os.environ.setdefault("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
+
+# trap: written into os.environ at import, this outlived the module and answered for `repos.content_root` in every later
+# test of the same process.
+@pytest.fixture(autouse=True)
+def _content_root_env(monkeypatch):
+    if _CONTENT_ROOT_FOR_TESTS and "REPO_CONTENT_ROOT" not in os.environ:
+        monkeypatch.setenv("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
 
 
 def _with_content_root(env: dict) -> dict:

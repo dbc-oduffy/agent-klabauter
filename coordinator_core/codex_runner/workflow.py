@@ -32,6 +32,7 @@ import jsonschema
 from coordinator_core.agent_pipe.start_context import (agy_omits_mcp, depth_reduction, depth_reduction_env,
                                                        muse_isolation, profile_for, reduction, reduction_env,
                                                        vibe_omits_mcp)
+from coordinator_core.claude_plugin_flags import registered_plugin_flags
 from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
 from coordinator_core.codex_runner import transcript_record
 from coordinator_core.session import worker_pointers
@@ -2070,7 +2071,7 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
                     allows = (f"Bash({launcher}:*)", _RELAY_ALLOW)
             else:
                 # A sizing scout only reads the tree and runs the sizing tools; a code stage is
-                # told to run grok's shell tool and the example-retrieval-repo MCP read tools.
+                # told to run grok's shell tool and the project-rag MCP read tools.
                 if agent_type == _SIZING_SCOUT_AGENT_TYPE:
                     allows = ("Bash",)
                 else:
@@ -2766,7 +2767,7 @@ def run_agent(
     if mcp_isolation is not None:
         from urllib.parse import urlsplit
 
-        private_url = urlsplit(mcp_isolation["example_retrieval_repo_url"])
+        private_url = urlsplit(mcp_isolation["project_rag_url"])
         private_host = private_url.hostname or ""
         env["PROJECT_RAG_HTTP_HOST"] = f"[{private_host}]" if ":" in private_host else private_host
         env["PROJECT_RAG_HTTP_PORT"] = str(private_url.port or {"http": 80, "https": 443}[private_url.scheme])
@@ -2884,14 +2885,14 @@ def run_agent(
                 isolation_tail = isolation_tail[:2]
             else:
                 argv += isolation_tail
-                _await_codex_mcp(run_mcp_isolation, argv, mcp_isolation["example_retrieval_repo_url"])
+                _await_codex_mcp(run_mcp_isolation, argv, mcp_isolation["project_rag_url"])
         elif not withheld and options.get("agentType") == _PLANNER_AGENT_TYPE and (
                 _gate_reask or read_only or "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ):
             from coordinator_core.install.host_install_codex import expected_url
             from coordinator_core.ops.workflow_fire import run_mcp_isolation
 
             planner_url = expected_url({**os.environ, **env})
-            argv += run_mcp_isolation.server_argv(run_mcp_isolation.MCP_SERVER_NAME, planner_url)
+            argv += run_mcp_isolation.server_argv(run_mcp_isolation.RAG_SERVER, planner_url)
             _await_codex_mcp(run_mcp_isolation, argv, planner_url)
         elif not (_gate_reask or read_only or "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ):
             from coordinator_core.ops.workflow_fire import run_mcp_isolation
@@ -2929,6 +2930,9 @@ def run_agent(
             scope = resolve_worker_scope()
             argv += scope.argv
             env.update(scope.env)
+        else:
+            # trap: the settings of some boxes do not enable the plugin, and a worker without it has no guard.
+            argv += registered_plugin_flags()
         argv += _permission_mode_argv(options, env)
         if withheld:
             # Strict mode with no config loads no MCP server, so no other server name can carry it.

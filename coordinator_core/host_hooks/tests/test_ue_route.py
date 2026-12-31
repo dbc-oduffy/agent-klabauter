@@ -126,6 +126,7 @@ def test_spent_budget_skips_the_status_call(tmp_path: Path) -> None:
     assert result['verdict'] == 'unverified' and result['reason'] == 'budget_exhausted'
 
 
+@pytest.mark.deliberate_wall_clock(reason="the probed server answers slowly; the hook must not wait long for it")
 def test_hook_renders_unverified_route_as_call_directly_within_latency_budget(tmp_path: Path) -> None:
     adapter = tmp_path / 'hooks' / 'scripts' / 'codex-session-context.py'
     adapter.parent.mkdir(parents=True)

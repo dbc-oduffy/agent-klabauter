@@ -255,7 +255,7 @@ def test_block_extent_matches_markers_only_on_their_own_line() -> None:
 # hashing it would make this pass only on the box that last updated the constant.
 
 _EXPECTED_APPEND_BLOCK_CHECKSUM = (
-    "5869b87364a5b427243c3498cab68b6fcebe3d46f89cdc6efebd4c1e53c7ef2c"
+    "f36eb853623aacf1bf56096168e1085f3fad665137f30808bed20683feb21e87"
 )
 
 
@@ -263,6 +263,7 @@ def _normalize_baked_py(body: str) -> str:
     import re
 
     # The publish-rewritten names go too, so one checksum holds on every mirror.
+    body = re.sub(r"(?<=/plugins/cache/)[^/]+(?=/coordinator/)", "<MARKETPLACE>", body)
     body = re.sub(r'^(_PY=")[^"]*(")$', r"\1<BAKED-INTERPRETER>\2", body, flags=re.M)
     body = re.sub(r"(?<=machine-local )repos\.[a-z_]+", "repos.<ENGINE-REPO>", body)
     return re.sub(r"(?<=/)\.[a-z]+(?:-[a-z]+)*-root\b", ".<ROOT-POINTER>", body)

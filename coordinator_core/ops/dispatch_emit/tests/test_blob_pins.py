@@ -91,7 +91,10 @@ def test_crlf_worktree_matches_only_the_configured_checkin_form(
     tmp_path, autocrlf, attributes, converts
 ):
     git_dir = tmp_path / ".git"
-    git_dir.mkdir()
+    # git itself is asked when the environment carries a GIT_CONFIG_* override, so this is a repository to git too
+    for part in ("objects", "refs"):
+        (git_dir / part).mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (git_dir / "config").write_text(f"[core]\n\tautocrlf = {autocrlf}\n", encoding="utf-8")
     if attributes is not None:
         (tmp_path / ".gitattributes").write_text(attributes, encoding="utf-8")

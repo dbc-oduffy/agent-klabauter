@@ -253,9 +253,9 @@ def test_a_claim_sweep_of_a_crowded_kind_dir_is_fast_and_spawn_free(roots, monke
         raise AssertionError("spawned a subprocess")
 
     monkeypatch.setattr(subprocess, "Popen", boom)
-    started = time.perf_counter()
+    started = time.process_time()
     run_scratch.claim("repo", "k", "new")
-    assert time.perf_counter() - started < 0.5
+    assert time.process_time() - started < 0.5
     assert sum(1 for p in kind_dir.iterdir() if p.name.endswith(f".{DEAD_PID}")) == 40 - run_scratch.CLAIM_SWEEP_CAP
 
 

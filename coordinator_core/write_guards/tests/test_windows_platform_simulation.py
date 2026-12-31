@@ -46,7 +46,7 @@ Guard coverage in this file:
   - guard_settings_json_write   — drive-letter deny (both `/` and `\\`
     forms), POSIX-home-path deny under `_is_windows()=True`, and the
     `https://` passing-side regression (AC-11's own named case).
-  - block_worktree_sentinel_write / _sentinel_write_guard — sentinel-write
+  - _sentinel_write_guard — sentinel-write
     detection against a Windows-shaped, case-varied absolute path, via the
     `os.path` -> `ntpath` swap.
   - guard_doctrine_surface_edits — `_norm()` and the full `check()` deny
@@ -76,7 +76,6 @@ import os
 import pytest
 
 from coordinator_core.write_guards import (
-    block_worktree_sentinel_write,
     guard_doctrine_surface_edits,
     guard_settings_json_write,
 )
@@ -240,21 +239,6 @@ def test_sentinel_write_guard_does_not_match_windows_shaped_near_miss(_windows_o
     assert not _sentinel_write_guard.is_sentinel_write(
         target, ".coordinator-override-worktree-guard"
     )
-
-
-def test_block_worktree_sentinel_write_denies_windows_shaped_target(_windows_os_path):
-    payload = {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "C:\\Users\\me\\project\\.coordinator-override-worktree-guard",
-            "content": "",
-        },
-    }
-    result = block_worktree_sentinel_write.check(payload)
-    assert result is not None
-    out = result["hookSpecificOutput"]
-    assert out["permissionDecision"] == "deny"
-    assert ".coordinator-override-worktree-guard" not in out["permissionDecisionReason"]
 
 
 def test_norm_is_stable_under_windows_path_semantics(_windows_os_path):

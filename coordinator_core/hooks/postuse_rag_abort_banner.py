@@ -57,12 +57,12 @@ _UE_WORDS = ("unreal", "metahuman", "engine", "ue_addon", "ue-addon")
 _UE_TYPE_NAME = re.compile(r"\b[AUFEI][A-Z][a-z]{2,}[A-Za-z]*\b")
 
 BANNER = (
-    "EXAMPLE-RETRIEVAL-REPO GAP: example-retrieval-repo returned no data: {tool} {outcome}.\n"
+    "PROJECT-RAG GAP: project-rag returned no data: {tool} {outcome}.\n"
     "Call: {call}\n"
     "Output: {output}\n"
     "This call counts as an attempt and does not end your task; the engine alone decides any abort. "
     "Cite this exact call and output in your report as a gap. For an Unreal Engine fact do not answer "
-    "from memory or training data: retry once, use another example-retrieval-repo layer or tool, and mark the "
+    "from memory or training data: retry once, use another project-rag layer or tool, and mark the "
     "claim UNVERIFIED if none answers. (A MetaHuman lookup needs source={source}; a "
     "source=engine miss is a wrong-source error, retry with the right source.)"
 )
@@ -72,17 +72,17 @@ ADVISORY = (
     "type hierarchy), Grep for literal text, and name the semantic-search gap in your report."
 )
 TIMEOUT_BANNER = (
-    "TIMEOUT UNDER LOAD: example-retrieval-repo is up and loaded but {tool} timed out (stage: {stage}; source: {source}). "
+    "TIMEOUT UNDER LOAD: project-rag is up and loaded but {tool} timed out (stage: {stage}; source: {source}). "
     "This is NOT an outage and NOT warming. Back off {wait} and retry this exact call ONCE: "
     "Call: {call}\n"
     "Output: {output}\n"
     "If the retry also times out, cite the call and output in your report as a gap and continue "
-    "with another example-retrieval-repo layer or tool; never answer an Unreal Engine fact from memory or training data."
+    "with another project-rag layer or tool; never answer an Unreal Engine fact from memory or training data."
 )
 MISS_ADVISORY = (
-    "example-retrieval-repo returned no data for a non-Unreal lookup: {tool} {outcome} ({output}). This does NOT "
+    "project-rag returned no data for a non-Unreal lookup: {tool} {outcome} ({output}). This does NOT "
     "abort the task: retry the call once (pass repo=<the repo's registry key> if it was omitted), "
-    "then Grep for literal text, and report the fallback to example-retrieval-repo as a gap."
+    "then Grep for literal text, and report the fallback to project-rag as a gap."
 )
 
 _TIMEOUT_TTL_SECONDS = 600
@@ -487,10 +487,10 @@ def _record_corpus_first(payload: dict, call: tuple[str, str]) -> None:
         return
 
 
-@register_op("hooks.example_retrieval_repo_abort_banner")
+@register_op("hooks.project_rag_abort_banner")
 def _handler(params: dict, repo_root=None) -> dict:
+    payload = payload_of(params)
     try:
-        payload = payload_of(params)
         call = split_registered_tool(payload.get("tool_name"))
         if call is None:
             return no_advisory()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit.emit import _drop_landed_rows, landed_rows_from_text
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.spine_read import EmitterRow
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def _git_repo(tmp_path):
     r.mkdir()
 
     def git(*a) -> None:
-        subprocess.run(["git", *a], cwd=str(r), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *a], cwd=str(r), check=True, capture_output=True, **no_console_creationflags())
 
     git("init", "-q")
     git("config", "user.email", "t@t.example")

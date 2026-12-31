@@ -45,6 +45,100 @@ def _engine(monkeypatch, response, seen=None) -> None:
     monkeypatch.setattr(shim, "_dial", dial)
 
 
+@pytest.mark.parametrize("ps", [False, True])
+def test_cold_stash_keeps_the_raw_question_and_every_destructive_call(monkeypatch, tmp_path, ps):
+    import shlex
+    from coordinator_core.bash_guards import block_stash_destruction as guard
+    from coordinator_core.host_hooks import cold_chain
+
+    join = "`" if ps else "\\"
+    raw = ("git stash list; git stash drop 'stash@{5}'; git -C 'C:\\src\\a b' sta" + join + "sh drop 'stash@{2}'; "
+           "git sta" + join + "sh clear; git sta's'h drop 'stash@{3}'")
+    question = {"tool_name": "PowerShell" if ps else "Bash", "tool_input": {"command": raw, "timeout": 30},
+                "env": {"COORDINATOR_ALLOW_ORPHAN": "1"}, "agent_id": "worker", "cwd": str(tmp_path)}
+    seen = []
+
+    def observe(event):
+        seen.append(event)
+        return None
+
+    monkeypatch.setattr(guard, "check", observe)
+    monkeypatch.setattr(cold_chain, "shell_candidates", lambda *a, **kw: ["block-stash-destruction"])
+    assert cold_chain.evaluate(question) == {}
+    assert seen[0] == question and question["tool_input"]["command"] == raw
+    assert [shlex.split(e["tool_input"]["command"]) for e in seen[1:]] == [
+        ["git", "-C", r"C:\src\a b", "stash", "drop", "stash@{2}"], ["git", "stash", "clear"],
+        ["git", "stash", "drop", "stash@{3}"],
+    ]
+    for event in seen:
+        assert {**event, "tool_input": {**event["tool_input"], "command": raw}} == question
+    assert cold_chain.take_trace() == [("block-stash-destruction", "allow")]
+
+
+def test_powershell_trace_reports_evaluated_allow():
+    from coordinator_core.host_hooks import cold_chain
+    from coordinator_core.host_hooks.contract import HostEvent
+
+    event = HostEvent(host="codex", event="PreToolUse", session_id="s", tool_name="PowerShell",
+                      tool_input={"command": "git stash list"})
+    question = {"tool_name": event.tool_name, "tool_input": event.tool_input}
+    answer = shim._cold_verdict(event, question)
+    assert answer == {}
+    assert ("block-stash-destruction", "allow") in shim._chain_trace(event, question, answer)
+    assert cold_chain.take_trace() == []
+
+
+@pytest.mark.parametrize("worker", [False, True])
+@pytest.mark.parametrize("shell", [False, True])
+def test_outage_record_requires_an_em_write(monkeypatch, tmp_path, worker, shell):
+    from coordinator_core.session import engine_route_state
+    from coordinator_core.subagent_sandbox import engine
+
+    payload = {**CODEX_LS, "cwd": str(tmp_path)}
+    if shell:
+        payload["tool_input"] = {"command": "echo x > file"}
+    else:
+        payload.update(tool_name="Write", tool_input={"file_path": str(tmp_path / "file"), "content": "x"})
+    adapter = shim._adapter("codex")
+    event = adapter.adapt_event(payload)
+    question = adapter.engine_event(event)
+    if worker:
+        question["agent_id"] = "worker"
+    seen, saved = [], []
+
+    def role(q):
+        seen.append(q)
+        return bool(q.get("agent_id"))
+
+    monkeypatch.setattr(engine_route_state, "is_non_em_worker_payload", role)
+    monkeypatch.setattr(engine, "resolve_git_root_cheap", lambda cwd: Path(cwd))
+    monkeypatch.setattr(engine_route_state, "record_engine_unreachable", lambda *args: saved.append(args))
+    shim._record_engine_unreachable(event, question)
+    assert seen == [question]
+    assert saved == ([] if worker else [(tmp_path, "sess-1", "host shim: no engine verdict")])
+
+
+def test_no_write_mark_needs_neither_identity_import(monkeypatch, tmp_path):
+    import builtins
+
+    adapter = shim._adapter("codex")
+    event = adapter.adapt_event({**CODEX_LS, "cwd": str(tmp_path), "tool_input": {"command": "git status"}})
+    question = adapter.engine_event(event)
+    requested = set()
+    original = builtins.__import__
+
+    def track(name, globals=None, locals=None, fromlist=(), level=0):
+        if name.startswith("coordinator_core"):
+            requested.add(name.rsplit(".", 1)[-1])
+            requested.update(fromlist or ())
+        return original(name, globals, locals, fromlist, level)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(builtins, "__import__", track)
+        shim._record_engine_unreachable(event, question)
+    assert not requested.intersection({"warp_live", "host_session_registry", "is_non_em_worker_payload"})
+
+
 def test_engine_deny_is_rendered_for_codex(monkeypatch: pytest.MonkeyPatch, rows) -> None:
     seen = []
     _engine(monkeypatch, {"result": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}, seen)

@@ -247,6 +247,8 @@ def _claude_plan(cli, extra, *, session_id, name, resume, environ, mint, cwd=Non
     flag starts a copy under a new id. Such a resume carries no flag; `saved env` is what the job's options
     set, and is None for every other launch.
     """
+    from coordinator_core.claude_plugin_flags import registered_plugin_flags
+
     rest, extra_sid, extra_resume, settings = _claude_options(extra)
     if resume and extra_resume and resume != extra_resume:
         raise _LaunchRefused("--resume was given twice with different values")
@@ -286,7 +288,7 @@ def _claude_plan(cli, extra, *, session_id, name, resume, environ, mint, cwd=Non
             raise _LaunchRefused(f"--settings cannot be read as a JSON object: {exc}") from exc
     merged.setdefault("env", {}).update({SESSION_ENV: sid, PROVIDER_ENV: "claude"})
     bg = [cli, "--bg", "--resume", sid, *(["-n", name] if name else []),
-          "--settings", json.dumps(merged), *rest]
+          "--settings", json.dumps(merged), *registered_plugin_flags(rest), *rest]
     if resume:
         return sid, bg, None, None
     model = next((rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--model"), None)

@@ -251,6 +251,11 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
     except (ValueError, OSError):
         return Verdict(LIVE, {})
     if marker is None:
+        from coordinator_core.ops.dispatch_emit import live_run_index
+
+        # trap: a landing run has no live token and no halt marker yet; it must not read as cleared.
+        if run_token.landing_held(root, owner) and not live_run_index.run_is_stale(root, owner):
+            return Verdict(LIVE, {})
         if gone is not None:
             if _never_launched(root, owner):
                 return Verdict(DEAD, {"basis": "dead-submitter-orphan", "session_id": gone[0]})

@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -31,7 +32,7 @@ def _repo(tmp_path, seed_src: str):
     a peer's uncommitted `peer_sym`."""
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     (root / "coordinator_core").mkdir()
     _write(root, LIB, "def committed():\n    return 1\n")
     _write(root, SEED, seed_src)

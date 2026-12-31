@@ -279,6 +279,7 @@ def emit_queue_script(
     review_stage_schemas: Optional[dict] = None,
     stage_models: Optional[Mapping[str, str]] = None,
     tagged_row_ids: Optional[frozenset[str]] = None,
+    targeted_runner: bool = False,
 ) -> QueueEmission:
     """Both review kwargs thread to compose_grind_script; either being None
     raises NoReviewStageError."""
@@ -377,6 +378,7 @@ def emit_queue_script(
         stage_models=stage_models,
         not_admitted=not_admitted_entries(admission) + claimed_entries(manifest.claimed),
         repo_root=repo_root,
+        targeted_runner=targeted_runner,
     )
 
     profile_digest = hashlib.sha256(loaded_profile.source_path.read_bytes()).hexdigest()

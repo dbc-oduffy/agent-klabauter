@@ -45,7 +45,7 @@ Subcommands (one per ported fence):
                               [--marketplace-manifest PATH]
         Check that "coordinator" appears in settings.json's enabledPlugins
         (or legacy plugins) list. Also WARNs on any
-        `<name>@coordinator-claude` enabledPlugins key the marketplace no
+        `<name>@<coordinator marketplace>` enabledPlugins key the marketplace no
         longer ships; --prune-retired removes them (atomic write-back).
 
     check-plugin-registered --plugin NAME --marketplace NAME
@@ -404,57 +404,52 @@ def cmd_check_skill_description(args: argparse.Namespace) -> int:
 # Step 6 Probe 1 (SKILL.md) — settings.json enabledPlugins membership check
 # ---------------------------------------------------------------------------
 
-_COORDINATOR_MARKETPLACE = "coordinator-claude"
+# invariant: the retired siblings were only ever enabled under this pre-rename
+# marketplace, so their keys are checked beside the registered marketplace's.
+_LEGACY_MARKETPLACE = "coordinator-claude"
 # Fallback when no marketplace manifest is reachable: the one plugin the
 # marketplace ships. Retired siblings (deep-research, web-dev, game-dev,
 # data-science, notebooklm) must never be re-added here.
 _FALLBACK_SHIPPED_PLUGINS = frozenset({"coordinator"})
 
 
-def _shipped_marketplace_plugins(args: argparse.Namespace) -> frozenset:
-    """Plugin names the coordinator-claude marketplace currently ships.
+def _registered_marketplace() -> "tuple[str, frozenset[str]] | None":
+    try:
+        _ensure_engine_importable()
+        from coordinator_core.install.hook_plane_verdict import registered_coordinator_marketplace
+    except (ImportError, RuntimeError, OSError):
+        return None
+    return registered_coordinator_marketplace(_default_claude_plugins_dir().parent)
 
-    Source order: --marketplace-manifest, then the registered marketplace's
-    installLocation from known_marketplaces.json, then the fallback set.
-    """
-    candidates = []
-    if getattr(args, "marketplace_manifest", None):
-        candidates.append(Path(args.marketplace_manifest))
-    else:
-        known = _default_claude_plugins_dir() / "known_marketplaces.json"
-        try:
-            entry = json.loads(known.read_text()).get(_COORDINATOR_MARKETPLACE) or {}
-            loc = entry.get("installLocation")
-            if loc:
-                candidates.append(Path(loc) / ".claude-plugin" / "marketplace.json")
-        except (OSError, json.JSONDecodeError, AttributeError):
-            pass
-    for manifest in candidates:
-        try:
-            names = {
-                p["name"]
-                for p in json.loads(manifest.read_text()).get("plugins", [])
-                if isinstance(p, dict) and isinstance(p.get("name"), str)
-            }
-        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
-            continue
-        if names:
-            return frozenset(names)
-    return _FALLBACK_SHIPPED_PLUGINS
+
+def _manifest_plugins(manifest: Path) -> frozenset:
+    try:
+        names = {
+            p["name"]
+            for p in json.loads(manifest.read_text(encoding="utf-8")).get("plugins", [])
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+        }
+    except (OSError, ValueError, AttributeError, TypeError):
+        return _FALLBACK_SHIPPED_PLUGINS
+    return frozenset(names) or _FALLBACK_SHIPPED_PLUGINS
 
 
 def _report_retired_plugins(settings_path: Path, data: dict, args: argparse.Namespace) -> None:
-    """WARN on `<name>@coordinator-claude` enabledPlugins keys the marketplace
-    no longer ships; with --prune-retired, remove them and write back atomically
+    """WARN on enabledPlugins keys of the coordinator marketplace (registered or
+    pre-rename name) that it no longer ships; with --prune-retired, remove them and write back atomically
     (temp file + os.replace), preserving every other key."""
     enabled = data.get("enabledPlugins") if isinstance(data, dict) else None
     if not isinstance(enabled, dict):
         return
-    suffix = "@" + _COORDINATOR_MARKETPLACE
-    shipped = _shipped_marketplace_plugins(args)
+    registered = _registered_marketplace()
+    marketplaces = {_LEGACY_MARKETPLACE} | ({registered[0]} if registered else set())
+    if getattr(args, "marketplace_manifest", None):
+        shipped = _manifest_plugins(Path(args.marketplace_manifest))
+    else:
+        shipped = registered[1] if registered else _FALLBACK_SHIPPED_PLUGINS
     retired = [
         k for k in enabled
-        if isinstance(k, str) and k.endswith(suffix) and k[: -len(suffix)] not in shipped
+        if isinstance(k, str) and k.rpartition("@")[2] in marketplaces and k.rpartition("@")[0] not in shipped
     ]
     if not retired:
         return
@@ -814,8 +809,7 @@ def _project_type_engine() -> "ModuleType":
 _BRIDGE_NAME = "coordinator-external-session"
 
 
-def _bridge_engine() -> "tuple[ModuleType, ModuleType]":
-    """The (skew, door_install) modules, with the engine checkout beside this script on sys.path when `coordinator_core` is not yet importable."""
+def _ensure_engine_importable() -> None:
     try:
         import coordinator_core  # noqa: F401
     except ImportError:
@@ -823,6 +817,11 @@ def _bridge_engine() -> "tuple[ModuleType, ModuleType]":
         from cc_invoke import ensure_engine_on_path
 
         ensure_engine_on_path(__file__)
+
+
+def _bridge_engine() -> "tuple[ModuleType, ModuleType]":
+    """The (skew, door_install) modules, with the engine checkout beside this script on sys.path when `coordinator_core` is not yet importable."""
+    _ensure_engine_importable()
     from coordinator_core.install import door_install
     from coordinator_core.warm import skew
 
@@ -965,14 +964,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_settings.add_argument(
         "--prune-retired",
         action="store_true",
-        help="Remove <name>@coordinator-claude enabledPlugins keys the marketplace "
+        help="Remove <name>@<coordinator marketplace> enabledPlugins keys the marketplace "
         "no longer ships (default: warn only). Atomic write-back.",
     )
     p_settings.add_argument(
         "--marketplace-manifest",
         default=None,
         help="marketplace.json naming the shipped plugins; defaults to the registered "
-        "coordinator-claude marketplace, else {coordinator}.",
+        "marketplace that ships the coordinator plugin, else {coordinator}.",
     )
     p_settings.set_defaults(func=cmd_check_settings_membership)
 

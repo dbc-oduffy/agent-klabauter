@@ -13,15 +13,16 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 QUARANTINE_CONFTEST = REPO_ROOT / "coordinator_core" / "conftest.py"
 _SELF_REL = Path(__file__).resolve().relative_to(REPO_ROOT).as_posix()  # trap: this file names the pattern it counts
 
-# Count of tracked test files whose text spawns `git init`, measured after the C2 migration.
-# It may only go down: lower it when a file migrates to the session-cached template repo.
-GIT_INIT_TEST_FILE_CEILING = 592
+# Count of tracked test files whose text spawns `git init`; a `coordinator_core.testing.git_setup` call
+# runs in process and is not one. It may only go down: lower it when a file migrates to that seam.
+GIT_INIT_TEST_FILE_CEILING = 210
 
 _TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*$|conftest\.py$)")
 _GIT_INIT_ARGV = re.compile(
     r"""\bgit(?:\.exe)?["']?\s*,[^\n]{0,160}?["']init["']"""
     r"""|\bgit(?:\.exe)? (?:-\S+ )*init\b"""
 )
+_IN_PROCESS_SETUP = re.compile(r"""\bgit_setup\.\w+\(\s*\[\s*["']git["'][^\]]*\]""")
 
 
 def _count_git_init_test_files() -> int:
@@ -38,7 +39,7 @@ def _count_git_init_test_files() -> int:
             text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if _GIT_INIT_ARGV.search(text):
+        if _GIT_INIT_ARGV.search(_IN_PROCESS_SETUP.sub("", text)):
             count += 1
     return count
 
@@ -88,5 +89,5 @@ def test_git_init_test_file_count_never_exceeds_the_ceiling():
     count = _count_git_init_test_files()
     assert count <= GIT_INIT_TEST_FILE_CEILING, (
         f"{count} tracked test files spawn `git init`, ceiling {GIT_INIT_TEST_FILE_CEILING}: "
-        "use coordinator_core.testing.git_template instead of a new per-test init"
+        "use coordinator_core.testing.git_setup instead of a new per-test init"
     )

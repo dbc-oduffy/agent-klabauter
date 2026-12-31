@@ -214,6 +214,15 @@ def _listed(path: str, base: bytes, data: Optional[bytes]) -> List[str]:
     return rows[:LISTED_LINES_MAX] + ([f"{path}: {more} more; all of them: git diff HEAD -- {path}"] if more > 0 else [])
 
 
+def _declared_at_stage(root: Path, run_id: Optional[str], path: str) -> bool:
+    """Whether the run's stage looked at ``path``; True without a stage record, which says nothing about it."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.own_hunk_candidate import _json_doc
+
+    baseline = _json_doc(record_dir(root, str(run_id)) / "manifest.json").get("write_baseline")
+    return not isinstance(baseline, dict) or path in baseline
+
+
 def remedy(
     root: Path, run_id: Optional[str], paths: Collection[str], union=None, *,
     landing: Optional[Mapping[str, bytes]] = None, snapshot: Optional[Mapping[str, str]] = None,
@@ -253,6 +262,11 @@ def remedy(
         text += (
             f"\nTo land only the run's own lines of {', '.join(split)} and leave the rest in the tree: "
             "send this call's params to dispatch.land_run."
+        )
+    undeclared = [p for p in accept if accept[p] != DELETED and head.entry(p) is None and not _declared_at_stage(root, run_id, p)]
+    if undeclared:
+        text += (
+            f"\n{', '.join(undeclared)}: new and not declared by the run, so whether its own shell command made it is not recorded."
         )
     for p, peers in held.items():
         text += f"\n{p}: claimed by {', '.join(peers)}; land that run first, then re-land."

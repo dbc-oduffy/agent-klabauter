@@ -129,7 +129,9 @@ def test_plan_revise_prompt_carries_the_clause_in_a_ue_repo_only(monkeypatch: py
 
     tail = ask_compose._LEDGER_SERVE_SENTENCE.rstrip()[-40:]
     revise = ue_script[: ue_script.index("label: 'plan-revise")].rsplit("await agent(", 1)[-1]
-    assert re.search(re.escape(tail).replace("'", r"\\?'") + r"\s*" + re.escape(clause), revise)
+    assert re.search(re.escape(tail).replace("'", r"\\?'"), revise)
+    assert clause in revise
+    assert revise.index("Pulled plan: ") < revise.index(clause)
 
     prefetch = ue_script[: ue_script.index("label: 'rag-prefetch")].rsplit("await agent(", 1)[-1]
     assert any(clause in str(staged[ref]) for ref in re.findall(r"_readStagedPrompt\('([^']+)'\)", prefetch))

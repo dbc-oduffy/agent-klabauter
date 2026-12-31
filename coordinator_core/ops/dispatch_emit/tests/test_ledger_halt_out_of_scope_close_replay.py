@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops import requirement_register as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import close_background as cb
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
@@ -19,11 +20,18 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import ALL_LANDED_HALT_KIND, halted_record_message
 from coordinator_core.ops.dispatch_emit.sizing_fire import resumable_plan
+from coordinator_core.ops.dispatch_emit.tests.test_engine_falsifier_at_close_e2e import finished_falsifier_jobs
 from coordinator_core.testing.git_write import write_seen_by_git
 from coordinator_core.warp_fire import fire_command
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _falsifier_already_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished_falsifier_jobs(monkeypatch)
+
 
 PARENT = "ask-parent-20261023T000000-abcdef"
 RUN = "ask-20261023T121013-e7c4ae"
@@ -39,7 +47,7 @@ BASE = "a" * 40
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return done.stdout.strip()

@@ -1063,6 +1063,7 @@ def sent_stamp(received: float) -> str:
 LATE_OUTCOME = "queued-late-after-timeout"
 DELIVERED_LATE_OUTCOME = "delivered-after-timeout"  # what codex_pending reports for an aged/late id with delivery evidence
 DELIVERY_EVIDENCE = ("INJECTED", "HANDED-ON-SEND", "HARVESTED")  # router log tags that prove a message reached the peer
+LEASE_WAIT_SECONDS = 1.5  # a tool that only looks who holds router.lock has it for a moment
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # message_status.HELD_EXPIRED_RESTART: closes a held id whose router restarted and whose text was lost
 HELD_EXPIRED_DORMANT = "held-expired-dormant"  # invariant: equals message_status.HELD_EXPIRED_DORMANT
 DORMANT_HOLD_S = 86400  # seconds; bounds both a dormant hold from `received` and the binding mtime age that still counts as dormant
@@ -1397,7 +1398,12 @@ def relayed_role(sender, sender_endpoint, rows, box) -> dict | None:
 
 
 def far_session_name(name) -> str:
-    """The address a far Claude's SendMessage resolves for `name`: the roster's own `labelled` spelling of this box."""
+    """The address a far Claude's SendMessage resolves for `name`: the roster's own `labelled` spelling of this box,
+    or for a cloud session the name its door gave it."""
+    door = _core_module("cloud_door")
+    if door.configured():
+        row = next((e for e in _roster().session_entries() if e.get("name") == name), None)
+        return f"{door.mirror_name(row) if row else _roster().bare_name(name)}.{door.label()}"
     return _roster().labelled(name, socket.gethostname())
 
 
@@ -2756,7 +2762,10 @@ class Router:
             if sys.platform != "win32":
                 _private_dir(os.path.dirname(self.ctl))
             self.lease = open(os.path.join(self.state_dir, "router.lock"), "a+b")
-            if not _transport().lock_file(self.lease):
+            until = time.monotonic() + LEASE_WAIT_SECONDS
+            while not (mine := _transport().lock_file(self.lease)) and time.monotonic() < until:
+                await asyncio.sleep(0.05)
+            if not mine:
                 self.lease.close()
                 self.lease = None
                 raise RuntimeError("peer router already owns the local endpoint")

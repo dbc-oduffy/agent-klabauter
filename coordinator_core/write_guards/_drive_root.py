@@ -94,13 +94,40 @@ def is_documented_home(nt, path: str, homes: Optional[Tuple[str, ...]] = None) -
     return False
 
 
+_KEY_WORDS = {
+    "paths.scratch_root": frozenset({"scratch", "tmp", "temp", "staging"}),
+    "paths.build_root": frozenset({"build", "builds", "cook", "cooked", "bake", "dist"}),
+    "paths.durable_root": frozenset({"durable", "archive", "store", "data", "dataset"}),
+    "paths.tools_root": frozenset({"tool", "tools", "weights"}),
+}
+_WORD_SPLIT_RE = re.compile(r"[-_. ]+")
+
+
+def documented_key_for(name: str) -> Optional[str]:
+    """The documented root key a path part's words point at (first known word wins), else None."""
+    for word in _WORD_SPLIT_RE.split(name.lower()):
+        for key, words in _KEY_WORDS.items():
+            if word in words:
+                return key
+    return None
+
+
 def deny_reason(name: str) -> str:
     """Refusal text: the entry's leaf name only (no absolute path, no override key) plus the alternative."""
-    return (
-        f"DENY: '{name}' would be a new top-level folder on a drive root or in the home dir. "
-        "Instead: write under <repo>/scratch/ (tests: tmp_path), or under paths.scratch_root, "
-        "paths.build_root or paths.durable_root."
-    )
+    key = documented_key_for(name)
+    if key == "paths.durable_root":
+        offer = "write under `paths.durable_root`, in <repo>/."
+    elif key == "paths.tools_root":
+        offer = "install under `paths.tools_root`, in <tool>/."
+    elif key:
+        offer = f"write under <repo>/scratch/ (tests: tmp_path), or `{key}` in <repo>/."
+    else:
+        offer = (
+            "write under <repo>/scratch/ (tests: tmp_path), or in <repo>/ under `paths.scratch_root` (throwaway), "
+            "`paths.build_root` (builds), `paths.durable_root` (keep) or `paths.tools_root` (tools). None fits: add `paths.<category>_root` "
+            "(subagents ask the EM)."
+        )
+    return f"DENY: '{name}' would be a new top-level folder on a drive root or in the home dir. Instead: {offer}"
 
 
 def _first_below(nt, np: str, nn: str, root: str) -> Optional[Tuple[str, str]]:

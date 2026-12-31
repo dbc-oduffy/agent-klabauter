@@ -17,6 +17,7 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import close_background
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -69,7 +70,7 @@ prime_exit_criterion:
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True, **no_console_creationflags()
     )
 
@@ -240,7 +241,11 @@ const fs = require('fs');
 const cfg = JSON.parse(process.env.CFG);
 const calls = [];
 function ask(request) {
-  console.log(JSON.stringify(request));
+  // trap: console.log on a full pipe finishes in the background, and the read below blocks that for ever.
+  const out = Buffer.from(JSON.stringify(request) + '\n');
+  for (let at = 0; at < out.length;) {
+    try { at += fs.writeSync(1, out, at); } catch (e) { if (e.code !== 'EAGAIN') throw e; }
+  }
   let line = '', byte = Buffer.alloc(1);
   while (fs.readSync(0, byte, 0, 1, null)) { if (byte[0] === 10) break; line += byte.toString(); }
   return JSON.parse(line);
@@ -274,6 +279,7 @@ def test_default_sizing_refire_delivers_discharge_and_consistent_result(tmp_path
     from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.sizing_fire import s_plan_path
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
     node = shutil.which("node")
     if node is None:
@@ -326,60 +332,65 @@ def test_default_sizing_refire_delivers_discharge_and_consistent_result(tmp_path
         [node, "-e", _LIVE_AGENTS], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", env={**os.environ, "CFG": json.dumps(cfg)}, **no_console_creationflags(),
     ) as proc:
-        for line in proc.stdout:
-            request = json.loads(line)
-            if "label" not in request:
-                output = request
-                break
-            label = request["label"]
-            reply = {}
-            if label in ("gate", "gate-stage"):
-                reply = gate
-            elif label.startswith("work:"):
-                _write(root, "a.py", "a = 1\n")
-                _write(root, emit._dispatch_report_path(plan_rel, "C1"), "status: DONE\n")
-                reply = "PARTIAL: C1 — waiting for run verification"
-            elif label == "verify":
-                reply = {"items": [{"id": "R1", "status": "not_met", "essential": True,
-                                    "remaining": ["a.py still needs the remnant fix"]}, verdict["items"][1]], "late_rows": []}
-            elif label.startswith("ledger-fix:"):
-                reply = {"status": "BLOCKED", "paths": [], "reason": "requires the remnant pass"}
-            elif label == "remnant-complete":
-                _write(root, "a.py", "a = 2\n")
-                reply = {"status": "DONE", "paths": ["a.py"], "reason": "delivered"}
-            elif label == "remnant-reverify":
-                reply = {**verdict, "delivery": {"verdict": "PASS", "reason": "delivered"}, "late_rows": []}
-            elif request.get("type") == "coordinator:review-prep":
-                reply = {"slice_files": ["a.py"], "foreign_claims": [], "product_files": 1}
-            elif request.get("type") == "coordinator:code-reviewer":
-                _write(root, "review.md", "PASS\n")
-                reply = {"prep": {"slices": [{"id": "S1", "files": ["a.py"]}], "slice_files": ["a.py"],
-                                  "product_files": 1, "foreign_claims": []},
-                         "review": {"slice_id": "S1", "verdict": "OK", "findings": 0, "applied": 0,
-                                    "out_of_slice": 0, "sidecar_path": "review.md"}}
-            elif label == "review:coordinator:op-relay":
-                reply = {"status": "pass", "tests_run": 1, "tests_failed": 0}
-            elif request.get("type") == "coordinator:test-runner":
-                reply = {"status_before": "pass", "status_after": "pass", "failing": [], "reverted": []}
-            elif request.get("type") == "coordinator:integrator":
-                reply = {"unresolved": [], "confinement_violations": []}
-            elif request.get("type") == "coordinator:delivery-verifier":
-                reply = {"verdict": "PASS", "claims_unbacked": 0}
-            elif label == "commit":
-                params = prompt_params(request["prompt"])
-                assert params["incomplete_chunks"] == ["C1"], params
-                assert params["inline_review"]["delivery"]["verdict"] == "PASS", params
-                assert params["inline_review"]["prep"]["slice_files"] == ["a.py"], params
-                assert not params["inline_review"].get("integration"), params
-                params["inline_review"]["integration"] = {"unresolved": [], "confinement_violations": []}
-                assert [i["status"] for i in params["ledger_verdict"]["items"]] == ["met", "met"], params
-                landed = land_run._handler(params, repo_root=root / ".git")
-                assert landed.get("committed") is True, landed
-                reply = landed
-            proc.stdin.write(json.dumps(reply) + "\n")
-            proc.stdin.flush()
-        proc.stdin.close()
-        assert proc.wait(timeout=20) == 0, proc.stderr.read()
+        try:
+            for line in proc.stdout:
+                request = json.loads(line)
+                if "label" not in request:
+                    output = request
+                    break
+                label = request["label"]
+                reply = {}
+                if label in ("gate", "gate-stage"):
+                    reply = gate
+                elif label.startswith("work:"):
+                    journaled_write(root, run_id, "a.py", "a = 1\n")
+                    _write(root, emit._dispatch_report_path(plan_rel, "C1"), "status: DONE\n")
+                    reply = "PARTIAL: C1 — waiting for run verification"
+                elif label == "verify":
+                    reply = {"items": [{"id": "R1", "status": "not_met", "essential": True,
+                                        "remaining": ["a.py still needs the remnant fix"]}, verdict["items"][1]], "late_rows": []}
+                elif label.startswith("ledger-fix:"):
+                    reply = {"status": "BLOCKED", "paths": [], "reason": "requires the remnant pass"}
+                elif label == "remnant-complete":
+                    journaled_write(root, run_id, "a.py", "a = 2\n")
+                    reply = {"status": "DONE", "paths": ["a.py"], "reason": "delivered"}
+                elif label == "remnant-reverify":
+                    reply = {**verdict, "delivery": {"verdict": "PASS", "reason": "delivered"}, "late_rows": []}
+                elif request.get("type") == "coordinator:review-prep":
+                    reply = {"slice_files": ["a.py"], "foreign_claims": [], "product_files": 1}
+                elif request.get("type") == "coordinator:code-reviewer":
+                    _write(root, "review.md", "PASS\n")
+                    reply = {"prep": {"slices": [{"id": "S1", "files": ["a.py"]}], "slice_files": ["a.py"],
+                                      "product_files": 1, "foreign_claims": []},
+                             "review": {"slice_id": "S1", "verdict": "OK", "findings": 0, "applied": 0,
+                                        "out_of_slice": 0, "sidecar_path": "review.md"}}
+                elif label == "review:coordinator:op-relay":
+                    reply = {"status": "pass", "tests_run": 1, "tests_failed": 0}
+                elif request.get("type") == "coordinator:test-runner":
+                    reply = {"status_before": "pass", "status_after": "pass", "failing": [], "reverted": []}
+                elif request.get("type") == "coordinator:integrator":
+                    reply = {"unresolved": [], "confinement_violations": []}
+                elif request.get("type") == "coordinator:delivery-verifier":
+                    reply = {"verdict": "PASS", "claims_unbacked": 0}
+                elif label == "commit":
+                    params = prompt_params(request["prompt"])
+                    assert params["incomplete_chunks"] == ["C1"], params
+                    assert params["inline_review"]["delivery"]["verdict"] == "PASS", params
+                    assert params["inline_review"]["prep"]["slice_files"] == ["a.py"], params
+                    assert not params["inline_review"].get("integration"), params
+                    params["inline_review"]["integration"] = {"unresolved": [], "confinement_violations": []}
+                    assert [i["status"] for i in params["ledger_verdict"]["items"]] == ["met", "met"], params
+                    landed = land_run._handler(params, repo_root=root / ".git")
+                    assert landed.get("committed") is True, landed
+                    reply = landed
+                proc.stdin.write(json.dumps(reply) + "\n")
+                proc.stdin.flush()
+            proc.stdin.close()
+            assert proc.wait(timeout=20) == 0, proc.stderr.read()
+        except BaseException:
+            # trap: Popen's own exit waits for node, and node waits for the reply this failure never sends.
+            proc.kill()
+            raise
     assert "error" not in output, output
     assert landed is not None, json.dumps(output, indent=2)
     result = output["result"]

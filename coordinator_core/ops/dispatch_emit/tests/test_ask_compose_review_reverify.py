@@ -288,7 +288,10 @@ def _recover_drive(rv: dict) -> dict:
 
 
 def _r1_red(**kw) -> dict:
-    rec = {"status_after": "fail", "failing": list(_R1_IDS), "pre_existing": [], "passed_at_base": []}
+    rec = {
+        "status_after": "fail", "failing": list(_R1_IDS), "pre_existing": [], "passed_at_base": [],
+        "failing_detail": [{"node_id": i, "message": "AssertionError: binder not called"} for i in _R1_IDS],
+    }
     rec.update(kw)
     return rec
 

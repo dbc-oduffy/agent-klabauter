@@ -666,6 +666,9 @@ def executor_error_marker_fields(
 
     kind = halted.get("halted")
     row = halted.get("row")
+    if kind == "stop_rule" and "agent_index" not in halted:
+        kind = eeh.true_stop_kind(kind, reason)
+        row = row or (eeh.failed_row_of(reason) if kind == eeh.HALT_EXECUTOR_ERROR else None)
     if not isinstance(row, str) or not row:
         return {}
     if not (kind == eeh.HALT_EXECUTOR_ERROR or (kind == "stop_rule" and "agent_index" in halted)):

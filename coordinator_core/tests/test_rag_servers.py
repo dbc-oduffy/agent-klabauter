@@ -55,8 +55,8 @@ def test_every_hook_row_on_the_code_index_covers_every_server():
     ops = {
         ("PreToolUse", "hooks.guard_engine_corpus_only"): every,
         ("PreToolUse", "hooks.guard_corpus_first"): every,
-        ("PostToolUse", "hooks.example_retrieval_repo_abort_banner"): registered,
-        ("PostToolUseFailure", "hooks.example_retrieval_repo_abort_banner"): registered,
+        ("PostToolUse", "hooks.project_rag_abort_banner"): registered,
+        ("PostToolUseFailure", "hooks.project_rag_abort_banner"): registered,
     }
     for (event, op), expected in ops.items():
         assert {tool for tool in every if op in ed.ops_for(event, tool)} == expected, (event, op)

@@ -184,19 +184,6 @@ def _heavy_identity(command: str, *, agent_id: str | None) -> Case:
     return case
 
 
-def _home_with_claude(command: str, *, in_claude_home: bool) -> Case:
-    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
-        home = root / "home"
-        claude_home = home / ".claude"
-        claude_home.mkdir(parents=True)
-        clone = root / "clone"
-        clone.mkdir()
-        env = {"HOME": str(home), "USERPROFILE": str(home)}
-        return _cmd(command, cwd=str(claude_home if in_claude_home else clone), env=env)
-
-    return case
-
-
 # --- advisory-by-ruling guards: the deny logic runs, the guard level is forced to floor ---
 
 
@@ -266,9 +253,72 @@ def _doctrine_surface(command: str) -> Case:
     return case
 
 
-_SCAFFOLD = "python3 -m coordinator_core.install.scaffold_structure --manifest-root x"
+
+def _clone_shape(command: str) -> Case:
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        (root / "repo" / ".git").mkdir(parents=True)
+        return _cmd(command, cwd=str(root), agent_id="deadbeef0123")
+
+    return case
+
+
+def _held_push(command: str) -> Case:
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        git = root / ".git"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/work/probe/day\n", encoding="utf-8")
+        (git / "config").write_text('[branch "work/probe/day"]\n\tcoordinatorPushHold = hold\n', encoding="utf-8")
+        return _cmd(command, cwd=str(root))
+
+    return case
+
+
+def _symlink_escape(command: str) -> Case:
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        (root / "repo" / ".git").mkdir(parents=True)
+        (root / "repo" / "scratch").mkdir()
+        outside = root / "python3"
+        outside.write_text("py", encoding="utf-8")
+        mp.setattr(_guard("block_symlink_escape_bash_write"), "_shared_roots", lambda: [])
+        mp.setattr(shutil, "which", lambda name: str(outside) if name == "python3" else None)
+        return _cmd(command, cwd=str(root / "repo"))
+
+    return case
+
 
 FIXTURES: dict[str, GuardFixtures] = {
+    _G + "block_clone_shaped_cruft": {
+        "deny": [_clone_shape("cp -r repo repo-copy")],
+        "allow": [_clone_shape("git status && ls -la")],
+    },
+    _G + "block_doctrine_guard_lowering": {
+        "deny": [_plain("doctrine-guard-break-glass")],
+        "allow": [_ALLOW_LS, _plain("machine-local get coordinator.guard_level.guard-doctrine-surface-edits")],
+    },
+    _G + "block_empty_source_push": {
+        "deny": [_plain("git push origin :refs/heads/x")],
+        "allow": [_ALLOW_LS, _plain("git push origin HEAD")],
+    },
+    _G + "block_held_push": {
+        "deny": [_held_push("git push origin HEAD")],
+        "allow": [_held_push("git status"), _plain("git push origin HEAD")],
+    },
+    _G + "block_kill_by_port_or_tree": {
+        "deny": [_plain("taskkill /PID 4242 /T /F"), _plain("kill -9 $(lsof -ti :3000)")],
+        "allow": [_ALLOW_LS, _plain("kill -9 1234")],
+    },
+    _G + "block_symlink_escape_bash_write": {
+        "deny": [_symlink_escape("ln -s $(command -v python3) scratch/agy && cp /bin/bash scratch/agy")],
+        "allow": [_symlink_escape("cp /bin/bash scratch/agy")],
+    },
+    _G + "deny_subagent_engine_fire": {
+        "deny": [_plain("coordinator-invoke engine_ask.submit", agent_id="deadbeef0123")],
+        "allow": [_plain("coordinator-invoke engine_ask.submit"), _plain("git status", agent_id="deadbeef0123")],
+    },
+    _G + "refuse_unrecordable_detached_spawn": {
+        "deny": [_plain("nohup $CMD &")],
+        "allow": [_ALLOW_LS, _plain("nohup sleep 1 &")],
+    },
     _G + "block_approval_sentinel_creation": {
         "deny": [_floored("touch .coordinator-doctrine-edit-approved")],
         "allow": [_floored("git status && ls -la"), _floored("touch unrelated.txt")],
@@ -323,10 +373,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "block_worktree_creation": {
         "deny": [_plain("git worktree add ../x")],
         "allow": [_plain("ls")],
-    },
-    _G + "block_worktree_sentinel_creation": {
-        "deny": [_floored("touch .coordinator-override-worktree-guard")],
-        "allow": [_floored("git status && ls -la"), _floored("touch unrelated.txt")],
     },
     _G + "check_raw_pid_liveness": {
         "deny": [_plain("kill -0 1234")],
@@ -389,10 +435,6 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "guard_heavy_command_admission": {
         "deny": [_heavy_identity("tsc --noEmit", agent_id="deadbeef0123")],
         "allow": [_heavy_identity("git status", agent_id=None), _heavy_identity("git status", agent_id="deadbeef0123")],
-    },
-    _G + "guard_repo_setup_claude_home_refusal": {
-        "deny": [_home_with_claude(_SCAFFOLD, in_claude_home=True)],
-        "allow": [_home_with_claude(_SCAFFOLD, in_claude_home=False), _home_with_claude("ls", in_claude_home=True)],
     },
     _G + "guard_ue_automation_nullrhi": {
         "deny": [_plain('UnrealEditor-Cmd.exe proj.uproject -ExecCmds="Automation RunTests Foo"')],

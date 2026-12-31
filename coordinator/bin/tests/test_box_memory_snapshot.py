@@ -750,33 +750,38 @@ def test_admission_state_flags_stay_this_box_and_never_fan_out(tmp_path, extra, 
 # Real Ubuntu readings (24 CPUs, kernel 7.0.0-44).
 MEMINFO = """MemTotal:       95954360 kB
 MemFree:        60000000 kB
-MemAvailable:   91225216 kB
 Buffers:          500000 kB
 Cached:          9000000 kB
 SwapCached:            0 kB
 SwapTotal:       8388604 kB
 SwapFree:        8388604 kB
 """
+AVAIL_MB = 89087
 PSI = """some avg10=0.00 avg60=0.00 avg300=0.00 total=36
 full avg10=0.00 avg60=0.00 avg300=0.00 total=34
 """
 
 
+def _linux_status(text):
+    return host.memory_status_linux(text, avail_mb_fn=lambda: (AVAIL_MB, None))
+
+
 def test_memory_status_linux_from_meminfo_fixture():
-    st = host.memory_status_linux(MEMINFO)
-    assert st.total_phys == 95954360 * 1024 and st.avail_phys == 91225216 * 1024
+    st = _linux_status(MEMINFO)
+    assert st.total_phys == 95954360 * 1024 and st.avail_phys == AVAIL_MB * 1048576
     assert st.commit_limit == (95954360 + 8388604) * 1024
-    assert st.commit_used == (95954360 - 91225216) * 1024  # swap untouched
+    assert st.commit_used == 95954360 * 1024 - AVAIL_MB * 1048576  # swap untouched
 
 
 def test_memory_status_linux_counts_swap_in_use():
-    st = host.memory_status_linux(MEMINFO.replace("SwapFree:        8388604", "SwapFree:        388604"))
-    assert st.commit_used == (95954360 - 91225216 + 8000000) * 1024
+    st = _linux_status(MEMINFO.replace("SwapFree:        8388604", "SwapFree:        388604"))
+    assert st.commit_used == (95954360 + 8000000) * 1024 - AVAIL_MB * 1048576
 
 
-def test_memory_status_linux_without_memavailable_raises():
+@pytest.mark.parametrize("text, avail", [("MemTotal: 1024 kB\n", None), ("MemFree: 1024 kB\n", 1)])
+def test_memory_status_linux_without_total_or_available_raises(text, avail):
     with pytest.raises(OSError):
-        host.memory_status_linux("MemTotal: 1024 kB\n")
+        host.memory_status_linux(text, avail_mb_fn=lambda: (avail, None))
 
 
 def test_linux_cached_and_psi_parse():
@@ -785,7 +790,7 @@ def test_linux_cached_and_psi_parse():
 
 
 def _run_linux(argv, **kw):
-    kw.setdefault("status_fn", lambda: host.memory_status_linux(MEMINFO))
+    kw.setdefault("status_fn", lambda: _linux_status(MEMINFO))
     kw.setdefault("cache_host_fn", lambda: SimpleNamespace(read_memory=lambda: SimpleNamespace(
         cache_bytes=host.linux_cached_bytes(MEMINFO), standby_bytes=None)))
     kw.setdefault("gpu_fn", lambda: {"unavailable": "nvml-absent"})

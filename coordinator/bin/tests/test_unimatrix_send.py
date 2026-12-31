@@ -182,19 +182,129 @@ def test_cross_box_muse_injected_true_is_handed_only_for_a_native_push_and_never
     assert rc == 0 and out.startswith(line) and "delivered" not in out and "seen at hook" not in out
 
 
-def test_status_reads_muse_custody_and_a_delivered_file_as_seen(monkeypatch, tmp_path, capsys):
+def test_status_reads_muse_custody_and_a_delivered_file_as_handoff(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     custody = tmp_path / "unimatrix" / "muse-legs" / "custody"
     custody.mkdir(parents=True)
     (custody / "m-q.queued").write_text("{}")
     (custody / "m-old.delivered").write_text("{}")
     (custody / "m-s.stranded").write_text("{}")
-    for mid, word in (("m-q", "queued, not seen"), ("m-old", "seen at hook"), ("m-s", "not handed")):
+    for mid, word in (("m-q", "queued, not seen"), ("m-old", "handed to Muse adapter"), ("m-s", "not handed")):
         assert us.main(["--status", mid]) == 0
         out = capsys.readouterr().out
         assert out.startswith(word) and "muse" in out and "delivered" not in out.replace("m-old.delivered", "")
     assert us.main(["--status", "m-none"]) == 0
     assert capsys.readouterr().out.strip() == "unknown"
+
+
+@pytest.mark.parametrize("extra", [["--sid", "other"], ["--to", "other"], ["text"],
+                                    ["--status", "id"], ["--list"], ["--resend", "id"],
+                                    ["--gem"], ["--from", "other"], ["--broadcast-box", "text"]])
+def test_inbox_rejects_other_modes(monkeypatch, capsys, extra):
+    monkeypatch.setattr(us, "_router", lambda: pytest.fail("inbox routed externally"))
+    with pytest.raises(SystemExit) as error:
+        us.main(["--inbox", *extra])
+    assert error.value.code == 2 and "--inbox" in capsys.readouterr().err
+
+
+def test_inbox_authenticates_and_reads_pending_fifo_once(monkeypatch, tmp_path, capsys):
+    muse = us._core_module("adapters.muse")
+    monkeypatch.setattr(us, "_router", lambda: pytest.fail("inbox routed externally"))
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    _muse_leg(tmp_path, os.getpid(), os.getpid())
+    monkeypatch.setenv("MUSE_SESSION_ID", _SID)
+    monkeypatch.setenv("MUSE_THREAD_ID", _SID)
+    monkeypatch.setattr(muse, "_ancestor", lambda pid, parent_of=None: True)
+    first = muse._enqueue({"target": _SID, "source_name": "sender-a"}, "[role: em] first")
+    second = muse._enqueue({"target": _SID, "source_name": "sender-b"}, "[role: agent] second")
+    assert us.main(["--status", first["msg_id"]]) == 0
+    assert "queued, not seen" in capsys.readouterr().out
+    monkeypatch.setenv("MUSE_THREAD_ID", "other")
+    assert us.main(["--inbox"]) == 1
+    assert "refused" in capsys.readouterr().err
+    monkeypatch.setenv("MUSE_THREAD_ID", _SID)
+    native = muse._native_record(_SID)
+    original = native.read_text()
+    native.write_text(json.dumps({**json.loads(original), "target_eligibility": "launch_excluded"}))
+    assert us.main(["--inbox"]) == 1
+    assert "refused" in capsys.readouterr().err
+    native.write_text(original)
+    assert us.main(["--inbox"]) == 0
+    output = capsys.readouterr().out
+    assert output.index(first["msg_id"]) < output.index(second["msg_id"])
+    assert "sender-a" in output and "[role: em] first" in output
+    assert "sender-b" in output and "[role: agent] second" in output
+    assert us.main(["--status", first["msg_id"]]) == 0
+    assert "read from Muse inbox" in capsys.readouterr().out
+    assert us.main(["--inbox"]) == 0
+    assert "empty" in capsys.readouterr().out
+    monkeypatch.delenv("MUSE_SESSION_ID")
+    assert us.main(["--inbox"]) == 1
+    assert "refused" in capsys.readouterr().err
+
+
+def test_new_muse_queue_receipt_names_boundary_and_list_help(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m1",
+                               "delivers_on": "next-boundary", "delivery_state": "queued-until-next-turn"},
+                 ["--to", "muse-leg", "ping"])
+    assert rc == 0
+    assert "next tool-result or LLM-call boundary" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as error:
+        us.main(["--help"])
+    assert error.value.code == 0 and "--inbox" in capsys.readouterr().out
+
+
+def test_muse_send_status_follows_real_adapter_handoff_and_model_witness(monkeypatch, tmp_path, capsys):
+    muse = us._core_module("adapters.muse")
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    _muse_leg(tmp_path, os.getpid(), os.getpid())
+    monkeypatch.setattr(us, "own_target", lambda: "sender-session")
+    monkeypatch.setattr(us, "own_session_name", lambda: "sender-name")
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    monkeypatch.setattr(muse, "_ancestor", lambda pid, parent_of=None: True)
+    role_frame = '<unimatrix from-role="group-em" role-status="verified">first</unimatrix>'
+    receipts = []
+
+    class Router(_FakeRouter):
+        def request_line(self, ctl, req, *timeout):
+            assert req["as_target"] == "sender-session" and req["as_session"] == "sender-name"
+            assert req["to"] == "receiver-name"
+            receipt = muse._deliver({"target": _SID, "source_name": req["as_session"]}, req["text"])
+            receipts.append(receipt)
+            return {"ok": True, **receipt}
+
+    monkeypatch.setattr(us, "_router", lambda: Router({}))
+    assert us.main(["--to", "receiver-name", role_frame]) == 0
+    mid = receipts[0]["msg_id"]
+    assert mid in capsys.readouterr().out
+    assert us.main(["--status", mid]) == 0
+    assert "queued, not seen" in capsys.readouterr().out
+    monkeypatch.setenv("MUSE_SESSION_ID", _SID)
+    monkeypatch.setenv("MUSE_THREAD_ID", _SID)
+    output = []
+    muse.handle_hook({"session_id": _SID, "hook_event_name": "PostToolUse"}, output.append)
+    context = output[0]["hookSpecificOutput"]["additionalContext"]
+    assert mid in context and "sender-name" in context and role_frame in context
+    assert us.main(["--status", mid]) == 0
+    assert "handed to Muse adapter" in capsys.readouterr().out
+    payload = {"session_id": _SID, "hook_event_name": "PreLLMCall"}
+    muse.handle_hook({**payload, "messages": [{"role": "developer", "count": 1}]}, output.append)
+    assert us.main(["--status", mid]) == 0
+    assert "model visibility unknown" in capsys.readouterr().out
+    muse.handle_hook({**payload, "messages": [{"role": "developer", "content": context}]}, output.append)
+    assert us.main(["--status", mid]) == 0
+    assert "shown to model" in capsys.readouterr().out
+    assert len(output) == 1
+
+
+def test_muse_list_state_exposes_queue_bound(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": ["muse-root"], "reachable": ["muse-root"],
+                              "agents": [{"name": "muse-root", "box": "mac", "vendor": "muse"}]}, ["--list"])
+    output = capsys.readouterr().out
+    assert rc == 0 and _rows(output)[0][4] == "muse queue"
+    assert "model visibility requires exact receiver evidence" in output
 
 
 @pytest.mark.parametrize("registered", [True, False])
@@ -303,7 +413,9 @@ def test_grok_shell_send_carries_its_session_id_as_sender_target(monkeypatch: py
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     monkeypatch.delenv("UNIMATRIX_PEER_NAME", raising=False)
-    for var in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "UNIMATRIX_GROK_SESSION_ID", "GROK_SESSION_ID"):
+    for var in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "UNIMATRIX_GROK_SESSION_ID", "GROK_SESSION_ID",
+                "MUSE_SESSION_ID", "MUSE_THREAD_ID", "VIBE_SESSION_ID", "COORDINATOR_AGENT_ROLE",
+                "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
         monkeypatch.delenv(var, raising=False)
     rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
     assert rc == 0 and fake.reqs[0]["as_target"] == sid and fake.reqs[0]["as"] == "cli"
@@ -750,6 +862,15 @@ def test_queued_muse_send_without_custody_string_prints_custody_not_written(monk
     assert rc == 0
     assert capsys.readouterr().out.strip() == (
         "queued, not seen for muse-leg: m9 (delivers on the leg's next prompt; custody not written)")
+
+
+def test_queued_muse_send_without_boundary_preserves_custody(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9",
+                               "vendor": "muse", "custody": "/c/m9.queued"},
+                 ["--to", "muse-leg", "ping"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "delivery state not reported" in out
+    assert "model visibility unknown" in out and "custody /c/m9.queued" in out
 
 
 def test_queued_non_muse_send_keeps_bare_line_even_with_a_custody_key(monkeypatch, capsys):
@@ -1437,6 +1558,7 @@ def test_list_prints_one_legend_line_for_session_and_ready(monkeypatch, capsys) 
     out = capsys.readouterr().out.split("\n")
     lines = [ln for ln in out if ln.startswith("STATE ready:")]
     assert rc == 0 and len(lines) == 1 and "session:" in lines[0] and "next turn" in lines[0]
+    assert "unimatrix-send --inbox" in lines[0] and "without interrupting tools" in lines[0]
     assert out.index(lines[0]) < out.index("Send with unimatrix-send.py --to <listed-name> <message>.")
 
 

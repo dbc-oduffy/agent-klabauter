@@ -30,6 +30,7 @@ from coordinator_core.ops.dispatch_emit.ask_fanout_contract import (
     not_fired_entry,
     not_fired_refusal,
 )
+from coordinator_core.ops.dispatch_emit.completion_gate import roadmap_gate
 from coordinator_core.session.record_homes import home_dir
 
 PLANS_ROOT = "docs/plans"
@@ -77,19 +78,18 @@ def _plan_waves(spec: dict) -> tuple[dict, Optional[dict]]:
     return waves, None
 
 
-def _parent_mode(worktree_root: Path, parent: object) -> tuple[Optional[str], Optional[dict]]:
-    """``(interaction_mode or None, None)`` from the parent run's sizing, or ``(None, refusal)``."""
+def _parent_sizing(worktree_root: Path, parent: object) -> tuple[dict, Optional[dict]]:
+    """``(document, None)`` of the parent run's sizing (``{}`` when none is named), or ``({}, refusal)``."""
     from coordinator_core.ops.dispatch_emit.terminal_commit import _error
 
     if parent is None:
-        return None, None
+        return {}, None
     home = Path(home_dir(str(worktree_root), "sizings"))
     guarded = contained_path(worktree_root / parent, [home]) if isinstance(parent, str) and parent else None
     if guarded is None or not guarded.is_file():
-        return None, _error(f"fanout {PARENT_SIZING_KEY} {parent!r} is not a file under the sizings home", refused="fanout-parent-sizing")
+        return {}, _error(f"fanout {PARENT_SIZING_KEY} {parent!r} is not a file under the sizings home", refused="fanout-parent-sizing")
     doc = yaml.safe_load(guarded.read_text(encoding="utf-8"))
-    mode = doc.get("interaction_mode") if isinstance(doc, dict) else None
-    return (mode if isinstance(mode, str) and mode else None), None
+    return (doc if isinstance(doc, dict) else {}), None
 
 
 def _run_mode(spec: dict) -> Optional[str]:
@@ -238,10 +238,11 @@ def _land_and_fan_out(worktree_root: Path, repo_root: Path, params: dict, run_id
     message = not_fired_refusal(upstream)
     if message is not None:
         return _error(f"fanout {message}", refused="fanout-not-fired")
-    inherited, refusal = _parent_mode(worktree_root, spec.get(PARENT_SIZING_KEY))
+    parent, refusal = _parent_sizing(worktree_root, spec.get(PARENT_SIZING_KEY))
     if refusal is not None:
         return refusal
-    inherited = inherited or _run_mode(spec)
+    mode = parent.get("interaction_mode")
+    inherited = mode if isinstance(mode, str) and mode else _run_mode(spec)
     resolved, refusal = _resolve_plans(worktree_root, spec["plans"])
     if refusal is not None:
         return refusal
@@ -324,6 +325,7 @@ def _land_and_fan_out(worktree_root: Path, repo_root: Path, params: dict, run_id
     fan = ask_fanout.fanout(fan_params, worktree_root)
     not_fired += _unfired_siblings(fan, spec["plans"], waves, [i["sizing"] for i in items])
     out["fanout"] = {**fan, NOT_FIRED_KEY: not_fired}
+    out.update(roadmap_gate(parent, params.get("inline_review")))
     siblings = sibling_release(worktree_root, run_id, sha)
     if siblings is not None:
         out["siblings"] = siblings

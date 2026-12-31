@@ -182,11 +182,10 @@ def main(argv: list) -> int:
     args = ap.parse_args(argv)
 
     from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
     declare_benchmark_origin()
-    workdir = make_managed_temp_dir(prefix="rsrp-")
+    workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="rsrp-")
     try:
         with fixture_settings_home(workdir):
             rows = run(workdir / "fx")

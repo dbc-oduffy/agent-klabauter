@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Optional
 
 _KEY_LEN = 16
+#: Below the settings home's machine-local folder: one folder per repository, named by `engine_record_key`.
+RECORDS_DIR_NAME = "engine-records"
 #: Seconds a run token stays usable after its mint.
 TTL_SECONDS = 24 * 3600
 _DIR = "coordinator-warp-run-tokens"
@@ -60,17 +62,20 @@ def legacy_record_dir(repo_root: Path) -> Optional[Path]:
     return _common_dir(Path(repo_root))
 
 
+def engine_record_key(common: Path) -> str:
+    """Short sha256 of the resolved git common dir, which every worktree of one repo shares."""
+    try:
+        common = common.resolve()
+    except OSError:
+        pass
+    return hashlib.sha256(str(common).encode("utf-8")).hexdigest()[:_KEY_LEN]
+
+
 def engine_record_dir(repo_root: Path) -> Optional[Path]:
-    """`<settings home>/machine-local/engine-records/<key>`, `key` = short sha256 of the resolved
-    git common dir (shared by every worktree of one repo); None when `repo_root` has no common dir."""
+    """`<settings home>/machine-local/engine-records/<key>`; None when `repo_root` has no common dir."""
     common = legacy_record_dir(repo_root)
     if common is None:
         return None
     from coordinator_core import _settings_home
 
-    try:
-        resolved = common.resolve()
-    except OSError:
-        resolved = common
-    key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:_KEY_LEN]
-    return _settings_home.machine_local_dir() / "engine-records" / key
+    return _settings_home.machine_local_dir() / RECORDS_DIR_NAME / engine_record_key(common)

@@ -413,11 +413,12 @@ import dataclasses
 import glob
 import io
 import itertools
+import json
 import os
 import re
 import shlex
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Tuple
 
 from coordinator_core.bash_guards._helpers import operator_override_note, resolve_git_root
 from coordinator_core.bash_guards._test_run_admission import REMEDY_FORMS, printed_remedy  # noqa: F401  invariant: re-export; test_the_guard_re_exports_the_table pins it
@@ -1610,7 +1611,7 @@ def _classify_pytest(args: Sequence[str], testpaths: Sequence[str],
     positional) changed. See the dated docstring entry below for the
     incident and spec backlink.
     """
-    if any(a.split("=", 1)[0] in _PYTEST_INFO_ONLY_FLAGS for a in args):
+    if _pytest_prints_info_only(args):
         return None
     expanded = _expand_pytest_argsfiles(args, cwd)
     if expanded is None:
@@ -1772,6 +1773,25 @@ def _expand_pytest_argsfiles(args: Sequence[str], cwd: Optional[str],
 _PYTEST_INFO_ONLY_FLAGS = frozenset({"--version", "-V", "--help", "-h", "--markers"})
 
 
+def _pytest_prints_info_only(args: Sequence[str]) -> bool:
+    """True when pytest ``args`` carry a flag that prints and exits before collection. One pytest
+    segment's arguments, never a whole command. The value of another option (``-k --version``) and
+    anything after ``--`` is not a flag; a command substitution can run a suite of its own."""
+    if any(mark in arg for arg in args for mark in ("$(", "`", "<(")):
+        return False
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--":
+            return False
+        elif arg.split("=", 1)[0] in _PYTEST_INFO_ONLY_FLAGS:
+            return True
+        else:
+            skip = arg in _PYTEST_VALUE_FLAGS
+    return False
+
+
 def _unittest_start_dir(args: Sequence[str]) -> Optional[str]:
     """The ``-s``/``--start-directory`` value of a ``discover`` invocation, else None."""
     for i, a in enumerate(args):
@@ -1832,18 +1852,188 @@ def _classify_python_module(tokens: Sequence[str], testpaths: Sequence[str],
     return None
 
 
+_JS_TEST_FILE_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|/)__tests__/.*\.[cm]?[jt]sx?$", re.IGNORECASE)
+#: Runners whose positional selects every test file with that text in its path.
+_JS_SUBSTRING_RUNNERS = frozenset({"vitest", "jest"})
+_JS_FOLDER_WALK_MAX_ENTRIES = 5000
+
+
+def _js_test_files_on_disk(folder: str, root: str) -> Optional[FrozenSet[str]]:
+    """Root-relative JS test files under `folder`, tracked or not; None past `_JS_FOLDER_WALK_MAX_ENTRIES`."""
+    found: List[str] = []
+    seen = 0
+    for here, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
+        seen += len(dirs) + len(files)
+        if seen > _JS_FOLDER_WALK_MAX_ENTRIES:
+            return None
+        rel = os.path.relpath(here, root).replace("\\", "/")
+        found.extend(p for p in (f"{rel}/{f}" for f in files) if _JS_TEST_FILE_RE.search(p))
+    return frozenset(found)
+
+
+def _js_folders_bounded(args: Sequence[str], cwd: Optional[str], label: str) -> Optional[bool]:
+    """Do the named targets, at least one a folder, select 1 to `_DIR_TEST_FILE_THRESHOLD` JS test files in sum?
+
+    None when no folder is named. A target counts every tracked path that contains it, since `src/a` also
+    selects `src/ab`, plus the untracked test files in a named folder. False when it cannot be counted, for the
+    repo root, a glob, a bare word that is no path, and any runner outside `_JS_SUBSTRING_RUNNERS`."""
+    from coordinator_core.bash_guards._heavy_command_class import _vitest_filters
+
+    targets = [t.replace("\\", "/") for t in _vitest_filters(_strip_redirections(args)) if t not in ("--", "related")]
+    norms = [_norm_path(t) for t in targets]
+    folders = [_names_directory(t, n, cwd) for t, n in zip(targets, norms)]
+    if not any(folders):
+        return None
+    root = _cheap_repo_root(cwd)
+    if label not in _JS_SUBSTRING_RUNNERS or not root or not cwd:
+        return False
+    selected: set = set()
+    needles: List[str] = []
+    for norm, is_folder in zip(norms, folders):
+        path = os.path.join(cwd, norm)
+        try:
+            rel = os.path.relpath(path, root).replace("\\", "/")
+        except ValueError:
+            return False
+        if _has_glob_magic(norm) or rel in (".", "..") or rel.startswith("../") or not os.path.exists(path):
+            return False
+        if is_folder:
+            on_disk = _js_test_files_on_disk(path, root)
+            if on_disk is None:
+                return False
+            selected |= on_disk
+        needles.append(rel.lower())
+        if not os.path.isabs(norm) and ".." not in norm.split("/"):
+            needles.append(norm.lower())
+    try:
+        from coordinator_core.git.git_state import read_index_paths
+        tracked = read_index_paths(root)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return False
+    if not tracked:
+        return False
+    selected.update(p for p in tracked if _JS_TEST_FILE_RE.search(p) and any(n in p.lower() for n in needles))
+    return 0 < len(selected) <= _DIR_TEST_FILE_THRESHOLD
+
+
 def _classify_js_runner(args: Sequence[str], testpaths: Sequence[str],
                         cwd: Optional[str], label: str) -> Optional[str]:
     for arg in args:
         name = arg.split("=", 1)[0]
         if name in _JS_SCOPING_FLAGS:
             return None
+    bounded = _js_folders_bounded(args, cwd, label)
+    if bounded is not None:
+        return None if bounded else label
     positional = [a for a in args if not a.startswith("-") and a != "--"]
     positional = [a for a in positional if a not in ("run", "watch", "related")]
     for arg in positional:
         if _is_real_scope(arg, testpaths, cwd):
             return None
     return label
+
+
+_JS_EXEC_WORDS = frozenset({"exec", "dlx", "x"})
+_JS_FOLDER_FLAGS = {"pnpm": frozenset({"-C", "--dir"}), "yarn": frozenset({"--cwd"}), "bun": frozenset({"--cwd"})}
+_JS_PACKAGE_FLAGS = {"pnpm": frozenset({"--filter", "-F", "--filter-prod"}), "npm": frozenset({"-w", "--workspace"})}
+_JS_MANY_FLAGS = frozenset({"-r", "--recursive", "--workspaces", "-ws"})
+#: Launcher flags with a separate value. invariant: npm's and npx's `--prefix` picks the installed program and
+#: leaves the folder it starts in alone, unlike pnpm's `-C`.
+_JS_LAUNCH_VALUE_FLAGS = frozenset({"--prefix", "-p", "--package", "-c", "--call", "--config", "--reporter", "--loglevel"})
+_JS_PACKAGE_JSON_MAX = 300
+
+
+class _JsLaunch(NamedTuple):
+    argv: List[str]
+    folder: Optional[str]
+
+
+def _js_package_folder(name: str, cwd: Optional[str]) -> Optional[str]:
+    """The one folder a package selector means: `./path`, `{path}` or the name in a tracked package.json, with or
+    without its scope. None for a pattern, a selector with dependencies, or no single match."""
+    root = _cheap_repo_root(cwd)
+    if not cwd or not root:
+        return None
+    path = name[1:-1] if name.startswith("{") and name.endswith("}") else name if name.startswith((".", "/")) else ""
+    if path:
+        found = os.path.normpath(os.path.join(cwd, path))
+        return found if os.path.isdir(found) and "..." not in name and not _has_glob_magic(path) else None
+    if not re.fullmatch(r"(?:@[\w.-]+/)?[\w-]+(?:\.[\w-]+)*", name):
+        return None
+    try:
+        from coordinator_core.git.git_state import read_index_paths
+        manifests = [p for p in read_index_paths(root) if p == "package.json" or p.endswith("/package.json")]
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    if len(manifests) > _JS_PACKAGE_JSON_MAX:
+        return None
+    exact: List[str] = []
+    unscoped: List[str] = []
+    for rel in manifests:
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as fh:
+                own = json.load(fh).get("name")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if own == name:
+            exact.append(rel)
+        elif isinstance(own, str) and own.startswith("@") and own.partition("/")[2] == name:
+            unscoped.append(rel)
+    hits = exact or unscoped
+    return os.path.join(root, os.path.dirname(hits[0])) if len(hits) == 1 else None
+
+
+def _js_launch(tokens: Sequence[str], cwd: Optional[str]) -> Optional[_JsLaunch]:
+    """The JS test runner behind a launcher's own flags (`pnpm --filter web exec vitest run`, `npx --no-install jest`)
+    and the folder it starts in, None when that is unknown. None for any other argv.
+
+    `npx` itself is peeled upstream, so its flags lead `tokens`."""
+    base = _base(tokens[0]) if tokens else ""
+    leftover = base.startswith("-")
+    if base not in _PM_BASES and not leftover:
+        return None
+    rest = list(tokens if leftover else tokens[1:])
+    folder, known, executing = cwd, True, leftover
+    while rest:
+        tok = rest.pop(0)
+        if tok.startswith("-"):
+            flag, eq, value = tok.partition("=")
+            to_folder = flag in _JS_FOLDER_FLAGS.get(base, ())
+            to_package = flag in _JS_PACKAGE_FLAGS.get("npm" if leftover else base, ())
+            if not eq and rest and (to_folder or to_package or flag in _JS_LAUNCH_VALUE_FLAGS):
+                value = rest.pop(0)
+            if to_folder:
+                folder = os.path.normpath(os.path.join(folder, value)) if folder and value else None
+            elif to_package:
+                known = known and folder == cwd
+                folder = _js_package_folder(value, folder)
+            elif flag in _JS_MANY_FLAGS:
+                known = False
+            elif base == "pnpm" and flag in ("-w", "--workspace-root"):
+                folder = _cheap_repo_root(cwd)
+            continue
+        if _base(tok) in _JS_TEST_RUNNER_BASES and (executing or base != "npm"):
+            return _JsLaunch([_base(tok), *rest], folder if known and folder and os.path.isdir(folder) else None)
+        if base == "yarn" and not executing and tok == "workspace" and rest:
+            folder = _js_package_folder(rest.pop(0), cwd)
+        elif not executing and tok in _JS_EXEC_WORDS:
+            executing = True
+        else:
+            return None
+    return None
+
+
+def _classify_js_launch(launch: _JsLaunch, testpaths: Sequence[str]) -> Optional[str]:
+    """`_classify_js_runner` in the folder the runner starts in. With that folder unknown only named test files are scoped."""
+    label, args = launch.argv[0], launch.argv[1:]
+    if launch.folder is not None:
+        return _classify_js_runner(args, testpaths, launch.folder, label)
+    from coordinator_core.bash_guards._heavy_command_class import _vitest_filters
+
+    targets = [t for t in _vitest_filters(_strip_redirections(args)) if t != "--"]
+    named = bool(targets) and all(_JS_TEST_FILE_RE.search(t.replace("\\", "/")) and not _has_glob_magic(t) for t in targets)
+    return None if named else label
 
 
 def _package_manager_test_shape(args: Sequence[str]) -> bool:
@@ -2322,6 +2512,9 @@ def _classify_tokens(tokens: Sequence[str], testpaths: Sequence[str],
     base = _base(tokens[0])
     args = tokens[1:]
 
+    launch = _js_launch(tokens, cwd)
+    if launch is not None:
+        return _classify_js_launch(launch, testpaths)
     if base in ("pytest", "py.test"):
         return _classify_pytest(args, testpaths, cwd, "pytest")
     if base in ("python", "python2", "python3", "py") or re.match(r"^python3?\.\d+$", base):
@@ -2705,8 +2898,22 @@ def _deny(
     )
 
 
-def _scoped_run_offer() -> str:
+def _scoped_run_offer(detected: str = "") -> str:
+    if detected in _JS_SUBSTRING_RUNNERS:
+        return "npx %s <test files or folders you touched>" % _js_run_word(detected)
     return _remedy("scoped-run-offer")
+
+
+def _js_run_word(detected: str) -> str:
+    return "vitest run" if detected == "vitest" else detected
+
+
+_JS_PACKAGE_OFFER = "  in another package: pnpm -C <its folder> exec vitest run <the same targets>\n"
+
+
+def _js_folder_offer(detected: str) -> str:
+    return _JS_PACKAGE_OFFER + ("  npx %s <test files, or folders with at most %d test files together>\n"
+            % (_js_run_word(detected), _DIR_TEST_FILE_THRESHOLD))
 
 
 def _deny_reason_subagent(
@@ -2740,7 +2947,8 @@ def _deny_reason_subagent(
     _override_line = ""
     return (
         "Full-suite subagent runs are denied (concurrency). Use instead:\n"
-        + _subagent_test_runner_offer(str((payload or {}).get("agent_type") or ""))
+        + (_js_folder_offer(detected) + _subagent_test_runner_offer() if detected in _JS_SUBSTRING_RUNNERS
+           else _subagent_test_runner_offer(str((payload or {}).get("agent_type") or "")))
         + _override_line
         + "  Detected: %s\n"
         "  Command:  %s\n\n"
@@ -4293,7 +4501,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if is_subagent:
         return _deny(
             _deny_reason_subagent(detected, cmd_safe, payload=payload, git_root=repo_root) + note,
-            _scoped_run_offer(), "the test path", "a suite run by the EM",
+            _scoped_run_offer(detected), "the test path", "a suite run by the EM",
         )
 
     if configured is None:
@@ -4564,6 +4772,8 @@ def _runner_recognized(tokens: Sequence[str]) -> bool:
         if idx + 1 >= len(tokens):
             return False
         return tokens[idx + 1] in ("pytest", "py.test", "unittest", "nose2")
+    if _js_launch(tokens, None) is not None:
+        return True
     if base in ("npm", "pnpm", "yarn", "bun"):
         return _package_manager_test_shape(args)
     if base in ("jest", "vitest", "mocha", "jasmine", "ava"):

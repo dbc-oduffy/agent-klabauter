@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -67,7 +68,7 @@ def test_falsifier_ran_comes_from_the_scoped_test_leg(result, declares: bool, ra
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=a@b", "-c", "user.name=t", *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

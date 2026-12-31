@@ -157,6 +157,8 @@ FORWARDING_SET: Tuple[EnvEntry, ...] = (
     _entry("GIT_COMMITTER_NAME", CALLER),
     _entry("GIT_COMMITTER_EMAIL", CALLER),
     _entry("GIT_COMMITTER_DATE", CALLER),
+    # The test run a caller belongs to: without it a command that a test starts waits for the run it is part of.
+    _entry("COORDINATOR_TEST_TURN", CALLER),
 )
 
 

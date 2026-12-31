@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as git_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.git import ref_cas_retry
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit import land_run, run_token
@@ -37,7 +38,7 @@ def _peer_commit(root, rel: str, text: str, message: str) -> None:
     env = {**os.environ, "GIT_INDEX_FILE": str(root / ".git" / "peer-index")}
 
     def run(args, stdin=None):
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(root), env=env, input=stdin, capture_output=True, text=True,
             check=True, **no_console_creationflags(),
         ).stdout.strip()

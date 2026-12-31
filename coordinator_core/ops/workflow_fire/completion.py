@@ -7,8 +7,10 @@ per-record claim serializes watchdog and explicit status delivery attempts.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from coordinator_core.ops.workflow_fire import fire
@@ -20,28 +22,120 @@ _next_tick = 0.0
 _scans: dict[Path, object] = {}
 #: Per-record verdict cache: path -> (repo, stat signature, pending, dynamic dependencies).
 _scan_stamps: dict[Path, tuple] = {}
-_active: dict[Path, None] = {}
+_active: dict[Path, Path | None] = {}
+_tickets = None
+_priority_turn = True
 #: Owed peer-delivery records: path -> (repo, next check on the tick clock, seconds until the check after).
 _owed: dict[Path, tuple] = {}
 OWED_FIRST_SECONDS = 60.0
 OWED_CAP_SECONDS = 3600.0
 OWED_MAX_AGE_SECONDS = 7 * 24 * 3600.0
+#: A notice whose recipient is still out of reach this long after the run's end is not tried again.
+GIVE_UP_AFTER_S = 24 * 3600.0
 _repo_cursor = 0
 INTERVAL_SECONDS = 1.0
 DISCOVERY_BATCH = 128
+_DRIVER_BATCH = 8
 _RECENT_NS = idle_watch.RECENT_MTIME_NS
+
+
+def _watches() -> Path:
+    from coordinator_core._settings_home import settings_home
+
+    return settings_home() / "state" / "fire-completions"
+
+
+def watch_driver(root: str, fire_id: str) -> None:
+    """The emitter can exit in a checkout the listener never served."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.warm.recovery_roots import served_root_excluded
+
+    if served_root_excluded(Path(root)):
+        return
+    folder = _watches()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_write_bytes(folder / fire_id, os.fsencode(root), sweep=False)
+
+
+def _discover_drivers() -> Path | None:
+    """Only the exact fire is eligible for observation. Its repo joins no other sweep."""
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import repo_root_is_checkout
+    from coordinator_core.warm.recovery_roots import served_root_excluded
+
+    global _tickets
+    first = None
+    try:
+        if _tickets is None:
+            _tickets = os.scandir(_watches())
+        for _ in range(_DRIVER_BATCH):
+            entry = next(_tickets, None)
+            if entry is None:
+                _tickets.close()
+                _tickets = None
+                break
+            try:
+                if not re.fullmatch("[a-f0-9]{32}", entry.name) or not entry.is_file(follow_symlinks=False):
+                    continue
+                ticket = Path(entry.path)
+                if entry.stat(follow_symlinks=False).st_size > 32768:
+                    continue
+                root = Path(os.fsdecode(ticket.read_bytes()))
+                if not repo_root_is_checkout(root) or served_root_excluded(root):
+                    continue
+                path = fire._record_path(fire._registry_dir(str(root)), entry.name)
+                if not path.is_file():
+                    ticket.unlink(missing_ok=True)
+                    continue
+                if first is None and path not in _active:
+                    first = path
+                _active[path] = root
+            except (OSError, ValueError, RuntimeError):
+                continue
+    except OSError:
+        _tickets = None
+    return first
+
+
+def _observe(path: Path, root: Path | None) -> bool:
+    if root is not None:
+        from coordinator_core.ops.dispatch_emit.auto_resume_gate import held
+
+        record = fire._read_record(path)
+        if record is None and path.is_file():
+            return False
+        if (not record or record.get("fire_id") != path.stem
+                or record.get("repo_root") != str(root) or not record.get("run_id")):
+            (_watches() / path.stem).unlink(missing_ok=True)
+            return False
+        if held(root, record["run_id"]):
+            return False
+    record = refresh_and_notify(path)
+    if _pending(record):
+        return True
+    if root is not None and (not record or record.get("state") == "exited"):
+        (_watches() / path.stem).unlink(missing_ok=True)
+    return False
 
 
 def refresh_and_notify(path: Path) -> dict | None:
     """Observe through the fleet's shared kernel-backed notification transaction."""
-    from coordinator_core.ops.workflow_fire.notify import refresh_record
+    from coordinator_core.agent_pipe import unreached
+    from coordinator_core.ops.workflow_fire.notify import GIVEN_UP_FIELD, refresh_record
 
     record = fire._read_record(path)
     if not isinstance(record, dict):
         return None
     target = record.get("notify_to")
-    refreshed = refresh_record(path, record, notify=bool(target) and not recipient_ended(target))
+    known = unreached.state(target) if target else None
+    refreshed = refresh_record(path, record, notify=bool(target) and not known and not recipient_ended(target))
+    if known == unreached.GONE and refreshed.get("state") == "exited" and not _ended_within(refreshed, GIVE_UP_AFTER_S):
+        refreshed = fire._write_record(path, {**refreshed, GIVEN_UP_FIELD: datetime.now(timezone.utc).isoformat()})
     return start_if_due(path, refreshed)
+
+
+def _ended_within(record: dict, seconds: float) -> bool:
+    ended = record.get("ended_at") or record.get("started_at")
+    return isinstance(ended, (int, float)) and time.time() - ended <= seconds
 
 
 def start_if_due(path: Path, record: dict) -> dict:
@@ -94,7 +188,9 @@ def _pending(record) -> bool:
     state = record.get("state")
     if state == "exited" and _chained_due(record):
         return True
-    if record.get("notified_at"):
+    from coordinator_core.ops.workflow_fire.notify import GIVEN_UP_FIELD
+
+    if record.get("notified_at") or record.get(GIVEN_UP_FIELD):
         return False
     target = record.get("notify_to")
     if state == "running":
@@ -245,7 +341,7 @@ def on_idle_tick(repos, *, clock=time.monotonic) -> bool:
     keep the engine alive. Resume or a future warm boot can discover it again.
     Unavailable repos or malformed records cannot stop other deliveries.
     """
-    global _next_tick, _repo_cursor
+    global _next_tick, _repo_cursor, _priority_turn
     if not _lock.acquire(blocking=False):
         return bool(_active)
     try:
@@ -280,13 +376,15 @@ def on_idle_tick(repos, *, clock=time.monotonic) -> bool:
                 pass
         if _owed:
             _settle_owed(current, now)
-        path = next(iter(_active), None)
+        # New driver exits get a first look without starving the regular rotation.
+        fresh = _discover_drivers()
+        path = fresh if fresh and _priority_turn else next(iter(_active), None)
+        _priority_turn = fresh is None or not _priority_turn
         if path is not None:
-            _active.pop(path, None)
-            _active[path] = None
+            root = _active.pop(path)
+            _active[path] = root
             try:
-                record = refresh_and_notify(path)
-                if not _pending(record):
+                if not _observe(path, root):
                     _active.pop(path, None)
             except OSError:
                 pass  # Retry a transient I/O failure on the next rotation.

@@ -7,6 +7,7 @@ import pytest
 
 
 def _collect_bug_sweep(tmp_path: Path, monkeypatch) -> object:
+    monkeypatch.setattr(readers_sweep, "cloud_box_basis", lambda *a, **k: None)
     monkeypatch.setattr(readers_sweep, "_resolve_state_root", lambda: str(tmp_path / "state"))
     monkeypatch.setattr(readers_sweep, "load_family_records", lambda *a, **k: [])
     return readers_sweep.collect("bug-sweep")

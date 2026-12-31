@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_refuses_blob_
 from coordinator_core.session import touch_record
 from pathlib import Path
 from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -44,7 +45,7 @@ def _keep(repo, rel: str, text: str) -> None:
 
 
 def test_the_runs_own_unledgered_late_edit_lands(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    (repo / "a.py").write_text("B\n", encoding="utf-8", newline="")
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
     _read_event(repo, "a.py", _sha("A\n"), 1000.0)
     _keep(repo, "a.py", "B\n")
     out, seen = _fire(repo, monkeypatch)
@@ -53,7 +54,7 @@ def test_the_runs_own_unledgered_late_edit_lands(repo, monkeypatch: pytest.Monke
 
 
 def test_the_measured_rev_blob_owns_the_late_edit_too(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    (repo / "a.py").write_text("B\n", encoding="utf-8", newline="")
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
     _read_event(repo, "a.py", _sha("A\n"), 1000.0)
     record_dir = ask_contract.record_dir(repo, RUN_ID)
     record_dir.mkdir(parents=True, exist_ok=True)
@@ -65,24 +66,25 @@ def test_the_measured_rev_blob_owns_the_late_edit_too(repo, monkeypatch: pytest.
 
 
 def test_a_different_sessions_rewrite_of_the_kept_path_still_refuses(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
     (repo / "a.py").write_text("FOREIGN\n", encoding="utf-8", newline="")
     _read_event(repo, "a.py", _sha("A\n"), 1000.0)
     _keep(repo, "a.py", "B\n")
     head = _git(["rev-parse", "HEAD"], repo)
     out, seen = _fire(repo, monkeypatch)
     assert out["committed"] is False
-    assert out["refused"] == "blob-drift"
-    assert out["blob_drift"][0]["path"] == "a.py"
-    assert len(seen) == 1
+    assert out["refused"] == "no-record-of-a-run-write"
+    assert out["unlanded_paths"] == ["a.py"] and not seen
     assert_no_product_landed(repo, head)
 
 
 def test_a_kept_blob_for_another_path_owns_nothing(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    journaled_write(repo, RUN_ID, "a.py", "A\n")
     (repo / "a.py").write_text("B\n", encoding="utf-8", newline="")
     _read_event(repo, "a.py", _sha("A\n"), 1000.0)
     _keep(repo, "other.py", "B\n")
     out, _ = _fire(repo, monkeypatch)
-    assert out["refused"] == "blob-drift"
+    assert out["refused"] == "no-record-of-a-run-write"
 
 
 def test_run_recorded_blobs_reads_only_the_asked_paths(tmp_path: Path) -> None:
@@ -139,7 +141,7 @@ def _store_review_pointer(repo, reviewed: dict) -> None:
 
 
 def test_a_late_leg_edit_the_review_read_lands_though_the_prep_never_covered_a_declared_note(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    (repo / "a.py").write_text("B\n", encoding="utf-8", newline="")
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
     _read_event(repo, "a.py", _sha("A\n"), 1000.0)
     _store_review_pointer(repo, {"a.py": _sha("B\n")})
     out, seen = _fire_with_note(repo, monkeypatch)
@@ -148,13 +150,14 @@ def test_a_late_leg_edit_the_review_read_lands_though_the_prep_never_covered_a_d
 
 
 def test_a_foreign_rewrite_after_that_review_still_refuses(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    journaled_write(repo, RUN_ID, "a.py", "B\n")
     (repo / "a.py").write_text("FOREIGN\n", encoding="utf-8", newline="")
     _read_event(repo, "a.py", _sha("A\n"), 1000.0)
     _store_review_pointer(repo, {"a.py": _sha("B\n")})
     head = _git(["rev-parse", "HEAD"], repo)
     out, _ = _fire_with_note(repo, monkeypatch)
     assert out["committed"] is False
-    assert out["refused"] == "blob-drift"
+    assert out["refused"] == "no-record-of-a-run-write"
     assert _git(["rev-parse", "HEAD"], repo) == head
 
 

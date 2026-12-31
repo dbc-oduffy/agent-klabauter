@@ -511,7 +511,8 @@ def test_the_broker_refuses_a_new_host_it_must_not_dial(two_hosts, host):
 
 
 @pytest.mark.parametrize("record,host,direct", [
-    ({}, "192.0.2.2", True), ({}, "farbox", False), ({"follows_host": True}, "192.0.2.2", False)])
+    ({}, "192.0.2.2", True), ({}, "farbox", False), ({"follows_host": True}, "192.0.2.2", False),
+    ({}, "farbox-tunnel", True), ({"follows_host": True}, "farbox-tunnel", False)])
 def test_a_broker_that_cannot_follow_the_host_is_bypassed_for_a_route(mux, monkeypatch, tmp_path, record, host, direct):
     sent, argvs = [], []
 
@@ -535,6 +536,18 @@ def test_a_broker_that_cannot_follow_the_host_is_bypassed_for_a_route(mux, monke
     assert ch.run("roster").returncode == 0
     assert (len(argvs), len(sent)) == ((1, 0) if direct else (0, 1))
     assert argvs[0][-2] == host if direct else sent[0]["host"] == host
+
+
+@pytest.mark.parametrize("remote,peer,host,box,strict", [
+    ("me@farbox-tunnel", "me@farbox.local", "me@farbox-tunnel", "farbox", "accept-new"),
+    ("me@192.0.2.9", "me@farbox-lan", "me@192.0.2.9", "farbox", "yes"),
+    ("me@farbox-tunnel", None, "me@farbox-tunnel", "farbox-tunnel", "accept-new")])
+def test_the_box_is_the_one_that_is_meant_and_the_host_the_one_that_is_dialled(mux, remote, peer, host, box, strict):
+    ch = mux.for_remote(remote, key="k", peer=peer, ip_hosts={}, direct=True, mux_options=lambda h: [],
+                        connect=lambda _h: True)
+    argv = ch._argv()
+    assert (ch.box, argv[-1]) == (box, host)
+    assert f"HostKeyAlias={box}" in argv and f"StrictHostKeyChecking={strict}" in argv
 
 
 def test_a_served_broker_publishes_that_it_follows_the_request_host(world, mux):
@@ -855,6 +868,7 @@ def _ssh_capture(monkeypatch):
 
 def test_the_bridge_relay_given_an_unmapped_ip_remote_dials_the_ip_and_raises_no_ip_literal_refusal(bridge, monkeypatch):
     monkeypatch.setattr(bridge._box_mux(), "member_ip_hosts", lambda: {})
+    bridge.cfg.remote = "me@192.168.0.116"
     monkeypatch.setattr(bridge, "pick_remote", lambda *a, **k: "me@192.168.0.116")
     calls = _ssh_capture(monkeypatch)
     r = bridge._ssh_relay("capabilities", b"")

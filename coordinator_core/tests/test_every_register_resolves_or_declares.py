@@ -7,7 +7,7 @@ staleness legs guarding population enrolment (AC8) and a canary guarding the swe
 derivation (AC2/AC7).
 
 POPULATION. Row resolution runs over `_CORE_45()`, parsed at test-collection time from the
-already-committed `state/audits/2026-08-26-the-core-register-inventory.md` -- the 45
+already-committed `state/audits/2026-08/2026-08-26-the-core-register-inventory.md` -- the 45
 `RegisterId`s and their classifier-predicted subject class. Re-deriving that split is out of
 bounds for this chunk (§ SCOPE in the C4 chunk body); this module only reads it.
 
@@ -126,7 +126,7 @@ from coordinator_core.tests.register_rows import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_CORE_INVENTORY_PATH = REPO_ROOT / "state/audits/2026-08-26-the-core-register-inventory.md"
+_CORE_INVENTORY_PATH = REPO_ROOT / "state/audits/2026-08/2026-08-26-the-core-register-inventory.md"
 _POPULATION_ARTIFACT_PATH = Path(__file__).resolve().parent / "register_population.json"
 
 _REGENERATE_COMMAND = (
@@ -248,7 +248,7 @@ _CANDIDATE_LINE_RE = re.compile(
 
 @dataclass(frozen=True)
 class CoreRegister:
-    """One row of `state/audits/2026-08-26-the-core-register-inventory.md`."""
+    """One row of `state/audits/2026-08/2026-08-26-the-core-register-inventory.md`."""
 
     register: RegisterId
     row_count: int
@@ -258,7 +258,7 @@ class CoreRegister:
 def _parse_core_inventory(path: Path) -> tuple[CoreRegister, ...]:
     """Parse the committed core-45 inventory. Never re-derives the core/outlier split.
 
-    `state/audits/2026-08-26-the-core-register-inventory.md` is a plan-scoped artifact this
+    `state/audits/2026-08/2026-08-26-the-core-register-inventory.md` is a plan-scoped artifact this
     chunk may only READ (it is not in C4's `writes:` list) -- the 45-register population and its
     per-register predicted class are frozen there before this sweep exists, precisely so AC9's
     later mismatch count has a baseline to compare against.

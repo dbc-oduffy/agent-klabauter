@@ -80,7 +80,7 @@ async function play(which, seed, crashChild = false) {
     seen[key] = (seen[key] || 0) + 1;
     let r = hash(seed + key + seen[key]);
     const rnd = () => { r = (Math.imul(r, 1664525) + 1013904223) >>> 0; return r / 4294967296; };
-    if (rnd() < 0.03) throw new Error('stub agent down');
+    if (rnd() < 0.03 && !crashChild) throw new Error('stub agent down');  // the crash case has its one fault: the child
     if (rnd() < 0.03) return null;
     if (!opts.schema) return rnd() < 0.85 ? 'DONE: state/x.md' : 'BLOCKED: nope';
     return synth(opts.schema, rnd);

@@ -1665,7 +1665,7 @@ def _fire_or_hand_off(
         submitter = submitter_of(Path(cwd or os.getcwd()), run_id) or ""
     route = native_route.resolve(submitter)
     if route.kind == native_route.NATIVE and run_id:
-        delivery = native_route.handoff_notice(run_id, path, {}, submitter)
+        delivery = native_route.handoff_ready(cwd or os.getcwd(), run_id, path, {}, submitter)
         if delivery.status not in ("delivered", "already-delivered", "handed-off", "queued"):
             print(f"emit-dispatch-workflow: native handoff to {submitter} undelivered ({delivery.status}); run the native_call yourself", file=sys.stderr)
         return {

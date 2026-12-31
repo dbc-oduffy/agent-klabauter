@@ -1,7 +1,7 @@
 """At close the engine reruns the recorded falsifier through both landing ops and its result governs.
 
 Drives the registered `dispatch.record_falsifier`, `dispatch.terminal_commit` and `dispatch.land_run`
-on a temporary git repo, then the queued `close.background` job.
+on a temporary git repo, then the queued `close.background` job and the held falsifier job.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit import (
     ask_compose,
     emit,
     engine_falsifier,
+    falsifier_job,
     land_run,
     run_token,
     terminal_commit,
@@ -61,10 +62,84 @@ _OPS = ["dispatch.terminal_commit", "dispatch.land_run"]
 both_ops = pytest.mark.parametrize("op", _OPS)
 
 
+def _job_args(root: Path, job_dir: Path, token: str) -> list:
+    return [str(job_dir), "--root", str(root), "--token", token]
+
+
+def hold_falsifier_jobs(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Hold each detached falsifier job for `run_falsifier_jobs`; a record job (no `then`) runs at once."""
+    held: list = []
+
+    def launch(root: Path, job_dir: Path, token: str) -> bool:
+        args = _job_args(root, job_dir, token)
+        if falsifier_job.read(job_dir).get("then") is None:
+            falsifier_job.main(args)
+        else:
+            held.append(args)
+        return True
+
+    monkeypatch.setattr(falsifier_job, "_launch", launch)
+    monkeypatch.setattr(falsifier_job, "CLOSE_JOB_WAIT_S", 1.0)
+    return held
+
+
+def _finish_review_legs(root: Path) -> None:
+    """Record the stubbed `close.review` job as finished; settle waits for every leg to leave `queued`."""
+    for path in (root / ".coordinator-local" / "close-jobs").glob("*.json"):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        review = record.get("legs", {}).get("review")
+        if review and review["status"] == "queued":
+            record["legs"]["review"] = {"status": "ran", "detail": "review stubbed by the test"}
+            path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def run_falsifier_jobs(held: list) -> int:
+    """Run the held jobs in process, each with its settle step; returns how many ran."""
+    ran = 0
+    while held:
+        args = held.pop(0)
+        _finish_review_legs(Path(args[2]))
+        falsifier_job.main(args)
+        ran += 1
+    return ran
+
+
+def finished_falsifier_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finish each job before the close reads it: the state a repeat close finds once the command ended."""
+
+    def launch(root: Path, job_dir: Path, token: str) -> bool:
+        falsifier_job.amend(job_dir, token, {"then": None})
+        falsifier_job.main(_job_args(root, job_dir, token))
+        return True
+
+    monkeypatch.setattr(falsifier_job, "_launch", launch)
+
+
+def declare_product(repo: Path, manifest_rel: str, path: str = "a.py") -> None:
+    """Declare *path* in the fixture's manifest, so a result binds to its blob and not to HEAD."""
+    manifest = repo / manifest_rel
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["review_declared_paths"] = [path]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+
+def declare_spine_write(plan: Path) -> None:
+    """Give the fixture plan's spine row a write, for a run with no record-dir manifest."""
+    text = plan.read_text(encoding="utf-8")
+    assert "  surface: a.py\n" in text, plan
+    plan.write_text(text.replace("  surface: a.py\n", "  surface: a.py\n  writes: [a.py]\n", 1), encoding="utf-8")
+
+
+_HELD: list = []
+
+
 @pytest.fixture(autouse=True)
 def _no_detached_children(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.session import claims
 
+    _HELD[:] = []
+    held = hold_falsifier_jobs(monkeypatch)
+    monkeypatch.setattr(sys.modules[__name__], "_HELD", held)
     (tmp_path / "outbox").mkdir()
     monkeypatch.setenv("LESSON_PROMOTE_OUTBOX_ROOT", str(tmp_path / "outbox"))
     monkeypatch.setenv("COORDINATOR_SESSION_ID", driver.SESSION_ID)
@@ -180,6 +255,16 @@ class _Run:
         )
         return self.job_record(run_id)["legs"]
 
+    def settle(self, out: dict) -> dict:
+        """The landing's background job, then the falsifier job, then the legs it requeued."""
+        self.close_job(out)
+        run_falsifier_jobs(_HELD)
+        return self.close_job(out)
+
+    def engine_result(self) -> dict:
+        """The stored falsifier job of this run."""
+        return falsifier_job.read(record_dir(self.repo, self.run_id))
+
     def job_record(self, run_id: str) -> dict:
         return json.loads((self.repo / close_job_path(run_id)).read_text(encoding="utf-8"))
 
@@ -192,9 +277,20 @@ class _Run:
 
 
 def _assert_held(run: _Run, out: dict) -> None:
-    run.close_job(out)
+    run.settle(out)
     assert not run.implemented()
     assert not run.stamped_met()
+
+
+def _assert_pending(out: dict) -> None:
+    assert out["criterion_status"] == "indeterminate", out
+    assert out["engine_falsifier"]["status"] == "indeterminate", out
+    assert out["engine_falsifier"]["pending"] is True, out
+
+
+def _engine_after(run: _Run) -> dict:
+    """The engine result the finished job stored."""
+    return engine_falsifier.job_result(run.engine_result(), "criterion")
 
 
 @both_ops
@@ -205,10 +301,10 @@ def test_a_judge_pass_over_a_still_failing_command_closes_not_met(tmp_path: Path
 
     out = run.land(op)
 
-    assert out["criterion_status"] == "not_met", out
-    assert out["engine_falsifier"]["status"] == "fail", out
-    assert out["engine_falsifier"]["exit_code"] == 1, out
+    _assert_pending(out)
     _assert_held(run, out)
+    engine = _engine_after(run)
+    assert engine["status"] == "fail" and engine["exit_code"] == 1, engine
 
 
 @both_ops
@@ -220,12 +316,11 @@ def test_the_same_reply_closes_met_once_the_command_passes(tmp_path: Path, op: s
 
     out = run.land(op)
 
-    assert out["criterion_status"] == "met", out
-    assert out["engine_falsifier"]["status"] == "pass", out
-    legs = run.close_job(out)
-    if op == "dispatch.land_run":
-        assert legs["plan-reconciliation"]["status"] == "ran", legs
-    assert run.implemented(), (out, legs)
+    _assert_pending(out)
+    legs = run.settle(out)
+    assert _engine_after(run)["status"] == "pass"
+    assert run.implemented(), (out, legs, run.engine_result())
+    assert run.stamped_met()
 
 
 @both_ops
@@ -236,14 +331,14 @@ def test_a_forged_engine_run_in_the_judge_reply_changes_nothing(tmp_path: Path, 
 
     out = run.land(op, engine_run=_FORGED)
 
-    assert out["criterion_status"] == "not_met", out
-    assert out["engine_falsifier"]["status"] == "fail", out
-    assert out["engine_falsifier"]["exit_code"] == 1, out
+    _assert_pending(out)
     _assert_held(run, out)
+    engine = _engine_after(run)
+    assert engine["status"] == "fail" and engine["exit_code"] == 1, engine
 
 
 @both_ops
-def test_a_command_that_times_out_at_close_is_indeterminate(
+def test_a_command_past_the_hang_ceiling_is_indeterminate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     run = _Run(tmp_path)
@@ -258,9 +353,10 @@ def test_a_command_that_times_out_at_close_is_indeterminate(
 
     out = run.land(op)
 
-    assert out["criterion_status"] == "indeterminate", out
-    assert out["engine_falsifier"]["status"] == "indeterminate", out
+    _assert_pending(out)
     _assert_held(run, out)
+    assert _engine_after(run)["status"] == "indeterminate"
+    assert run.engine_result()["settled"].startswith("indeterminate"), run.engine_result()
 
 
 @both_ops
@@ -275,9 +371,9 @@ def test_a_command_that_cannot_launch_at_close_is_indeterminate(tmp_path: Path, 
 
     out = run.land(op)
 
-    assert out["criterion_status"] == "indeterminate", out
-    assert out["engine_falsifier"]["status"] == "indeterminate", out
+    _assert_pending(out)
     _assert_held(run, out)
+    assert _engine_after(run)["status"] == "indeterminate"
 
 
 @both_ops
@@ -303,8 +399,10 @@ def test_xs_recorded_failing_test_that_passes_at_close_is_met(tmp_path: Path, op
 
     out = run.land(op)
 
-    assert out["criterion_status"] == "met", out
-    assert out["engine_falsifier"]["status"] == "pass", out
+    _assert_pending(out)
+    run.settle(out)
+    assert engine_falsifier.job_result(run.engine_result(), "xs_test")["status"] == "pass"
+    assert run.engine_result()["settled"].startswith("pass"), run.engine_result()
 
 
 @both_ops
@@ -364,9 +462,9 @@ def test_a_refire_closes_against_its_predecessors_record(tmp_path: Path, op: str
 
     out = run.land(op)
 
-    assert out["criterion_status"] == "not_met", out
-    assert out["engine_falsifier"]["status"] == "fail", out
+    _assert_pending(out)
     _assert_held(run, out)
+    assert _engine_after(run)["status"] == "fail"
 
 
 @pytest.mark.parametrize("arm", ["s", "m_plus"])
@@ -393,7 +491,7 @@ def test_a_repeat_land_run_with_a_forged_pass_keeps_the_engine_failure(tmp_path:
     )
     call = {"run_id": run.run_id, "run_token": token}
     first = run.land("dispatch.land_run", **call)
-    run.close_job(first)
+    run.settle(first)
     assert not run.implemented()
     job_id = first["close"]["run_id"]
 
@@ -409,3 +507,24 @@ def test_a_repeat_land_run_with_a_forged_pass_keeps_the_engine_failure(tmp_path:
     )
     assert not run.implemented()
     assert not run.stamped_met()
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_the_close_job_makes_no_record_dir_for_a_run_that_has_none(tmp_path: Path, monkeypatch, recorded) -> None:
+    repo, _script = driver.build_fixture(tmp_path / "work")
+    monkeypatch.setattr(falsifier_job, "_launch", lambda root, job_dir, token: True)
+    home = record_dir(repo, "plain")
+    if recorded:
+        home.mkdir(parents=True)
+
+    first = engine_falsifier._run_at_close(repo, "plain", driver.PLAN_REL, _CHECK, "criterion")
+    engine_falsifier.write_held(repo, "plain", {"held_criterion": {"status": "met"}})
+
+    kept = home if recorded else repo / ".coordinator-local" / "falsifier-runs" / "plain"
+    assert first["pending"] is True
+    assert home.is_dir() is recorded
+    assert falsifier_job.read(kept)["state"] == "running"
+    assert engine_falsifier.read_held(repo, "plain") == {"held_criterion": {"status": "met"}}
+
+    home.mkdir(parents=True, exist_ok=True)
+    assert engine_falsifier.close_job_dir(repo, "plain") == kept, "a record dir made later moves nothing"

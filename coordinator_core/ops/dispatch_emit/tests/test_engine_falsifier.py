@@ -9,12 +9,45 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import engine_falsifier as ef
+from coordinator_core.ops.dispatch_emit import falsifier_job as fj
+from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = pytest.mark.spawns_process
 
 ASK = "ask-20260101T000000-abc123"
 WARP = "warp-thing-20260101T000100-def456"
 PLAN_RUN = "plan-run"
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        check=True, capture_output=True, **no_console_creationflags(),
+    )
+
+
+@pytest.fixture(autouse=True)
+def launches(tmp_path, monkeypatch) -> list:
+    """A git tree, and each falsifier job run inline in place of its detached launch."""
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-qm", "base", "--allow-empty")
+    started: list = []
+
+    def launch(root, job_dir, token):
+        started.append(token)
+        fj.main([str(job_dir), "--root", str(root), "--token", token])
+        return True
+
+    monkeypatch.setattr(fj, "_launch", launch)
+    monkeypatch.setattr(fj, "CLOSE_JOB_WAIT_S", 0.0)
+    return started
+
+
+def _hold(monkeypatch) -> list:
+    """Launch nothing: the job stays `running`."""
+    held: list = []
+    monkeypatch.setattr(fj, "_launch", lambda root, job_dir, token: held.append((job_dir, token)) or True)
+    return held
 
 
 def _dir(root: Path, run_id: str) -> Path:
@@ -139,7 +172,7 @@ def test_plan_falsifier_is_read_for_a_non_ask_run_only(tmp_path, step_emitted):
 @pytest.mark.parametrize("attested, status", [(("receipt", None), "not_applicable"), ((None, "no attestation"), "indeterminate")])
 def test_operator_mode_plan_never_runs_how_for_a_non_ask_run(tmp_path, monkeypatch, attested, status):
     monkeypatch.setattr("coordinator_core.ops.operator_attestation.attested", lambda *a, **k: attested)
-    monkeypatch.setattr(ef, "run_recorded_falsifier", lambda *a, **k: pytest.fail("operator how was run"))
+    monkeypatch.setattr(fj, "start", lambda *a, **k: pytest.fail("operator how was run"))
     plan = _plan(tmp_path, "`false`")
     engine, _ = _apply(tmp_path, _review(), run_id="plain-run", plan=plan)
     assert engine["status"] == status
@@ -273,80 +306,120 @@ def test_timeout_at_close_is_indeterminate(tmp_path, monkeypatch):
     assert (engine["status"], criterion["status"]) == ("indeterminate", "indeterminate")
 
 
-def test_record_and_close_each_spawn_exactly_one_child(tmp_path, monkeypatch):
-    spawns = []
-    real = subprocess.run
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
+def test_record_and_close_each_start_exactly_one_job(tmp_path, launches):
     _record(tmp_path)
-    assert len(spawns) == 1
+    assert len(launches) == 1
     _apply(tmp_path, _review())
-    assert len(spawns) == 2
+    assert len(launches) == 2
+    _apply(tmp_path, _review())
+    assert len(launches) == 2
 
 
-def test_a_slow_command_does_not_spend_the_landing_budget(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import land_deadline
+def _bound_plan(root: Path) -> str:
+    """A non-ask plan naming the flag falsifier, with `a.txt` as its one declared path."""
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    fm = f"---\nprime_exit_criterion:\n  falsifier:\n    how: {json.dumps(_flag_how())}\n---\n"
+    spine = "## Tasks\n\n```yaml plan-tasks\n- id: C1\n  writes: [a.txt]\n```\n"
+    (root / "plan.md").write_text(fm + "\n" + spine, encoding="utf-8")
+    return "plan.md"
 
+
+def _apply_bound(root: Path, review: dict) -> tuple[dict, dict]:
+    return _apply(root, review, PLAN_RUN, plan="plan.md")
+
+
+def test_a_running_job_reads_pending_and_holds_the_met_criterion(tmp_path, monkeypatch):
+    _bound_plan(tmp_path)
+    held = _hold(monkeypatch)
+    engine, criterion = _apply_bound(tmp_path, _review(engine_run={"status": "pass"}))
+    assert (engine["status"], engine["pending"], criterion["status"]) == ("indeterminate", True, "indeterminate")
+    assert engine["reason"] == "falsifier running outside the op"
+    assert "closes the run itself" in engine["next"]
+    stored = ef.read_held(tmp_path, PLAN_RUN)["held_criterion"]
+    assert stored["status"] == "met" and "engine_run" not in stored["falsifier"]
+    assert _apply_bound(tmp_path, _review())[0]["pending"] and len(held) == 1
+
+
+def test_a_not_met_close_leaves_the_held_criterion_and_keeps_restarts(tmp_path, monkeypatch):
+    _bound_plan(tmp_path)
+    _hold(monkeypatch)
+    ef.write_held(tmp_path, PLAN_RUN, {"restarts": 1, "held_criterion": {"status": "met", "observation": "old"}})
+    _apply_bound(tmp_path, _review("not_met"))
+    assert ef.read_held(tmp_path, PLAN_RUN)["held_criterion"]["observation"] == "old"
+    _apply_bound(tmp_path, _review())
+    doc = ef.read_held(tmp_path, PLAN_RUN)
+    assert doc["restarts"] == 1 and "observation" not in doc["held_criterion"]
+
+
+@pytest.mark.parametrize("flag, status", [(True, "pass"), (False, "fail")])
+def test_a_finished_result_carries_its_binding_and_is_reused(tmp_path, launches, flag, status):
+    _bound_plan(tmp_path)
+    if flag:
+        (tmp_path / "flag").write_text("x", encoding="utf-8")
+    first = _apply_bound(tmp_path, _review())[0]
+    assert first["status"] == status and "pending" not in first
+    assert set(first["blobs"]) == {"a.txt"} and first["commit"] and first["elapsed_secs"] >= 0
+    forged = _review(engine_run={"status": "pass", "pending": True, "blobs": {"a.txt": "0"}})
+    assert _apply_bound(tmp_path, forged)[0] == first
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("status", ["pass", "fail"])
+def test_a_changed_declared_path_reruns_the_falsifier(tmp_path, monkeypatch, status):
+    _bound_plan(tmp_path)
+    if status == "pass":
+        (tmp_path / "flag").write_text("x", encoding="utf-8")
+    assert _apply_bound(tmp_path, _review())[0]["status"] == status
+    (tmp_path / "other.txt").write_text("x", encoding="utf-8")
+    assert _apply_bound(tmp_path, _review())[0]["status"] == status
+    (tmp_path / "a.txt").write_text("two\n", encoding="utf-8")
+    held = _hold(monkeypatch)
+    engine = _apply_bound(tmp_path, _review())[0]
+    assert engine["pending"] and len(held) == 1
+    assert engine["reason"] == "declared path a.txt changed since the falsifier ran; running it again"
+
+
+def test_a_changed_command_reruns_the_falsifier(tmp_path, monkeypatch):
+    plan = _bound_plan(tmp_path)
+    _apply_bound(tmp_path, _review())
+    text = (tmp_path / plan).read_text(encoding="utf-8").replace("sys.exit(0 if", "sys.exit(2 if")
+    (tmp_path / plan).write_text(text, encoding="utf-8")
+    _hold(monkeypatch)
+    engine = _apply_bound(tmp_path, _review())[0]
+    assert engine["pending"] and engine["reason"].startswith("the falsifier command changed")
+
+
+def test_a_record_still_running_replies_pending_and_the_repeat_collects_once(tmp_path, monkeypatch):
+    held = _hold(monkeypatch)
+    monkeypatch.setattr(ef, "_RECORD_WAIT_S", 0.0)
+    reply = _record(tmp_path)
+    assert reply == {"recorded": False, "pending": True, "next": "send the same call again"}
+    assert _record(tmp_path)["pending"] and len(held) == 1
+    job_dir, token = held[0]
+    fj.main([str(job_dir), "--root", str(tmp_path), "--token", token])
+    _git(tmp_path, "commit", "-qm", "peer", "--allow-empty")
+    assert _record(tmp_path)["recorded"] is True and len(held) == 1
+    assert fj.read(job_dir) is None
+
+
+def test_one_op_call_judges_the_run_once(tmp_path, monkeypatch):
     _record(tmp_path)
-    clock = [100.0]
-    monkeypatch.setattr(land_deadline, "_now", lambda: clock[0])
-
-    def slow(how, *, repo_root, timeout_s):
-        clock[0] += land_deadline.LAND_BUDGET_SECS + 2
-        return ef.FalsifierObservation(ran=True, exit_code=0, output="ok", passed=True)
-
-    monkeypatch.setattr(ef, "run_recorded_falsifier", slow)
-    with land_deadline.scope():
-        assert _apply(tmp_path, _review())[0]["status"] == "pass"
-        land_deadline.check("land_run.next_leg")
-
-
-def test_the_run_is_capped_by_the_ops_remaining_time(tmp_path, monkeypatch):
-    from contextlib import contextmanager
-
-    from coordinator_core.ops.dispatch_emit import land_deadline
-
-    _record(tmp_path)
-    left = [12.0]
-
-    @contextmanager
-    def excepted():
-        yield left[0]
-
-    monkeypatch.setattr(land_deadline, "excepted", excepted)
-    bounds = []
-
-    def ran(how, *, repo_root, timeout_s):
-        bounds.append(timeout_s)
-        return ef.FalsifierObservation(ran=True, exit_code=0, output="ok", passed=True)
-
-    monkeypatch.setattr(ef, "run_recorded_falsifier", ran)
-    assert _apply(tmp_path, _review())[0]["status"] == "pass"
-    assert bounds == [12.0 - ef._LANDING_HEADROOM_S]
-    left[0] = ef._LANDING_HEADROOM_S
-    engine, criterion = _apply(tmp_path, _review())
-    assert (engine["status"], criterion["status"], len(bounds)) == ("indeterminate", "indeterminate", 1)
-
-
-def test_one_op_call_runs_the_command_once(tmp_path, monkeypatch):
-    _record(tmp_path)
-    ran = []
-    monkeypatch.setattr(
-        ef, "run_recorded_falsifier",
-        lambda *a, **k: ran.append(1) or ef.FalsifierObservation(ran=True, exit_code=1, output="no", passed=False),
-    )
+    judged = []
+    real = ef._judge_run
+    monkeypatch.setattr(ef, "_judge_run", lambda *a: judged.append(1) or real(*a))
     with ef.one_run_per_call():
         first = _apply(tmp_path, _review())
         with ef.one_run_per_call():
             second = _apply(tmp_path, _review())
-    assert len(ran) == 1 and first == second
+    assert len(judged) == 1 and first == second
     _apply(tmp_path, _review())
-    assert len(ran) == 2
+    assert len(judged) == 2
 
 
 @pytest.mark.parametrize("observed", [None, {}, {"exit_code": 0}, {"exit_code": None}])
 def test_a_record_with_no_observed_failure_never_runs(tmp_path, monkeypatch, observed):
     _write(tmp_path, ASK, ef.RECORD_FILE, {"kind": "criterion", "how": "`python3 -c pass`", "observed": observed})
-    monkeypatch.setattr(ef, "run_recorded_falsifier", lambda *a, **k: pytest.fail("ran"))
+    monkeypatch.setattr(fj, "start", lambda *a, **k: pytest.fail("ran"))
     engine, criterion = _apply(tmp_path, _review())
     assert (engine["status"], criterion["status"]) == ("indeterminate", "indeterminate")
 
@@ -365,3 +438,25 @@ def test_a_failed_or_undecided_job_result_is_run_again(status, owed):
 
     assert engine_run_owed({"inputs": {"engine_run": {"status": status}}}) is owed
     assert engine_run_owed({"inputs": {}}) is True
+
+
+@pytest.mark.parametrize("uncovered, kept", [(["the words: none"], ["the words: none"]), ([], None), (None, None)])
+def test_a_record_keeps_what_the_command_cannot_see(tmp_path, uncovered, kept):
+    reply = _record(tmp_path, uncovered=uncovered)
+    assert reply["recorded"] is True
+    assert json.loads((tmp_path / reply["path"]).read_text(encoding="utf-8")).get("uncovered") == kept
+
+
+@pytest.mark.parametrize(
+    "over, needle",
+    [
+        ({"uncovered": "the words"}, "list of texts"),
+        ({"uncovered": [" "]}, "list of texts"),
+        ({"uncovered": [1]}, "list of texts"),
+        ({"kind": "xs_none", "reason": "prose", "uncovered": ["the words"]}, "xs_none has none"),
+    ],
+)
+def test_a_wrong_uncovered_records_nothing(tmp_path, over, needle):
+    reply = _record(tmp_path, **over)
+    assert reply["recorded"] is False and needle in reply["error"], reply
+    assert not (tmp_path / "state" / "warp" / ASK / ef.RECORD_FILE).exists()

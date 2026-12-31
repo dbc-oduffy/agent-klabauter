@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 
 ROW = {"leg": "code-review", "plan_id": "p1", "findings_count": 2, "max_severity": "P1", "applied": 1}
 
@@ -30,7 +31,7 @@ def test_firings_not_recorded_is_a_multiset(tmp_path: Path) -> None:
 
 
 def test_append_evidence_twice_leaves_one_review_block(tmp_path: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(tmp_path), "init", "-q"], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

@@ -282,6 +282,7 @@ FULL_EXEMPT_BOUNDS = {
         ("thread_busy", "_connect", "_HANDSHAKE_TIMEOUT_S"),
     },
     "agent_pipe/live.py": {("find_live", "run", "_TIMEOUT_S")},
+    "agent_pipe/mailbox_advisory.py": {("_claim.lock", "held_lock", "0.02"), ("_publish_cutoff", "held_lock", "0.1")},
     "codex_runner/agy.py": {
         ("read_api_key", "run", "10"),
         ("AgyConversation.close", "self.proc.wait", "CLOSE_GRACE_S"),

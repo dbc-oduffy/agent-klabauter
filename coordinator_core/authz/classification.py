@@ -78,6 +78,7 @@ class OpClass(enum.Enum):
 OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType({
     "box.dir_census": OpClass.COMPUTE_ONLY,  # Reads dir stats and owner marks; deletes nothing.
     "box.root_inventory": OpClass.COMPUTE_ONLY,  # Reads roots and owner marks; writes nothing.
+    "box.scratch_inputs": OpClass.COMPUTE_ONLY,  # Reads tracked files and settings; writes nothing.
     "box_memory.admit": OpClass.MUTATING,  # Writes the admission-file reservation.
     "box_memory.register": OpClass.MUTATING,  # Writes the admission-file reservation.
     "box_memory.release": OpClass.MUTATING,  # Removes the admission-file reservation.
@@ -224,6 +225,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # nudge_foreground_agent_dispatch) applies. First hot-path reconstructable unit
     # built against docs/reference/warm-hook-migration.md.
     "hooks.nudge_autonomous_askuserquestion": OpClass.COMPUTE_ONLY,
+    # Advisory only, but it keeps a per-session poll count in the managed temp folder.
+    "hooks.flag_em_poll_in_flight": OpClass.MUTATING,
     # hooks.submit_engine_ask — MUTATING: emits a warp run through dispatch.emit (script,
     # receipt, run token, ask.md) and writes the run's submission record beside its briefs.
     "hooks.submit_engine_ask": OpClass.MUTATING,
@@ -433,11 +436,13 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # through the five-question COMPUTE_ONLY affirmation checklist yet; the
     # default holds until a future chunk does that per-op work and reclassifies
     # any that qualify, same posture as every other unaffirmed row in this file.
+    "hooks.check_claude_md_size": OpClass.MUTATING,
     "hooks.derive_global_doctrine_live_copy": OpClass.MUTATING,
     "hooks.derive_setup_copies": OpClass.MUTATING,
+    "hooks.guard_doctrine_surface_ratio": OpClass.MUTATING,
     "hooks.guard_family_stage_prompt_preamble": OpClass.MUTATING,
     "hooks.preuse_bash_bulk_cpu_priority": OpClass.COMPUTE_ONLY,  # Reads the payload and whether nice is on PATH; writes nothing.
-    "hooks.example_retrieval_repo_detect": OpClass.MUTATING,
+    "hooks.project_rag_detect": OpClass.MUTATING,
     "hooks.claude_host_session_registry": OpClass.MUTATING,
     "hooks.claude_external_registry": OpClass.MUTATING,  # Writes/removes the session row in the machine-local external registry.
     "hooks.postuse_declaration_gate": OpClass.COMPUTE_ONLY,  # Reads the edited file and HEAD, runs the declaration scan and ty; writes nothing.
@@ -453,21 +458,22 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.plugin_leg_guard_family_stage_prompt_preamble": OpClass.MUTATING,
     "hooks.plugin_leg_preuse_write_dispatch": OpClass.MUTATING,
     "hooks.plugin_leg_pretooluse_config_abs_path_guard": OpClass.MUTATING,
+    "hooks.plugin_leg_guard_python_syntax_on_write": OpClass.MUTATING,
     "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": OpClass.MUTATING,
     "hooks.plugin_leg_postuse_split_readme_autosync": OpClass.MUTATING,
     "hooks.session_start_codex_windowsapps_heal": OpClass.MUTATING,
     "hooks.em_presubmit_advisory": OpClass.MUTATING,
     "hooks.guard_corpus_first": OpClass.MUTATING,
-    "hooks.example_retrieval_repo_abort_banner": OpClass.MUTATING,
+    "hooks.project_rag_abort_banner": OpClass.MUTATING,
     "hooks.guard_git_merge_dirty_tree": OpClass.MUTATING,
     "hooks.preuse_python_thread_caps": OpClass.MUTATING,
     "hooks.userpromptexpansion_dispatch": OpClass.MUTATING,
     "sizing.accept_unanchored_addition": OpClass.MUTATING,
+    "hooks.guard_doctrine_changelog_prose": OpClass.MUTATING,
     "hooks.preuse_write_dispatch": OpClass.MUTATING,
     "hooks.guard_posix_invocation_doctrine_write": OpClass.MUTATING,
     "hooks.guard_test_tree_git_fixture_spawn": OpClass.MUTATING,
     "hooks.guard_handoff_summary_cap_on_write": OpClass.MUTATING,
-    "hooks.guard_repo_setup_claude_home_refusal": OpClass.MUTATING,
     "hooks.nudge_plan_test_surface_tier": OpClass.MUTATING,
     "hooks.preuse_agent_dispatch": OpClass.MUTATING,
     "hooks.preuse_skill_dispatch": OpClass.MUTATING,
@@ -1447,6 +1453,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # plan.backfill_warp_executing — MUTATING with apply: rewrites the `status:` line of pre-executing docs/plans/*.md
     # that a warp manifest names and commits them; a dry run writes nothing.
     "plan.backfill_warp_executing": OpClass.MUTATING,
+    # plan.record_landed — MUTATING with apply: codes a landed run's finished rows in docs/plans/*.md and commits them.
+    "plan.record_landed": OpClass.MUTATING,
     # plan.repin_register — MUTATING: rewrites `register_claims.pins` on ONE docs/plans/*.md, gated on a clear premise-check.
     "plan.repin_register": OpClass.MUTATING,
     # plan.apply_mechanical_repairs — MUTATING: applies a readiness reply's mechanical_repairs to ONE docs/plans/*.md in one locked_rmw.

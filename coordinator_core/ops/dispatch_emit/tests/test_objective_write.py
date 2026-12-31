@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import objective_write as ow
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -28,7 +29,7 @@ GARBAGE = "#!{py}\nprint('not json')\n"
 
 
 def _git(root, *args) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

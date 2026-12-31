@@ -35,6 +35,27 @@
 - Override: none found in the module
 - Channels: write plane; mechanics in guard-override-keys.md
 
+## gr:block-duplicate-decision-record-id
+
+- Write: `coordinator_core/write_guards/block_duplicate_decision_record_id.py`
+- Purpose: hard-deny guard.
+- Override: none found in the module
+- Channels: write plane; mechanics in guard-override-keys.md
+
+## gr:block-fleet-delegation-write
+
+- Write: `coordinator_core/write_guards/block_fleet_delegation_write.py`
+- Purpose: hard-deny guard: the fleet-delegation grant file is not hand-authorable through any file-write tool, for any caller class.
+- Override: none found in the module
+- Channels: write plane; mechanics in guard-override-keys.md
+
+## gr:block-hand-set-test-verdict
+
+- Write: `coordinator_core/write_guards/block_hand_set_test_verdict.py`
+- Purpose: denies a write that sets a test verdict (``test_verdict:`` or a terminal ``status:``) in a run-report sidecar leaf unless the agent the leaf names makes it.
+- Override: none found in the module
+- Channels: write plane; mechanics in guard-override-keys.md
+
 ## gr:block-published-engine-mirror-write
 
 - Write: `coordinator_core/write_guards/block_published_engine_mirror_write.py`
@@ -61,11 +82,4 @@
 - Write: `coordinator_core/write_guards/block_unauthorized_claude_md_write.py`
 - Purpose: deny dispatched-subagent Write/Edit/MultiEdit/NotebookEdit to any CLAUDE.md-class surface absent a live session grant.
 - Override: `COORDINATOR_OVERRIDE_CLAUDE_MD_WRITE`
-- Channels: write plane; mechanics in guard-override-keys.md
-
-## gr:block-worktree-sentinel-write
-
-- Write: `coordinator_core/write_guards/block_worktree_sentinel_write.py`
-- Purpose: hard-deny guard.
-- Override: none found in the module
 - Channels: write plane; mechanics in guard-override-keys.md

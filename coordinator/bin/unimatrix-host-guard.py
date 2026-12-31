@@ -3,11 +3,14 @@
 
 guard() imports coordinator_core.host_hooks.shim from the engine root into this interpreter and runs
 shim.run(host, stdin) on a daemon thread joined at one wall, so import, the warm-socket dial, the shim's
-engine-free backstop and telemetry are all bounded and no second interpreter starts. Any miss (no engine
-root, import failure, timeout, empty or invalid answer, or a Codex object that is neither {} nor the exact
-nested PreToolUse deny) answers the host's open answer with state "degraded". agy never answers a bare ask there:
-it classifies the command in-process against the irreversible-class denies (backstop.degrade_match, no spawn) and
-answers a deny naming the cause on a match, else an allow whose reason says the guard was down.
+engine-free backstop and telemetry are bounded and no second interpreter starts. On a miss,
+the in-process backstop and the closed list of irreversible commands decide the degraded answer.
+Only a confirmed late or lost worker also triggers the unjudged work-loss check. agy retains
+its existing extra checks. The other shell calls receive a notice.
+When the closed list itself cannot be loaded in time, the text check here answers in its place. It refuses in
+doubt: a wrong refusal costs one more try, a wrong allow costs the work. With the engine down or crashed
+(_ENGINE_DOWN) `git reset --hard` and `git clean -f` pass it: they may be the repair, and a retry could not lift a
+refusal.
 A Codex bare {} is state "neutral-unknown": the shim cannot yet tell a real neutral verdict from a warm miss
 or caught error, except when its evaluation names a guard in EVALUATED_ALLOW_GUARDS (a branch create), which is
 state "evaluated-allow". Only a verified deny (or valid agy answer) is "engine"; "degraded", "neutral-unknown"
@@ -25,6 +28,7 @@ row to host-guard-allows.jsonl beside it, from the shim's take_evaluation(); an 
 "unreported". A degrade appends none there.
 
 CLI: unimatrix-host-guard.py --host codex|agy|grok|muse|mistral [--engine-root PATH]
+  `vibe` is another name for mistral; any other name degrades with cause "unknown_host".
   stdin: one hook payload. stdout: exactly one JSON line. stderr: `state`. Exit 0 always.
 """
 from __future__ import annotations
@@ -33,6 +37,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -44,6 +49,7 @@ if TYPE_CHECKING:
 
 HOOK = "unimatrix-host-guard"
 NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}, "muse": {}, "mistral": {}}
+HOST_ALIASES = {"vibe": "mistral"}
 NEUTRAL_UNKNOWN = "neutral-unknown"
 EVALUATED_ALLOW = "evaluated-allow"
 EVALUATED_ALLOW_GUARDS = frozenset({"block-noncanonical-branch-creation"})
@@ -57,6 +63,18 @@ CLASSIFY_WALL_SECS = 0.25
 
 def _neutral(host):
     return dict(NEUTRAL.get(host, {}))
+
+
+def _answering_host(host, stdin_text):
+    """The host in NEUTRAL to answer as. A name not known here gets the one whose call it sent: agy's has `toolCall`,
+    vibe's the event `pre_tool`, any other is Claude-shaped, whose widest tool names grok's adapter reads. No exit code
+    stands in for that choice: vibe and agy do not read exit 2 as a refusal with a reason."""
+    host = HOST_ALIASES.get(host, host)
+    if host in NEUTRAL:
+        return host
+    payload = _parse_single_object(stdin_text or "")
+    payload = payload if isinstance(payload, dict) else {}
+    return "agy" if "toolCall" in payload else "mistral" if payload.get("hook_event_name") == "pre_tool" else "grok"
 
 
 def _place_engine_root(engine_root):
@@ -76,12 +94,10 @@ def _load_shim(engine_root):
 
 
 def _load_backstop(engine_root):
-    """(backstop module, agy adapter) from engine_root when it is a directory, else from sys.path. Test seam."""
-    if engine_root and Path(engine_root).is_dir():
-        _place_engine_root(engine_root)
+    """Import separately from the closed list. Test seam for a missing or stalled classifier."""
     from coordinator_core.host_hooks import backstop
-    from coordinator_core.host_hooks.agy_adapter import AgyAdapter
-    return backstop, AgyAdapter()
+
+    return backstop
 
 
 CODEX_DENY_KEYS = {"hookEventName", "permissionDecision", "permissionDecisionReason"}
@@ -135,7 +151,7 @@ def _valid_answer(host, obj) -> bool:
     if host == "agy":
         return obj.get("decision") in ("deny", "ask", "allow")
     if host in ("grok", "muse"):
-        return _is_grok_decision(obj)
+        return _is_grok_decision(obj) or _is_codex_advisory(obj)
     if host == "mistral":
         return obj == {} or obj.get("decision") in ("deny", "allow")
     return obj == {} or _is_codex_deny(obj) or _is_codex_advisory(obj)
@@ -300,9 +316,106 @@ def _names_evaluated_guard(evaluation) -> bool:
             and any(g in EVALUATED_ALLOW_GUARDS for g in evaluation["guards_evaluated"]))
 
 
-def _classify_irreversible(stdin_text, engine_root):
-    """(deny reason, None) for an irreversible-class command; (None, None) for any other; (None, why) when it
-    could not be classified. In-process and spawn-free, bounded by CLASSIFY_WALL_SECS."""
+_SHELL_TOOLS = frozenset({"bash", "powershell", "shell", "exec_command", "run_command", "run_shell_command",
+                          "run_terminal_command", "run_terminal_cmd"})
+_MAX_TEXT = 65536
+_NESTED_RE = re.compile(r"\b(?:(?:ba|z|da|k)?sh|pwsh|powershell)(?:\.exe)?(?:[ \t]+[\w-]+){0,8}?"
+                        r"[ \t]+-\w*c(?:ommand)?[ \t]+(['\"])(.*?)\1", re.I | re.S)
+_QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.S)
+_PREFIX_RE = re.compile(r"(?:sudo|env|command|exec|time|timeout|nohup|nice|xargs|then|do|else|cmd(?:\.exe)?|/c|[{!]"
+                        r"|\d+[a-z]?|-\S*|\w+=\S*)$", re.I)
+_GIT_OPTIONS_RE = re.compile(r"(?:(?:-[cC] +\S+|-\S+) +)*")
+_GIT_RE = re.compile(
+    r"push .*?(?<= )(?:--force|--mirror|--delete|-[a-zA-Z]{0,8}[fd][a-zA-Z]{0,8}(?= |$)|\+\S|:\S)|stash (?:drop|clear)"
+    r"|branch (?:.*?(?<= )-[a-zA-Z]*D|(?=.*--delete).*--force)|(?:checkout|switch) .*?(?<= )(?:-[a-zA-Z]*f(?= |$)|--force)|filter-branch")
+_WORK_LOSS_RE = re.compile(
+    r"reset .*?(?<= )--ha(?:r|rd)?(?= |$)|clean (?!.*(?<= )(?:-[a-zA-Z]*n|--dry-run)).*?(?<= )(?:-[a-zA-Z]*f|--force)")
+_PUBLISH_RE = re.compile(r"p4 .*?(?<= )(?:submit|shelve)\b|gh (?:pr merge|release create)\b", re.I)
+_ENGINE_DOWN = frozenset({"no_engine_root", "import_error", "run_error", "engine-unreachable", "exception"})
+_REPLACEABLE = frozenset({"node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".pytest_cache",
+                          "scratch", "tmp", "temp", "$tmpdir"})
+
+
+def _without_heredocs(text):
+    """`text` without the here-documents that no shell runs."""
+    lines = text.split("\n")
+    ends, kept, end = {line.strip() for line in lines}, [], None
+    for line in lines:
+        if end is None:
+            kept.append(line)
+            opened = re.search(r"<<-?\s*['\"]?([A-Za-z_]\w*)", line)
+            if opened and opened[1] in ends and not re.search(r"(?:^|[\s/|;&])(?:ba|z|da|k)?sh(?=\s|$)", line):
+                end = opened[1]
+        elif line.strip() == end:
+            end = None
+    return "\n".join(kept)
+
+
+def _irreversible_text(command, engine_down=False):
+    """What `command` would do for good, read from its text alone; None when no such shape is seen. Quoted text is
+    one word, except the script handed to another shell. A recursive delete of build output or temp files passes, and so does
+    a hard reset or forced clean with `engine_down`."""
+    text = _without_heredocs(command[:_MAX_TEXT].replace("\\\n", " "))
+    text = _QUOTED_RE.sub(lambda m: re.sub(r"[\s;&|`()]", "_", m[0][1:-1]), _NESTED_RE.sub(r";\2;", text))
+    for segment in re.split(r"[;&|\n`()]+", text):
+        words = segment.split()
+        at = next((i for i, word in enumerate(words) if not _PREFIX_RE.match(word)), len(words))
+        words = words[at:]
+        verb = re.split(r"[/\\]", words[0])[-1].lower().removesuffix(".exe") if words else ""
+        flags = [w.lower() for w in words[1:] if w[0] == "-"]
+        if verb == "git":
+            rest = " ".join(words[1:])
+            at = _GIT_OPTIONS_RE.match(rest).end()
+            found = _GIT_RE.match(rest, at) or (None if engine_down else _WORK_LOSS_RE.match(rest, at))
+            if found:
+                return "`git %s`" % found.group(0)[:80]
+            continue
+        if verb in ("p4", "gh"):
+            found = _PUBLISH_RE.match(" ".join([verb, *words[1:]]))
+            if found:
+                return "`%s`" % found.group(0)[:80]
+            continue
+        if verb == "rm":
+            recursive = any(f == "--recursive" or (f[1:2] != "-" and "r" in f) for f in flags)
+        elif verb in ("remove-item", "ri", "rd", "rmdir", "del", "erase"):
+            recursive = any(len(f) > 1 and "-recurse".startswith(f) for f in flags) or "/s" in segment.lower().split()
+        else:
+            continue
+        if recursive:
+            targets = [w for w in words[1:] if w[0] != "-" and w.lower() not in ("/s", "/q", "/f")]
+            for target in targets or ["what is piped to it"]:
+                parts = re.split(r"[/\\]", target.lower())
+                if ".." in parts or _REPLACEABLE.isdisjoint(parts):
+                    return "a recursive delete of %s" % target[:80]
+    return None
+
+
+def _refused(host, cause, why):
+    reason = ("Klabauter guard could not run (%s), and this command cannot be undone, so it was refused: %s Try again; "
+              "if it is refused again, the guard needs repair: tell the user." % (cause, why))
+    if host in ("agy", "mistral"):
+        return {"decision": "deny", "reason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def refuse_unjudged(host, stdin_text, cause):
+    """The refusal for an irreversible shell command by the text check alone, else None."""
+    payload = _parse_single_object(stdin_text or "")
+    if not isinstance(payload, dict):
+        return None
+    call = payload.get("toolCall")
+    name, args = (call.get("name"), call.get("args")) if isinstance(call, dict) else (payload.get("tool_name"), payload.get("tool_input"))
+    if str(name).rpartition(".")[2].lower() not in _SHELL_TOOLS or not isinstance(args, dict):
+        return None
+    command = next((args[key] for key in ("command", "cmd", "CommandLine") if isinstance(args.get(key), str)), "")
+    found = _irreversible_text(command, cause in _ENGINE_DOWN)
+    return _refused(host, cause, "%s." % found) if found else None
+
+
+def _classify_irreversible(host, stdin_text, engine_root, *, failure=None, push_status=None):
+    """One bounded attempt: (deny reason, why unchecked, notice owed, closed list read). Keep the closed-list result
+    even if the backstop cannot finish."""
     box = {}
 
     def work():
@@ -311,36 +424,110 @@ def _classify_irreversible(stdin_text, engine_root):
             if not isinstance(payload, dict):
                 box["unchecked"] = "no_payload"
                 return
-            backstop, adapter = _load_backstop(engine_root)
-            verdict = backstop.degrade_match(adapter.adapt_event(payload))
-            box["deny"] = (verdict.get("reason") or "irreversible command") if verdict else None
+            if engine_root and Path(engine_root).is_dir():
+                _place_engine_root(engine_root)
+            from coordinator_core.host_hooks.contract import adapter_for
+
+            adapter = adapter_for(host)
+            event = adapter.adapt_event(payload)
+            if event.event != "PreToolUse":
+                return
+            shell = event.tool_name in ("Bash", "PowerShell")
+            if not shell and host != "agy":
+                box["unchecked"] = "no_shell_call"  # the text check knows the shell tools of every host
+                return
+            env = None
+            if shell:
+                command = event.tool_input.get("command")
+                if not isinstance(command, str) or not command.strip():
+                    box["unchecked"] = "no_command"
+                    return
+                from coordinator_core.host_hooks.host_commands import forms, host_refusal
+
+                question = adapter.engine_event(event)
+                env = (question or {}).get("env")
+                # A push can be cleared only by four completed checks on this request.
+                matched = forms(command, event.tool_name == "PowerShell")
+                box["deny"] = host_refusal(matched, env, push_judged=True)
+                box["listed"] = True
+                if box["deny"]:
+                    return
+                if push_status is not True:
+                    box["push"] = host_refusal(matched, env, push_judged=False)
+                try:
+                    from coordinator_core import protected_rm_target
+                    from coordinator_core.hooks import _unjudged_work_loss
+
+                    box["deny"] = protected_rm_target.native_refusal(question)
+                    if box["deny"]:
+                        return
+                    if failure in ("late", "worker-lost"):
+                        box["deny"] = _unjudged_work_loss.refusal(question)
+                        if box["deny"]:
+                            return
+                    else:
+                        box["notice"] = _unjudged_work_loss.destroys_work(question)
+                except Exception:
+                    box["unchecked"] = "classifier_unavailable"
+
+            backstop = _load_backstop(engine_root)
+            if host == "agy" and failure != "partial":
+                verdict = backstop.degrade_match(event, env=env)
+            else:
+                verdict = backstop.match(event)
+            if verdict:
+                box["deny"] = verdict.get("reason") or "irreversible command"
+            elif box.get("push") and push_status is None:
+                box["checked"] = backstop.push_judged(backstop.take_trace())
         except Exception:
             box["unchecked"] = "classifier_unavailable"
 
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
     worker.join(CLASSIFY_WALL_SECS)
-    if worker.is_alive():
-        return None, "classifier_timeout"
-    return box.get("deny"), box.get("unchecked")
+    timed_out, listed = worker.is_alive(), box.get("listed", False)
+    unchecked = "classifier_timeout" if timed_out else box.get("unchecked")
+    push = box.get("push") if timed_out or not box.get("checked") else None
+    return box.get("deny") or push, unchecked, box.get("notice", False), listed
 
 
-def _degrade(host, cause, budget_secs, cpu_secs=None, stdin_text=None, engine_root=None, detail=None):
-    """Record the degrade and answer open. agy classifies the command against the irreversible-class denies:
-    a match is a deny naming the cause, anything else an allow whose reason says the guard was down; never a bare ask."""
-    if host != "agy":
+def _degrade(host, cause, budget_secs, cpu_secs=None, stdin_text=None, engine_root=None, detail=None,
+             *, failure=None, push_status=None):
+    """Keep the host’s advisory shape. Codex must never receive an explicit permission grant."""
+    # The MCP caller can enter here before guard() has placed the engine on sys.path.
+    if not (detail or {}).get("engine_root_error") and (not engine_root or not Path(engine_root).is_dir()):
+        engine_root, error = _resolve_engine_root(engine_root)
+        if error:
+            detail = {**(detail or {}), "engine_root_error": error}
+    deny, unchecked, notice, listed = _classify_irreversible(
+        host, stdin_text, engine_root, failure=failure, push_status=push_status)
+    text_only = unchecked and not listed
+    refused = refuse_unjudged(host, stdin_text, cause) if text_only and not deny else None
+    if refused:
+        _record_degrade(host, cause, budget_secs, cpu_secs, verdict="deny", unchecked=unchecked, detail=detail)
+        return refused, "degraded"
+    if host != "agy" and not (deny or notice):
         _record_degrade(host, cause, budget_secs, cpu_secs, detail=detail)
         return _neutral(host), "degraded"
-    deny, unchecked = _classify_irreversible(stdin_text, engine_root)
+    _record_degrade(host, cause, budget_secs, cpu_secs, verdict="deny" if deny else "allow",
+                    unchecked=unchecked, detail=detail)
     if deny:
-        _record_degrade(host, cause, budget_secs, cpu_secs, verdict="deny", detail=detail)
-        return {"decision": "deny",
-                "reason": "Klabauter guard unavailable (%s); irreversible-class command denied: %s" % (cause, deny)}, "degraded"
-    _record_degrade(host, cause, budget_secs, cpu_secs, verdict="allow", unchecked=unchecked, detail=detail)
-    note = ("irreversible-class check also unavailable (%s)" % unchecked) if unchecked else \
-        "no irreversible-class match; every other guard is off"
-    return {"decision": "allow",
-            "reason": "WARNING: Klabauter guard DEGRADED (%s); %s; proceeding open" % (cause, note)}, "degraded"
+        text = "Klabauter guard unavailable (%s). %s" % (cause, deny)
+    else:
+        note = ("only a text check for irreversible commands ran (%s)" % unchecked) if text_only else \
+            ("irreversible-class check also unavailable (%s)" % unchecked) if unchecked else \
+            "no irreversible-class match; every other guard is off"
+        text = "WARNING: Klabauter guard DEGRADED (%s); %s; proceeding open" % (cause, note)
+    if host in ("agy", "mistral"):
+        return {"decision": "deny" if deny else "allow",
+                "system_message" if host == "mistral" and not deny else "reason": text}, "degraded"
+    body = {"hookEventName": "PreToolUse"}
+    if deny:
+        body.update(permissionDecision="deny", permissionDecisionReason=text)
+    else:
+        # trap: no decision goes along, since an explicit allow skips Muse's own approval.
+        body["additionalContext"] = text
+    return {"hookSpecificOutput": body}, "degraded"
 
 
 def _run_shim(host: str, stdin_text: str, engine_root: str | None, box: dict[str, Any]) -> None:
@@ -363,7 +550,7 @@ def _run_shim(host: str, stdin_text: str, engine_root: str | None, box: dict[str
     except Exception:  # an older engine has no step record
         pass
     else:
-        box["steps"] = {}
+        box["steps"] = {"request": box.setdefault("request", object())}
         step_trace.bind(box["steps"])
         box["step_trace"] = step_trace
     try:
@@ -374,7 +561,7 @@ def _run_shim(host: str, stdin_text: str, engine_root: str | None, box: dict[str
         box["evaluation"] = take_eval() if take_eval else None
         marks["ran"] = time.perf_counter()
         box["phase"] = "done"
-    except Exception as exc:
+    except BaseException as exc:  # SystemExit on this worker must keep the entry mark
         box["cause"] = "run_error"
         box["detail"] = _exc_detail(exc)
 
@@ -399,17 +586,36 @@ def _timeout_detail(box: dict[str, Any], t0: float, now: float) -> dict:
     return detail
 
 
+def _unanswered(box, deadline=None):
+    """A socket miss says nothing about whether a guard saw this command."""
+    steps = box.get("steps") or {}
+    request = box["request"]
+    token, state = steps.get("unanswered", (None, None))
+    active, started = steps.get("judging", (None, None))
+    if deadline is not None and active is request and started <= deadline:
+        state = "late"
+    elif token is not request:
+        state = None
+    owner, passed, stamp = steps.get("push", (None, False, 0.0))
+    if owner is not request:
+        return state, None
+    return state, passed and (deadline is None or stamp <= deadline)
+
+
 def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pending=None) -> tuple:
     # trap: a Codex hook server started before 2026-12-24 passes `pending` and reloads this file; refusing it unguards that session.
     """Return (answer, state): "engine" for a Codex nested deny or a valid agy answer; "evaluated-allow" for a Codex
     {} or advisory whose evaluation names an EVALUATED_ALLOW_GUARDS guard; "neutral-unknown" for any other Codex bare {}
     (the shim emits it for a real neutral verdict, a warm miss and a caught internal error alike);
-    else "degraded" with the host's neutral answer. Only "engine" may count as governance evidence."""
-    if host not in NEUTRAL:
-        return {}, "degraded"
+    else "degraded" with the host fallback verdict. Only "engine" may count as governance evidence."""
+    named, host = host, _answering_host(host, stdin_text)
 
-    def degrade(cause, cpu_secs=None, detail=None):
-        return _degrade(host, cause, budget_secs, cpu_secs, stdin_text, engine_root, detail)
+    box = {"request": object()}
+
+    def degrade(cause, cpu_secs=None, detail=None, deadline=None):
+        state, push_status = _unanswered(box, deadline)
+        return _degrade(host, cause, budget_secs, cpu_secs, stdin_text, engine_root, detail,
+                        failure=state, push_status=push_status)
 
     if not engine_root or not Path(engine_root).is_dir():
         engine_root, root_error = _resolve_engine_root(engine_root)
@@ -417,8 +623,9 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
             return degrade("no_engine_root", detail={"engine_root_error": root_error} if root_error else None)
     if not isinstance(_parse_single_object(stdin_text or ""), dict):
         return degrade("bad_stdin")
+    if named not in NEUTRAL and named not in HOST_ALIASES:
+        return degrade("unknown_host", detail={"named_host": named})
     cpu0 = time.process_time()
-    box = {}
     worker = threading.Thread(target=_run_shim, args=(host, stdin_text, engine_root, box), daemon=True)
     try:
         t0 = time.perf_counter()
@@ -426,12 +633,15 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
         worker.join(budget_secs)
         cpu_secs = round(time.process_time() - cpu0, 4)
         if worker.is_alive():
-            return degrade("timeout", cpu_secs, _timeout_detail(box, t0, time.perf_counter()))
+            return degrade("timeout", cpu_secs, _timeout_detail(box, t0, time.perf_counter()), t0 + budget_secs)
         if "cause" in box:
             return degrade(box["cause"], cpu_secs, box.get("detail"))
         answer = box.get("answer")
         if not _valid_answer(host, answer):
             return degrade("invalid_answer", cpu_secs)
+        if _unanswered(box)[0] and "deny" not in (answer.get("decision"),
+                                                  answer.get("hookSpecificOutput", {}).get("permissionDecision")):
+            return degrade("unanswered", cpu_secs)
         if host == "codex":
             _record_allow(host, box.get("evaluation"), answer)
         if host == "codex" and (answer == {} or _is_codex_advisory(answer)):
@@ -494,7 +704,8 @@ def _answer(argv, sent) -> int:
             answer, state = guard(host, stdin_text, engine_root)
     except Exception:
         try:
-            answer, state = _degrade(host, "run_error", DEFAULT_BUDGET_SECS, None, stdin_text, engine_root)
+            answer, state = _degrade(_answering_host(host, stdin_text), "run_error", DEFAULT_BUDGET_SECS, None,
+                                     stdin_text, engine_root)
         except Exception:
             answer, state = _neutral(host), "degraded"
     sent.append(True)

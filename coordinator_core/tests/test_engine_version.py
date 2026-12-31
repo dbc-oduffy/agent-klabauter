@@ -42,23 +42,29 @@ def _fake_git(monkeypatch, *, returncode=0, stdout="", timed_out=False, capture=
     monkeypatch.setattr("coordinator_core.engine_version.run_git", fake_run_git)
 
 
-def test_resolve_engine_sha_returns_none_when_git_missing(monkeypatch):
-    _fake_git(monkeypatch, returncode=127)
+def test_resolve_engine_sha_reads_head_without_a_process(monkeypatch):
+    head = git_setup.run(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True, check=True,
+        **no_console_creationflags(),
+    ).stdout.strip()
+
+    def _boom(argv, *args, **kwargs):
+        raise AssertionError(f"started {argv}")
+
+    monkeypatch.setattr(subprocess, "Popen", _boom)
+    assert resolve_engine_sha() == head
+
+
+def test_resolve_engine_sha_is_none_outside_a_repo(monkeypatch):
+    monkeypatch.setattr("coordinator_core.git.repo_root._walk_for_repo", lambda start: None)
     assert resolve_engine_sha() is None
 
 
-def test_resolve_engine_sha_strips_trailing_newline_from_git_stdout(monkeypatch):
-    _fake_git(monkeypatch, stdout="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" + chr(10))
-    assert resolve_engine_sha() == "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+def test_resolve_engine_sha_is_none_when_head_cannot_be_read(monkeypatch):
+    def _unreadable(repo):
+        raise PermissionError("HEAD")
 
-
-def test_resolve_engine_sha_returns_none_when_git_returns_nonzero(monkeypatch):
-    _fake_git(monkeypatch, returncode=1)
-    assert resolve_engine_sha() is None
-
-
-def test_resolve_engine_sha_returns_none_when_timeout(monkeypatch):
-    _fake_git(monkeypatch, returncode=-1, timed_out=True)
+    monkeypatch.setattr("coordinator_core.git.git_state.head_sha", _unreadable)
     assert resolve_engine_sha() is None
 
 
@@ -229,11 +235,7 @@ def test_engine_build_reports_the_running_copys_head_in_a_real_repo():
     engine_version._BUILD_MEMO = None
     build = engine_version.engine_build()
     assert set(build) == {"engine_sha", "engine_dirty"}
-    assert build["engine_sha"] == resolve_engine_sha(), (
-        "the spawn-free read must agree with `git rev-parse HEAD` on a real repo; "
-        "if it does not, the cheap path is reporting a different build from the one "
-        "every other provenance consumer records"
-    )
+    assert build["engine_sha"] == resolve_engine_sha()
     engine_version._BUILD_MEMO = None
 
 
@@ -273,7 +275,7 @@ def test_engine_build_resolves_once_per_process(monkeypatch):
         calls["n"] += 1
         return "a" * 40
 
-    monkeypatch.setattr(engine_version, "_engine_head_sha", fake_head)
+    monkeypatch.setattr(engine_version, "resolve_engine_sha", fake_head)
 
     first = engine_version.engine_build()
     second = engine_version.engine_build()
@@ -296,7 +298,7 @@ def test_engine_build_carries_an_unresolvable_head_as_none(monkeypatch):
     from coordinator_core import engine_version
 
     engine_version._BUILD_MEMO = None
-    monkeypatch.setattr(engine_version, "_engine_head_sha", lambda: None)
+    monkeypatch.setattr(engine_version, "resolve_engine_sha", lambda: None)
     assert engine_version.engine_build() == {"engine_sha": None, "engine_dirty": None}
     engine_version._BUILD_MEMO = None
 
@@ -400,12 +402,3 @@ def test_engine_identity_outside_a_repo_never_raises(monkeypatch, tmp_path):
 
     monkeypatch.setattr("coordinator_core.git.repo_root._walk_for_repo", lambda start: None)
     assert engine_identity(tmp_path).sha is None
-
-
-def test_engine_head_sha_is_none_outside_a_repo(monkeypatch, tmp_path):
-    from coordinator_core import engine_version
-
-    monkeypatch.setattr(
-        "coordinator_core.git.repo_root._walk_for_repo", lambda start: None
-    )
-    assert engine_version._engine_head_sha() is None

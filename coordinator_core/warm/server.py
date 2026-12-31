@@ -303,9 +303,7 @@ class _BootVersionState(skew.ServerVersionState):
     The base constructor reads and hashes every engine source file (~3200) before the server can
     answer. Here axis 2 is the stat stamp alone: any added, removed or rewritten source file
     reads as stale (sticky, fail-loud), so a content-identical rewrite costs one respawn that
-    the base state would have proven benign. `_boot_hash` stays None. `server_sha` is read from
-    the git dir in-process: `resolve_engine_sha`'s `git rev-parse` spawn was the dominant,
-    load-sensitive cost of this constructor.
+    the base state would have proven benign. `_boot_hash` stays None.
     """
 
     def __init__(self, repo_root: Optional[Path] = None, *, clock: Callable[[], float] = time.monotonic):
@@ -1853,7 +1851,7 @@ def _mark_started(ticket: Any) -> bool:
 _ENQUEUE_STAMP_KEY = "_pool_enqueue_monotonic"
 
 #: Monotonic instant the task being served in this pool worker was enqueued on its connection;
-#: None when unforwarded. One task at a time per worker process.
+#: None when unforwarded and between tasks. One task at a time per worker process.
 _CONNECTION_ENQUEUE_MONOTONIC: Optional[float] = None
 
 
@@ -2083,8 +2081,7 @@ def _pool_dispatch_worker(
     stamp = msg.pop(_SUBMIT_STAMP_KEY, None) if isinstance(msg, dict) else None
     if not _mark_started(msg.pop(_START_PLACE_KEY, None) if isinstance(msg, dict) else None):
         return {_NOT_DISPATCHED_MARKER: True}
-    global _CONNECTION_ENQUEUE_MONOTONIC
-    _CONNECTION_ENQUEUE_MONOTONIC = msg.pop(_ENQUEUE_STAMP_KEY, None) if isinstance(msg, dict) else None
+    enqueued = msg.pop(_ENQUEUE_STAMP_KEY, None) if isinstance(msg, dict) else None
     claim = _claim_path(claim_dir, dispatch_key)
     if claim is not None and not _take_claim(claim, os.getpid()):
         return {_NOT_DISPATCHED_MARKER: True}
@@ -2096,6 +2093,8 @@ def _pool_dispatch_worker(
     )
     dispatch_fence.hold(claim_dir, dispatch_key if claim is not None else None)
     _bind_hook_lane_budget(msg, stamp)
+    global _CONNECTION_ENQUEUE_MONOTONIC
+    _CONNECTION_ENQUEUE_MONOTONIC = enqueued
     try:
         if not _import_op_module(msg, claim_dir, dispatch_key):
             return {_NOT_DISPATCHED_MARKER: True}
@@ -2103,6 +2102,8 @@ def _pool_dispatch_worker(
         _journal_landed(msg, claim_dir, dispatch_key, out)
         return out
     finally:
+        # invariant: a submission evaluated in this process after the task must not read its enqueue instant.
+        _CONNECTION_ENQUEUE_MONOTONIC = None
         dispatch_fence.release()
         disarm()
         _unbind_hook_lane_budget()
@@ -5582,24 +5583,24 @@ def _wait_for_parent_exit(parent_pid: int) -> None:
 
 
 def _server_ended_beside(parent_pid: int) -> bool:
-    """True when `parent_pid` is a fork server, not the server, and the server has ended: a fork server can
+    """True when `parent_pid` is a forkserver, not the server, and the server has ended: a forkserver can
     outlive it, and the worker with it."""
     server_process = multiprocessing.parent_process()
     return server_process is not None and server_process.pid != parent_pid and not server_process.is_alive()
 
 
-def _watched_parent_pid() -> int:
-    """The pid whose loss ends this pool worker: the server that asked for it.
-
-    trap: a server that ends while its pool is starting is no longer the parent here, and a watch on
-    `os.getppid()` would wait for the adopter for good; the spawn itself says who the server is. A worker
-    of a `forkserver` pool is the exception: its parent is the fork server while the server still runs, and
-    a watch on the server's pid alone would end it at once (`_server_ended_beside` watches the server there)."""
-    server_process, parent_pid = multiprocessing.parent_process(), os.getppid()
+def _process_to_outlive() -> int:
+    """The pid a pool worker watches: the server's, or, off Windows, the forkserver's that stands between them."""
+    above = os.getppid()
+    # trap: a server that ends while its pool is starting is no longer the parent here, and the watch would wait for
+    # process 1. The start itself says who the server is.
+    server_process = multiprocessing.parent_process()
     if server_process is None or server_process.pid is None:
-        return parent_pid
-    if parent_pid not in (1, server_process.pid) and server_process.is_alive():
-        return parent_pid
+        return above
+    # trap: a forkserver's worker is never the server's child, so a watch on the server's pid ends it at once.
+    # `_server_ended_beside` watches the server there.
+    if os.name != "nt" and above not in (1, server_process.pid) and server_process.is_alive():
+        return above
     return server_process.pid
 
 
@@ -5816,6 +5817,7 @@ def _worker_process_init(
     stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False, start_marks=None
 ) -> None:
     global _worker_pristine_environ, _WORKER_STALL_DIR, _WORKER_START_MARKS
+    _bind_null_std_streams()  # invariant: first, so nothing below writes to a missing stream
     _WORKER_START_MARKS = start_marks
     _WORKER_STALL_DIR = Path(stall_dir) if stall_dir else None
 
@@ -5838,7 +5840,6 @@ def _worker_process_init(
     op_latency.defer_writes()
     _drop_worker_priority(hook_lane)
     boosted = _raise_worker_priority()  # after the POSIX nice-19 drop, which it supersedes
-    _bind_null_std_streams()
     # Without this a worker's git/console children can open a visible console or raise a busy cursor.
     from coordinator_core.win_portability import install_console_less_spawn_default
 
@@ -5848,7 +5849,7 @@ def _worker_process_init(
     _log_priority_boost("worker", boosted)
     threading.Thread(
         target=_exit_with_parent,
-        args=(_watched_parent_pid(),),
+        args=(_process_to_outlive(),),
         name="warm-pool-parent-watchdog",
         daemon=True,
     ).start()
@@ -7155,6 +7156,9 @@ class _DrainTrigger:
         self._last_start: "dict[str, float]" = {}
         self._last_end: "dict[str, float]" = {}
         self._last_forced_key: "dict[str, tuple]" = {}
+        self._unstarted_due: "dict[str, Optional[float]]" = {}
+        self._handoff_scan = None
+        self._handoff_running = False
         self._last_continuation_check: "dict[str, float]" = {}
         self._running: "set[str]" = set()
         self._owner_maintenance_running = False
@@ -7296,11 +7300,42 @@ class _DrainTrigger:
 
                 logging.getLogger(__name__).warning("warm-up spool drain kick failed", exc_info=True)
 
+    def _pending_handoff(self) -> bool:
+        from coordinator_core.ask_spool import handoff_watch
+
+        now = self._clock()
+        with self._lock:
+            if self._handoff_running:
+                return False
+            if self._handoff_scan is None:
+                self._handoff_scan = handoff_watch.Pending()
+            if not self._handoff_scan.due(now):
+                return False
+            self._handoff_running = True
+
+        def visit():
+            try:
+                self._handoff_scan.visit(now)
+            finally:
+                with self._lock:
+                    self._handoff_running = False
+
+        try:
+            _spawn_background(visit)
+        except Exception:
+            with self._lock:
+                self._handoff_running = False
+            raise
+        return True
+
     def pending_tick(self, repo_roots: Any) -> bool:
         """Idle-tick arm: force a drain for each repo of `repo_roots` holding a pending spool entry newer than that
-        repo's last drain end and no running drain. Compares to the drain END, so an entry a drain failed and rewrote
+        repo's last drain end and no running drain, or a run made and never started (`_unstarted_owed`). Compares to the drain END, so an entry a drain failed and rewrote
         never re-kicks. One scandir per repo, no spawn here. True when a drain started. Never raises."""
-        started = False
+        try:
+            started = self._pending_handoff()
+        except (OSError, RuntimeError, ValueError):
+            started = False
         for repo in repo_roots:
             try:
                 key = str(repo)
@@ -7310,7 +7345,10 @@ class _DrainTrigger:
                     last_end = self._last_end.get(key, 0.0)
                     before = self._last_start.get(key)
                 if self._newest_pending_settled(repo) <= last_end:
-                    continue
+                    if not self._unstarted_owed(repo, before or 0.0):
+                        continue
+                    with self._lock:
+                        self._last_forced_key.pop(key, None)  # the key does not see a run coming due
                 self.maybe_drain(repo, force=True)
                 with self._lock:
                     started = started or self._last_start.get(key) != before
@@ -7319,6 +7357,28 @@ class _DrainTrigger:
 
                 logging.getLogger(__name__).warning("pending spool drain kick failed", exc_info=True)
         return started
+
+    #: Seconds until a drain is asked again for an unstarted run the last one left alone (held, no memory free).
+    _UNSTARTED_REASK_S = 3600.0
+
+    def _unstarted_owed(self, repo_root: Any, last_start: float) -> bool:
+        """True when a run made in this repo and never started came due after the last drain began. Without this a repo
+        no request reaches keeps such a run unstarted and its owner untold."""
+        from coordinator_core.warm import idle_watch
+
+        key = str(repo_root)
+        now = self._clock()
+
+        def read() -> bool:
+            due = _ask_spool_drain.unstarted_due_at(key, now)
+            self._unstarted_due[key] = due
+            if due is not None:
+                idle_watch.note_due(now + self._UNSTARTED_REASK_S)
+            return False
+
+        idle_watch.GATE.run(("unstarted", key), read, now)
+        due = self._unstarted_due.get(key)
+        return due is not None and (due > last_start or now - last_start >= self._UNSTARTED_REASK_S)
 
     def maintain_fire_owners(self, repo_roots: Any) -> None:
         with self._lock:

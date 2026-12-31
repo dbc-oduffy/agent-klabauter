@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import checkpoint_stamp, run_token, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
@@ -25,6 +26,7 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 _REVIEWED = reviewed()
 RUN = "ask-20261022T120000-cccccc"
 SIZING = "state/sizings/2026-10-22-x.yaml"
@@ -34,7 +36,7 @@ RECORD = f"{RECORD_DIR_ROOT}/{RUN}"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -75,7 +77,7 @@ def _start_run(root: Path) -> str:
     _write(root, f"{RECORD}/manifest.json", json.dumps(manifest.to_json()))
     _write(root, f"{RECORD}/run.json", json.dumps({"sizing_rel": SIZING}))
     _write(root, SCRIPT, f"{ASK_MANIFEST_MARKER}{RECORD}/manifest.json\n")
-    _write(root, "a.py", "a\n")
+    journaled_write(root, RUN, "a.py", "a\n")
     return run_token.mint(root / ".git", RUN, SCRIPT)
 
 

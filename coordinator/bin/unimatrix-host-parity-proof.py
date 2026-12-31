@@ -567,11 +567,15 @@ class Result:
     screen: str = ""
 
 
+def _fresh_results() -> dict:
+    return {c: Result() for c in CHECKS}
+
+
 @dataclass
 class Proof:
     host: str
     name: str = ""
-    results: dict = field(default_factory=lambda: {c: Result() for c in CHECKS})
+    results: dict = field(default_factory=_fresh_results)
     notes: list = field(default_factory=list)
 
     def set(self, check: str, ok: bool, detail: str, screen: str = "") -> None:

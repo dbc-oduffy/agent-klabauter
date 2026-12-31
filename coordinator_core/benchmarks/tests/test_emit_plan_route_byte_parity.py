@@ -66,6 +66,13 @@ _RESIDENT_DOOR_PROBE = (
     # The emitted commands and sidecar text differ per host shell; the goldens hold the POSIX ones.
     "from coordinator_core.ops.dispatch_emit import invoke_form\n"
     "invoke_form.host_shell = lambda os_name=None: invoke_form.POSIX\n"
+    # The runtime cap follows the CPU count: a small host splits the plan into sibling scripts and narrates its own width.
+    "from coordinator_core.ops.dispatch_emit import emit, sibling_split\n"
+    "sibling_split.runtime_cap = lambda cpus=None: 16\n"
+    "emit._runtime_cap_on_host = lambda: 16\n"
+    # A host without a provisioned interpreter renders the portable clause instead of a path.
+    "from coordinator_core.ops.dispatch_emit import interpreter_pin\n"
+    "interpreter_pin._provisioned_path = lambda: sys.executable\n"
     "from coordinator_core.ops.dispatch_emit import plan_route\n"
     "_deliver = plan_route.deliver_script\n"
     "def _saving_deliver(js):\n"
@@ -133,6 +140,8 @@ _HOST_CAP_RES = (
      "<ENGINE_PYTHON> <ENGINE_ROOT>/coordinator_core/run_engine_module.py <ENGINE_ROOT> --home <SETTINGS_HOME>"),
     (re.compile(r"""[^\s"'`=(]*[\\/]\.(?:agent-coordinator|coordinator-claude)-settings(?=[\\/])"""),
      "<SETTINGS_HOME>"),
+    # The shell default names whichever settings folder this host still has.
+    (re.compile(r"(?<=:-\$HOME/)\.(?:agent-coordinator|coordinator-claude)-settings(?=\})"), ".agent-coordinator-settings"),
     (re.compile(r"`[^\s`]+( -m pytest tests/a\.py)"), r"`<TEST_PYTHON>\1"),
 )
 

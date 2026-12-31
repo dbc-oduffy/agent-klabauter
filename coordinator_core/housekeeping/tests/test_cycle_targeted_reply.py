@@ -13,6 +13,7 @@ from typing import Any, Dict, Tuple
 import pytest
 
 from coordinator_core.housekeeping import cycle
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import handoff_archive_transition as transition_op
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -24,7 +25,7 @@ _OTHER = "state/handoffs/2026-06-01_00002_other.md"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True,
         **no_console_creationflags(),
     )

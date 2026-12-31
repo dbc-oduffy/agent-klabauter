@@ -21,6 +21,14 @@ def test_backed_run_has_no_blockers():
     assert cg.completion_blockers(inline_review=_review(), halt_marker=None) == []
 
 
+def test_engine_run_summary_shows_pending_commit_and_elapsed_when_present():
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_summary
+
+    extra = {"pending": True, "commit": "c", "elapsed_secs": 21.0}
+    assert extra.items() <= engine_run_summary({"status": "pass", **extra}).items()
+    assert not set(extra) & set(engine_run_summary({"status": "pass"}))
+
+
 def test_constants():
     assert cg.JUDGE_AGENT == "coordinator:exit-criterion-judge"
     assert cg.PM_VERBATIM_ORIGIN == ORIGIN_PM_VERBATIMS

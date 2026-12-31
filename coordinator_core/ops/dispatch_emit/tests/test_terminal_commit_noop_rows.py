@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from coordinator_core.execute_plan_assemble.row_spans import _row_disposition
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.body_blocks import locate_fenced_block
 from coordinator_core.ops.dispatch_emit import terminal_commit
 import pytest
@@ -126,7 +127,7 @@ def test_driver_prompt_relays_the_verdict_line():
 def _git(root: Path, *args: str) -> str:
     import subprocess
 
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

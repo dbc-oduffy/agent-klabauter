@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import own_edit_journal, run_landing, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -44,7 +45,7 @@ B_LINE = 115
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -600,6 +601,77 @@ def test_rl11_an_incomplete_chunks_row_stays_open(impl, plan_repo):
 
     assert out["committed"] is True, out
     assert out["rows_coded"] == {PLAN: ["C1"]}
+
+
+def _commit_executing_plan(root: Path, *rows: str) -> None:
+    """Rewrite the fixture plan as `executing` with one row per `"id disposition [extra]"` and commit it."""
+    body = ""
+    for row in rows:
+        cid, disposition, *extra = row.split(" ", 2)
+        body += f"- id: {cid}\n  title: t\n  disposition: {disposition}\n"
+        body += f"  {extra[0]}\n" if extra else ""
+        body += "  body: |\n    b\n"
+    (root / PLAN).write_text(
+        f"---\ntitle: p\nstatus: executing\ndeliverable_id: {DLV}\nsizing_object: {SIZING}\n---\n\n"
+        f"## Tasks\n\n```yaml plan-tasks\n{body}```\n",
+        encoding="utf-8",
+    )
+    _git(["add", "--", PLAN], root)
+    _git(["commit", "-q", "-m", "executing plan"], root)
+
+
+def _status_at_head(root: Path) -> str:
+    text = _plan_at(root, "HEAD").replace("\r\n", "\n")
+    return text.split("\nstatus: ", 1)[1].split("\n", 1)[0]
+
+
+def test_rl11_a_landing_that_codes_every_open_row_lands_the_plan_in_the_stamp_commit(plan_repo):
+    _commit_executing_plan(plan_repo, "C1 open", "C2 open")
+    (plan_repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (plan_repo / "b.py").write_text("b = 1\n", encoding="utf-8")
+
+    out = _plan_fire("new", plan_repo, {"C1": ["a.py"], "C2": ["b.py"]})
+
+    assert out["committed"] is True, out
+    assert out["rows_coded"] == {PLAN: ["C1", "C2"]}
+    assert _head(plan_repo) == out["coded_sha"]
+    assert _git(["rev-parse", "HEAD~1"], plan_repo) == out["sha"]
+    assert _status_at_head(plan_repo) == "landed"
+
+
+def test_rl11_rows_already_coded_before_the_landing_still_move_the_plan_to_landed(plan_repo):
+    _commit_executing_plan(plan_repo, "C1 coded", "C2 coded")
+    (plan_repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+
+    out = _plan_fire("new", plan_repo)
+
+    assert out["committed"] is True, out
+    assert out["rows_coded"] == {}
+    assert _head(plan_repo) == out["coded_sha"]
+    assert PLAN in _landed_names_at(plan_repo, out["coded_sha"])
+    assert _message(plan_repo).splitlines()[0] == f"move plan to landed ({out['sha'][:7]})"
+    assert _status_at_head(plan_repo) == "landed"
+    assert _git(["status", "--porcelain", "--untracked-files=no"], plan_repo) == ""
+
+
+def test_rl11_a_plan_with_a_row_left_open_keeps_executing(plan_repo):
+    _commit_executing_plan(plan_repo, "C1 open", "C2 open")
+    (plan_repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+
+    out = _plan_fire("new", plan_repo)
+
+    assert out["rows_coded"] == {PLAN: ["C1"]}, out
+    assert _status_at_head(plan_repo) == "executing"
+
+
+def test_rl11_a_plan_whose_only_open_row_is_behind_an_uncleared_gate_lands(plan_repo):
+    _commit_executing_plan(plan_repo, "C1 open", "C2 open external_gate: [awaiting-peer]")
+    (plan_repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+
+    out = _plan_fire("new", plan_repo)
+
+    assert out["rows_coded"] == {PLAN: ["C1"]}, out
+    assert _status_at_head(plan_repo) == "landed"
 
 
 @pytest.mark.parametrize("impl", IMPLS)

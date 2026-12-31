@@ -5,14 +5,17 @@ and ref volume rather than a freshly-initialized empty repo.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Iterator, Optional
 
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.git.run import run_git
-from coordinator_core.temp_layout import make_managed_temp_dir, managed_temp_dir, managed_tempdir
+from coordinator_core.temp_layout import managed_tempdir
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -121,7 +124,9 @@ _DAILY_FIXTURE_LOOSE = 20
 
 
 def _make_throwaway_clone(work: Optional[Path] = None) -> Path:
-    work = work or make_managed_temp_dir(prefix="falsifier-worktree-")
+    if work is None:
+        work = mkdtemp_for_clone(_REPO_ROOT, prefix="falsifier-worktree-")
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
     run_git(["init", "-q"], cwd=str(work))
     (work / "seed.txt").write_text("seed\n", encoding="utf-8", newline="\n")
     run_git(["add", "seed.txt"], cwd=str(work))
@@ -136,8 +141,11 @@ def _make_throwaway_clone(work: Optional[Path] = None) -> Path:
 @contextlib.contextmanager
 def _throwaway_clone() -> Iterator[Path]:
     """A `_make_throwaway_clone` repo removed on exit: a sample left behind fails the pytest session that ran it."""
-    with managed_temp_dir("falsifier-worktree-") as work:
+    work = mkdtemp_for_clone(_REPO_ROOT, prefix="falsifier-worktree-")
+    try:
         yield _make_throwaway_clone(work)
+    finally:
+        rmtree_or_raise(work, label="falsifier-worktree")
 
 
 def check_maintenance_tier_budget(repo: Path):

@@ -13,14 +13,18 @@ the release. The path moves out of the marker's
 its ``manifest.json`` declares it in a row's ``writes``. A landed run holds nothing: the reply is
 ``{ok: true, released: false, reason: "recorded-landed"}`` and nothing is written; a run that is neither
 halted nor landed is refused, except a superseded run, which owns no hold: its reply is
-``{ok: true, released: false, reason: "recorded-superseded"}`` and the marker is unchanged. A markerless run
+``{ok: true, released: false, reason: "recorded-superseded"}``, and the path also leaves its
+``run_artifacts.withheld`` (recorded in ``released_paths``) and its halt-withheld entry, so peers stop attributing
+it to that run; status, evidence and other paths stay, and a path neither record names writes nothing. A markerless run
 that never staged (no manifest; run-stage absent or ``minted``) and still declares the path in the live write
 index releases just that path from the declaration, journalled ``{reason, session, at}`` in
 ``orphan-released-paths.json`` under its record dir (a repeat replies ``released: false`` with the first reason);
 a live or claimed token of that run refuses and changes nothing. Any other markerless run is first settled
 through ``abandoned_runs.mark_abandoned_if_stopped`` (owner dead, never started, or no owner signal of any kind, and no live owner, stage, fire or token),
-then released as a halted run; a run that predicate leaves untouched is refused. Reads one
-run's marker and manifest, writes the marker through the halted_run writer; no spawn, no git call.
+then released as a halted run; a run that predicate leaves untouched is refused. A release ends a run found dead
+(marker ``abandoned``): its reason names the op and the session, and no sweep restarts it. Reads one
+run's marker and manifest, writes the marker through the halted_run writer (a superseded release also the
+halt-withheld entry); no spawn, no git call.
 """
 
 from __future__ import annotations
@@ -114,16 +118,16 @@ def _stage_last_signal(stage_path: Path) -> float:
     return max(stamps) if stamps else stage_path.stat().st_mtime
 
 
-def settle_stopped(root: Path, run_id: str) -> bool:
+def settle_stopped(root: Path, run_id: str, *, op: str = OP_NAME, session_id: Optional[str] = None) -> bool:
     """Mark a markerless, non-terminal run `abandoned` when nothing executes it; True when the marker was written.
     `abandoned_runs.mark_abandoned_if_stopped` settles an owner-dead or never-started run. A run whose owner reads
     unknown with no signal at all (no fire, token, live session or fresh stage; its stage file older than the
     freshness window) is settled the same way; any live signal leaves it untouched."""
-    from coordinator_core.ops.dispatch_emit import abandoned_runs, halted_run, run_artifacts, run_token
+    from coordinator_core.ops.dispatch_emit import abandoned_runs, halted_run, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
     from coordinator_core.warm import live_runs
 
-    if abandoned_runs.mark_abandoned_if_stopped(root, run_id):
+    if abandoned_runs.mark_abandoned_if_stopped(root, run_id, op=op, session_id=session_id):
         return True
     rec = root / RECORD_DIR_ROOT / run_id
     try:
@@ -139,12 +143,12 @@ def settle_stopped(root: Path, run_id: str) -> bool:
             return False
         if not halted_run.record_unrecorded_halt(
             rec,
-            {"halted": abandoned_runs.HALTED_KIND, "sizing_rel": abandoned_runs._run_sizing(rec), "reason": "run stopped with no owner signal and no halt record"},
+            {"halted": abandoned_runs.HALTED_KIND, "sizing_rel": abandoned_runs._run_sizing(rec), "reason": halted_run.released_reason(op, session_id, "run stopped with no owner signal and no halt record")},
         ):
             return False
     except Exception:  # noqa: BLE001 -- doubt leaves the run untouched
         return False
-    run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=abandoned_runs.HALTED_KIND)
+    abandoned_runs.write_dead_outcome(root, run_id)
     return True
 
 
@@ -158,6 +162,35 @@ def _terminal_reason(rdir: Path, marker: Optional[dict]) -> Optional[str]:
     if marker and marker.get("status") == halted_run.STATUS_SUPERSEDED:
         return RELEASE_RECORDED_SUPERSEDED
     return None
+
+
+def _forget_superseded_path(root: Path, rdir: Path, run_id: str, marker: dict, rel: str, reason: str, session_id: str) -> None:
+    """Drop `rel` from a superseded run's withheld map and halt-withheld entry; writes nothing when neither names it."""
+    from coordinator_core.ops.dispatch_emit import halted_run, halted_withheld_index
+    from coordinator_core.ops.dispatch_emit.halted_hold_release import RELEASED_PATHS_FIELD
+
+    artifacts = marker.get("run_artifacts") if isinstance(marker.get("run_artifacts"), dict) else {}
+    withheld = artifacts.get("withheld") if isinstance(artifacts.get("withheld"), dict) else {}
+    keys = {k for k in withheld if _norm(k) == rel}
+    entry = halted_withheld_index.run_entry(root, run_id)
+    listed = entry is not None and any(_norm(p) == rel for p in entry.paths)
+    if keys or listed:
+        released = marker.get(RELEASED_PATHS_FIELD)
+        halted_run._write(rdir, {
+            **marker,
+            "run_artifacts": {**artifacts, "withheld": {k: v for k, v in withheld.items() if k not in keys}},
+            RELEASED_PATHS_FIELD: {
+                rel: _release_record(reason, session_id),
+                **(released if isinstance(released, dict) else {}),  # the first reason given for a path stays
+            },
+        })
+    if listed:
+        # invariant: the old `at_ns` stays older than the marker; a fresh entry reads as a still-halted run.
+        halted_withheld_index.add_run(root, run_id, [p for p in entry.paths if _norm(p) != rel], at_ns=entry.at_ns)
+
+
+def _release_record(reason: str, session_id: str) -> dict:
+    return {"reason": reason, "session": session_id, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
 def _path_not_held(rdir: Path, marker: dict, rel: str) -> Optional[tuple]:
@@ -247,12 +280,14 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         marker = halted_run.read_strict(rdir)
         terminal = _terminal_reason(rdir, marker)
         if terminal:
+            if terminal == RELEASE_RECORDED_SUPERSEDED:
+                _forget_superseded_path(Path(root), rdir, run_id, marker, rel, reason.strip(), session_id)
             return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": terminal}
         if not marker:
             orphan = _release_never_staged(root, rdir, run_id, rel, reason.strip(), session_id)
             if orphan is not None:
                 return orphan
-            if settle_stopped(Path(root), run_id):
+            if settle_stopped(Path(root), run_id, session_id=session_id):
                 reply = release_path(root, run_id, path, reason, session_id)
                 from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
 
@@ -271,17 +306,21 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         artifacts = marker.get("run_artifacts") if isinstance(marker.get("run_artifacts"), dict) else {}
         withheld = artifacts.get("withheld") if isinstance(artifacts.get("withheld"), dict) else {}
         keys = [k for k in withheld if _norm(k) == rel]
-        released[rel] = {
-            "reason": reason.strip(),
-            "session": session_id,
-            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
+        released[rel] = _release_record(reason.strip(), session_id)
         marker["run_artifacts"] = {**artifacts, "withheld": {k: v for k, v in withheld.items() if k not in keys}}
         marker[RELEASED_PATHS_FIELD] = released
         halted_run._write(rdir, marker)
-        return _with_park_reevaluation(
+        reply = _with_park_reevaluation(
             root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": True, "reason": reason.strip()}
         )
+        from coordinator_core.ops.dispatch_emit import abandoned_runs
+
+        if abandoned_runs.end_released(Path(root), run_id, OP_NAME, session_id):
+            from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
+
+            committed = commit_run_record(Path(root), Path(root), run_id, f"warp: record released run {run_id}")
+            return {**reply, "record_commit": committed} if committed else reply
+        return reply
     except Exception as exc:  # noqa: BLE001 -- unreadable record or bad run id: the hold stands
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

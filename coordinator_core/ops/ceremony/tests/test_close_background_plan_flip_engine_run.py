@@ -109,6 +109,30 @@ def test_flip_stamps_on_an_engine_result(tmp_path, status, on_criterion):
     assert _implemented(root)
 
 
+@pytest.mark.parametrize("bound", [True, False])
+def test_flip_is_held_on_a_command_pass_that_no_longer_binds(tmp_path, monkeypatch, bound):
+    from coordinator_core.ops.dispatch_emit import falsifier_job
+
+    monkeypatch.setattr(falsifier_job, "declared_paths", lambda *a: ["a.txt"])
+    engine = {"status": "pass", "reason": "r", "how": "`x`"}
+    if bound:
+        engine.update(commit="c" * 40, blobs={"a.txt": "0" * 40})
+    root, result = _flip(tmp_path, criterion=_criterion(engine=engine))
+    assert result.status == "failed" and "dispatch.terminal_commit" in result.detail
+    assert not _implemented(root)
+
+
+def test_flip_stamps_a_command_pass_that_still_binds(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import falsifier_job
+
+    monkeypatch.setattr(falsifier_job, "declared_paths", lambda *a: [])
+    monkeypatch.setattr(falsifier_job, "stale_reason", lambda *a: None)
+    engine = {"status": "pass", "reason": "r", "how": "`x`", "commit": "c" * 40, "blobs": {}}
+    root, result = _flip(tmp_path, criterion=_criterion(engine=engine))
+    assert result.status == "ran", result.detail
+    assert _implemented(root)
+
+
 def _engine_on_record(root: Path) -> dict:
     from coordinator_core.ops.dispatch_emit.completion_gate import recorded_engine_run
 

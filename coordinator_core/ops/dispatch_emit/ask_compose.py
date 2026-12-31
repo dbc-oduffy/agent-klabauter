@@ -77,9 +77,13 @@ from coordinator_core.ops.dispatch_emit.reply_sidecar import (
     VERIFY_REPLY_JS,
 )
 from coordinator_core.ops.dispatch_emit import emit as _emit
+from coordinator_core.ops.dispatch_emit import script_tier_admission as _tier_admission
 from coordinator_core.ops.dispatch_emit.ask_compose_split import FAILURE_NAMES as _SPLIT_FAILURE_NAMES, SplitRefused as _SplitRefused, split_over_cap as _split_over_cap
 from coordinator_core.ops.dispatch_emit.executor_error_halt import HALT_EXECUTOR_ERROR as _EXECUTOR_ERROR_HALT_KIND
-from coordinator_core.ops.dispatch_emit.small_ask_lane import S_PLAN_AUTHOR_MODEL, SMALL_ARM_CODE_REVIEWERS
+from coordinator_core.ops.dispatch_emit.small_ask_lane import (
+    S_PLAN_AUTHOR_MODEL, SMALL_ARM_CODE_REVIEWERS,
+    approved_s_plan_author_selection, bind_s_plan_author_selection,
+)
 from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_engine_facts_clause
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM as _CONSUMED_RETURNS_PARAM
 from coordinator_core.ops.dispatch_emit import run_end_validation as _run_end_validation
@@ -311,7 +315,7 @@ from coordinator_core.ops.dispatch_emit import route_dispatch_js as _route_js
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit.design_route import DESIGN_ROUTE_KEY, STAGE_REFUSAL_PREFIX, next_action as _design_next_action
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import FANOUT_OP, run_parent_copy_rel
-from coordinator_core.ops.dispatch_emit.judgment_halt import pull_split_prompt, rule_and_refire_next_action_js
+from coordinator_core.ops.dispatch_emit.judgment_halt import PULL_SPLIT_INTRO, pull_split_tail, rule_and_refire_next_action_js
 from coordinator_core.ops.dispatch_emit.ask_plan_blitz import STAGE_FN as _PLAN_BLITZ_FN
 from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines as _strip_comment_lines
 from coordinator_core.ops.dispatch_emit.script_text import strip_docblocks as _strip_docblocks
@@ -520,13 +524,29 @@ _RESUME_REVIEW_PATHS_CALL_JS = _RESUME_REVIEW_PATHS_FN + "()"
 _RESUME_REVIEW_PATHS_DECL_JS = f"  const {_RESUME_REVIEW_PATHS_FN} = () => {_RESUME_REVIEW_PATHS_JS};"
 _SCOUT_SCHEMA = SCOUT_SCHEMA  # tests/test_ask_compose.py reads this name
 _BLITZ_TRAIL = "blitz"
+#: The label of the leg that applies the last review round's findings in place, with no further review.
+_APPLY_LAST_LABEL = "plan-apply-last-round"
+#: JS: the trail directory of the next review wave; `_askRounds` is a `var`, so the top-level `_blitzCall` arrow reads it.
+_NEXT_TRAIL_JS = f"(_askRounds > 0 ? 'blitz-r' + (_askRounds + 1) : '{_BLITZ_TRAIL}')"
+
+
+def _review_budget(repo_root: str, sizing_rel: Optional[str], run_id: str, prior_run_ids: Sequence[str]) -> dict:
+    """`plan_review_rounds.budget` over every run of the ask's sizing; the empty budget with no sizing file."""
+    from coordinator_core.ops.dispatch_emit import halted_run, plan_review_rounds
+
+    root = Path(repo_root)
+    if not sizing_rel or not (root / sizing_rel).is_file():
+        return {"used": 0, "plan": None, "replan_reason": None, "findings": []}
+    want = sizing_rel.replace("\\", "/").lstrip("./")
+    others = list(halted_run.bound_runs(root, want)) or _same_sizing_predecessors(root, want, run_id)
+    return plan_review_rounds.budget(root, want, [run_id, *prior_run_ids, *others])
 def _invoke() -> str:
     return settings_bin_cmd("coordinator-invoke")
 
 
 #: trap: the harness approves a compound command part by part, so a headless child halts on the op part.
 _SINGLE_COMMAND = (
-    "Issue it as one single command, never chained with `;`, `&&` or `|` and never after a `cd` or `Set-Location`."
+    "Issue it as a single command, never chained with `;`, `&&` or `|`, never after `cd` or `Set-Location`."
 )
 
 
@@ -749,6 +769,8 @@ _OVERFLOW_STAGE_FLOORS = (300, 150)
 #: invariant: the degrade pass's literal-run floor stays above a compact-staging pointer (~40 bytes), or staging nets no cut.
 _DEGRADE_STAGE_FLOOR = 64
 _DEGRADE_RESIDUAL_MIN_BODY_BYTES = 120
+#: A script this close under the runner cap is recomposed once in the spill form, so a small edit never leaves it larger than an over-cap one.
+_NEAR_CAP_BYTES = 16384
 _DEGRADED: contextvars.ContextVar[bool] = contextvars.ContextVar("ask_degraded", default=False)
 #: True while the final spill pass composes: a degraded script still over the runner cap, recomposed once with static staged-read chains merged and residual prose staged whole.
 _SPILL: contextvars.ContextVar[bool] = contextvars.ContextVar("ask_spill", default=False)
@@ -875,6 +897,7 @@ def _staging_scope(fn: Callable[..., str]) -> Callable[..., str]:
 
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> str:
+        provenance = _tier_admission.begin_compose(kwargs["repo_root"], kwargs["run_id"])
         token = _ACTIVE_STAGER.set(None)
         sink_token = _ACTIVE_SINK.set(None)
         values = _RUN_VALUES.set(tuple(kwargs.get(k) for k in _RUN_VALUE_KEYS) + _run_extra_values(kwargs))
@@ -888,6 +911,7 @@ def _staging_scope(fn: Callable[..., str]) -> Callable[..., str]:
                 return fn(*args, **kwargs)
         finally:
             _XS_ROW_LITERALS.reset(xs_literals)
+            _tier_admission.end_compose(provenance)
             _XS_MINIMAL.reset(xs_min)
             _XS_FIRE_LEGS.reset(fire_legs)
             _halt_refire.RESUME_SESSION_ID.reset(session)
@@ -965,6 +989,34 @@ def _degraded_compose(fn: Callable[..., str], args: tuple, kwargs: dict[str, Any
         _STAGE_FLOOR.reset(floor_token)
 
 
+def _spilled_when_near_cap(
+    fn: Callable[..., str], args: tuple, kwargs: dict[str, Any], script: str, before: dict[str, Any]
+) -> str:
+    """``script``, or its `_SPILL` recompose when ``script`` is within `_NEAR_CAP_BYTES` of the runner cap and that one is smaller.
+
+    ``before`` is the sink on entry to the tier; the sink ends holding the bodies of the script returned."""
+    size = delivered_size(script)
+    if size <= _emit._WORKFLOW_SCRIPT_BYTE_CAP - _NEAR_CAP_BYTES:
+        return script
+    sink = kwargs["staged_out"]
+    kept = dict(sink)
+    sink.clear()
+    sink.update(before)
+    tokens = [(var, var.set(value)) for var, value in ((_STAGE_FLOOR, _DEGRADE_STAGE_FLOOR), (_DEGRADED, True), (_SPILL, True))]
+    try:
+        smaller = fn(*args, **kwargs)
+        if delivered_size(smaller) < size:
+            return smaller
+    except _OverCap:
+        pass
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+    sink.clear()
+    sink.update(kept)
+    return script
+
+
 def _overflow_tier(fn: Callable[..., str]) -> Callable[..., str]:
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> str:
@@ -994,7 +1046,7 @@ def _overflow_tier(fn: Callable[..., str]) -> Callable[..., str]:
                         return _degraded_compose(fn, args, kwargs)
                 else:
                     if best is None or delivered_size(script) <= best[0]:
-                        return script
+                        return _spilled_when_near_cap(fn, args, kwargs, script, before)
                 sink.clear()
                 sink.update(best[2])
                 return best[1]
@@ -1044,6 +1096,7 @@ def _agent(
     op_id: Optional[str] = None,
     gate_manifest_run: Optional[str] = None,
     host_prompt_expr: Optional[str] = None,
+    s_plan_author_selected: bool = False,
 ) -> str:
     """One `agent(...)` call expression; the prompt ends with the sidecar clause keyed by ``run_id`` and ``label``.
 
@@ -1068,7 +1121,9 @@ def _agent(
         return f"{XS_NO_LEG_FN}({_lit(label)})"
     effort = effort or (None if label.startswith("objective-") else _declared_effort(label, agent_type, agent_model))
     effort_opt = f"effort: {_lit(effort)}, " if effort else ""
-    model_opt = f"{_emit._model_opt(agent_type, agent_model, cheaper_ok=agent_type == _PLAN_AUTHOR_AGENT_TYPE)}, "
+    with bind_s_plan_author_selection(s_plan_author_selected):
+        model_opt = f"{_emit._model_opt(agent_type, agent_model, cheaper_ok=agent_type == _PLAN_AUTHOR_AGENT_TYPE)}, "
+    site_marker = _tier_admission.site_marker() if s_plan_author_selected else ""
     op_opt = f"op_id: {_lit(op_id)}, " if op_id else ""
     if sidecar_label_js:
         clause = _sidecar.sidecar_clause_js("ask", run_id, sidecar_label_js)
@@ -1105,7 +1160,7 @@ def _agent(
         schema_js = schema_js.replace(dumped, f"_verifyItemsSchema({dumped})", 1)
     gate_opt = f"gateManifestRunId: {_lit(gate_manifest_run)}, " if gate_manifest_run else ""
     return (
-        f"agent(({prompt_expr}) + {clause}, {{ label: {_lit(label)}, phase: {_lit(phase)}, "
+        f"agent(({prompt_expr}) + {clause}, {site_marker}{{ label: {_lit(label)}, phase: {_lit(phase)}, "
         f"agentType: {_lit(_emit._degrade_agent_type(agent_type, agent_type_host))}, {model_opt}{effort_opt}{op_opt}"
         f"{gate_opt}schema: {schema_js} }})"
     )
@@ -1271,6 +1326,8 @@ _BLITZ_PIVOT_PULLED_JS = (
     "(Array.isArray(p.reviews ?? p.reviewVerdicts) ? (p.reviews ?? p.reviewVerdicts) : [])"
     ".some((r) => r && r.reviewer !== 'premise-check' && String(r.verdict ?? '').toUpperCase() === 'PIVOT')))"
 )
+#: The call that stands for `_BLITZ_PIVOT_PULLED_JS` where a script spells it twice or more (`_SHARED_EXPRS`).
+_BLITZ_PIVOT_CALL_JS = "_blitzPivot(typeof _blitz !== 'undefined' ? _blitz : null)"
 #: Object-spread that marks a halt record `pivot: true` (`RESUME_LEDGER_PIVOT_FIELD`) while a pulled review is PIVOT.
 _PIVOT_HALT_SPREAD_JS = f"...({_BLITZ_PIVOT_PULLED_JS} ? {{ {RESUME_LEDGER_PIVOT_FIELD}: true }} : {{}}), "
 #: The pivot clause of the ledger-replan prompt, in place of `_LEDGER_REPLAN_ADD_ONLY_CLAUSE`.
@@ -1290,13 +1347,13 @@ _LEDGER_REPLAN_ADD_ONLY_CLAUSE = (
 #: The pulled entry's reason, coverage, reviews and gate report, appended to both pull-handling prompts.
 _PULL_DATA_JS = _cat(
     "\n\nPull reason:\n",
-    "js:String(_pulledEntry.reason ?? '')",
+    "js:String(p.reason ?? '')",
     "\n\nPull coverage: ",
-    "js:JSON.stringify(_pulledEntry.coverage ?? null)",
+    "js:JSON.stringify(p.coverage ?? null)",
     "\nPull reviews: ",
-    "js:JSON.stringify(_pulledEntry.reviews ?? null)",
+    "js:JSON.stringify(p.reviews ?? null)",
     "\n\nGate report (read it first):\n",
-    "js:String(_pulledEntry.prepGateReport ?? '(none)')",
+    "js:String(p.prepGateReport ?? '(none)')",
 )
 _PLAN_AUTHOR_EFFORT = "low"
 
@@ -1655,20 +1712,24 @@ _ANCHOR_PREMISES_SENTENCE = (
 )
 #: Appended to the plan-revise and ledger-replan prompts: the author edits the plan it is handed.
 _EDIT_IN_PLACE_NO_REREAD = (
-    " Work from the existing plan and the findings, premise-check and prior-art outputs carried "
-    "here: re-reading the repo as a fresh author is the cost this leg avoids. Open a file only to "
-    "check a path or symbol a finding or row names, and keep every plan row and section the "
-    "findings do not touch byte-for-byte."
+    " Work from the plan and the findings, premise-check and prior-art outputs carried here; never "
+    "re-read the repo as a fresh author. Open a file only to check a path or symbol a finding or row "
+    "names, and keep every row and section the findings do not touch byte-for-byte."
 )
+
+
+def _carried_outputs_js(plan_js: str) -> str:
+    """JS text naming the run's prior-art and premise-check sidecars beside the plan at `plan_js`."""
+    base = f"String({plan_js}).replace(/\\\\/g, '/').replace(/\\.md$/, '')"
+    return f"((_b) => _b + '.prior-art-check.md and ' + _b + '.premise-check.md.')({base})"
 
 
 def _carried_outputs_part(plan_js: str) -> str:
     """A `js:` part naming the run's prior-art and premise-check sidecars beside the plan at `plan_js`:
     paths to read, not to re-run."""
-    base = f"String({plan_js}).replace(/\\\\/g, '/').replace(/\\.md$/, '')"
     return (
         "js:' Existing check outputs, read them if present and never re-run the checks: "
-        f"' + ((_b) => _b + '.prior-art-check.md and ' + _b + '.premise-check.md.')({base})"
+        f"' + {_carried_outputs_js(plan_js)}"
     )
 
 
@@ -1714,7 +1775,7 @@ LITERAL_TEST_PATHS_CLAUSE = (
 )
 
 EXIT_CRITERION_RULES_CLAUSE = (
-    " The exit_criterion names no test tier and no tier-valued argument; "
+    " The exit_criterion names no test tier or tier-valued argument; "
     f"word verification as \"{SUITE_TIER_REMEDIATION}\"."
 )
 #: The scout's alone: a reworded criterion keeps the limit it already states.
@@ -2197,8 +2258,7 @@ _LEDGER_CHECK_SCHEMA = _obj(
 )
 _LEDGER_ITEMS_RULES = (
     f"Status 'deferred' carries {DEFERRER_KEY}, {DEFERRAL_REASON_KEY} and {BLOCKING_RUNS_KEY} (the run ids it waits on), "
-    "all three; a row whose origin is pm_verbatims takes only 'met' or 'not_met' from you, because only a recorded "
-    "ruling may defer a verbatim row. "
+    "all three; a pm_verbatims row takes only 'met' or 'not_met' from you: only a recorded ruling defers one. "
     "Rows under the ledger's Out of scope heading are ruled out: give them no item. "
     "A row citing an external design original (claude.ai artifact or board URL) is met only after you "
     "read the original itself, named in originals_read; a capture on disk is not the original. "
@@ -2389,17 +2449,22 @@ VERIFY_ITEM_MISSING = "verify-item-missing"
 VERIFY_ITEM_OUT_OF_BOUND = "verify-item-out-of-bound"
 #: The ledger rows the verify leg owes an item for: the stage's ledger ids plus the late ids; empty when
 #: no id is on record or all are ruled out. Read at call time, so a late id joins the next ask.
+_LEDGER_IDS_BASE_JS = (
+    "(_manifest?.ledger_item_ids?.length ? _manifest.ledger_item_ids : "
+    f"(_gate.{RESUME_LEDGER_KEY}?.ledger_item_ids ?? _manifest?.ledger_item_ids ?? null))"
+)
+_WITH_LATE_IDS_JS = "(Array.isArray(_b) ? [...new Set([..._b, ..._verifyLateIds])] : [])"
 VERIFY_OWED_IDS_JS = (
-    "const _vOwedIds = () => { const _b = _manifest?.ledger_item_ids?.length ? _manifest.ledger_item_ids : "
-    f"(_gate.{RESUME_LEDGER_KEY}?.ledger_item_ids ?? _manifest?.ledger_item_ids ?? null); "
-    "return Array.isArray(_b) ? [...new Set([..._b, ..._verifyLateIds])] : []; };"
+    f"const _vOwedIds = () => {{ const _b = {_LEDGER_IDS_BASE_JS}; "
+    f"return {_WITH_LATE_IDS_JS}; }};"
 )
 #: Builds the verify reply's `items` schema from the owed list: minItems and one `contains` per owed id.
 #: Trap: the reply check in `VERIFY_EMPTY_RETRY_JS` and the ledger halt is authoritative; this schema only tells the verifier.
-VERIFY_ITEMS_SCHEMA_JS = (
-    "const _verifyItemsSchema = (_s) => { const _o = _vOwedIds(); return _o.length ? { ..._s, minItems: _o.length, "
-    "allOf: _o.map((id) => ({ contains: { type: 'object', properties: { id: { const: id } }, required: ['id'] } })) } : _s; };"
+_ITEMS_SCHEMA_OF_JS = (
+    "(_o.length ? { ..._s, minItems: _o.length, "
+    "allOf: _o.map((id) => ({ contains: { type: 'object', properties: { id: { const: id } }, required: ['id'] } })) } : _s)"
 )
+VERIFY_ITEMS_SCHEMA_JS = f"const _verifyItemsSchema = (_s) => {{ const _o = _vOwedIds(); return {_ITEMS_SCHEMA_OF_JS}; }};"
 #: JS refusing a judge `deferred` item lacking its three fields or on a `pm_verbatims` row: `_vBad` names them for the
 #: shared single re-ask; `VERIFY_DEFERRED_REFUSE_JS` turns any still refused after it into `not_met`.
 _VERIFY_DEFERRED_FIELDS_JS = f"['{DEFERRER_KEY}', '{DEFERRAL_REASON_KEY}', '{BLOCKING_RUNS_KEY}']"
@@ -2847,6 +2912,12 @@ def _resume_plan_halt_js(g: str) -> str:
     )
 
 
+#: JS statement: take the gate's `resume_plan` as the plan, or halt on a malformed one.
+_ADOPT_RESUME_PLAN_JS = (
+    f"if ({_RESUME_PLAN_SHAPE_JS}(_gate.resume_plan)) {{ _planRel = _gate.resume_plan; }} else {{ {_resume_plan_halt_js('_gate')} }}"
+)
+
+
 def _review_only_stage_params(js: str, review_only: bool) -> str:
     """`js` (text holding `dispatch.ask_stage` params objects, JS or JSON) with `review_only: true` in each
     one when the script is review-only, else unchanged. Every stage-op site passes through it."""
@@ -3249,6 +3320,9 @@ def measured_rev_native_launcher() -> str:
     return settings_home_selection().root.as_posix() + "/bin/coordinator-invoke.exe"
 
 
+_MEASURED_REV_PARAMS_JS = "JSON.stringify({run_id: _runId, paths: _manifest.review_declared_paths ?? []})"
+
+
 def _measured_instruction_js(repo_root: Optional[str]) -> str:
     from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_OP
 
@@ -3256,8 +3330,7 @@ def _measured_instruction_js(repo_root: Optional[str]) -> str:
     if _VERIFIER_POWERSHELL:
         invoke = measured_rev_native_launcher()
     repo = " --repo " + _verifier_quote(Path(repo_root).as_posix()) if repo_root else ""
-    params = "JSON.stringify({run_id: _runId, paths: _manifest.review_declared_paths ?? []})"
-    command = _lit(f"{invoke} {MEASURED_REV_OP} ") + " + " + _verifier_arg_js(params) + " + " + _lit(repo)
+    command = _lit(f"{invoke} {MEASURED_REV_OP} ") + " + " + _verifier_arg_js(_MEASURED_REV_PARAMS_JS) + " + " + _lit(repo)
     return _cat("First run `", "js:(" + command + ")", "`; it returns a candidate commit sha. ")
 
 
@@ -3878,7 +3951,8 @@ def _review_blocked_halt_js(
         + _test_blockers_js(
             reverify_expr,
             "_rv",
-            f"((typeof _manifest !== 'undefined' && _manifest) ? _manifest.{OWN_DIFF_PATHS_FIELD} : null)",
+            f"((typeof _manifest !== 'undefined' && _manifest?.{OWN_DIFF_PATHS_FIELD}) ? "
+            f"[..._manifest.{OWN_DIFF_PATHS_FIELD}, ...(_sc?.widened ?? [])] : null)",
             unscoped_when_no_own=True,
         )
         + "    if (_rvOutOfAsk.length && typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object') "
@@ -3921,7 +3995,9 @@ _REVIEW_RECOVER_JS = r"""
   __PROGRESSED__
   __FLAKES__
   const _hfPosix = (p) => { let s = String(p).replace(/\\/g, '/'); while (s.startsWith('./')) s = s.slice(2); return s; };
-  const _hfWidenable = (p) => /(^|\/)(tests?\/[^/]+|test_[^/]*\.py|[^/]*_test\.py)$/.test(p)
+  const _hfList = (v) => (Array.isArray(v) ? v : []);
+  const _hfJoin = (a, b) => JSON.stringify([...new Set([...a, ...b])]);
+  const _hfWidenable = (p) => /(^|\/)(tests?\/[^/]+|__tests__\/[^/]+|test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$/.test(p)
     && !/^(state|\.git)\//i.test(p) && !/(^|\/)(CLAUDE\.md|coordinator\.local\.md)$/i.test(p) && !p.startsWith('..') && !/^([A-Za-z]:|\/)/.test(p);
   const _fixLeg = (gapsText, slicesText, fpText) => __FIXCALL__;
   const _reverifyLeg = async (idsText, fpText, slicesText) => {
@@ -3929,6 +4005,10 @@ _REVIEW_RECOVER_JS = r"""
     const _r = await (__REVERIFYCALL__);
     if (_r?.test) _r.test.sample = _smp;
     return _r;
+  };
+  const _leg = async (name, call) => {
+    try { return await call(); }
+    catch (e) { if (!_usageHalted(e)) log(name + ' leg threw: ' + String((e && e.message) ?? e)); return null; }
   };
   const _infraFixable = (v) => !!v && typeof v === 'object' && v.tests_run === 0 && __INFRAFIXABLE__(v);
   const _infraFix = async (v) => {
@@ -3943,21 +4023,11 @@ _REVIEW_RECOVER_JS = r"""
     if (_ofcPath && !footprint.includes(_ofcPath) && typeof _planRel === 'string' && _planRel) {
       const admitSet = [_ofcPath]; const admitPaths = JSON.stringify(admitSet); const admitN = 'fp' + (_infraAdmitted.length + 1);
       const admitTitle = ('Own footprint: write ' + String(_ofc.symbol ?? 'the needed symbol') + ' into ' + _ofcPath).slice(0, 160);
-      let ar = null;
-      try { ar = await _scopeAdmitLeg(admitPaths, admitN, admitTitle, admitSet, _admitBody(gapsText, '[]', detail)); }
-      catch (e) {
-        if (_usageHalted(e)) return false;
-        log('own-footprint admit leg threw: ' + String((e && e.message) ?? e));
-      }
+      const ar = await _leg('own-footprint admit', () => _scopeAdmitLeg(admitPaths, admitN, admitTitle, admitSet, _admitBody(gapsText, '[]', detail)));
       if (_halted) return false;
       if (ar && typeof ar === 'object' && ar.applied === true && _admitKept(ar, admitSet).includes(_ofcPath)) { _infraAdmitted.push(_ofcPath); footprint.push(_ofcPath); log('own-footprint admit: added a plan row for ' + _ofcPath); }
     }
-    let r = null;
-    try { r = await _fixLeg(gapsText, '[]', JSON.stringify(footprint)); }
-    catch (e) {
-      if (_usageHalted(e)) return false;
-      log('halt-fix infra leg threw: ' + String((e && e.message) ?? e));
-    }
+    const r = await _leg('halt-fix infra', () => _fixLeg(gapsText, '[]', JSON.stringify(footprint)));
     if (_halted || !r || typeof r !== 'object' || r.status === 'SCOPE') return false;
     return r.status === 'DONE' || (Array.isArray(r.paths) && r.paths.length > 0);
   };
@@ -3975,15 +4045,10 @@ _REVIEW_RECOVER_JS = r"""
       const footprint = [...new Set([...(_manifest?.review_declared_paths ?? []), ..._infraAdmitted].map(_hfPosix))];
       const idsText = JSON.stringify(stale ? [] : (Array.isArray(_manifest?.test_targets) ? _manifest.test_targets : []));
       const fpText = JSON.stringify(footprint); const slicesText = '[]';
-      let rv = null;
-      try { rv = await _reverifyLeg(idsText, fpText, slicesText); }
-      catch (e) {
-        if (_usageHalted(e)) return;
-        log('halt-reverify infra leg threw: ' + String((e && e.message) ?? e));
-      }
+      const rv = await _leg('halt-reverify infra', () => _reverifyLeg(idsText, fpText, slicesText));
       if (_halted) return;
       if (rv && rv.test && typeof rv.test === 'object' && (rv.test.status_after === 'pass' || (Array.isArray(rv.test.failing) && rv.test.failing.length))) {
-        _reviewReverify = { ...rv.test, pre_existing: [...new Set((Array.isArray(rv.test.pre_existing) ? rv.test.pre_existing : []).map(String))] };
+        _reviewReverify = { ...rv.test, pre_existing: [...new Set(_hfList(rv.test.pre_existing).map(String))] };
         if (typeof _legStale !== 'undefined') _legStale = null;
       }
       if (stale) return;
@@ -3992,11 +4057,12 @@ _REVIEW_RECOVER_JS = r"""
   const _reviewRecover = async () => {
     if (_gate.arm === __XS__) return;
     const flaky = [];
-    const asMap = (v) => { const o = {}; if (v && typeof v === 'object' && !Array.isArray(v)) for (const [k, x] of Object.entries(v)) o[_hfPosix(k)] = x ? String(x) : ''; return o; };
-    const siblingOf = (rv) => new Set((rv && Array.isArray(rv.sibling_owned) ? rv.sibling_owned : []).map((n) => _hfPosix(String(n))));
+    const mapOf = (v, f) => { const o = {}; if (v && typeof v === 'object' && !Array.isArray(v)) for (const [k, x] of Object.entries(v)) o[_hfPosix(k)] = f(x); return o; };
+    const asMap = (v) => mapOf(v, (x) => (x ? String(x) : ''));
+    const siblingOf = (rv) => new Set((rv && _hfList(rv.sibling_owned)).map((n) => _hfPosix(String(n))));
     const mergeAttributed = (recs) => {
       if (!_reviewReverify || typeof _reviewReverify !== 'object' || !recs.length) return;
-      const have = Array.isArray(_reviewReverify.foreign_attributed) ? _reviewReverify.foreign_attributed : [];
+      const have = _hfList(_reviewReverify.foreign_attributed);
       const seen = new Set(have.map((a) => a && _hfPosix(a.node_id)));
       _reviewReverify.foreign_attributed = [...have, ...recs.filter((a) => !seen.has(_hfPosix(a.node_id)))];
       _foreignReds = [...new Set([..._foreignReds, ...recs.map((a) => a.node_id)])];
@@ -4007,6 +4073,15 @@ _REVIEW_RECOVER_JS = r"""
       const ruled = asMap(rv.ruled_foreign);
       mergeAttributed([...siblingOf(rv)].map((n) => ({ node_id: n, sha: null, session: ruled[n] || null })));
     };
+    const carry = (test, more = []) => {
+      const prior = (_reviewReverify && typeof _reviewReverify === 'object') ? _reviewReverify : {};
+      _reviewReverify = { ...test, pre_existing: [...new Set([test, prior].flatMap((v) => _hfList(v.pre_existing).map(String)))] };
+      for (const k of ['sibling_owned', 'ruled_foreign', ...more]) if (prior[k] && !test[k]) _reviewReverify[k] = prior[k];
+      if (more.length && g.owned.length) Object.assign(_reviewReverify, { status_after: 'fail', failing: [...new Set([..._hfList(test.failing), ...g.owned])],
+        failing_detail: [..._hfList(test.failing_detail), ..._hfList(prior.failing_detail).filter((d) => d?.node_id && g.owned.includes(_hfPosix(d.node_id)))] });
+      if (typeof _legStale !== 'undefined') _legStale = null;
+    };
+    const widened = []; const ownPaths = () => [...(_manifest?.review_declared_paths ?? []), ...widened];
     const gapsOf = () => {
       const rv = (_reviewReverify && typeof _reviewReverify === 'object' && !__LEGSTALE__) ? _reviewReverify : null;
       const excluded = new Set([...(rv?.pre_existing ?? []), ...(rv?.kept ?? []), ...(rv?.renamed_node ?? []), ...__INFRAFAULTIDS__(rv)].map(String));
@@ -4018,8 +4093,8 @@ _REVIEW_RECOVER_JS = r"""
       const reverifyForeign = failing.filter((n) => fr.has(_hfPosix(n)));
       failing = failing.filter((n) => !fr.has(_hfPosix(n)));
       const gone = new Set((Array.isArray(rv?.failing_detail) ? rv.failing_detail : []).filter((d) => d && d.node_id && /^\s*(?:ERROR:\s*)?not found:/im.test(String(d.message ?? ''))).map((d) => _hfPosix(d.node_id)));
-      const ownFiles = new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix));
-      failing = failing.filter((n) => !(gone.has(_hfPosix(n)) && ownFiles.has(_hfPosix(n.split('::')[0]))));
+      const lost = failing.filter((n) => gone.has(_hfPosix(n)));
+      if (lost.length) { rv.renamed_node = [...(rv.renamed_node ?? []), ...lost]; failing = failing.filter((n) => !lost.includes(n)); }
       if (rv && failing.length) {
         const [, found] = classifyFlakes({ ...rv, failing }, _runId);
         const fids = new Set(found.map((f) => f.node_id));
@@ -4028,12 +4103,12 @@ _REVIEW_RECOVER_JS = r"""
       }
       const detail = new Map();
       for (const d of (Array.isArray(rv?.failing_detail) ? rv.failing_detail : [])) if (d && d.node_id) detail.set(_hfPosix(d.node_id), String(d.message ?? ''));
-      const split = classifyReds(failing, _manifest?.review_declared_paths ?? [], { detail, pre_existing: rv?.pre_existing ?? [], passed_at_base: rv?.passed_at_base ?? [], diff_named: Array.isArray(rv?.diff_named) ? rv.diff_named : [], reverted: Array.isArray(rv?.reverted) ? rv.reverted : [] });
+      const split = classifyReds(failing, ownPaths(), { detail, pre_existing: rv?.pre_existing ?? [], passed_at_base: rv?.passed_at_base ?? [], diff_named: Array.isArray(rv?.diff_named) ? rv.diff_named : [], reverted: Array.isArray(rv?.reverted) ? rv.reverted : [] });
       const ownedTxt = split.owned.map((n) => n + ': ' + (((detail.get(n) ?? '').trim().split('\n')[0] ?? '').trim().slice(0, 300) || 'no failure message recorded (see test sidecar)'));
-      const slices = (Array.isArray(_reviewWave) ? _reviewWave : []).filter((w) => w && (w.verdict === 'WARN' || __BLOCKED__) && (w.findings ?? 0) > (w.applied ?? 0))
+      const slices = _hfList(_reviewWave).filter((w) => w && (w.verdict === 'WARN' || __BLOCKED__) && (w.findings ?? 0) > (w.applied ?? 0))
         .map((w) => ({ slice_id: w.slice_id ?? null, findings: w.findings, applied: w.applied ?? 0, sidecar_path: w.sidecar_path ?? null }));
       const foreign = [...reverifyForeign, ...failing.filter((n) => split.foreign.includes(_hfPosix(n)))];
-      return { owned: split.owned, ownedTxt, foreign, unverified: split.unverified, slices,
+      return { lost: lost.map(_hfPosix), bare: split.owned.filter((n) => !detail.get(n)?.trim() || /printed no exception or assertion detail/.test(detail.get(n))), owned: split.owned, ownedTxt, foreign, unverified: split.unverified, slices,
         keys: [...split.owned, ...slices.map((s) => 'slice:' + s.slice_id)] };
     };
     const applyForeign = (g) => {
@@ -4051,29 +4126,16 @@ _REVIEW_RECOVER_JS = r"""
     const _foreignRecover = async () => {
       if (_halted || !g.foreign.length) return;
       const asArr = (v) => (Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : [])).map(String);
-      const frMap = {};
-      for (const [k, v] of Object.entries((_reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.foreign_red && typeof _reviewReverify.foreign_red === 'object' && !Array.isArray(_reviewReverify.foreign_red)) ? _reviewReverify.foreign_red : {})) frMap[_hfPosix(k)] = asArr(v).map(_hfPosix);
+      const frMap = mapOf(_reviewReverify?.foreign_red, (v) => asArr(v).map(_hfPosix));
       const detailOf = (n) => {
-        const d = (Array.isArray(_reviewReverify?.failing_detail) ? _reviewReverify.failing_detail : []).find((x) => x && x.node_id && _hfPosix(x.node_id) === _hfPosix(n));
+        const d = (Array.isArray(_reviewReverify?.failing_detail) ? _reviewReverify.failing_detail : []).find((x) => x && x.node_id && _hfPosix(x.node_id) === n);
         return String(d?.message ?? '').trim().split('\n')[0].trim().slice(0, 300) || 'no failure message recorded (see test sidecar)';
       };
       const attributed = new Map(); const fwiden = []; const fneeds = [];
       let fstatus = 'exhausted'; let fattempts = 0; let fg = g.foreign.map(_hfPosix);
-      const frRuns = {};
-      for (const [k, v] of Object.entries((_reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.foreign_red_runs && typeof _reviewReverify.foreign_red_runs === 'object' && !Array.isArray(_reviewReverify.foreign_red_runs)) ? _reviewReverify.foreign_red_runs : {})) frRuns[_hfPosix(k)] = asArr(v);
-      const holdersOf = (n) => [...new Set(frRuns[_hfPosix(n)] ?? [])];
-      const carryForeign = (rvTest) => {
-        const prior = (_reviewReverify && typeof _reviewReverify === 'object') ? _reviewReverify : {};
-        const carried = (Array.isArray(prior.pre_existing) ? prior.pre_existing : []).map(String);
-        const measured = (Array.isArray(rvTest.pre_existing) ? rvTest.pre_existing : []).map(String);
-        _reviewReverify = { ...rvTest, pre_existing: [...new Set([...measured, ...carried])],
-          ...(prior.foreign_red && !rvTest.foreign_red ? { foreign_red: prior.foreign_red } : {}),
-          ...(prior.foreign_red_runs && !rvTest.foreign_red_runs ? { foreign_red_runs: prior.foreign_red_runs } : {}),
-          ...(prior.sibling_owned && !rvTest.sibling_owned ? { sibling_owned: prior.sibling_owned } : {}),
-          ...(prior.ruled_foreign && !rvTest.ruled_foreign ? { ruled_foreign: prior.ruled_foreign } : {}) };
-        if (typeof _legStale !== 'undefined') _legStale = null;
-      };
-      const ruledRuns = asMap(_reviewReverify && typeof _reviewReverify === 'object' ? _reviewReverify.ruled_foreign : null);
+      const frRuns = mapOf(_reviewReverify?.foreign_red_runs, asArr);
+      const holdersOf = (n) => [...new Set(frRuns[n] ?? [])];
+      const ruledRuns = asMap(_reviewReverify?.ruled_foreign);
       const ruledSet = new Set(fg.filter((n) => Object.prototype.hasOwnProperty.call(ruledRuns, n)));
       const ruledRec = [...ruledSet].map((n) => ({ node_id: n, sha: null, session: ruledRuns[n] || null }));
       fg = fg.filter((n) => !ruledSet.has(n));
@@ -4089,15 +4151,10 @@ _REVIEW_RECOVER_JS = r"""
       {
         const retestFp = [...new Set(fg.flatMap((n) => [_hfPosix(n.split('::')[0]), ...(frMap[n] ?? [])]))];
         const idsText = JSON.stringify(fg); const fpText = JSON.stringify(retestFp); const slicesText = '[]';
-        let rv = null;
-        try { rv = await _reverifyLeg(idsText, fpText, slicesText); }
-        catch (e) {
-          if (_usageHalted(e)) return;
-          log('halt-retest foreign leg threw: ' + String((e && e.message) ?? e));
-        }
+        const rv = await _leg('halt-retest foreign', () => _reverifyLeg(idsText, fpText, slicesText));
         if (_halted) return;
         if (rv && rv.test && typeof rv.test === 'object' && (rv.test.status_after === 'pass' || (Array.isArray(rv.test.failing) && rv.test.failing.length))) {
-          carryForeign(rv.test);
+          carry(rv.test, ['foreign_red', 'foreign_red_runs']);
           g = gapsOf(); applyForeign(g);
           fg = unruled(g.foreign);
           retestState = fg.length ? 'still-red' : 'green';
@@ -4136,12 +4193,7 @@ _REVIEW_RECOVER_JS = r"""
         const gapsText = JSON.stringify(fg.map((n) => n + ': ' + detailOf(n))); const slicesText = '[]';
         const idsText = JSON.stringify(fg); const fpText = JSON.stringify(foreignFp);
         fattempts = attempt;
-        let r = null;
-        try { r = await __FFIXCALL__; }
-        catch (e) {
-          if (_usageHalted(e)) return;
-          log('halt-fix foreign leg threw: ' + String((e && e.message) ?? e));
-        }
+        const r = await _leg('halt-fix foreign', () => __FFIXCALL__);
         if (_halted) return;
         if (!r || typeof r !== 'object') { fstatus = 'blocked'; break; }
         const att = (r.attribution && typeof r.attribution === 'object') ? r.attribution : null;
@@ -4149,23 +4201,18 @@ _REVIEW_RECOVER_JS = r"""
           const sha = att.sha ? String(att.sha) : null; const session = att.session ? String(att.session) : null;
           for (const n of (att.node_id ? [_hfPosix(att.node_id)] : fg)) attributed.set(n, { node_id: n, sha, session });
         }
-        const productPaths = (Array.isArray(r.paths) ? r.paths : []).map(_hfPosix).filter((p) => !ownNote(p));
+        const productPaths = _hfList(r.paths).map(_hfPosix).filter((p) => !ownNote(p));
         const outsideAll = productPaths.filter((p) => !inFpF(p));
         const outside = outsideAll.filter((p) => p.startsWith(__SIDECAR_ROOT__) || !_hfWidenable(p));
         if (r.status === 'SCOPE' || r.status === 'BLOCKED' || outside.length) {
-          fneeds.push(...(Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix), ...outside);
+          fneeds.push(..._hfList(r.needs_paths).map(_hfPosix), ...outside);
           for (const p of outsideAll) if (!outside.includes(p) && !fwiden.includes(p)) fwiden.push(p);
           fstatus = r.status === 'BLOCKED' ? 'blocked' : 'scope'; break;
         }
         for (const p of productPaths) if (!fwiden.includes(p)) fwiden.push(p);
-        let rv = null;
-        try { rv = await _reverifyLeg(idsText, fpText, slicesText); }
-        catch (e) {
-          if (_usageHalted(e)) return;
-          log('halt-reverify foreign leg threw: ' + String((e && e.message) ?? e));
-        }
+        const rv = await _leg('halt-reverify foreign', () => _reverifyLeg(idsText, _hfJoin(foreignFp, fwiden), slicesText));
         if (_halted) return;
-        if (rv && rv.test && typeof rv.test === 'object') carryForeign(rv.test);
+        if (rv && rv.test && typeof rv.test === 'object') carry(rv.test, ['foreign_red', 'foreign_red_runs']);
         g = gapsOf(); applyForeign(g);
         const still = unruled(g.foreign).filter((n) => !held.includes(n));
         fg = still;
@@ -4177,36 +4224,56 @@ _REVIEW_RECOVER_JS = r"""
         needs_paths: [...new Set(fneeds)], widened: fwiden, foreign_attributed: rec };
       if (rec.length && _reviewReverify && typeof _reviewReverify === 'object') {
         const recIds = new Set(rec.map((x) => _hfPosix(x.node_id)));
-        _reviewReverify.foreign_attributed = (Array.isArray(_reviewReverify.foreign_attributed) ? _reviewReverify.foreign_attributed : []).filter((a) => a && !recIds.has(_hfPosix(a.node_id)));
+        _reviewReverify.foreign_attributed = _hfList(_reviewReverify.foreign_attributed).filter((a) => a && !recIds.has(_hfPosix(a.node_id)));
         mergeAttributed(rec);
       }
       log('review foreign self-correction: ' + fstatus + ' after ' + fattempts + ' fix leg(s)');
     };
-    if (_reviewReused && !g.owned.length && !(Array.isArray(_reviewWave) ? _reviewWave : []).some((w) => w && __BLOCKED__)) return;
-    if (!g.keys.length) { await _foreignRecover(); return; }
+    if (_reviewReused && !g.owned.length && !_hfList(_reviewWave).some((w) => w && __BLOCKED__)) return;
+    const unmeasured = (key, ids) => {
+      _halted = { halted: 'tests_not_run', run_id: _runId, plan: (typeof _planRel !== 'undefined' ? _planRel : null),
+        reason: 'no test run on the current tree measured ' + ids.join(', '),
+        blocking_items: ids.map((id) => ({ id, remaining: 'not measured on the current tree' })),
+        self_correction: { phase: 'review', attempts, status: 'unmeasured', gaps: [], needs_paths: [], [key]: ids } };
+    };
+    let status = 'exhausted'; let attempts = 0;
+    if (!g.keys.length) {
+      if (g.lost.length && _reviewReverify.tests_run === 0) { unmeasured('unremeasured', g.lost); return; }
+      await _foreignRecover(); return;
+    }
     const footprint = [...new Set([...(_manifest?.review_declared_paths ?? []), ..._infraAdmitted].map(_hfPosix))];
     const inFp = (p) => footprint.some((f) => p === f || p.startsWith(f.replace(/\/+$/, '') + '/'));
-    let status = 'exhausted'; let attempts = 0; const needs = []; const widened = [];
+    const needs = [];
     let scopeAdmits = 0; let scopeOwners = null;
+    const measure = async (fpText, slicesText, tries = 2) => {
+      while (tries--) {
+        const rv = await _leg('halt-reverify', () => _reverifyLeg(JSON.stringify(g.owned), fpText, slicesText));
+        if (_halted || (rv && (!g.owned.length || (rv.test && typeof rv.test === 'object')))) return rv;
+      }
+      return null;
+    };
+    if (g.bare.length) {
+      const rv = await measure(JSON.stringify(footprint), '[]');
+      if (_halted) return;
+      if (!rv) { unmeasured('remeasure', g.bare); return; }
+      carry(rv.test); g = gapsOf(); applyForeign(g);
+      if (!g.keys.length) { await _foreignRecover(); return; }
+    }
+    const cut = new Set();
     for (let attempt = 1; !_halted; attempt++) {
       const before = g.keys;
       const gapsText = JSON.stringify(g.ownedTxt); const slicesText = JSON.stringify(g.slices);
-      const idsText = JSON.stringify(g.owned); const fpText = JSON.stringify(footprint);
+      const fpText = JSON.stringify(footprint);
       attempts = attempt;
-      let r = null;
-      try { r = await _fixLeg(gapsText, slicesText, fpText); }
-      catch (e) {
-        if (_usageHalted(e)) return;
-        log('halt-fix leg threw: ' + String((e && e.message) ?? e));
-      }
+      const r = await _leg('halt-fix', () => _fixLeg(gapsText, slicesText, fpText));
       if (_halted) return;
       if (!r || typeof r !== 'object') { status = 'blocked'; break; }
-      const productPaths = (Array.isArray(r.paths) ? r.paths : []).map(_hfPosix).filter((p) => !ownNote(p));
+      const productPaths = _hfList(r.paths).map(_hfPosix).filter((p) => !ownNote(p));
       const outsideAll = productPaths.filter((p) => !inFp(p));
       const outside = outsideAll.filter((p) => p.startsWith(__SIDECAR_ROOT__) || !_hfWidenable(p));
-      const blockedNeeds = r.status === 'BLOCKED' ? (Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix).filter((p) => !inFp(p)) : [];
+      const blockedNeeds = r.status === 'BLOCKED' ? _hfList(r.needs_paths).map(_hfPosix).filter((p) => !inFp(p)) : [];
       if (r.status === 'SCOPE' || outside.length || blockedNeeds.length) {
-        const rawNeeds = (Array.isArray(r.needs_paths) ? r.needs_paths : []).map(_hfPosix);
+        const rawNeeds = _hfList(r.needs_paths).map(_hfPosix);
         const admitSet = [...new Set([...rawNeeds, ...outside])].filter((p) => !inFp(p));
         if (admitSet.length && typeof classifyBlock === 'function'
           && typeof _planRel === 'string' && _planRel
@@ -4214,12 +4281,7 @@ _REVIEW_RECOVER_JS = r"""
           scopeAdmits++;
           const admitN = scopeAdmits; const admitPaths = JSON.stringify(admitSet);
           const admitTitle = ('Self-correction scope: ' + g.ownedTxt.concat(g.slices.map((s) => 'slice ' + s.slice_id)).join('; ')).slice(0, 160);
-          let ar = null;
-          try { ar = await _scopeAdmitLeg(admitPaths, admitN, admitTitle, admitSet, _admitBody(gapsText, slicesText, r.reason)); }
-          catch (e) {
-            if (_usageHalted(e)) return;
-            log('scope-admit leg threw: ' + String((e && e.message) ?? e));
-          }
+          const ar = await _leg('scope-admit', () => _scopeAdmitLeg(admitPaths, admitN, admitTitle, admitSet, _admitBody(gapsText, slicesText, r.reason)));
           if (_halted) return;
           const keptSet = (ar && typeof ar === 'object' && ar.applied === true) ? _admitKept(ar, admitSet) : [];
           if (keptSet.length) {
@@ -4243,23 +4305,10 @@ _REVIEW_RECOVER_JS = r"""
       }
       for (const p of outsideAll) if (!widened.includes(p)) widened.push(p);
       const noWrite = productPaths.length === 0;
-      if (r.status === 'BLOCKED' && !noWrite) { status = 'blocked'; break; }
-      let rv = null;
-      try { rv = await _reverifyLeg(idsText, fpText, slicesText); }
-      catch (e) {
-        if (_usageHalted(e)) return;
-        log('halt-reverify leg threw: ' + String((e && e.message) ?? e));
-      }
+      const rv = await measure(_hfJoin(footprint, widened), slicesText, noWrite ? 1 : 2);
       if (_halted) return;
-      if (rv && rv.test && typeof rv.test === 'object') {
-        const carried = (Array.isArray(_reviewReverify?.pre_existing) ? _reviewReverify.pre_existing : []).map(String);
-        const measured = (Array.isArray(rv.test.pre_existing) ? rv.test.pre_existing : []).map(String);
-        const priorRv = (_reviewReverify && typeof _reviewReverify === 'object') ? _reviewReverify : {};
-        _reviewReverify = { ...rv.test, pre_existing: [...new Set([...measured, ...carried])],
-          ...(priorRv.sibling_owned && !rv.test.sibling_owned ? { sibling_owned: priorRv.sibling_owned } : {}),
-          ...(priorRv.ruled_foreign && !rv.test.ruled_foreign ? { ruled_foreign: priorRv.ruled_foreign } : {}) };
-        if (typeof _legStale !== 'undefined') _legStale = null;
-      }
+      if (!rv && g.owned.length && !noWrite) { unmeasured('unremeasured', g.owned); return; }
+      if (rv?.test) carry(rv.test);
       if (rv && Array.isArray(rv.slices) && Array.isArray(_reviewWave)) {
         _reviewWave = _reviewWave.map((w) => {
           const s = w ? rv.slices.find((x) => x && x.slice_id === w.slice_id) : null;
@@ -4269,13 +4318,19 @@ _REVIEW_RECOVER_JS = r"""
         });
       }
       g = gapsOf(); applyForeign(g);
+      for (const n of g.lost) if (before.includes(n)) cut.add(n);
       if (noWrite) {
-        for (const k of before) if (!k.startsWith('slice:') && !g.keys.includes(k) && !flaky.some((f) => f.node_id === _hfPosix(k))) {
-          flaky.push({ node_id: _hfPosix(k), run: _runId, evidence: 'passed after a no-write halt-fix leg' });
+        for (const k of before) if (!k.startsWith('slice:') && !g.keys.includes(k) && !flaky.some((f) => f.node_id === k)) {
+          flaky.push({ node_id: k, run: _runId, evidence: 'passed after a no-write halt-fix leg' });
         }
         applyForeign(g);
       }
-      if (!g.keys.length) { status = 'fixed'; break; }
+      if (!g.keys.length) {
+        if (cut.size) { unmeasured('unremeasured', [...cut]); return; }
+        if (r.status === 'BLOCKED' && !noWrite) _emFollowups.push({ id: 'review-fix', kind: 'worker-blocked', line: 'fix leg answered BLOCKED on reds it closed: ' + String(r.reason ?? 'no reason given').trim().slice(0, 600) });
+        status = 'fixed'; break;
+      }
+      if (r.status === 'BLOCKED' && !noWrite) { status = 'blocked'; break; }
       if (!progressed(before, g.keys)) { status = 'no-progress'; break; }
     }
     const left = g.ownedTxt.concat(g.slices.map((s) => 'slice ' + s.slice_id + ': ' + (s.findings - s.applied) + ' unapplied finding(s), see ' + (s.sidecar_path ?? 'its review sidecar')));
@@ -6830,12 +6885,12 @@ REVIEW_REPLY_WAIT_S = 900
 
 
 def _coordination_delivery_js(
-    route_js: str, request: str, *, run_id: str, guard_js: str, em_brief: bool = False,
+    route_js: str, request: str, *, run_id: str, guard_js: str, head: str = _emit._BRIEF_PRECEDENCE_CLAUSE,
 ) -> str:
     """Finish a coordination ask with the sender's receipt before the branch-writing workflow.
 
-    With ``em_brief`` the delivery prompt opens with the declared `_EM_BRIEF`, which carries the
-    submit's recorded em_context; without it the prompt is unchanged.
+    The prompt opens with ``head``, the run's shared prompt head: this worker sends messages, so a relayed chat
+    line must not change what goes out. The run's head carries the submit's recorded em_context.
 
     The worker returns one entry per recipient; ``delivery_receipt`` is returned only when every
     entry is `delivered` (and, on a `REVIEW_ROUTES` route, carries a reply). Off a `REVIEW_ROUTES` route,
@@ -6848,7 +6903,7 @@ def _coordination_delivery_js(
     review_js = f"{json.dumps(sorted(_ask_gate.REVIEW_ROUTES))}.includes(delivery_route)"
     call = _agent(
         _cat(
-            *([f"js:{EM_BRIEF_VAR}"] if em_brief else []),
+            head + "\n\n",
             "Perform the requested peer message or handoff. Resolve each recipient's exact live address through "
             "`coordinator-invoke session.peer_roster '{}'` (this box's local sessions only); resolve any name it "
             "lacks through `python3 coordinator/bin/unimatrix-send.py --list` (the router roster across boxes). "
@@ -6860,9 +6915,9 @@ def _coordination_delivery_js(
             "message, `refused` when the send is refused or fails. Return one recipients entry per recipient, never merged. "
             "For a `held` recipient also return msg_id: the id after `msg_id` on the sender's `held for` line; never "
             "invent one, and leave it empty when that line has none. "
-            "If no recipient can be resolved or the message is unavailable, return reason. Write no files.",
+            "If no recipient can be resolved or the message is unavailable, return reason. Write no files.\n",
             f"js:({review_js} ? " + _lit(
-                f" This is a peer review that needs a reply: after sending, wait on unimatrix-inbox for each "
+                f"This is a peer review that needs a reply: after sending, wait on unimatrix-inbox for each "
                 f"`delivered` recipient's reply and record its text as that entry's reply. Stop waiting after "
                 f"{REVIEW_REPLY_WAIT_S} seconds; a recipient with no reply by then is recorded with an empty reply."
             ) + " : '')",
@@ -7322,17 +7377,26 @@ def _blitz_prior_art(repo_root: str, sizing_rel: Optional[str]) -> tuple[str, li
     stem = baton.rsplit("/", 1)[-1][:-3] if baton.endswith(".md") else ""
     if not (_SAFE_NAME_RE.match(run) and _SAFE_NAME_RE.match(stem)):
         return "", []
-    blitz_dir = Path(repo_root) / "scratch" / "warp" / run / "blitz"
+    run_dir = Path(repo_root) / "scratch" / "warp" / run
     try:
-        waves = sorted(p.name for p in blitz_dir.iterdir() if p.name.startswith("wave-"))
+        # `blitz`, `blitz-r2`, ...: newest round first.
+        trails = sorted(
+            (p.name for p in run_dir.iterdir() if p.name == _BLITZ_TRAIL or p.name.startswith(_BLITZ_TRAIL + "-r")),
+            key=lambda n: (len(n), n), reverse=True,
+        )
     except OSError:
         return "", []
-    for wave in waves:
-        rel = f"scratch/warp/{run}/blitz/{wave}/{stem}.prior-art-check.md"
-        text = _read(str(Path(repo_root) / rel), SIZING_BYTES)
-        if text:
-            memos = list(dict.fromkeys(m for m in _MEMO_PATH_RE.findall(text) if m != sizing_rel))
-            return rel, memos[:8]
+    for trail in trails:
+        try:
+            waves = sorted(p.name for p in (run_dir / trail).iterdir() if p.name.startswith("wave-"))
+        except OSError:
+            continue
+        for wave in waves:
+            rel = f"scratch/warp/{run}/{trail}/{wave}/{stem}.prior-art-check.md"
+            text = _read(str(Path(repo_root) / rel), SIZING_BYTES)
+            if text:
+                memos = list(dict.fromkeys(m for m in _MEMO_PATH_RE.findall(text) if m != sizing_rel))
+                return rel, memos[:8]
     return "", []
 
 
@@ -7977,7 +8041,7 @@ def _xs_row_prompt_expr(
     `_t` is the placement text `_placeLeg` passes. Static literals are tokens that `_finish_script_pass` fills last.
     A `two_form` script also holds the staged row prompt: the placement wording comes from the constants
     `_place_consts_js` declares, and the ledger and sidecar rules stay whole, because a reference to the wording the
-    script already holds is smaller than a cut copy."""
+    script already holds is smaller than a cut copy. In the packed script that holds for the head rules too."""
     head = _emit._prompt_head(rag_preamble)
     ask_from = _emit._BRIEF_PRECEDENCE_CLAUSE.index("The run's own ask is the recorded one")
     ask_to = _emit._BRIEF_PRECEDENCE_CLAUSE.index("The newest PM chat turn")
@@ -7993,10 +8057,12 @@ def _xs_row_prompt_expr(
     )
     ledger = _replaced(ledger, ", and it can grow mid-run", "")
     anchor = _replaced(
-        _ANCHOR_CLAUSE, "Repo root: {root} -- run `cd {root}`", "The repo root is named below -- run `cd` to it",
+        _ANCHOR_CLAUSE, "Repo root: {root} -- run `cd {root}`", "The repo root is named below -- run `cd <that root>`",
     )
     rules = f"{head}\x00{ledger}"
-    for old, new in (_XS_RULE_CUTS if two_form else (*_XS_RULE_CUTS, *_XS_LEDGER_CUTS)):
+    # The packed script names what the two forms share, so there the rules stay whole as well.
+    rule_cuts = () if two_form and _prompt_fragments.HOIST_ENABLED else _XS_RULE_CUTS
+    for old, new in (rule_cuts if two_form else (*rule_cuts, *_XS_LEDGER_CUTS)):
         rules = _replaced(rules, old, new)
     head, ledger = rules.split("\x00")
     sidecar_rule = _sidecar._clause_head()
@@ -8061,6 +8127,36 @@ _XS_SHARED_MIN = 24
 _XS_SHARED_PARAGRAPH_MIN = 120
 
 
+#: A line's first declaration, one plain text ahead of the marker line, as `_share_brief_precedence` leaves the clause's tail.
+_HEAD_TEXT_CONST = re.compile(r"^const [\w$]+ ?= ?`(?:[^`\\\n]|\\.)*`", re.MULTILINE)
+
+
+def _read_head_texts_from_consts(script: str) -> str:
+    """`script` with each `_PFn` const whose whole text a text ahead of the marker line repeats moved ahead of that text, which then names it."""
+    first = script.index("\n", script.index(ASK_MANIFEST_MARKER)) + 1
+    head, rest = script[:first], script[first:]
+    moved: list[str] = []
+    for decl in list(_XS_SHARED_DECL_RE.finditer(rest)):
+        name, text = decl[1], decl[2]
+        if len(text) < _XS_SHARED_MIN:
+            continue
+        # The head texts come from single-quoted and from double-quoted literals, each with its own escapes.
+        ticked = text.replace("`", "\\`").replace("${", "\\${")
+        for spelled in (ticked, ticked.replace("\\'", "'").replace('"', '\\"')):
+            use = re.compile(r"(?<!\\)" + re.escape(spelled))
+            named = _HEAD_TEXT_CONST.sub(lambda m: use.sub(lambda _m: f"${{{name}}}", m[0]), head)
+            if named != head:
+                head = named
+                line = f"const {name} = '{text}';\n"
+                rest = rest.replace(line, "", 1)
+                moved.append(line)
+                break
+    if not moved:
+        return script
+    at = _HEAD_TEXT_CONST.search(head).start()
+    return head[:at] + "".join(moved) + head[at:] + rest
+
+
 def _name_shared_paragraphs(script: str, literals: Sequence[str]) -> str:
     """`script` with each long paragraph, or run of whole sentences, of ``literals`` that a string literal of it already holds moved to a `_PFn` const.
 
@@ -8069,6 +8165,7 @@ def _name_shared_paragraphs(script: str, literals: Sequence[str]) -> str:
     an object key, keeps its text."""
     if not _prompt_fragments.HOIST_ENABLED or ASK_MANIFEST_MARKER not in script:
         return script
+    script = _read_head_texts_from_consts(script)
     whole = {part for text in literals for part in _js_string_literal(text)[1:-1].split("\\n\\n")}
     # A paragraph the script does not hold whole is tried as its longest runs of whole sentences that it does.
     paragraphs = set()
@@ -8087,21 +8184,35 @@ def _name_shared_paragraphs(script: str, literals: Sequence[str]) -> str:
     first = script.index("\n", script.index(ASK_MANIFEST_MARKER)) + 1
     number = max((int(n) for n in re.findall(r"\b_PF(\d+)\b", script)), default=-1)
     decls: list[str] = []
+    head_decls: list[str] = []
     for paragraph in held:
+        head_text = next((m for m in _HEAD_TEXT_CONST.finditer(script, 0, first) if paragraph in m[0]), None)
         spans = [
             (a, b)
             for a, b in _scan_once(script)[0]
             if a >= first and script[a] == "'" and paragraph in script[a:b] and script[b : b + 1] in "+,;)"
             and (script[a - 1] in "+(,=" or script[a - 2 : a] == "=>")
         ]
-        if not spans:
+        if not spans and head_text is None:
             continue
         number += 1
         for a, b in reversed(spans):
             split = script[a:b].replace(paragraph, f"'+_PF{number}+'").removeprefix("''+").removesuffix("+''")
             script = script[:a] + split + script[b:]
-        decls.append(f"const _PF{number} = '{paragraph}';\n")
-    return script[:first] + "".join(decls) + script[first:]
+        decl = f"const _PF{number} = '{paragraph}';\n"
+        if head_text is None:
+            decls.append(decl)
+        else:
+            # trap: that text is built where it is declared, so the const it names stands before it.
+            a, b = head_text.span()
+            script = script[:a] + head_text[0].replace(paragraph, f"${{_PF{number}}}") + script[b:]
+            head_decls.append(decl)
+        first = script.index("\n", script.index(ASK_MANIFEST_MARKER)) + 1
+    script = script[:first] + "".join(decls) + script[first:]
+    if head_decls:
+        at = script.rindex("\n", 0, min(script.index(f"${{{d.split()[1]}}}") for d in head_decls)) + 1
+        script = script[:at] + "".join(head_decls) + script[at:]
+    return script
 
 
 def _fill_xs_row_literals(script: str, literals: Sequence[str]) -> str:
@@ -8740,7 +8851,7 @@ def _prep_gate_act(repo_root: str, plan_params: str) -> tuple[str, ...]:
 
 def _s_prep_gate_loop_js(
     *, head: str, anchor: str, repo_root: str, run_id: str, repair_type: str, repair_model: Optional[str],
-    fold_stage: bool, stage_parts: Sequence[str],
+    fold_stage: bool, stage_parts: Sequence[str], s_plan_author_selected: bool = False,
 ) -> list[str]:
     """JS lines (4-space indent) that read the S-arm authored plan's `plan.prep_gate` verdict (the author's
     closing act, in ``_authored``) and repair the plan, capped; each repair agent re-runs the gate as its own
@@ -8766,6 +8877,7 @@ def _s_prep_gate_loop_js(
     repair_call = _agent(
         repair_prompt, label="plan-prep-repair", phase="plan", agent_type=repair_type, agent_model=repair_model,
         schema=_PLAN_STAGED_SCHEMA if fold_stage else _PLAN_SCHEMA, effort=_PLAN_AUTHOR_EFFORT, run_id=run_id,
+        s_plan_author_selected=s_plan_author_selected,
     )
     lines = [
         "    let _pgRepairs = 0, _pgHalt = null, _pgSrc = _authored;",
@@ -8866,6 +8978,8 @@ _REVISE_RECEIPT_JS = r"""  const _reviseItemsOf = (t) => {
 """
 
 
+#: Characters of a plain DONE reply handed to landing. Of 5,173 recorded replies the median is 240 and one in ten passes 2,456.
+_PLAIN_REPLY_CAP = 2000
 _REVISE_NOTES_STAGE = "revise-notes"
 # A staged ask carries the live notes as one prompt file, so every prompt names it instead of quoting each note.
 _REVISE_NOTES_POINTER = f"{_run_notes.HEADING}\n\nRead {{path}} in full: the EM's accepted revise notes, each binding EM context."
@@ -9229,7 +9343,7 @@ def compose_ask_script(
 
         try:
             rb_text = roadmap_blitz_text if roadmap_blitz_text is not None else ask_roadmap.load_roadmap_blitz_text()
-            rb_fn, rb_phases = ask_roadmap.wrap_roadmap_stage(rb_text)
+            rb_fn, rb_phases = ask_roadmap.wrap_roadmap_stage(_ue_gate.gate_roadmap_text(rb_text, ue_repo=ue_repo))
             rb_fn = _hold_embedded_models_to_em_family(rb_fn)
             if (
                 blitz_fn
@@ -9795,7 +9909,7 @@ def compose_ask_script(
         )
         scout_closing_tail = (
             "\n\nReturn its exit code as exit_code, its stdout verbatim as stdout and its stderr as "
-            "stderr. Do not edit or repair it, and retry it only as the -32004 clause below says. "
+            "stderr. Do not edit or repair it; retry it only as the -32004 clause says. "
             + SCOUT_EXEC_STATUS_CLAUSE
             + sizing_assemble_reconcile_clause(sizing_write_rel)
             + " (2) Only when exit_code is 0, run the next command "
@@ -9853,7 +9967,7 @@ def compose_ask_script(
         )
         host_closing_tail = (
             "\n\nReturn its exit code as exit_code, its stdout verbatim as stdout and its stderr as stderr. "
-            "Do not edit or repair it, and retry it only as the -32004 clause below says. "
+            "Do not edit or repair it; retry it only as the -32004 clause says. "
             + SCOUT_EXEC_STATUS_CLAUSE
             + sizing_assemble_reconcile_clause(sizing_write_rel)
             + " Return the sizing_path, writes and gated arrays. Return sizing_present true only after "
@@ -9988,7 +10102,7 @@ def compose_ask_script(
         )
         # A criterion split at a smart apostrophe reaches sizing-assemble as an extra argument (exit 2), or PowerShell
         # refuses the command before it starts; the scout's fields are intact, so the engine op assembles them.
-        split_arg_refusal = (
+        split_arg_exempt = (
             " && !(typeof engineOp === 'function' && !r.sizing_present && ((r.exit_code === 2 "
             "&& /sizing-assemble: unrecognized argument/.test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? ''))) "
             "|| (r.exit_code !== 0 && /string is missing the terminator/.test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? '')))))"
@@ -10001,7 +10115,7 @@ def compose_ask_script(
         )
         b.append(
             "  const _assembleProven = (r) => !!r && _execRan(r) && Number.isInteger(r.exit_code) && !_blankFailure(r)"
-            + relay_flag_refusal + split_arg_refusal
+            + relay_flag_refusal + split_arg_exempt
             + " && !(typeof engineOp === 'function' && r.exit_code === 2 && !r.sizing_present "
             "&& /(?:^|\\n)sizing-assemble: --research-appetite must be one of /"
             ".test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? ''))) && (r.exit_code !== 0 "
@@ -10028,7 +10142,7 @@ def compose_ask_script(
             "  const _scoutedFirst = _unr(_namedSettled(_scoutedRaw) && !Number.isInteger(_scoutedRaw.exit_code) ? { ..._scoutedRaw, exit_code: 0 } : _scoutedRaw);"
         )
         if not (writes or stop_after or xs_min):
-            b.extend([*xs_open, _coordination_delivery_js("_scoutedRaw?.delivery_route", delivery_request, run_id=run_id, guard_js="!_halted", em_brief=bool(em_brief)), *xs_close])
+            b.extend([*xs_open, _coordination_delivery_js("_scoutedRaw?.delivery_route", delivery_request, run_id=run_id, guard_js="!_halted", head=head), *xs_close])
         # Trap: the engine op is the fallback when the scout's own exec is unproven or declined; only the op's
         # observed exit_code may reach a halt as a tool exit, and an op failure halts exec_refused, never a scout exit.
         _engine_extra = ""
@@ -10331,11 +10445,7 @@ def compose_ask_script(
         schema=_GATE_HELD_WAIT_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
     )))
     b.append("  phase('gate');")
-    _arms_js = (
-        f"(_gate.arm === {_lit(ARM_XS)} || (_gate.arm === {_lit(ARM_S)} && _gate.resume_plan) "
-        f"|| (_gate.arm === {_lit(ARM_M_PLUS)} && _gate.resume_plan && _gate.resume_rows != null) "
-        f"|| _gate.resume_ready || _gate.{RESUME_LEDGER_KEY})"
-    )
+    _arms_js = _STAGE_REPLY_ARMS_JS
     if sized_in_run:
         # Worker-owned runs carry their scout's gate; native roots consume the host verdict.
         b.append(
@@ -10439,7 +10549,7 @@ def compose_ask_script(
         b.append(_GATE_UNWRAP_JS)
         b.append(f"  let _gate = _gateUnwrap({_gate_call});")
         if not stop_after and not xs_min:
-            b.extend([*xs_open, _coordination_delivery_js("_gate.delivery_route", delivery_request, run_id=run_id, guard_js="!_halted && !_gate.halt", em_brief=bool(em_brief)), *xs_close])
+            b.extend([*xs_open, _coordination_delivery_js("_gate.delivery_route", delivery_request, run_id=run_id, guard_js="!_halted && !_gate.halt", head=head), *xs_close])
             b.append(
                 f"  if ({json.dumps(sorted(_ask_gate.COORDINATION_ROUTES))}.includes(_gate.halt?.route)) {{ "
                 "return { run_id: _runId, delivery_route: _gate.halt.route, "
@@ -10468,7 +10578,7 @@ def compose_ask_script(
         return [
             " When, and only when, your verdict is 'ruled', run this one command once, with ",
             fields + " set in its `record` member, and return its JSON reply verbatim as arm, halt, baton, ",
-            "recorded, resume_plan and resume_rows (including null values), and (when present) resume_ledger, "
+            "recorded, resume_plan and resume_rows (nulls too), and (when present) resume_ledger, "
             "pending_rulings, spine_plan, resume_ready and resume_phases, beside your verdict, pmOnly and ruling. "
             f"On 'pm-only' run nothing. `{_invoke()} {OP_ASK_GATE} '",
             _gate_payload(record_js),
@@ -10820,13 +10930,13 @@ def compose_ask_script(
         # act switches to plan_path); the XS mint refuses a sizing with an edge.
         b.append(
             f"  if (!_halted && {_NO_RESUME} && !_resumeLedger && _gate.arm === {_lit(ARM_XS)} && _gate.resume_plan) "
-            f"{{ if ({_RESUME_PLAN_SHAPE_JS}(_gate.resume_plan)) {{ _planRel = _gate.resume_plan; }} else {{ {_resume_plan_halt_js('_gate')} }} }}"
+            f"{{ {_ADOPT_RESUME_PLAN_JS} }}"
         )
         # An M+ resume whose plan the gate already staged is taken as is: plan-blitz never re-authors it.
         b.append(
             f"  if (!_halted && {_NO_RESUME} && !_resumeLedger && _stagedManifest && _gate.arm === {_lit(ARM_M_PLUS)} "
             "&& _gate.resume_plan && _gate.resume_rows != null && !_gate.halt) "
-            f"{{ if ({_RESUME_PLAN_SHAPE_JS}(_gate.resume_plan)) {{ _planRel = _gate.resume_plan; }} else {{ {_resume_plan_halt_js('_gate')} }} }}"
+            f"{{ {_ADOPT_RESUME_PLAN_JS} }}"
         )
     late_replan_call: Optional[str] = None
     writes_replan_call: Optional[str] = None
@@ -11081,11 +11191,16 @@ def compose_ask_script(
     )
     b.extend(xs_open)
     b.append(f"  if (!_halted && {_NO_RESUME} && _gate.arm === {_lit(ARM_S)}) {{")
-    b.append("    if (_resumeLedger) { /* planRel already the ledger plan */ } else if (_gate.resume_plan) { if (" + _RESUME_PLAN_SHAPE_JS + "(_gate.resume_plan)) { _planRel = _gate.resume_plan; } else { " + _resume_plan_halt_js("_gate") + " } } else {")
+    b.append("    if (_resumeLedger) { /* planRel already the ledger plan */ } else if (_gate.resume_plan) { " + _ADOPT_RESUME_PLAN_JS + " } else {")
     b.append("    phase('plan');")
+    s_size = _static_baton_fields(repo_root, prompt, sizing_rel)["tshirt"]
+    s_default = known_arm in (None, ARM_S) and (sized_in_run or s_size in (None, "S"))
+    s_plan_model = (_s_plan_author_model(stage_types["plan"], stage_models["plan"])
+                    if s_default else stage_models["plan"])
+    s_plan_selected = approved_s_plan_author_selection(stage_types["plan"], stage_models["plan"], s_plan_model)
     plan_call = _agent(
         plan_author, label="plan", phase="plan", agent_type=stage_types["plan"],
-        agent_model=_s_plan_author_model(stage_types["plan"], stage_models["plan"]),
+        agent_model=s_plan_model, s_plan_author_selected=s_plan_selected,
         schema=_PLAN_STAGED_SCHEMA if fold_stage else _PLAN_SCHEMA,
         effort=_PLAN_AUTHOR_EFFORT, run_id=run_id,
     )
@@ -11096,7 +11211,7 @@ def compose_ask_script(
         b.append("    let _pgReply = _authored.stage_reply;")
     b.extend(_s_prep_gate_loop_js(
         head=head, anchor=anchor, repo_root=repo_root, run_id=run_id, repair_type=stage_types["plan"],
-        repair_model=_s_plan_author_model(stage_types["plan"], stage_models["plan"]), fold_stage=fold_stage,
+        repair_model=s_plan_model, fold_stage=fold_stage, s_plan_author_selected=s_plan_selected,
         stage_parts=stage_fold(" Once the plan is repaired,") if fold_stage else (),
     ))
     b.append("    }")
@@ -11109,6 +11224,40 @@ def compose_ask_script(
         if launcher_child:
             b.append(PLANNING_REGION_OPEN)
         b.append("    phase('plan');")
+        _static_baton = _static_baton_fields(repo_root, prompt, sizing_rel)
+        from coordinator_core.ops.dispatch_emit.plan_review_rounds import REVIEW_ROUND_CAPS
+
+        budget = _review_budget(repo_root, sizing_rel, run_id, prior_run_ids)
+        keeps_on_refire = budget["used"] > 0 and not budget["replan_reason"]
+        b.append(f"    var _askRounds = {budget['used']};")
+        b.append(
+            f"    const _capped = () => _askRounds >= ({json.dumps(REVIEW_ROUND_CAPS)}"
+            f"[String(_gate.tshirt ?? {json.dumps(_static_baton['tshirt'])}).toUpperCase()] ?? Infinity);"
+        )
+        b.append(
+            "    const _keepPlan = () => _askRounds > 0 && (_capped()"
+            + (" || true" if keeps_on_refire else "")
+            + ");"
+        )
+        b.append(
+            "    const _countRound = (b) => { if ((b?.ready ?? []).length || (b?.pulled ?? []).some((p) => "
+            "(p?.reviews ?? p?.reviewVerdicts ?? []).some((r) => r?.reviewer && r.reviewer !== 'premise-check'))) "
+            "_askRounds += 1; };"
+        )
+        recorded_findings = (
+            json.dumps(budget["findings"]) if budget["findings"]
+            else "'none'"
+        )
+        b.append(
+            f"    const _lastFindings = () => 'Findings of the last round: ' + (_askRounds > {budget['used']} "
+            f"? {_lit(run_dir + '/')} + (_askRounds > 1 ? 'blitz-r' + _askRounds : 'blitz') + '/wave-*/*.review-*-pointer.md' "
+            f": {recorded_findings}) + '.'"
+            + (
+                " + ' Also add a row for every ledger requirement the plan does not claim.'"
+                if budget["replan_reason"] == "unplanned_rows" else ""
+            )
+            + ";"
+        )
         # gateReportPath binds from the runtime `_sizingRel`: a raw ask's sizing is minted in-run.
         blitz_spread = f"...{json.dumps(plan_blitz_args, sort_keys=True)}, " if plan_blitz_args else ""
         signal_selects, _select_ue_flags = _ue_gate.gate_signal_selects(
@@ -11130,7 +11279,9 @@ def compose_ask_script(
             "verdict alongside plan_rel. Also declare the spine's `review_signals` in its frontmatter "
             "(ids from this vocabulary, empty when none: "
             + ", ".join(sorted(signal_selects))
-            + ") and return them as review_signals."
+            + ") and return them as review_signals. Also write your review pointer file, at the path named at "
+            "the end, holding JSON {sidecarPath, verdict, premiseFailure}, verdict being your review verdict "
+            "(APPROVED, WARN, REJECTED, PIVOT or ABORT)."
             + _WHOLE_REPLY_SENTENCE
             + _MOVED_PLAN_SENTENCE
             + ledger_clause,
@@ -11142,6 +11293,10 @@ def compose_ask_script(
                 if fold_stage
                 else ()
             ),
+            " Pointer file: ",
+            f"js:{_lit(run_dir + '/')} + {_NEXT_TRAIL_JS} + '/wave-spine/' + (_gate.baton?.id ?? "
+            "(_sizingRel ?? 'spine').split('/').pop().replace(/\\.yaml$/, '')) + "
+            f"'.review-{stage_types['plan_review'].replace(':', '-')}-pointer.md'",
         )
         review_call = _agent(
             review_prompt, label="plan-review", phase="plan", agent_type=stage_types["plan_review"],
@@ -11149,7 +11304,7 @@ def compose_ask_script(
             effort=_PLAN_REVIEW_EFFORT, run_id=run_id,
         )
         b.append("    let _spineFallback = null;")
-        b.append("    if (_gate.spine_plan && !_gate.resume_plan) {")
+        b.append("    if (!_keepPlan()) if (_gate.spine_plan && !_gate.resume_plan) {")
         plan_docs_leg = ue_repo and (not writes or touches_ue_path(writes))
         if plan_docs_leg:
             def docs_call_for(docs_label: str) -> str:
@@ -11198,8 +11353,9 @@ def compose_ask_script(
         b.append(
             f"      const _signalSelects = {json.dumps(signal_selects, sort_keys=True)};"
         )
+        b.append("      if (_spineReview) _askRounds += 1;")
         b.append(
-            "      const _wrongReviewer = (_spineReview?.review_signals ?? []).some((s) => "
+            "      const _wrongReviewer = !_capped() && (_spineReview?.review_signals ?? []).some((s) => "
             f"_signalSelects[s] !== undefined && _signalSelects[s] !== {_lit(stage_types['plan_review'])});"
         )
         b.append("      if (!_wrongReviewer" + (" && !_halted" if ue_repo else "") + ") {")
@@ -11207,7 +11363,7 @@ def compose_ask_script(
         b.append("        _planRel = _spineFallback;")
         if fold_stage:
             b.append("        await _adoptStageReply(_spineReview.stage_reply);")
-        b.append("      } else {")
+        b.append("      } else if (!_capped()) {")
         b.append(
             "        _halted = { halted: " + _lit(HALT_REFUSAL) + ", reason: 'spine plan review verdict ' + "
             "String(_spineReview?.verdict ?? 'none') + ' (not ready)', review: _spineReview ?? null, "
@@ -11222,7 +11378,6 @@ def compose_ask_script(
             "&& _gate.resume_plan !== _staleResumePlan) "
             "{ _planRel = _gate.resume_plan; }"
         )
-        b.append("    if (!_planRel && !_halted) {")
 
         # plan-blitz-ready-op-contract: omitted once staged and in a stop_after script (never stages).
         ready_op_js = (
@@ -11238,13 +11393,11 @@ def compose_ask_script(
             else ""
         )
 
-        _static_baton = _static_baton_fields(repo_root, prompt, sizing_rel)
-
         def _blitz_call(plan_path_js: str) -> str:
             return (
                 f"await {_PLAN_BLITZ_FN}({{ {blitz_spread}mode: 'single', {ready_op_js}repoRoot: REPO_ROOT, waveIndex: 0, "
                 "gateReportPath: REPO_ROOT + '/' + _sizingRel, "
-                f"trailDir: {_lit(run_dir + '/' + _BLITZ_TRAIL)}, batons: [{{ ...(_gate.baton ?? {{}}), "
+                f"trailDir: {_lit(run_dir + '/')} + {_NEXT_TRAIL_JS}, batons: [{{ ...(_gate.baton ?? {{}}), "
                 "id: _gate.baton?.id ?? ((_sizingRel ?? '').split('/').pop().replace(/\\.yaml$/, '')"
                 " "
                 "|| (() => { throw new Error('plan-blitz baton has no id: the gate returned none and no sizing stem'); })()), "
@@ -11263,9 +11416,7 @@ def compose_ask_script(
 
         ruled_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
-            "phase: apply-rulings\n\nThis run resumes the pulled plan at ",
-            "js:_gate.resume_plan",
-            ". Read the requirements ledger (path below) at run time. Its revision rows that "
+            "phase: apply-rulings\n\nThis run resumes the pulled plan named at the end of this brief. Read the requirements ledger (path below) at run time. Its revision rows that "
             "`workflow.revise` recorded on the halted run and whose text names a ruling id `J<n>` are "
             "the EM's rulings on that plan's blocking findings; a revision of the original ask that "
             "names no such id is not a ruling. Apply each ruling to the plan IN PLACE with Edit: a "
@@ -11274,31 +11425,107 @@ def compose_ask_script(
             "Never scaffold a new plan, never change its path, and never delete a census premise or a "
             "review finding to clear one. Return the plan's repo-relative path as plan_rel and the "
             "ruling ids you applied as applied (an empty list, with no edit, when the ledger carries "
-            "no ruling). Apply rulings: ",
+            "no ruling)." + ledger_clause,
+            "\n\nPulled plan: ",
+            "js:_gate.resume_plan",
+            ". Apply rulings: ",
             "js:(Array.isArray(_gate.pending_rulings) ? (_gate.pending_rulings.length ? _gate.pending_rulings.join(', ') : '(unlisted: read the ledger)') "
             ": (typeof _gate.pending_rulings === 'string' && _gate.pending_rulings ? _gate.pending_rulings : '(unlisted: read the ledger)'))",
-            "." + ledger_clause,
+            ".",
         )
         ruled_call = _agent(
             ruled_prompt, label="apply-rulings", phase="plan", agent_type=_RULINGS_AGENT_TYPE,
             schema=_RULED_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
         )
         b.append(
-            "    if (_gate.resume_plan && _reusePhase('plan_gate_rulings')) "
+            "    if (!_planRel && !_halted) { if (_gate.resume_plan && _reusePhase('plan_gate_rulings')) "
             "{ _gate = { ..._gate, resume_rulings: (_phaseVerdict('plan_gate_rulings')?.applied ?? []) }; } "
             "else if (_gate.resume_plan && (_gate.pending_rulings == null || _gate.pending_rulings.length > 0)) "
             f"{{ const _ruled = await {ruled_call}; _gate = {{ ..._gate, resume_rulings: (_ruled?.applied ?? []) }}; "
-            "} else if (_gate.resume_plan) { _gate = { ..._gate, resume_rulings: [] }; }"
+            "} else if (_gate.resume_plan) { _gate = { ..._gate, resume_rulings: [] }; } }"
         )
-        b.append(f"    const _blitz = {_blitz_call('_gate.resume_plan ?? _spineFallback ?? null')}")
-        b.append("    const _ready = (_blitz?.ready ?? [])[0];")
+        apply_prompt = _cat(
+            f"{head}\n\n{anchor}\n\n",
+            _authoring_constraints_part(),
+            "The last plan review round of this ask is spent and no further review runs. Apply every finding of "
+            "that round to the plan named at the end IN PLACE with Edit -- never scaffold a new plan, never "
+            "change its path. A proposed before/after edit is applied exactly; a held finding (`heldBy`) is "
+            "applied from its proposed fix; a PIVOT or ABORT finding is revised into the plan. A finding "
+            "that needs a ruling nobody has given stays unapplied: return it in rulings. The findings are the "
+            "review pointer files named at the end; each names its review sidecar. `none` means no pointer file is on "
+            "disk: read this sizing's halted.json and kept.json records under scratch/warp. ",
+            _ANCHOR_PREMISES_SENTENCE,
+            "Once every finding is in the plan, write `<baton>.findings-applied.json` holding "
+            '{"plan": "<plan path>"} beside each of that round\'s `<baton>.review-*-pointer.md` files. '
+            "Then run the `plan.readiness_verdict` op on the plan alone (no coverage, no reviews), apply "
+            "every mechanical_repairs entry (first run `plan.apply_mechanical_repairs` with the reply's "
+            "mechanical_repairs as `repairs`, then Edit in place only the entries it returns in `skipped`) "
+            "and re-run it. Return that reply's pull_class, verdict, rulings, blocking_findings and "
+            "split_recommended, and the plan's repo-relative path as plan_rel."
+            + _WHOLE_REPLY_SENTENCE
+            + _MOVED_PLAN_SENTENCE,
+            _LEDGER_SERVE_SENTENCE,
+            ledger_clause,
+            *(
+                stage_fold(" When the final verdict is `ready` and pull_class is `mechanical` or `none`, also stage the plan:")
+                + (" Otherwise leave `stage_reply` null.",)
+                if fold_stage
+                else ()
+            ),
+            " Plan: ",
+            "js:_lp",
+            ". ",
+            "js:_lf",
+        )
+        apply_call = _agent(
+            apply_prompt, label=_APPLY_LAST_LABEL, phase="plan", agent_type=stage_types["plan"],
+            agent_model=stage_models["plan"], schema=_REVISE_STAGED_SCHEMA if fold_stage else _REVISE_SCHEMA,
+            effort=_PLAN_AUTHOR_EFFORT, run_id=run_id,
+        )
+        b.append(
+            "    const _applied = (r) => r?.verdict === 'ready' && (r?.pull_class === 'mechanical' || r?.pull_class === 'none');"
+        )
+        b.append(
+            "    const _applyLast = async (_lp, _lf) => { let _a = null; for (let _n = 0; _n < 2 && !_applied(_a); _n++) "
+            f"{{ _a = await {apply_call}; _lp = _planSeen(_a?.plan_rel) || _lp; }} return _a; }};"
+        )
+        # `_settle` returns the reply's plan path, else `p`; a ready reply also makes it the run's plan.
+        b.append(
+            "    const _settle = async (r, p) => { const q = _planSeen(r?.plan_rel) || p; if (_applied(r)) { _planRel = q;"
+            + (" if (q === r.plan_rel) await _adoptStageReply(r.stage_reply);" if fold_stage else "")
+            + " } return q; };"
+        )
+        b.append(f"    const _ruleNext = (p, r) => ({rule_and_refire_next_action_js('p', 'r', _refire_js(sizing_rel))});")
+        b.append("    if (!_planRel && !_halted && _keepPlan()) {")
+        b.append(f"      const _kp = _planNow(_spineFallback ?? _gate.resume_plan ?? {json.dumps(budget['plan'])});")
+        b.append("      const _al = await _applyLast(_kp, _lastFindings());")
+        b.append("      const _ap = await _settle(_al, _kp);")
+        b.append("      if (!_planRel) {")
+        b.append("      const _ar = Array.isArray(_al?.rulings) ? _al.rulings : [];")
+        b.append(
+            f"      _halted = {{ halted: {_lit(HALT_REFUSAL)}, reason: 'plan not ready after applying the last review "
+            "round: ' + _al?.verdict + ', ' + _al?.pull_class, "
+            "plan: _ap, rulings: _ar, blocking_findings: _al?.blocking_findings ?? null, sizing: _sizingRel, run_id: _runId, "
+            f"next_action: _ar.length ? _ruleNext(_ap, _ar) "
+            f": 'Resume: ' + {_refire_js(sizing_rel)} }};"
+        )
+        b.append("      }")
+        b.append("    }")
+        b.append("    if (!_planRel && !_halted) {")
+        # Declared once: the first blitz and the re-blitz take their ready entry the same way.
+        b.append("    const _takeReady = async (_rd) => {")
         if fold_stage:
             b.append(
-                "    if (_ready && typeof _ready === 'object' && !_stagedManifest) { await _adoptStageReply(_ready.readyOpReply, true); _adoptReadyError(_ready); }"
+                "      if (_rd && typeof _rd === 'object' && !_stagedManifest) { await _adoptStageReply(_rd.readyOpReply, true); _adoptReadyError(_rd); }"
             )
-        b.append("    _planRel = " + _located_plan_of_js("_ready") + ";")
+        b.append("      _planRel = " + _located_plan_of_js("_rd") + ";")
         if fold_stage:
-            b.append(blitz_stage_read("_ready", "    "))
+            b.append(blitz_stage_read("_rd", "      "))
+        b.append("    };")
+        b.append(f"    const _blitz = {_blitz_call('_gate.resume_plan ?? _spineFallback ?? null')}")
+        b.append("    _countRound(_blitz);")
+        b.append("    const _ready = (_blitz?.ready ?? [])[0];")
+        b.append("    await _takeReady(_ready);")
         b.append("    const _pulledEntry = (_blitz?.pulled ?? []).find((p) => p && p.planPath);")
         b.append("    let _repeatBlocking = null;")
         b.append("    let _pullPlan = null;")
@@ -11315,14 +11542,11 @@ def compose_ask_script(
         revise_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
             _authoring_constraints_part(),
-            "plan-blitz pulled the plan at ",
-            "js:_planNow(_pulledEntry.planPath)",
-            " at its prep gate. Revise that plan IN PLACE with Edit -- never scaffold a new one, never "
+            "plan-blitz pulled the plan named below (Pulled plan) at its prep gate. Revise that plan IN PLACE with Edit -- never scaffold a new one, never "
             "change its path -- so every finding below is resolved, then return its repo-relative path "
             "as plan_rel. A finding that carries a proposed before/after edit is applied exactly as "
             "proposed; never leave it for the EM."
             + _EDIT_IN_PLACE_NO_REREAD,
-            _carried_outputs_part("_planNow(_pulledEntry.planPath)"),
             " ",
             _ANCHOR_PREMISES_SENTENCE,
             "Then run the `plan.readiness_verdict` op on the revised plan, passing the "
@@ -11337,9 +11561,13 @@ def compose_ask_script(
             "after your repairs, take them from the run that carried those values instead."
             + _WHOLE_REPLY_SENTENCE
             + _MOVED_PLAN_SENTENCE,
-            "js:_pullData()",
             ledger_clause,
             _LEDGER_SERVE_SENTENCE,
+            _carried_outputs_part("_planNow(_pulledEntry.planPath)"),
+            " Pulled plan: ",
+            "js:_planNow(_pulledEntry.planPath)",
+            "js:_pullData()",
+            "\n\n",
             *((f" {_route_clause(ue_route)}",) if _route_clause(ue_route) else ()),
             *(
                 stage_fold(
@@ -11352,9 +11580,7 @@ def compose_ask_script(
         )
         patch_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
-            "plan-blitz pulled the plan at ",
-            "js:_planNow(_pulledEntry.planPath)",
-            " at its prep gate, but its review did not find the plan unsaveable. Do not re-plan or "
+            "plan-blitz pulled the plan named below (Pulled plan) at its prep gate, but its review did not find the plan unsaveable. Do not re-plan or "
             "rewrite it. Run the `plan.readiness_verdict` op on it, passing the pull's coverage and "
             "reviews values below when they are not null, apply every mechanical_repairs entry (first run "
             "`plan.apply_mechanical_repairs` with the reply's mechanical_repairs as `repairs`, then Edit "
@@ -11365,8 +11591,11 @@ def compose_ask_script(
             "rulings, blocking_findings and split_recommended verbatim."
             + _WHOLE_REPLY_SENTENCE
             + _MOVED_PLAN_SENTENCE,
-            "js:_pullData()",
             ledger_clause,
+            " Pulled plan: ",
+            "js:_planNow(_pulledEntry.planPath)",
+            "js:_pullData()",
+            "\n\n",
             *(
                 stage_fold(
                     " When the final verdict is `ready`, also stage the plan:"
@@ -11387,7 +11616,7 @@ def compose_ask_script(
             effort=_MECHANICAL_EFFORT, run_id=run_id,
         )
         b.append(f"      const _unsaveable = {_PULL_REVIEW_UNSAVEABLE_JS};")
-        b.append(f"      const _pullData = () => {_PULL_DATA_JS};")
+        b.append(f"      const _pullData = (p = _pulledEntry) => {_PULL_DATA_JS};")
         b.append(
             "      const _blockKey = (p) => JSON.stringify((Array.isArray(p?.blocking) ? p.blocking : []).map(String).sort());"
         )
@@ -11399,7 +11628,11 @@ def compose_ask_script(
         b.append("      _pullFindings = Array.isArray(_pulledEntry.blocking) ? _pulledEntry.blocking : null;")
         b.append("      _replanCapped = _pullRepeats() > 0;")
         b.append("      let _revised = null;")
-        b.append("      if (!_replanCapped) {")
+        b.append(
+            "      if (_capped()) { _replanCapped = false; "
+            "_revised = await _applyLast(_planNow(_pulledEntry.planPath), _lastFindings() + _pullData()); }"
+        )
+        b.append("      else if (!_replanCapped) {")
         b.append(f"      if (_unsaveable) {{ _revised = await {revise_call}; }}")
         b.append(f"      else {{ _revised = await {patch_call}; }}")
         b.append("      _replanLegs += 1;")
@@ -11412,19 +11645,15 @@ def compose_ask_script(
         )
         b.append("      _pullBlocking = typeof _revised?.blocking_findings === 'number' ? _revised.blocking_findings : null;")
         b.append(
-            "      if (_revised?.verdict === 'ready' && (_revised?.pull_class === 'mechanical' || _revised?.pull_class === 'none')) "
-            "{ _planRel = _pullPlan;"
-            + (
-                " if (_planRel === _revised.plan_rel) { await _adoptStageReply(_revised.stage_reply); }"
-                if fold_stage
-                else ""
-            )
-            + " } else {"
+            "      await _settle(_revised, _pullPlan); if (!_planRel) {"
         )
         split_prompt = (
-            _cat(f"{head}\n\n{anchor}\n\n")
+            _cat(
+                f"{head}\n\n{anchor}\n\n",
+                PULL_SPLIT_INTRO if prompt_stager is None else "js:" + prompt_stager("pull-split", PULL_SPLIT_INTRO),
+            )
             + " + "
-            + pull_split_prompt("_pullPlan", "_sizingRel")
+            + pull_split_tail("_pullPlan", "_sizingRel")
         )
         split_call = _agent(
             split_prompt, label="pull-split", phase="plan", agent_type=_RULINGS_AGENT_TYPE,
@@ -11432,7 +11661,7 @@ def compose_ask_script(
         )
         b.append("      if (_unsaveable) {")
         b.append(
-            "      if (_revised?.split_recommended === true && _splitSlices == null "
+            "      if (!_capped() && _revised?.split_recommended === true && _splitSlices == null "
             f"&& !(String(_pulledEntry.reason ?? '') + String(_pulledEntry.prepGateReport ?? '')).includes({_lit(REGISTER_PIN_DRIFT_KIND)})) {{"
         )
         b.append("      let _pullFan = null;")
@@ -11442,16 +11671,11 @@ def compose_ask_script(
             "{ _splitSlices = _pullFan.slices; _splitFan = _pullFan; _pullSplit = true; }"
         )
         b.append("      }")
-        b.append("      if (!_planRel && !_pullSplit && !_replanCapped) {")
+        b.append("      if (!_capped()) if (!_planRel && !_pullSplit && !_replanCapped) {")
         b.append(f"      const _reblitz = {_blitz_call('_pullPlan')}")
+        b.append("      _countRound(_reblitz);")
         b.append("      const _reready = (_reblitz?.ready ?? [])[0];")
-        if fold_stage:
-            b.append(
-                "      if (_reready && typeof _reready === 'object' && !_stagedManifest) { await _adoptStageReply(_reready.readyOpReply, true); _adoptReadyError(_reready); }"
-            )
-        b.append("      _planRel = " + _located_plan_of_js("_reready") + ";")
-        if fold_stage:
-            b.append(blitz_stage_read("_reready", "      "))
+        b.append("      await _takeReady(_reready);")
         b.append("      if (!_planRel) { _blitz.regate = _reblitz; }")
         b.append(
             "      const _rePulled = (_reblitz?.pulled ?? []).find((p) => p && p.planPath);"
@@ -11469,6 +11693,12 @@ def compose_ask_script(
         b.append(
             "      if (!_planRel) { if (Array.isArray(_rePulled?.blocking)) { _pullFindings = _rePulled.blocking; } "
             "if (_repeatBlocking || _pullRepeats() > 0) { _replanCapped = true; } }"
+        )
+        b.append(
+            "      if (!_planRel && _rePulled && _capped()) { _replanCapped = false; "
+            "const _al = await _applyLast(_planNow(_pullPlan), _lastFindings() + _pullData(_rePulled)); "
+            "_pullPlan = await _settle(_al, _planNow(_pullPlan)); "
+            "if (Array.isArray(_al?.rulings) && _al.rulings.length) _pullRulings = _al.rulings; }"
         )
         b.append("      }")
         b.append("      }")
@@ -11503,7 +11733,7 @@ def compose_ask_script(
         )
         b.append("    }")
         pull_refire = _refire_js(sizing_rel)
-        pull_na = rule_and_refire_next_action_js("_pullPlan", "_pullRulings", pull_refire)
+        pull_na = "_ruleNext(_pullPlan, _pullRulings)"
         fire_head, fire_tail = fire_command(None).split(json.dumps(_ASK_PLACEHOLDER))
         b.append(
             "    const _researchFire = () => { const _q = 'Research, do not re-plan: the plan at ' + (_pullPlan ?? _planRel ?? '(unplanned)') "
@@ -12139,20 +12369,22 @@ def compose_ask_script(
         "return typeof t === 'string' && t.trim() ? r.id + ': ' + t.trim().replace(/\\s+/g, ' ').slice(0, 600) : r.id + ' returned no result'; })))"
         ".filter((x) => x).join(' | ');"
     )
-    # Trap: the engine caps; no truncation here. A reply that fails the DONE test is never persisted.
+    # A reply that fails the DONE test is never persisted. Every DONE reply goes to landing, not only one another
+    # row waits on: it is the row's report when the file is missing.
+    # Trap: these replies ride base64-encoded in the commit agent's prompt, so a plain one is cut at
+    # `_PLAIN_REPLY_CAP`; one that another row waits on or that carries its report in-band stays whole (the engine caps those).
     b.append(
         "  { const _consumedIds = new Set(_manifest.rows.flatMap((r) => (r.deps ?? []).filter((d) => d !== r.id)));\n"
         "    for (const r of _manifest.rows) {\n"
         f"      if (r.agent_type === {_lit(REVIEWER_AGENT_TYPE)}) continue;\n"
         "      const t = await _rows[r.id];\n"
-        "      if (t == null) continue;\n"
-        "      const s = typeof t === 'string' ? t : JSON.stringify(t);\n"
-        "      const jf = JSON.stringify(t);\n"
+        "      const jf = JSON.stringify(t ?? null);\n"
+        "      const s = typeof t === 'string' ? t : jf;\n"
         "      const j = _headOf(jf);\n"
-        "      const _done = (!_DEP_NON_DONE_RE.test(j) && _DEP_ANY_STATUS_RE.test(j)) || _zeroChangePassedOf(j);\n"
-        "      const _ib = j.length < jf.length;\n"
-        "      const _keep = _consumedIds.has(r.id) ? _done : (_ib ? (_done || (_DEP_PARTIAL_RE.test(j) && !_DEP_BLOCKED_RE.test(j))) : (_done && _BG_REFUSAL_RE.test(jf)));\n"
-        "      if (s.trim() && _keep) _consumedReturns[r.id] = s;\n"
+        "      const _ib = j !== jf;\n"
+        "      const _waited = _consumedIds.has(r.id);\n"
+        "      if ((!_DEP_NON_DONE_RE.test(j) && _DEP_ANY_STATUS_RE.test(j)) || _zeroChangePassedOf(j) || (_ib && !_waited && _DEP_PARTIAL_RE.test(j) && !_DEP_BLOCKED_RE.test(j))) "
+        f"_consumedReturns[r.id] = _ib || _waited || s.length <= {_PLAIN_REPLY_CAP} ? s : s.slice(0, {_PLAIN_REPLY_CAP}) + '\\n[reply cut]';\n"
         "    }\n"
         "  }"
     )
@@ -12338,12 +12570,7 @@ def compose_ask_script(
         )
         + " : '')"
     )
-    floor_halt_js = (
-        "{ halted: "
-        f"{_lit(HALT_REVIEW_FLOOR)}, reason: 'review: 0 verdicts on a code-editing run (' + "
-        f"_manifest.{_REVIEW_CODE_KEY}.slice(0, 5).join(', ') + ')', run_id: _runId, "
-        "plan: (typeof _planRel !== 'undefined' ? _planRel : null) }"
-    )
+    floor_halt_js = _REVIEW_FLOOR_HALT_JS
     b.append(
         "  let _fhDeferred = null;\n"
         "  let _firstHaltChanged = null;\n"
@@ -12916,7 +13143,7 @@ def compose_ask_script(
     # apart, with the ledger re-check as its remedy.
     b.append(
         f"    const _rulable = [...new Set([...(_manifest?.rulable_ids ?? _gate.{RESUME_LEDGER_KEY}?.rulable_ids ?? []), ..._lateIds, ..._verifyLateIds])];\n"
-        f"    const _ledgerBase = _manifest?.ledger_item_ids?.length ? _manifest.ledger_item_ids : (_gate.{RESUME_LEDGER_KEY}?.ledger_item_ids ?? _manifest?.ledger_item_ids ?? null);\n"
+        f"    const _ledgerBase = {_LEDGER_IDS_BASE_JS};\n"
         "    const _ledgerIds = Array.isArray(_ledgerBase) ? [...new Set([..._ledgerBase, ..._verifyLateIds])] : _ledgerBase;\n"
         f"    const _withheldIds = _gate.{RESUME_LEDGER_KEY}?.withheld_ids ?? _manifest?.withheld_ids ?? null;\n"
         "    const _allRuledOut = Array.isArray(_ledgerIds) && !_ledgerIds.length "
@@ -12928,7 +13155,7 @@ def compose_ask_script(
         "    const _blkIds = [...new Set([...(_emptyVerdict ? _owedIds : (_ledger ? _ledgerBlocking(_ledger) : []))"
         ".map((i) => (i && typeof i === 'object') ? i.id : i).filter(Boolean), ..._missingIds])];\n"
         "    _emFollowups = (_ledger?.items ?? []).filter((i) => i && Object.hasOwn(_sandboxDischarge, i.id) && i.status !== 'met')"
-        ".map((i) => ({ id: i.id, kind: _sandboxDischarge[i.id] }));\n"
+        ".map((i) => ({ id: i.id, kind: _sandboxDischarge[i.id] })).concat(_emFollowups.filter((i) => i.line));\n"
         "    const _blkRulable = _blkIds.filter((id) => _rulable.includes(id));\n"
         "    const _blkForeign = _blkIds.filter((id) => !_rulable.includes(id));\n"
         "    const _blkNotes = _blkForeign.filter((id) => /^N\\d+$/.test(id));\n"
@@ -13385,7 +13612,7 @@ def compose_ask_script(
         repo_roots=(repo_root_abs, repo_root),
     )
     # The plan-stage params declaration is added by `_finish_script`, after every stage site above.
-    return script.replace(_STAGE_PLAN_PARAMS_DECL, _review_only_stage_params(_STAGE_PLAN_PARAMS_DECL, review_only))
+    return _tier_admission.carry(script, script.replace(_STAGE_PLAN_PARAMS_DECL, _review_only_stage_params(_STAGE_PLAN_PARAMS_DECL, review_only)))
 
 
 _CHAIN_EMIT_SCHEMA = _obj(["path", "run_id"], {"path": _STR, "run_id": _STR, "error": _STR})
@@ -13591,9 +13818,10 @@ def _drop_uncalled_helpers(script: str) -> str:
     return script
 
 
-_DECL_LINE = re.compile(r"^( *)(?:const|let|(?:async )?function) (_[A-Za-z0-9$]+)\b")
-_DECL_TOKEN = re.compile(r"(?<![A-Za-z0-9_$])_[A-Za-z0-9$]+")
-_KEEP_UNREFERENCED_DECLS = frozenset({"_LEDGER_PREFIX"})
+_DECL_LINE = re.compile(r"^( *)(?:const|let|(?:async )?function) (_[A-Za-z0-9_$]+)")
+_DECL_TOKEN = re.compile(r"(?<![A-Za-z0-9_$])_[A-Za-z0-9_$]+")
+# external-constraint: the twin writer finds the three staged-resume names by spelling, so no use in the script shows.
+_KEEP_UNREFERENCED_DECLS = frozenset({"_LEDGER_PREFIX", "_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN"})
 
 
 def _drop_unreferenced_decls(script: str) -> str:
@@ -13612,7 +13840,7 @@ def _drop_unreferenced_decls(script: str) -> str:
             m = _DECL_LINE.match(line)
             if m and counts[m.group(2)] == 1 and m.group(2) not in _KEEP_UNREFERENCED_DECLS:
                 indent = m.group(1)
-                if line.rstrip().endswith(";") and not re.search(r", _[A-Za-z0-9$]+ =", line):
+                if line.rstrip().endswith(";") and not re.search(r", _[A-Za-z0-9_$]+ =", line):
                     end = i
                 elif "function " in line[: m.end()] and line.rstrip().endswith("{"):
                     end = i
@@ -14313,6 +14541,33 @@ def _share_schema_literals(script: str) -> str:
     return body[:at] + "".join(f"const {name} = {lit};\n" for lit, name in shared.items()) + body[at:]
 
 
+_REVIEW_FLOOR_HALT_JS = (
+    f"({{ halted: '{HALT_REVIEW_FLOOR}', reason: 'review: 0 verdicts on a code-editing run (' + "
+    f"_manifest.{_REVIEW_CODE_KEY}.slice(0, 5).join(', ') + ')', run_id: _runId, "
+    "plan: (typeof _planRel !== 'undefined' ? _planRel : null) })"
+)
+_VERDICT_DETAIL_JS = (
+    "[_v?.reverify_error, _v?.detail, _v?.first_setup_error, _v?.summary].find((x) => typeof x === 'string' && x.trim())"
+)
+_MERGED_LEDGER_JS = (
+    "{ all_of_pm_ask: rv.all_of_pm_ask === true, items: _carryOwed(_ledger?.items, rv.items), "
+    "conflicts: Array.isArray(rv.conflicts) ? rv.conflicts : [] }"
+)
+_SCOUT_OUTPUT_JS = "[_scouted.stderr, _scouted.stdout].map((s) => String(s ?? '').trim()).filter((s) => s).join('\\n')"
+_LIVE_NOTE_JS = (
+    "(base) => _lw && _lw.length ? 'live tree changed (engine-measured): ' + _lw.join(', ') + ' | leg said: ' + base.slice(0, 200) "
+    ": _lw ? base : base + ' [live-tree write not measured]'"
+)
+_IMPORT_ERROR_SUFFIX_JS = (
+    "((typeof _reviewReverify.import_error_text === 'string' && _reviewReverify.import_error_text.trim()) "
+    "? ': ' + _reviewReverify.import_error_text.trim().split('\\n')[0].trim().slice(0, 300) : '')"
+)
+#: The gate verdicts whose reply may carry a finished stage.
+_STAGE_REPLY_ARMS_JS = (
+    f"(_gate.arm === '{ARM_XS}' || (_gate.arm === '{ARM_S}' && _gate.resume_plan) "
+    f"|| (_gate.arm === '{ARM_M_PLUS}' && _gate.resume_plan && _gate.resume_rows != null) "
+    f"|| _gate.resume_ready || _gate.{RESUME_LEDGER_KEY})"
+)
 _SHARED_EXPRS = (
     # The guarded spelling leads, so the shared arrow is safe where no test leg declared `_testResult`.
     (
@@ -14327,6 +14582,44 @@ _SHARED_EXPRS = (
     # `_share_refire` runs first, so the refire inside the expression may already read `_refireCmd()`.
     ("_owedHandback", (_owed_handback_js(None).replace(_refire_js(None), "_refireCmd()"),), "_owedHandback()"),
     ("_owedHandback", (_owed_handback_js(None),), "_owedHandback()"),
+    # trap: `_blitz` is declared inside a block, so each use hands it over; the arrow alone would read no plan-blitz and never a pivot.
+    ("_blitzPivot", (_BLITZ_PIVOT_PULLED_JS,), _BLITZ_PIVOT_CALL_JS, "_blitz"),
+)
+_GAVE_VERDICT_JS = "w && typeof w.verdict === 'string' && w.verdict.trim()"
+# trap: the leading `r && ` keeps this off `!r._dispatched && ...`, where a call would negate the whole test.
+_HAS_SLICES_JS = "r && r._dispatched && r.prep && !r.prep.error && Array.isArray(r.prep.slices)"
+_MEASURED_RUN_JS = (
+    "rv && rv.test && typeof rv.test === 'object' && "
+    "(rv.test.status_after === 'pass' || (Array.isArray(rv.test.failing) && rv.test.failing.length))"
+)
+_PLAN_OR_NULL_JS = "(typeof _planRel !== 'undefined' ? _planRel : null)"
+_PREP_SLICES_JS = "(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : [])"
+_REVERIFY_REPLIED_JS = "typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object'"
+#: Shared in the packed script production runs (`HOIST_ENABLED`) and in the minified overflow one; the readable one keeps every text where a carved fragment finds it.
+_PACKED_EXPRS = (
+    ("_reviewFloorHalt", (_REVIEW_FLOOR_HALT_JS,), "_reviewFloorHalt()"),
+    ("_verdictDetail", (_VERDICT_DETAIL_JS,), "_verdictDetail(_v)", "_v"),
+    ("_rowEffort", (_XS_ROW_EFFORT_JS,), "_rowEffort()"),
+    ("_carriedOutputs", (_carried_outputs_js("_planRel"),), "_carriedOutputs()"),
+    ("_measuredRevArg", (_verifier_arg_js(_MEASURED_REV_PARAMS_JS),), "_measuredRevArg()"),
+    ("_withLateIds", (_WITH_LATE_IDS_JS,), "_withLateIds(_b, _verifyLateIds)", "_b", "_verifyLateIds"),
+    ("_mergedLedger", (f"({_MERGED_LEDGER_JS})", _MERGED_LEDGER_JS), "_mergedLedger(rv, _carryOwed)", "rv", "_carryOwed"),
+    ("_scoutOutput", (_SCOUT_OUTPUT_JS,), "_scoutOutput()"),
+    ("_liveNoteOf", (_LIVE_NOTE_JS,), "_liveNoteOf(_lw)", "_lw"),
+    ("_importErrorSuffix", (_IMPORT_ERROR_SUFFIX_JS,), "_importErrorSuffix()"),
+    ("_ledgerIdsBase", (_LEDGER_IDS_BASE_JS,), "_ledgerIdsBase()"),
+    ("_itemsSchemaOf", (_ITEMS_SCHEMA_OF_JS,), "_itemsSchemaOf(_s, _o)", "_s", "_o"),
+    ("_stageReplyArm", (_STAGE_REPLY_ARMS_JS,), "_stageReplyArm()"),
+    ("_owedToOther", (_HAS_OWED_BY_JS,), "_owedToOther(i)", "i"),
+    ("_infraFaultIds", (_LEG_INFRA_FAULT_IDS_JS,), "_infraFaultIds"),
+    ("_blockedUnapplied", (_BLOCKED_UNAPPLIED_JS,), "_blockedUnapplied(w)", "w"),
+    ("_gaveVerdict", (_GAVE_VERDICT_JS,), "_gaveVerdict(w)", "w"),
+    ("_hasSlices", (_HAS_SLICES_JS,), "_hasSlices(r)", "r"),
+    ("_measuredRun", (_MEASURED_RUN_JS,), "_measuredRun(rv)", "rv"),
+    ("_shellQuoted", (_NODE_ID_QUOTE_BASH,), "_shellQuoted(t)", "t"),
+    ("_prepSlices", (_PREP_SLICES_JS,), "_prepSlices()"),
+    ("_reverifyReplied", (_REVERIFY_REPLIED_JS,), "_reverifyReplied()"),
+    ("_planOrNull", (_PLAN_OR_NULL_JS,), "_planOrNull()"),
 )
 
 
@@ -14337,22 +14630,122 @@ _EARLY_SHARED_EXPRS = (
 )
 
 
+#: As `_PACKED_EXPRS`, but ahead of `_share_regex_literals`.
+_EARLY_PACKED_EXPRS = (
+    ("_runOwnedPath", (_RUN_OWNED_PATH_JS,), "_runOwnedPath"),
+)
+
+
 def _share_pure_exprs(script: str, exprs: tuple = _SHARED_EXPRS) -> str:
     """Replace each expression of `exprs` (default `_SHARED_EXPRS`) that two or more places spell identically with one call of a top-level arrow.
 
-    Each arrow reads only top-level bindings, at call time, so a use keeps the value the inline copy had at the
+    A fourth element names the arrow's parameters; a call that is the bare name shares an expression that is itself an arrow.
+    Trap: a name declared inside a stage's own block is not visible to a top-level arrow; it has to be a parameter.
+    Each arrow reads only its parameters and top-level bindings, at call time, so a use keeps the value the inline copy had at the
     same point; the declaration goes ahead of the manifest marker line.
     """
     decls = []
-    for name, spellings, call in exprs:
+    for name, spellings, call, *params in exprs:
         if sum(map(script.count, spellings)) >= 2 and not any(d.startswith(f"const {name} ") for d in decls):
             for expr in spellings:
                 script = script.replace(expr, call)
-            decls.append(f"const {name} = () => {spellings[0]};\n")
+            arrow = "" if call == name else f"({', '.join(params)}) => "
+            decls.append(f"const {name} = {arrow}{spellings[0]};\n")
     if not decls:
         return script
     at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
     return script[:at] + "".join(decls) + script[at:]
+
+
+def _share_statements(script: str) -> str:
+    """Replace each whole statement of `_shared_statements` that two or more places spell identically with a call of one top-level arrow.
+
+    Each is synchronous and touches only top-level bindings, so a call does what the inline copy did."""
+    decls = []
+    for name, text in (
+        ("_undeclaredRunnerHalt", _TEST_RUNNER_UNDECLARED_JS), ("_splitHalt", _SPLIT_STAGE_JS), ("_adoptResumePlan", _ADOPT_RESUME_PLAN_JS),
+    ):
+        body = text.strip()
+        if script.count(body) >= 2:
+            script = script.replace(body, f"{name}();")
+            decls.append(f"const {name} = () => {{ {body} }};\n")
+    if not decls:
+        return script
+    at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
+    return script[:at] + "".join(decls) + script[at:]
+
+
+_GATE_CALL = re.compile(r"await (_gateHeldRetry\(async \(\) => .*\));$", re.MULTILINE)
+
+
+def _share_gate_call(script: str) -> str:
+    """Name the gate call the script awaits on two or more lines; each use still makes its own call."""
+    calls = Counter(_GATE_CALL.findall(script))
+    text, uses = calls.most_common(1)[0] if calls else ("", 0)
+    if uses < 2:
+        return script
+    script = script.replace(f"await {text};", "await _askGate();")
+    at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
+    return f"{script[:at]}const _askGate = () => {text};\n{script[at:]}"
+
+
+#: Helpers plan-blitz and roadmap-blitz both inline from the plugin's shared files; each reads only its arguments and one another.
+_BLITZ_HELPERS = ("batchItems", "PATH_SUMMARY_SCHEMA", "pathSummary", "fillBaton", "RETURN_TLDR_SCHEMA")
+_BLITZ_FN = re.compile(r"^[ \t]*async function (?:roadmapBlitz|planBlitz)\(args\) \{\n", re.MULTILINE)
+
+
+def _declaration_end(code: str, start: int) -> int:
+    """Offset just past the line on which the declaration at ``start`` closes its last bracket, or -1.
+
+    ``code`` is the code view of `script_rename`: literals are filler, and a template hole keeps its `${` but not its `}`."""
+    depth = 0
+    for at in range(start, len(code)):
+        c = code[at]
+        if c in "([{":
+            depth += not (c == "{" and code[at - 1] == "$")
+        elif c in ")]}":
+            depth -= 1
+        elif c == "\n" and depth == 0:
+            return at + 1
+    return -1
+
+
+def _without_indent(text: str, code: str) -> str:
+    """``text`` without the indentation of its lines; ``code`` is its code view, so a line that starts inside a template keeps its spaces."""
+    out, at = [], 0
+    for line in code.splitlines(keepends=True):
+        out.append(text[at + len(line) - len(line.lstrip(" \t")): at + len(line)])
+        at += len(line)
+    return "".join(out)
+
+
+def _share_blitz_helpers(script: str) -> str:
+    """Move each helper both embedded blitz functions declare with the same text, indentation aside, to one top-level declaration; drop one nothing uses.
+
+    A helper that differs between the two, or whose name the script declares elsewhere, stays where it is."""
+    if len(_BLITZ_FN.findall(script)) != 2:
+        return script
+    lifted = []
+    code, _ = _script_rename._split(script)
+    for name in _BLITZ_HELPERS:
+        starts = [m.start() for m in re.finditer(rf"^(?:const {name} = |function {name}\()", code, re.MULTILINE)]
+        if len(starts) != 2 or len(re.findall(rf"\b(?:const|let|var|function) {name}\b", code)) != 2:
+            continue
+        ends = [_declaration_end(code, at) for at in starts]
+        texts = [_without_indent(script[a:b], code[a:b]) for a, b in zip(starts, ends)]
+        if -1 in ends or texts[0] != texts[1]:
+            continue
+        for a, b in reversed(list(zip(starts, ends))):
+            script, code = script[:a] + script[b:], code[:a] + code[b:]
+        lifted.append((name, texts[0]))
+    if not lifted:
+        return script
+    at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
+    kept: list[str] = []
+    for name, text in reversed(lifted):  # a helper may be used only by a later one
+        if re.search(rf"\b{name}\b", "".join([script, *kept])):
+            kept.insert(0, text)
+    return script[:at] + "".join(kept) + script[at:]
 
 
 _BODY_BLOCK_FN = "_BB"
@@ -14412,7 +14805,7 @@ def _body_operand_wrap(script: str, s: int, e: int, *, single: bool = False) -> 
 
 
 def _share_body_blocks(script: str) -> str:
-    """`_share_body_blocks_at` with `_BODY_BLOCK_MIN_BYTES`; an unhoisted script with no objective legs that is still over `_OVERFLOW_TEXT_BYTES` after it is shared again with `_BODY_BLOCK_OVERFLOW_MIN_BYTES`.
+    """`_share_body_blocks_at` with `_BODY_BLOCK_MIN_BYTES`; an unhoisted script with no objective legs that is still over `_OVERFLOW_TEXT_BYTES` after it is shared again with `_BODY_BLOCK_OVERFLOW_MIN_BYTES`, its repeated statements, gate calls and `_PACKED_EXPRS` named first.
 
     Trap: the later minify reads the script's size after the clone and overflow-text shares, so a script those
     shares bring under the overflow size keeps the 200-byte floor; composer tests read the text of such a script.
@@ -14424,7 +14817,8 @@ def _share_body_blocks(script: str) -> str:
         and len(shared.encode("utf-8")) > _OVERFLOW_TEXT_BYTES
         and len(_share_overflow_text(_share_arrow_clones(shared)).encode("utf-8")) > _OVERFLOW_TEXT_BYTES
     ):
-        return _share_body_blocks_at(script, _BODY_BLOCK_OVERFLOW_MIN_BYTES)
+        named = _share_pure_exprs(_share_gate_call(_share_statements(script)), _PACKED_EXPRS)
+        return _share_body_blocks_at(named, _BODY_BLOCK_OVERFLOW_MIN_BYTES)
     return shared
 
 
@@ -15044,7 +15438,11 @@ _MINIFY_PROTECTED_DECL = re.compile(r"\s*const (?:_PFC?\d+|_BB\d+) = ")
 
 
 def _minify_reserved(script: str) -> frozenset[str]:
-    return _MINIFY_RESERVED | frozenset(_MINIFY_RESERVED_REF.findall(script))
+    reserved = _MINIFY_RESERVED | frozenset(_MINIFY_RESERVED_REF.findall(script))
+    # trap: delivery appends the S tier predicate before its own final renaming pass.
+    if _tier_admission.S_PLAN_AUTHOR_SITE_MARKER in script:
+        return reserved | {"_gate"}
+    return reserved
 
 
 def _minify_protected(line: str) -> bool:
@@ -15381,6 +15779,8 @@ def _finish_script_pass(
         + "\n".join(b)
         + "\n"
     )
+    source = _tier_admission.compiled_source(script)
+    script = str(source)
     script = _drop_unused_recovery_helper(script)
     script = _drop_uncalled_helpers(script)
     script = _drop_unreferenced_decls(script)
@@ -15402,10 +15802,13 @@ def _finish_script_pass(
     script = _share_batch_targets(script)
     script = _share_agent_head(script)
     script = _share_locate_plan(script)
-    script = _share_pure_exprs(script, _EARLY_SHARED_EXPRS)
+    packed = _prompt_fragments.HOIST_ENABLED
+    if packed:
+        script = _share_blitz_helpers(_share_gate_call(_share_statements(script)))
+    script = _share_pure_exprs(script, _EARLY_SHARED_EXPRS + (_EARLY_PACKED_EXPRS if packed else ()))
     script = _share_regex_literals(script)
     script = _share_schema_literals(script)
-    script = _share_pure_exprs(script)
+    script = _share_pure_exprs(script, _SHARED_EXPRS + (_PACKED_EXPRS if packed else ()))
     script = _share_body_blocks(script)
     script = _share_arrow_clones(script)
     script = _share_overflow_text(script)
@@ -15426,6 +15829,7 @@ def _finish_script_pass(
         raise AskComposeRefused("; ".join(unfolded))
     runner_cap = _emit.runner_byte_cap()
     cap = _emit._WORKFLOW_SCRIPT_BYTE_CAP if runner_cap is None else runner_cap
+    script = _tier_admission.carry(source, script)
     total = delivered_size(script)
     can_stage_more = stager is not None and any(f < _STAGE_FLOOR.get() for f in _OVERFLOW_STAGE_FLOORS)
     exceeds_runner = runner_cap is not None and total > runner_cap
@@ -15817,8 +16221,8 @@ _RESUME_LEDGER_CLAUSE_JS = (
     f"commit ' + (_gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_HALT_SHA_FIELD} ?? '(unknown)') + ', or on work at HEAD committed at or before it when met_by names that commit sha. ') + '"
     f"Revise notes: ' + JSON.stringify(_gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_NOTES_FIELD} ?? []) + "
     "'. Return an item for each of them and no other item. Halt gap lines, by row: ' + "
-    f"JSON.stringify(_gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_REMAINING_FIELD} ?? {{}}) + ' ' + {json.dumps(HALT_GAP_RULE)} + "
-    f"{json.dumps(_GAPS_CLOSED_INSTRUCTION)} "
+    f"JSON.stringify(_gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_REMAINING_FIELD} ?? {{}}) + ' ' + {_js_string_literal(HALT_GAP_RULE)} + "
+    f"{_js_string_literal(_GAPS_CLOSED_INSTRUCTION)} "
     ": 'No requirement row is left to judge. Return items: [].') + "
     f"(Object.keys(_gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_EM_DISCHARGED_FIELD} ?? {{}}).length "
     "? ' EM-discharged rows (performed by the EM, recorded via em-discharge): ' + "
@@ -16530,23 +16934,26 @@ def _append_split_stage(b: list[str]) -> None:
     `dispatch.ask_fanout` result and `_splitExit` is the script's single exit. A refusal keeps the
     halt: the roadmap arm is never reached from a split.
     """
-    b.append(
-        f"  if (_halted && _halted.halted === {_lit(HALT_SPLIT)}) {{\n"
-        "    const _confirmSplit = typeof args !== 'undefined' && !!args && args.confirm_split === true;\n"
-        "    const _proposed = Array.isArray(_splitSlices) ? _splitSlices : [];\n"
-        "    _halted = { ..._halted, slices: _proposed, confirm_split: _confirmSplit };\n"
-        "    if (!_confirmSplit && _proposed.length) {\n"
-        "      const _fan = _splitFan;\n"
-        "      if (_fan && !_fan.error && _fan.parent_id && Array.isArray(_fan.runs)) {\n"
-        "        _splitExit = { split: { parent_id: _fan.parent_id, runs: _fan.runs }, "
-        "fire: _fan.fire ?? [], sizing: _sizingRel, run_id: _runId };\n"
-        "        _halted = { ..._halted, split: _splitExit.split, fire: _splitExit.fire };\n"
-        "      } else {\n"
-        "        _halted = { ..._halted, reason: 'split refused: ' + String((_fan && _fan.error) || 'no reply').slice(0, 600) };\n"
-        "      }\n"
-        "    }\n"
-        "  }"
-    )
+    b.append(_SPLIT_STAGE_JS)
+
+
+_SPLIT_STAGE_JS = (
+    f"  if (_halted && _halted.halted === '{HALT_SPLIT}') {{\n"
+    "    const _confirmSplit = typeof args !== 'undefined' && !!args && args.confirm_split === true;\n"
+    "    const _proposed = Array.isArray(_splitSlices) ? _splitSlices : [];\n"
+    "    _halted = { ..._halted, slices: _proposed, confirm_split: _confirmSplit };\n"
+    "    if (!_confirmSplit && _proposed.length) {\n"
+    "      const _fan = _splitFan;\n"
+    "      if (_fan && !_fan.error && _fan.parent_id && Array.isArray(_fan.runs)) {\n"
+    "        _splitExit = { split: { parent_id: _fan.parent_id, runs: _fan.runs }, "
+    "fire: _fan.fire ?? [], sizing: _sizingRel, run_id: _runId };\n"
+    "        _halted = { ..._halted, split: _splitExit.split, fire: _splitExit.fire };\n"
+    "      } else {\n"
+    "        _halted = { ..._halted, reason: 'split refused: ' + String((_fan && _fan.error) || 'no reply').slice(0, 600) };\n"
+    "      }\n"
+    "    }\n"
+    "  }"
+)
 
 
 def _hijack_text_js(reply: str) -> str:

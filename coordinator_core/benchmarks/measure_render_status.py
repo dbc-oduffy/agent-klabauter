@@ -58,7 +58,6 @@ Spec backlink: pln-sat-03-event-sourced-completio-c270a1
 from __future__ import annotations
 
 import json
-import shutil
 import statistics
 import subprocess
 import sys
@@ -77,7 +76,7 @@ from coordinator_core.benchmarks.measure_read_events import (
 )
 from coordinator_core.benchmarks.timer import SUBPROCESS_CREATIONFLAGS, SUBPROCESS_TIMEOUT_S
 from coordinator_core.tracker_store import EVENTS_DIR_RELPATH
-from coordinator_core.temp_layout import make_managed_temp_dir
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
 DEFAULT_N = 10
 """Default timed-sample count per measured point (post warm-up) -- matches
@@ -342,7 +341,7 @@ def measure(
     n: int = DEFAULT_N,
     warmup: int = DEFAULT_WARMUP,
 ) -> dict:
-    tmp_root = make_managed_temp_dir(prefix="sat03-render-status-bench-")
+    tmp_root = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="sat03-render-status-bench-")
     try:
         total_events = materialize_fixture(
             tmp_root,
@@ -356,7 +355,7 @@ def measure(
 
         samples_ms: List[float] = [_time_probe(tmp_root, TARGET_ITEM_ID) for _ in range(n)]
     finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
+        rmtree_or_raise(tmp_root, label="render-status-bench")
 
     return {
         "events_per_shard": events_per_shard,

@@ -84,7 +84,9 @@ def test_other_halted_keys_unchanged(tmp_path):
     before = json.loads((d / "halted.json").read_text(encoding="utf-8"))
     assert rpb.regenerate(tmp_path, RUN)["ok"] is True
     after = json.loads((d / "halted.json").read_text(encoding="utf-8"))
-    loose = {"run_artifacts", "test_leg", "unclaimed_reason"}
+    # Every write of the marker stamps its own time.
+    assert after["halted_at"]
+    loose = {"run_artifacts", "test_leg", "unclaimed_reason", "halted_at"}
     for key in (set(before) | set(after)) - loose:
         assert before.get(key) == after.get(key), key
     assert {k: v for k, v in after["run_artifacts"].items() if k != "withheld"} == {"other": 1}

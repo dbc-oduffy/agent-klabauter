@@ -17,7 +17,7 @@ left); a figure from a leg with `ok: false` is inadmissible.
 
 Exit 1 means a leg is over `BAR_MS` or not `ok`.
 
-Script mode seeds a real git repo under `<repo>/scratch/` and removes it after; the measured
+Script mode seeds a real git repo in the throwaway folder and removes it after; the measured
 archive leg includes its real commit. `measure_archive_leg(root, git_free=True)` swaps the commit
 and dirty-status spawns for the git-free seam (tests).
 """
@@ -45,7 +45,6 @@ from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
 from coordinator_core.benchmarks.commit_leg_profile import _ChildMeter  # noqa: E402
 from coordinator_core.git.run import run_git  # noqa: E402
 from coordinator_core.owner_safe_rmtree import make_removable  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
 
 BAR_MS = 500.0
 MOVABLE = 701
@@ -240,7 +239,9 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     declare_benchmark_origin()
-    root = make_managed_temp_dir(prefix="terminal-sizing-drain-")
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    root = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="terminal-sizing-drain-")
     try:
         rows = run_budget(root, baseline=args.baseline)
     finally:

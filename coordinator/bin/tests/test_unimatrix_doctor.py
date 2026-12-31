@@ -1064,6 +1064,21 @@ def test_doctor_reports_stale_live_router_without_restarting_it(box):
     assert "router lease is held" not in box.main()[1]
 
 
+def test_the_far_log_reader_holds_a_route_to_the_key_of_the_box_and_the_direct_dial_as_before():
+    cmds = []
+
+    def run(cmd, **kw) -> subprocess.CompletedProcess:
+        cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, b"", b"")
+
+    reader = load("unimatrix-doctor").default_far_sshd_log(run, routes=["box-a-tunnel"])
+    assert reader("kim@box-a.local", "box-a.local") is None
+    route, direct = cmds
+    held = {"HostKeyAlias=box-a", "StrictHostKeyChecking=accept-new"}
+    assert route[-2] == "box-a-tunnel" and held <= set(route)
+    assert direct[-2] == "kim@box-a.local" and not held & set(direct)
+
+
 @pytest.mark.parametrize("held,native,problems", [(True, True, 1), (True, False, 0), (False, True, 0)])
 def test_a_native_server_that_routes_the_box_is_a_problem_with_its_remedy(tmp_path, held, native, problems):
     (tmp_path / "router").mkdir()

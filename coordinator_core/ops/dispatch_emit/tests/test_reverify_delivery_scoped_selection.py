@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.review_mint.tests.test_execute_review import _STAGE_SCHEMAS, _v5_fragment
 
 import pytest
@@ -17,7 +18,7 @@ _CLAIMS = [{"claim": "c", "anchor": "a"}]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -26,7 +27,7 @@ def _git(repo: Path, *args: str) -> str:
 def _one_test_file_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "r"
     (repo / "pkg" / "tests").mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(repo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     _git(repo, "config", "user.email", "t@t")

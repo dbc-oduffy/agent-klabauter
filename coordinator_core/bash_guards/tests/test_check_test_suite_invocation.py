@@ -3471,6 +3471,14 @@ def test_pytest_info_only_flags_are_not_a_suite_run(flag):
     assert guard._classify_pytest([flag], ["tests"], None, "pytest") is None
 
 
+@pytest.mark.parametrize("args,expected", [
+    (["--version"], True), (["tests/", "-n", "8", "-h"], True), (["-k", "name", "--markers"], True),
+    (["-k", "--version"], False), (["-m", "-h"], False), (["--", "--help"], False), (["--version", "$(pytest)"], False), (["-h", "`pytest`"], False), (["tests/"], False), ([], False),
+])
+def test_an_info_flag_counts_only_as_a_flag_of_its_own(args, expected):
+    assert guard._pytest_prints_info_only(args) is expected
+
+
 def test_argsfile_unreadable_is_opaque_suite_shaped(tmp_path):
     missing = str(tmp_path / "nope.txt")
     assert guard._classify_pytest(["@" + missing, "-n", "7"], ["tests"], str(tmp_path), "pytest") == "pytest"

@@ -65,7 +65,10 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Sequence
+
+if TYPE_CHECKING:
+    from coordinator_core.warp_live import WorkflowRetry
 
 from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY, SUCCESSOR_RUN_KEY
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, rewrite_input
@@ -1701,6 +1704,25 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     ), [run_id])
 
 
+def _retry_start(root: Path, run_id: str, retry: WorkflowRetry) -> Optional[dict]:
+    """Give one repeat the original Workflow input. Only the stage-locked initial start can claim it."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    reply = minted_run._start(root, run_id, wait=False, initial_caller=retry.session_id, retry=retry)
+    if str(reply.get("refusal") or "").startswith(minted_run.REFUSAL_STALE_ENGINE):
+        return deny("PreToolUse", f'The engine was updated since run {run_id} was created. '
+                    f'Rebuild and start that run with dispatch.minted_run {{"run_id":"{run_id}","action":"start"}}.')
+    if not reply.get("ok") or not reply.get("script_path"):
+        return None
+    new_input = {"scriptPath": reply["script_path"]}
+    if reply.get("fire_args"):
+        new_input["args"] = reply["fire_args"]
+    return _names_run(_allow_rewrite(
+        new_input, f"Reusing run {run_id} for the same ask. Do not resubmit. {_revise_hint(run_id)}",
+        f"Engine submission: starting the original run {run_id}.",
+    ), [run_id])
+
+
 def _resent_start(root: Path, run_id: str, script: str, fire_args: Optional[dict]) -> tuple:
     """`(script_path, args)` that starts an already minted run: the reader-holding script with `fire_args`, else
     the stage-loop start script with them built in (args None), its run token escrowed for a headless host."""
@@ -1804,6 +1826,39 @@ def _reader_holding_runs(root: Path, run_ids: Sequence[str]) -> list:
     return out
 
 
+def _one_direct_start(root: Path, run_id: str, deadline: float, call: Optional[dict]) -> Optional[dict]:
+    """Both the answer deadline and the emit deadline can see the same completed script."""
+    import time
+
+    owner = _WORKFLOW_HOOK.get()
+    choices = call.setdefault("workflow_answer", {}) if owner and call is not None else {}
+    if choices.get(run_id) == "child":
+        return None
+    if choices.get(run_id) == "notice":
+        return _minted_notice(root, [run_id])
+    answer = _direct_start(root, run_id, min(deadline, time.monotonic() + _ENVELOPE_GRACE_S / 2))
+    if answer is None or not owner:
+        return answer
+    from coordinator_core.ops.dispatch_emit import handoff_start, minted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if not minted_run.is_minted_only(record_dir(root, run_id)):
+        return answer
+    if choices.setdefault(run_id, "direct") != "direct":
+        return None
+    script = answer["hookSpecificOutput"]["updatedInput"]["scriptPath"]
+    try:
+        if handoff_start.direct_grant(root, run_id, owner, script, (call or {}).get("payload") or {}):
+            return answer
+    except (OSError, ValueError, RuntimeError) as exc:
+        from coordinator_core.ops.dispatch_emit import detached_emit, emit_failure
+
+        choices[run_id] = "notice"
+        emit_failure.log_housekeeping(root, __file__, f"Direct start of {run_id} failed: {type(exc).__name__}")
+        _quick(lambda: detached_emit._other_writer_finished(root, run_id, owner, owner, False), deadline)
+    return _minted_notice(root, [run_id])
+
+
 def _minted_start_envelope(
     root: Optional[Path], run_ids: Sequence[str], deadline: float, call: Optional[dict] = None
 ) -> dict:
@@ -1821,7 +1876,7 @@ def _minted_start_envelope(
     import time
 
     if len(ids) == 1:
-        direct = _direct_start(root, ids[0], min(deadline, time.monotonic() + _ENVELOPE_GRACE_S / 2))
+        direct = _one_direct_start(root, ids[0], deadline, call if call is not None else _CALL.get())
         if direct is not None:
             return _append_reason(direct, tail)
     else:
@@ -2232,11 +2287,18 @@ def _queue_fire_spec(root: Path, payload: Mapping[str, Any]) -> tuple:
     if not isinstance(fire, Mapping):
         return None, None
     spec = {k: v for k, v in fire.items() if v is not None and k != "headless_runner"}
-    if not spec.get("start", True):
+    starts = spec.get("start", True)
+    if not starts and not spec.get("request_generation"):
         return spec, None
     from coordinator_core.ops.workflow_fire.authority import require_queue_authority
 
-    principal = require_queue_authority(payload.get("cwd"), payload.get("session_id"))
+    try:
+        principal = require_queue_authority(payload.get("cwd"), payload.get("session_id"))
+    except ValueError:
+        if starts:
+            raise
+        spec.pop("request_generation", None)
+        return spec, None
     spec["principal"] = {
         "session_id": principal.session_id, "role": principal.role, "grant_verified": principal.grant_verified,
     }
@@ -2247,7 +2309,12 @@ def _queue_fire_spec(root: Path, payload: Mapping[str, Any]) -> tuple:
 
         from coordinator_core.ops.workflow_fire import queue_grant
 
-        token = queue_grant.issue(principal, hashlib.sha256(stored).hexdigest(), spec, repo_root=str(root))
+        try:
+            token = queue_grant.issue(principal, hashlib.sha256(stored).hexdigest(), spec, repo_root=str(root))
+        except Exception:
+            if starts:
+                raise
+            return ""  # A mint-only queue can proceed without usable admission evidence.
         issued.append(token)
         return token
 
@@ -4422,22 +4489,34 @@ def _hand_off_emit(root: Path, params: dict, run_id: str, wait_for_hook: bool = 
                 write_spill(kept)
 
     try:
-        from coordinator_core.ops.dispatch_emit.detached_emit import HAND_OFF_SUFFIX, child_env_extra, hook_holder_identity
+        from coordinator_core.ops.dispatch_emit.detached_emit import (
+            HAND_OFF_SUFFIX, WORKFLOW_SESSION_ENV, child_env_extra, hook_holder_identity,
+        )
 
         spill = root / "scratch" / "warp" / f"defer-params-{uuid.uuid4().hex[:12]}{HAND_OFF_SUFFIX}"
         spill.parent.mkdir(parents=True, exist_ok=True)
         write_spill({**kept, "emit_kind": minted_run.emit_kind()})
 
         holder_pid, holder_birth = hook_holder_identity() if wait_for_hook else (None, None)
+        extra = child_env_extra()
+        owner = _WORKFLOW_HOOK.get()
+        if owner and owner == params.get("session_id"):
+            extra = {**(extra or {}), WORKFLOW_SESSION_ENV: owner}
+        elif WORKFLOW_SESSION_ENV in os.environ:
+            extra = {**(extra or {}), WORKFLOW_SESSION_ENV: ""}
         started = bool(
             spawn_detached(
                 str(root), str(script),
                 [str(root), run_id, str(holder_pid or 0), str(spill), "" if holder_birth is None else str(holder_birth)],
-                env_extra=child_env_extra(),
+                env_extra=extra,
             )
         )
         if not started:
             keep_for_resume()
+        elif owner and owner == params.get("session_id"):
+            from coordinator_core.ops.dispatch_emit.detached_emit import writing_notice
+
+            writing_notice(root, run_id, owner)
         return started
     except Exception as exc:  # noqa: BLE001 - the answer must still land
         keep_for_resume()
@@ -4450,6 +4529,10 @@ _EMIT_HAND_OFF: Optional[Callable[[Path, dict, str], bool]] = None
 
 
 def _start_emit_hand_off(root: Path, params: dict, run_id: str, wait_for_hook: bool = True) -> bool:
+    call = _CALL.get()
+    if call is not None and _WORKFLOW_HOOK.get() and _WORKFLOW_HOOK.get() == params.get("session_id"):
+        if call.setdefault("workflow_answer", {}).setdefault(run_id, "child") in ("direct", "notice"):
+            return True
     if _EMIT_HAND_OFF is not None:
         return bool(_EMIT_HAND_OFF(root, params, run_id))
     if wait_for_hook:
@@ -4522,7 +4605,8 @@ def _wall_note(root: Path, run_id: str) -> str:
 
 
 #: Params every refire carries; any other key is the call's own (stop_after, brief, chatty, writes,
-#: cross-repo approval) and the halt-time script cannot honour it, so such a call goes through the launcher.
+#: a cross-repo approval that the venue does not give) and the halt-time script cannot honour it, so such a call goes
+#: through the launcher.
 _RESUME_NEUTRAL_PARAMS = frozenset({"session_id", "ask", "sizing_path", "reserved_run_id", "headless_runner"})
 #: Params of a named ask-form resume that reach the run through its record (`_persist_em_context`), not its composed script.
 _NAMED_NEUTRAL_PARAMS = frozenset({"ask_brief", "em_context_digest", "ask_source", "resume_in_place"})
@@ -5106,13 +5190,20 @@ def _resume_route(
                 neutral = neutral | {"stop_after"}
         except (OSError, ValueError):
             pass
-    call_specific = any(k not in neutral for k in params)
     script_rel = stored.get("composed_script_rel") if stored else None
     refusal = _stored_refusal(stored) if stored else None
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import APPROVE_TOUCHPOINT, is_remote_venue
+
+    approval_answers = params.get("cross_repo_approved") is True and refusal is not None and APPROVE_TOUCHPOINT in refusal
+    if is_remote_venue() and not approval_answers:  # the halt-time script carries the venue's approval too
+        neutral = neutral | {"cross_repo_approved"}
+    call_specific = any(k not in neutral for k in params)
     from coordinator_core.ops.dispatch_emit.halt_resume_build import STALL_REASON_PREFIX
 
     stalled = refusal is not None and STALL_REASON_PREFIX in refusal  # a storage stall is retryable, not a refusal
-    refused_in_backoff = refusal is not None and not stalled and hrr.in_backoff(stored, time.time())
+    refused_in_backoff = (
+        refusal is not None and not stalled and not approval_answers and hrr.in_backoff(stored, time.time())
+    )
     if refused_in_backoff:
         return _refuse(refusal), None
     script_missing = False
@@ -5338,19 +5429,25 @@ def evaluate(
 
             def body() -> None:
                 _CALL.set(call)
-                from coordinator_core.ops.dispatch_emit.op import SUBMITTED_EM_ROUTE
+                from coordinator_core.ops.dispatch_emit.em_family import family_scope
+                from coordinator_core.ops.dispatch_emit.op import SUBMITTED_EM_ROUTE, SUBMITTED_REQUEST_GENERATION
 
                 fire_spec = payload.get("queue_fire")
                 route = fire_spec.get("verified_em_route") if isinstance(fire_spec, Mapping) else None
                 route_token = SUBMITTED_EM_ROUTE.set(route)
+                request_token = SUBMITTED_REQUEST_GENERATION.set(
+                    fire_spec.get("request_generation") if route and isinstance(fire_spec, Mapping) else None
+                )
                 try:
-                    with sizing_memo():  # the hook's and every child emit's reads of one slice sizing parse it once
+                    # One submission has one caller: its sizings parse once and its family resolves once for every run.
+                    with sizing_memo(), family_scope():
                         box["envelope"] = _roll_back_denied_flips(
                             call, payload, _evaluate(payload, emit=emit, fanout=fanout, launch=launch)
                         )
                 except BaseException as exc:  # re-raised on the caller's thread
                     box["error"] = exc
                 finally:
+                    SUBMITTED_REQUEST_GENERATION.reset(request_token)
                     SUBMITTED_EM_ROUTE.reset(route_token)
 
             worker = threading.Thread(target=_in_scope(body), daemon=True)
@@ -5711,18 +5808,32 @@ def _evaluate(
         _note_root(root)
         sizing_rel, reserved_run_id = first.slice_sizing, first.run_id
 
+    raw_workflow = not sizing_rel and bool(ask) and asks is None and not _emits_here(payload)
     if not sizing_rel and ask and asks is None:
-        ask_listed = True
         with warp_live.listing_scope():
             replacing = supersedes or _fresh_flag(payload["tool_input"])
             emitting = None if replacing else _emitting_holder(root, ask, brief, session_id)
             if emitting is not None:
                 return _minted_notice(root, [emitting])
+            digest = _ask_digest(ask, brief)
+            retry = None
+            call_id = payload.get("tool_use_id")
+            if raw_workflow and not replacing and session_id and isinstance(call_id, str) and call_id:
+                retry = warp_live.WorkflowRetry(session_id, call_id, digest, transcript)
             held = warp_live.run_for_ask(
-                root, _ask_digest(ask, brief), session_id=session_id, transcript_path=transcript
+                root, digest, session_id=session_id, transcript_path=transcript, retry=retry,
             )
         if held is not None:
             held_state, held_run, held_sizing = held
+            if held_state == "pending":
+                return deny("PreToolUse", f"Run {held_run} has no result for the first call yet. "
+                            "If it did not start, try again after the first call has ended.")
+            if held_state == "retry" and retry:
+                replay = _retry_start(root, held_run, retry)
+                if replay is not None:
+                    return replay
+                return deny("PreToolUse", f"Run {held_run} could not be confirmed as ready for its first start. "
+                            "Check the existing run before trying again.")
             if held_state == "live":
                 return deny(
                     "PreToolUse",
@@ -5963,10 +6074,17 @@ def _evaluate(
 
                 for minted_id in over.run_ids:
                     _note_minted(minted_id)
+                direct_first = (not deferred and not released and emit is None and len(over.run_ids) == 1
+                                and _WORKFLOW_HOOK.get() and _WORKFLOW_HOOK.get() == params.get("session_id"))
+                if direct_first:
+                    direct = _one_direct_start(root, over.run_ids[0], time.monotonic() + _ENVELOPE_GRACE_S, _CALL.get())
+                    if direct is not None:
+                        answer = _append_reason(direct, _unminted_tail(_CALL.get(), sorted(over.run_ids)))
+                        return _disclose_retired_predecessor(root, answer, retired, over.run_ids, sizing_rel)
                 hand_off_failed = emit is None and len(over.run_ids) == 1 and not _start_emit_hand_off(root, params, over.run_ids[0])
                 envelope = (
                     _minted_notice(root, over.run_ids, _unminted_tail(_CALL.get(), sorted(over.run_ids)))
-                    if deferred  # the emit is still composing: no script on disk to start
+                    if deferred or direct_first
                     else _minted_start_envelope(root, over.run_ids, time.monotonic() + _ENVELOPE_GRACE_S)
                 )
                 if hand_off_failed:
@@ -6042,6 +6160,11 @@ def _evaluate(
     run_id = result.get("run_id") or Path(script).name
     call_id = payload.get("tool_use_id")
     fire_args = result.get("fire_args")
+    if (raw_workflow and session_id and call_id and not result.get("deduped")
+            and isinstance(fire_args, dict) and fire_args.get("runToken")):
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        _write_or_detach("run_token.escrow", lambda: run_token.escrow(root, str(run_id), fire_args["runToken"]))
     if result.get("deduped") and not released:
         try:
             script, fire_args = _resent_start(root, str(run_id), str(script), fire_args)
@@ -6354,6 +6477,32 @@ def _reconcile_handler(params: dict, repo_root=None) -> dict:
     return box["answer"]
 
 
+_WORKFLOW_HOOK = contextvars.ContextVar("workflow_hook_owner", default=None)
+
+
+def _workflow_owner(payload: dict, family: Optional[str], bound: Optional[str]) -> Optional[str]:
+    """Only the Claude PreToolUse(Workflow) entry provides a return address.
+
+    engine_ask.submit also constructs a Workflow payload, downstream of this entry.
+    """
+    from coordinator_core.session.agent_role import explicit_worker_marker
+    from coordinator_core.session.caller_env import effective_caller_env
+    from coordinator_core.session.core import NATIVE_SESSION_ENV_PRECEDENCE
+
+    sid = payload.get("session_id")
+    if (not isinstance(sid, str) or not sid.strip() or payload.get("hook_event_name") != "PreToolUse"
+            or not payload.get("tool_use_id") or not is_submission(payload)
+            or payload.get("agent_id") or payload.get("agent_type")
+            or family not in (None, "claude") or (bound and bound != sid)):
+        return None
+    env = effective_caller_env()
+    if explicit_worker_marker(env) or any(env.get(k) for k in NATIVE_SESSION_ENV_PRECEDENCE):
+        return None
+    if any(env.get(k) not in (None, "", "claude") for k in ("COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_PROVIDER")):
+        return None
+    return sid
+
+
 @register_op("hooks.submit_engine_ask")
 def _handler(params: dict, repo_root=None) -> dict:
     """PreToolUse(Workflow) door onto the shared gates; a deny resolves at the guard-level policy point."""
@@ -6369,12 +6518,21 @@ def _handler(params: dict, repo_root=None) -> dict:
             family = _caller_family(identity.get("caller"))
             session_id = identity.get("session_id")
             if family and session_id and session_id == payload.get("session_id"):
+                from coordinator_core.tui_status.session_status import admit_authenticated_request
+
                 payload["queue_fire"] = {
                     "backend": family,
                     "executor": "claude" if family == "claude" else "headless",
                     "verified_em_route": {"version": 1, "session_id": session_id, "provider": family},
                 }
-            envelope = _through_shared_gates(payload)
+                request_generation = None if payload.get("agent_id") else admit_authenticated_request(repo_root, session_id)
+                if request_generation is not None:
+                    payload["queue_fire"]["request_generation"] = request_generation
+            token = _WORKFLOW_HOOK.set(_workflow_owner(payload, family, session_id))
+            try:
+                envelope = _through_shared_gates(payload)
+            finally:
+                _WORKFLOW_HOOK.reset(token)
         else:
             envelope = evaluate(payload)
     except Exception as exc:

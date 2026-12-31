@@ -46,6 +46,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TARGETS_FILE = _REPO_ROOT / "setup" / "publish-targets.portable"
@@ -138,7 +139,7 @@ def _tracked_engine_names(repo_root: Path) -> "set[str]":
 
 def test_engine_names_come_from_tracked_files_only(tmp_path: Path) -> None:
     def git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(tmp_path),
             check=True,

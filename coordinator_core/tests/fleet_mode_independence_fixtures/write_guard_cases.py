@@ -88,12 +88,60 @@ FIXTURES[_WG + "refuse_session_child_running_custody"] = _fixtures(
 # --- sentinel-write guards: the sentinel is denied, a sibling file is not ---
 for _module, _sentinel, _override in (
     ("block_dev_repo_sentinel_write", ".coordinator-dev-repo", "COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL"),
-    ("block_worktree_sentinel_write", ".coordinator-override-worktree-guard", "COORDINATOR_OVERRIDE_WORKTREE_GUARD"),
 ):
     FIXTURES[_WG + _module] = _fixtures(
         deny=[_case(lambda r, mp, s=_sentinel: _payload("Write", r / s, r, content="x"), _override)],
         allow=[_case(lambda r, mp: _payload("Write", r / "notes.md", r, content="x"), _override)],
     )
+
+
+# --- block_fleet_delegation_write ---
+def _fleet_delegation(r: Path, mp: pytest.MonkeyPatch, name: str) -> dict:
+    from coordinator_core._settings_home import settings_home
+
+    return _payload("Write", settings_home() / name, r, content="{}")
+
+
+FIXTURES[_WG + "block_fleet_delegation_write"] = _fixtures(
+    deny=[lambda r, mp: _fleet_delegation(r, mp, "fleet-delegation.json")],
+    allow=[lambda r, mp: _fleet_delegation(r, mp, "other.json")],
+)
+
+# --- block_hand_set_test_verdict ---
+_VERDICT_LEAF = "state/subagent-share/{sid}/{leaf}"
+FIXTURES[_WG + "block_hand_set_test_verdict"] = _fixtures(
+    deny=[
+        lambda r, mp: _payload(
+            "Write", r / _VERDICT_LEAF.format(sid=_SESSION, leaf="test-runner.aaaa1111bbbb2222.md"), r,
+            content="---\nstatus: pass\n---\n",
+        )
+    ],
+    allow=[
+        lambda r, mp: _payload(
+            "Write", r / _VERDICT_LEAF.format(sid=_SESSION, leaf="test-runner.aaaa1111bbbb2222.md"), r,
+            content="no verdict line\n",
+        )
+    ],
+)
+
+# --- block_duplicate_decision_record_id ---
+def _decision_dir(r: Path) -> Path:
+    _put(r / "docs/decisions/DR-001-a.md", "---\nid: DR-001\n---\nbody\n")
+    return r / "docs/decisions"
+
+
+FIXTURES[_WG + "block_duplicate_decision_record_id"] = _fixtures(
+    deny=[
+        lambda r, mp: _payload(
+            "Write", _decision_dir(r) / "DR-002-b.md", r, content="---\nid: DR-001\n---\nbody\n"
+        )
+    ],
+    allow=[
+        lambda r, mp: _payload(
+            "Write", _decision_dir(r) / "DR-002-b.md", r, content="---\nid: DR-002\n---\nbody\n"
+        )
+    ],
+)
 
 
 def _disarm_marker() -> str:
@@ -253,6 +301,22 @@ FIXTURES[_WG + "guard_memory_store_cap"] = _fixtures(
 )
 
 
+# --- check_claude_md_size ---
+def _claude_md_size(r: Path, oversize: bool) -> dict:
+    from coordinator_core.write_guards.check_claude_md_size import HARD_LIMIT_BYTES
+
+    _repo(r)
+    _put(r / ".coordinator-dev-repo", "")
+    content = "x" * (HARD_LIMIT_BYTES + 1) if oversize else "# small\n"
+    return _payload("Write", r / "coordinator" / "CLAUDE.md", r, content=content)
+
+
+FIXTURES[_WG + "check_claude_md_size"] = _fixtures(
+    deny=[lambda r, mp: _claude_md_size(r, True)],
+    allow=[lambda r, mp: _claude_md_size(r, False)],
+)
+
+
 # --- anchor-bound guards: block_drive_root_new_dir_write, bump_out_of_repo_tool_write ---
 # Each denies only against the real home, a drive root or a launch anchor. A case re-points
 # that anchor at `root` and lifts the guard into the deny floor (they ship in `deny_registry.ADVISORY_BY_RULING`,
@@ -290,6 +354,7 @@ def _bump_out_of_repo(r: Path, mp: pytest.MonkeyPatch, outside: bool) -> dict:
     from coordinator_core.bash_guards import _write_bump_applicability as applicability
     from coordinator_core.bash_guards import _write_bump_session_start as session_start
     from coordinator_core.tests.git_seed import seeded_repo
+    from coordinator_core.write_guards import bump_out_of_repo_tool_write as guard
 
     _floor(mp, "bump-out-of-repo-tool-write")
     home = _fake_home(r, mp)
@@ -304,7 +369,10 @@ def _bump_out_of_repo(r: Path, mp: pytest.MonkeyPatch, outside: bool) -> dict:
     _clear(mp, "TMPDIR", "TEMP", "TMP")
     own = seeded_repo(r / "own-repo", name="Test")
     session_start.write_session_start_record(sid, launch_cwd=str(own))
-    target = r / "stray-dir" / "x.txt" if outside else own / "x.txt"
+    # Only a write into another repo's tree is refused; any other stray target draws advice.
+    # A cloud session's host stands the gate down before the verdict is returned.
+    mp.setattr(guard, "environment_stands_the_bump_down", lambda: None)
+    target = (seeded_repo(r / "other-repo", name="Test") if outside else own) / "x.txt"
     payload = _payload("Write", target, own)
     payload["session_id"] = sid
     return payload
@@ -313,4 +381,44 @@ def _bump_out_of_repo(r: Path, mp: pytest.MonkeyPatch, outside: bool) -> dict:
 FIXTURES[_WG + "bump_out_of_repo_tool_write"] = _fixtures(
     deny=[lambda r, mp: _bump_out_of_repo(r, mp, True)],
     allow=[lambda r, mp: _bump_out_of_repo(r, mp, False)],
+)
+
+
+# --- guard_doctrine_surface_edits ---
+def _doctrine_edit(r: Path, mp: pytest.MonkeyPatch, name: str) -> dict:
+    from coordinator_core import machine_profile
+    from coordinator_core.write_guards import guard_doctrine_surface_edits as guard
+
+    # An unset doctrine level warns; the refusal under test is the operator's `strict`.
+    mp.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
+    mp.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_DOCTRINE_EDIT_GATE", "on")
+    mp.setattr(guard, "_git_root", lambda: str(_repo(r)))
+    mp.setattr(guard, "_content_root", lambda: None)
+    mp.setattr(guard, "gem_admitted", lambda *a, **k: False)
+    mp.setattr(guard, "_write_repo_identity_advisory_log", lambda *a, **k: None)
+    return _payload("Write", _put(r / name, "old\n"), content="new\n")
+
+
+FIXTURES[_WG + "guard_doctrine_surface_edits"] = _fixtures(
+    deny=[lambda r, mp: _doctrine_edit(r, mp, "CLAUDE.md")],
+    allow=[lambda r, mp: _doctrine_edit(r, mp, "notes.txt")],
+)
+
+
+# --- nudge_em_code_dispatch: its one refusal is a size-stage spawn writing product code ---
+def _size_stage_write(r: Path, mp: pytest.MonkeyPatch, name: str) -> dict:
+    from coordinator_core import warp_live
+    from coordinator_core.hooks import nudge_em_code_dispatch as hook
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as channel
+
+    _floor(mp, "nudge-em-code-dispatch")
+    mp.setattr(hook, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
+    mp.setattr(channel, "spawn_transcript_path", lambda payload: "/wf/run-1/agent.jsonl")
+    mp.setattr(warp_live, "size_stage_run", lambda root, sid, run_dir: "run-1")
+    return _agent(_payload("Write", name, _repo(r), content="x = 1\n"))
+
+
+FIXTURES[_WG + "nudge_em_code_dispatch"] = _fixtures(
+    deny=[lambda r, mp: _size_stage_write(r, mp, "coordinator_core/module_probe.py")],
+    allow=[lambda r, mp: _size_stage_write(r, mp, "docs/notes.md")],
 )

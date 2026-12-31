@@ -225,7 +225,7 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
     each leg's deadline then holds back twice the fire-start snapshot's seconds.
 
     `info`: `slow` (over-cap files the plan excluded), `legs` (count run), `missing` (requested ids that match no
-    collected test), `batches` (per leg: index, targets, rc, passed, failed, timed_out), `outcomes` ({node id:
+    collected test), `unchecked` (requested ids no one compared), `batches` (per leg: index, targets, rc, passed, failed, timed_out), `outcomes` ({node id:
     passed, failed, skipped or not-run}; not-run is deselected or collected without a finished event) and
     `credited` (the skipped files' entries). One leg returns pytest's own output untouched. When any leg timed
     out, `LegTimeout` is raised with `credit` for everything that finished, `batches` and `credited` included."""
@@ -295,6 +295,7 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
         spent: dict[str, float] = {}
         any_collected = False
         missing: list[str] = []
+        unchecked: list[str] = []
         batches: list[dict] = []
         unrun: list[str] = []
         flying: list[dict] = []
@@ -304,6 +305,7 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
             events = read_events(paths[n])
             t = _tally_events(events, time.time())
             missing += [i for e in events if e.get("k") == "missing" for i in e.get("ids", [])]
+            unchecked += [i for e in events if e.get("k") == "unchecked" for i in e.get("ids", [])]
             not_run += t["unfinished"]
             not_run += [i for e in events if e.get("k") == "deselected" for i in e.get("ids", [])]
             any_collected = any_collected or t["collected"]
@@ -333,8 +335,8 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
         # A test finished twice (a rerun plugin, or targets overlapping across legs) never loses a failure.
         if outcomes.get(e["id"]) != "failed":
             outcomes[e["id"]] = e["outcome"]
-    info = {"slow": slow, "legs": len(legs), "batches": batches, "missing": missing, "outcomes": outcomes,
-            "credited": credited}
+    info = {"slow": slow, "legs": len(legs), "batches": batches, "missing": missing, "unchecked": unchecked,
+            "outcomes": outcomes, "credited": credited}
     outs = [(rc, lines) for rc, lines, _ in results]
     if not outs:
         return 5, [], info

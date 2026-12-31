@@ -13,11 +13,18 @@ The launcher owns EM model and reasoning effort defaults and app-server or embed
 It invokes Codex through `execv` on POSIX and a console-inheriting `subprocess.call` on Windows.
 Codex draws its native footer on both platforms. Mail arrives through the
 SessionStart peers.json binding and the footer id through the Stop hook.
+
+`--login NAME` starts Codex under that login, `--login auto` under the one with most allowance left
+(`subscription-allowance logins` lists them). Without it the login is Codex's own, or the default set there.
+
+Use `--check-hosted-thread` in an existing hosted chat to verify its native
+SessionStart binding. The check returns JSON and exits 0 for a bound EM.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -101,13 +108,62 @@ def load_launcher() -> ModuleType:
     return mod
 
 
+def take_login(argv: list[str]) -> list[str]:
+    """Drop `--login NAME|auto` and point this launch at that login's home."""
+    root = Path(__file__).resolve().parents[2]
+    if (root / "coordinator_core").is_dir() and str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    try:
+        from coordinator_core.subscriptions import login_choice
+    except ImportError as exc:
+        if any(arg == "--login" or arg.startswith("--login=") for arg in argv):
+            raise SystemExit(f"codex-coordinator: --login needs a newer engine: {exc}") from exc
+        return argv
+    return login_choice.apply("codex", argv, "codex-coordinator")
+
+
+def check_hosted_thread() -> int:
+    """Report the caller's existing, live Codex EM binding without enrolling a session."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from lib.cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
+    from coordinator_core.session import host_session_registry
+    from coordinator_core.session.agent_role import explicit_worker_marker
+
+    env = os.environ
+    native_id = env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID")
+    sid = None
+    if explicit_worker_marker(env) or env.get("COORDINATOR_PARENT_SESSION_ID"):
+        status = "worker"
+    elif not native_id:
+        status = "missing-thread"
+    elif not (thread := host_session_registry.codex_thread_for_session(native_id, os.getpid())):
+        status = "unverified-thread"
+    elif (caller := env.get("COORDINATOR_SESSION_ID")) and caller.lower() != thread:
+        status = "caller-mismatch"
+    else:
+        row = host_session_registry.lookup(thread) or {}
+        if (row.get("provider") == "codex" and row.get("role") == "em"
+                and not row.get("agent_id") and not row.get("parent_session_id")):
+            sid = thread
+        status = "bound" if sid else "not-em"
+    print(json.dumps({"status": status, "session_id": sid}))
+    return 0 if sid else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = strip_coordinator(list(sys.argv[1:] if argv is None else argv))
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
+    if argv == ["--check-hosted-thread"]:
+        return check_hosted_thread()
     os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     launcher = load_launcher()
+    argv = take_login(argv)
     args = interactive_argv("codex", argv, resuming=launcher.is_resume(argv))[1:]
     return launcher.main(args)
 

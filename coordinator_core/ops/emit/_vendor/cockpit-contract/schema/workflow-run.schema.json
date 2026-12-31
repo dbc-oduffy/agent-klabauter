@@ -82,6 +82,13 @@
           "type": "null"
         }
       ]
+    },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "repo",
+        "machine"
+      ]
     }
   },
   "required": [
@@ -96,5 +103,5 @@
     "outcome"
   ],
   "additionalProperties": false,
-  "version": "4.17.0"
+  "version": "4.18.0"
 }

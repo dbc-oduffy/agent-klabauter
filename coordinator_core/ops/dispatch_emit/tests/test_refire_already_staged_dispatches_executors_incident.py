@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_gate, ask_stage, ask_stage_receipt, run_token, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_NO_DISPATCHABLE_EXECUTOR, record_dir
 from coordinator_core.ops.dispatch_emit.ask_stage_receipt import ALREADY_STAGED_KEY
@@ -67,7 +68,7 @@ run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())
 
 
 def _git(root, *args):
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _refire_repo(root, *, rows=ALL_ROWS, landed=LANDED, dependencies=None):

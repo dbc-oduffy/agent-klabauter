@@ -11,7 +11,8 @@ Cleanup, controller only, at session finish: a run it minted the basetemp for
 is deleted on pass (exit 0) or nothing collected (exit 5). Any other exit keeps
 the dir, marks it, and removes marked siblings beyond the latest + previous failing run.
 An explicit ``--basetemp`` and an xdist worker never delete.
-At configure the same controller removes unmarked ``<pid>-<hex>`` siblings whose pid is dead.
+At configure the same controller parks unmarked ``<pid>-<hex>`` siblings whose pid is dead under ``.reap``;
+at session finish it empties ``.reap`` inside a time budget.
 
 Redirect: the controller points TMP/TEMP/TMPDIR and ``tempfile.tempdir`` at
 ``<run-temp parent>/<pid>-<hex>/`` (workers inherit it; a configure already inside
@@ -29,6 +30,9 @@ Attribution: a new watched-root entry is charged only when an audit hook saw thi
 process touch it during the test, or a child the test spawned is linked to it by its
 spawn event (the entry's name in argv, or the child's cwd being the watched root). An
 entry no spawn names is a concurrent session's and is never charged.
+
+Settings home: ``settings_home_guard`` refuses a test's write below the real settings home, from the
+set-up of its first fixture on, and fails a test whose repository left an engine record there.
 
 Index guard: the repo root's staged-vs-HEAD set is baselined at configure and
 re-read after each test only when the index file's stat changed; a test that
@@ -48,6 +52,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
@@ -61,6 +66,7 @@ if _ENGINE_ROOT not in sys.path:
     sys.path.append(_ENGINE_ROOT)
 
 from coordinator_core.owner_safe_rmtree import make_removable  # noqa: E402
+from coordinator_core.testing import settings_home_guard  # noqa: E402
 
 # Stable markers of live peer processes, measured in a agent-klabauter fast-suite run
 # (2026-10-03): Claude Code's atomic ~/.claude.json writes and a concurrent
@@ -97,6 +103,12 @@ _CREATORS: "dict[str, str]" = {}
 _KEPT_MARKER = ".coordinator-kept-failing"
 # invariant: equals coordinator_core.temp_layout.KEEP_FAILING_BASETEMPS (the engine path keeps the same count).
 _KEEP_FAILING = 2
+
+# Coordinator temp roots this session parked a run dir in; `empty_parked` drains them at session finish.
+_PARKED_IN: "set[Path]" = set()
+_DRAIN_MIN_S = 3.0
+_DRAIN_SESSION_SHARE = 0.02
+_LOADED_AT = time.monotonic()
 
 
 def _run_temp_names() -> "set[str]":
@@ -375,15 +387,17 @@ def _sweep_dead_runs(parent: Path) -> None:
 
     A run killed before sessionfinish (suite ceiling, ENOSPC) never deletes or marks its
     basetemp. Marked dirs belong to `_prune_kept`; a live or unreadable pid is kept, so a
-    concurrent run is never reaped. A pytest dir is only renamed into `.reap` (no rmtree).
+    concurrent run is never reaped. A pytest dir is only renamed into `.reap` (no rmtree);
+    `empty_parked` removes it at session finish.
     """
     if parent.name == "pytest":
         try:
             from coordinator_core.ops.fleet.pytest_basetemp_sweep import tombstone_dead_runs
 
-            tombstone_dead_runs(roots=[parent.parent.parent], check=lambda: False)
+            tombstone_dead_runs(roots=[parent.parent.parent], check=lambda: False, count_entries=False)
         except (ImportError, OSError):
             return
+        _PARKED_IN.add(parent.parent.parent)
         return
     try:
         from coordinator_core.group_em.session_registry import pid_alive
@@ -485,6 +499,25 @@ def remove_or_tombstone(path: Path) -> None:
         from coordinator_core.ops.fleet.pytest_basetemp_sweep import tombstone_one
 
         tombstone_one(path)
+        _PARKED_IN.add(path.parent.parent.parent)
+
+
+def empty_parked() -> None:
+    """Remove the run dirs parked under `.reap`, this session's and those earlier ones left, inside a time budget.
+
+    The budget is a share of the session, so a long run also pays for the large run dirs it parked.
+    """
+    if not _PARKED_IN:
+        return
+    from coordinator_core.ops.fleet.pytest_basetemp_sweep import drain_tombstones
+
+    roots = sorted(_PARKED_IN)
+    _PARKED_IN.clear()
+    budget = max(_DRAIN_MIN_S, _DRAIN_SESSION_SHARE * (time.monotonic() - _LOADED_AT))
+    try:
+        drain_tombstones(roots=roots, budget_seconds=budget)
+    except OSError:
+        return
 
 
 def _prune_kept(parent: Path) -> None:
@@ -513,6 +546,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
         elif minted.is_dir():
             (minted / _KEPT_MARKER).touch()
             _prune_kept(minted.parent)
+        empty_parked()
     except Exception:
         pass
 
@@ -707,6 +741,37 @@ def _own_process_gain(root: Path, name: str) -> bool:
         if cwd == root_key or name_key in blob:
             return True
     return False
+
+
+_SETTINGS_GUARD = settings_home_guard.Guard(settings_home_guard.real_homes())
+sys.addaudithook(_SETTINGS_GUARD.audit)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item) -> Iterator[object]:
+    # Not in the fixture below: a module's or a session's fixture is set up before it.
+    _SETTINGS_GUARD.refused.clear()
+    _SETTINGS_GUARD.watching = item.get_closest_marker("real_machine_mutation") is None
+    try:
+        return (yield)
+    finally:
+        _SETTINGS_GUARD.watching = False
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item) -> Iterator[object]:
+    # Before the teardown: a passed test's own folder goes with it, and names its repositories.
+    folders = [Path(item.config._tmp_path_factory.getbasetemp()), Path(tempfile.gettempdir())]
+    left = _SETTINGS_GUARD.new_records(folders) if _SETTINGS_GUARD.watching else []
+    result = yield
+    if left or _SETTINGS_GUARD.refused:
+        written = sorted(set(_SETTINGS_GUARD.refused))
+        pytest.fail(
+            f"{item.nodeid} wrote below the real settings home: {(left + written)[:_LEFT_REPORT_CAP]}. Give the test a "
+            "settings home of its own (COORDINATOR_SETTINGS_HOME below tmp_path) and set it for every program it starts.",
+            pytrace=False,
+        )
+    return result
 
 
 @pytest.fixture(autouse=True)

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.testing import leg_batch, leg_credit
 from coordinator_core.testing.leg_reporter import ENGINE_ROOT_ENV, RESULTS_ENV
 from coordinator_core.win_portability import no_console_creationflags
@@ -19,7 +20,7 @@ RUN = "credit-run"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                     "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args],
                    check=True, capture_output=True, **no_console_creationflags())
 

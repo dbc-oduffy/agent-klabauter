@@ -17,16 +17,19 @@ from types import ModuleType
 
 try:
     from coordinator_core._settings_home import settings_home
+    from coordinator_core.shared_read import read_bytes_shared
 except ImportError:  # publish loads this file by path before `coordinator_core` is importable
     import importlib.util
 
-    _spec = importlib.util.spec_from_file_location(
-        "_run_scratch_settings_home", Path(__file__).with_name("_settings_home.py")
-    )
-    _module = importlib.util.module_from_spec(_spec)
-    sys.modules[_spec.name] = _module
-    _spec.loader.exec_module(_module)
-    settings_home = _module.settings_home
+    def _sibling(name: str) -> ModuleType:
+        spec = importlib.util.spec_from_file_location(f"_run_scratch{name}", Path(__file__).with_name(f"{name}.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    settings_home = _sibling("_settings_home").settings_home
+    read_bytes_shared = _sibling("shared_read").read_bytes_shared
 
 MARK_FILE = ".owner.json"
 SCRATCH = "scratch"
@@ -65,7 +68,7 @@ def _toml_get(key: str) -> str | None:
     section, _, leaf = key.partition(".")
     for name in ("registry.local.toml", "registry.toml"):
         try:
-            data = tomllib.loads((_registry_dir() / name).read_text(encoding="utf-8"))
+            data = tomllib.loads(read_bytes_shared(_registry_dir() / name).decode("utf-8"))
         except (OSError, ValueError):
             continue
         nested = data.get(section)
@@ -91,7 +94,7 @@ def _protected_roots() -> list[str] | None:
     found: list[str] = []
     for name in ("registry.local.toml", "registry.toml"):
         try:
-            data = tomllib.loads((_registry_dir() / name).read_text(encoding="utf-8"))
+            data = tomllib.loads(read_bytes_shared(_registry_dir() / name).decode("utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
@@ -328,7 +331,8 @@ _read_mark = read_mark
 
 def _configured_roots() -> list[Path]:
     out = []
-    for pin, key in ((SCRATCH_PIN_ENV, _KEYS[SCRATCH]), (BUILD_PIN_ENV, _KEYS[BUILD]), (None, "paths.durable_root")):
+    for pin, key in ((SCRATCH_PIN_ENV, _KEYS[SCRATCH]), (BUILD_PIN_ENV, _KEYS[BUILD]), (None, "paths.durable_root"),
+                     (None, "paths.tools_root")):
         value = (os.environ.get(pin) if pin else None) or configured(key)
         if value:
             out.append(Path(value))

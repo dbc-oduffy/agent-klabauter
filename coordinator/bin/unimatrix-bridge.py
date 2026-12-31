@@ -761,7 +761,7 @@ def _ssh_relay(command, data) -> "subprocess.CompletedProcess":
         remote, route_label = route_target(pick_remote(cfg.remote, getattr(cfg, "tunnel_remote", None), key=cfg.key))
         label = route_label or ("ssh" if remote == cfg.remote else "tunnel")
         mux = _box_mux()
-        channel = mux.for_remote(remote, key=cfg.key, extra=["-o", "ConnectTimeout=10"])
+        channel = mux.for_remote(remote, key=cfg.key, peer=cfg.remote, extra=["-o", "ConnectTimeout=10"])
         if _shared_route.get() is not None and command.startswith("send-session "):
             r = mux.run_shared_send(channel, command, data, timeout=30)
         else:

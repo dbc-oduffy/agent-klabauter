@@ -9,12 +9,13 @@ import sys
 from pathlib import Path
 
 from coordinator_core.benchmarks import own_delta_overlay_process_time as bench
+from coordinator_core.testing import git_setup
 
 SCRIPT = Path(bench.__file__).resolve()
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

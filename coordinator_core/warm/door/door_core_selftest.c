@@ -1114,6 +1114,20 @@ int main(int argc, char **argv) {
         check_int("native/a_command_is_no_op", door_native_takes("coordinator-invoke", 2, as_op, routes, digest), 0);
     }
 
+    {
+        const char *crumb = "{\"pipe\": \"/x\", \"pid\": 42, \"signs\": true}";
+        const char *bash = "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\"}";
+        const char *post = "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\"}";
+        const char *all = "hooks.dispatch_event";
+        check_int("sign/server", door_server_signs(crumb, strlen(crumb), 42), 1);
+        check_int("sign/another_pid", door_server_signs(crumb, strlen(crumb), 4), 0);
+        check_int("sign/no_pid", door_server_signs(crumb, strlen(crumb), 0), 0);
+        check_int("sign/an_older_server", door_server_signs("{\"pid\": 42, \"root\": \"/\"}", 24, 42), 0);
+        check_int("sign/guard", door_hook_sign_ms(all, bash, strlen(bash), 0), DOOR_HOOK_SIGN_DROP_MS);
+        check_int("sign/effect", door_hook_sign_ms(all, post, strlen(post), 0), DOOR_HOOK_SIGN_KEEP_MS);
+        check_int("sign/submission", door_hook_sign_ms(all, bash, strlen(bash), DOOR_SUBMISSION_ASK), 0);
+        check_int("sign/submit_op", door_hook_sign_ms("hooks.submit_engine_ask", bash, strlen(bash), 0), 0);
+    }
     check_int("hook_plan/probe_constant", DOOR_HOOK_PROBE_MS, 500);
     check_int("hook_plan/live_constant", DOOR_HOOK_LIVE_READ_MS, 8000);
     check_int("hook_plan/guard_first_read_is_probe", door_hook_first_read_ms("hooks.preuse_bash_dispatch"), 500);

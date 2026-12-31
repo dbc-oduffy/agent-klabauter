@@ -158,7 +158,7 @@ def test_wrong_key_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
     assert rc == 1
     err = capsys.readouterr().err
     assert "WRONG:" in err
-    assert "example-game-repo-control@example-game-workbench-repo] = false" in err
+    assert f"{vuo._EXPECTED_KEYS[0]}] = false" in err
 
 
 def test_no_game_dev_vendor_enabled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -248,3 +248,56 @@ def test_a_global_settings_file_with_no_ue_keys_passes(monkeypatch: pytest.Monke
     monkeypatch.setenv("USERPROFILE", str(home))
 
     assert vuo.main([]) == 0
+
+
+def _register_marketplace(home, name: str, *plugins: str) -> None:
+    location = home / ".claude" / "plugins" / "marketplaces" / name
+    (location / ".claude-plugin").mkdir(parents=True)
+    (location / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": name, "plugins": [{"name": p} for p in plugins]}), encoding="utf-8"
+    )
+    (home / ".claude" / "plugins" / "known_marketplaces.json").write_text(
+        json.dumps({name: {"installLocation": str(location)}}), encoding="utf-8"
+    )
+
+
+_EXAMPLE_GAME_REPO_ONLY = {"holodeck-control@claude-unreal-holodeck": True, "holodeck@claude-unreal-holodeck": True}
+
+
+def _one_ue_repo(monkeypatch, tmp_path, enabled: dict):
+    example_game_repo_dir, _example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    _write_settings(str(example_game_repo_dir / ".claude" / "settings.json"), enabled)
+    _seed_registry(tmp_path, **{"repos.claude_unreal_holodeck": str(example_game_repo_dir)})
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+def test_a_game_dev_key_the_coordinator_marketplace_does_not_ship_is_no_vendor(monkeypatch, tmp_path, capsys) -> None:
+    home = _one_ue_repo(monkeypatch, tmp_path, {**_EXAMPLE_GAME_REPO_ONLY, "game-dev@coordinator-claude": True})
+    _register_marketplace(home, "agent-coordinator", "coordinator")
+
+    rc = vuo.main([])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert f"no game-dev vendor enabled (expected at least one of: {vuo._EITHER_VENDOR_GAME_DEV[0]})" in err
+    assert "coordinator-claude" not in err
+
+
+def test_the_registered_coordinator_marketplace_game_dev_is_a_vendor(monkeypatch, tmp_path, capsys) -> None:
+    home = _one_ue_repo(monkeypatch, tmp_path, {**_EXAMPLE_GAME_REPO_ONLY, "game-dev@my-coordinator": True})
+    _register_marketplace(home, "my-coordinator", "coordinator", "game-dev")
+
+    assert vuo.main([]) == 0
+
+
+def test_the_registered_coordinator_game_dev_key_on_globally_is_the_drift(monkeypatch, tmp_path, capsys) -> None:
+    home = _one_ue_repo(monkeypatch, tmp_path, _FULLY_ENABLED)
+    _register_marketplace(home, "my-coordinator", "coordinator", "game-dev")
+    _write_settings(str(home / ".claude" / "settings.json"), {**_GLOBAL_UE_OFF, "game-dev@my-coordinator": True})
+
+    rc = vuo.main([])
+
+    assert rc == 1
+    assert "[game-dev@my-coordinator] = true (expected off" in capsys.readouterr().err

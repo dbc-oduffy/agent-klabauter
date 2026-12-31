@@ -25,8 +25,8 @@ _LINE_SUFFIXES = frozenset(
     ".sh .bash .zsh .ps1 .psm1 .js .mjs .cjs .jsx .ts .tsx .c .h .cc .cpp .cxx .hpp .cs .go .rs".split()
 )
 _HASH_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ps1", ".psm1"})
-# invariant: "checkout-reuse" equals checkout_inventory_contract.REUSE_SLOT_RELPATH[1].
-_EXEMPT = frozenset({"warp", "checkout-reuse"})
+# invariant: "checkout-reuse.noindex" equals checkout_inventory_contract.REUSE_SLOT_RELPATH[1].
+_EXEMPT = frozenset({"warp", "checkout-reuse", "checkout-reuse.noindex"})
 _TEMP_NAMES = frozenset({"tmp_path", "tmp_path_factory", "tmpdir", "tempfile"})
 _TEMP_CALLS = frozenset({"temp_root", "gettempdir", "mkdtemp", "TemporaryDirectory"})
 _TEMP_DIRS = frozenset({"tmp", "temp"})

@@ -94,6 +94,7 @@ import uuid
 
 _LIB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
 
+INSTALL_CLASS = False  # writes a lesson; reads the registered marketplace name
 
 _SLUG_MAX_CHARS = 40
 
@@ -118,8 +119,12 @@ _PUBLISH_MIRROR_MARKERS = (
 
 
 def _is_publish_mirror_root(resolved_root: str) -> bool:
+    from coordinator_core.install.hook_plane_verdict import registered_coordinator_marketplace
+
+    registered = registered_coordinator_marketplace(_claude_home())
+    installed = os.path.join("plugins", "cache", registered[0] if registered else "")
     normalized = os.path.normpath(resolved_root)
-    return any(marker in normalized for marker in _PUBLISH_MIRROR_MARKERS)
+    return any(marker in normalized for marker in (*_PUBLISH_MIRROR_MARKERS, installed))
 
 
 _BOOTSTRAPPED_NAMES = (

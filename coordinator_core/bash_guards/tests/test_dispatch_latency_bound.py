@@ -94,12 +94,14 @@ per-token ceiling this module's per-command bound sits above).
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
+from unittest import mock
 
 import pytest
 
@@ -643,9 +645,16 @@ def _reap_probe_session_dir():
 
 
 @pytest.fixture(scope="module")
-def amplification_profile() -> Dict[Tuple[str, int], float]:
+def own_settings_home(tmp_path_factory) -> Callable:
+    """A patch for the time of one measurement, so the chain's records miss the box's settings home."""
+    home = tmp_path_factory.mktemp("settings-home")
+    return lambda: mock.patch.dict(os.environ, COORDINATOR_SETTINGS_HOME=str(home))
+
+
+@pytest.fixture(scope="module")
+def amplification_profile(own_settings_home) -> Dict[Tuple[str, int], float]:
     profile: Dict[Tuple[str, int], float] = {}
-    with _TokenizerWorkCounter() as counter:
+    with own_settings_home(), _TokenizerWorkCounter() as counter:
         for name, build in _CORPUS.items():
             for size in (_SIZE_SMALL, _SIZE_LARGE):
                 profile[(name, size)] = counter.measure(build(size))
@@ -655,20 +664,21 @@ def amplification_profile() -> Dict[Tuple[str, int], float]:
 
 
 @pytest.fixture(scope="module")
-def process_time_profile() -> Dict[Tuple[str, int], float]:
+def process_time_profile(own_settings_home) -> Dict[Tuple[str, int], float]:
     profile: Dict[Tuple[str, int], float] = {}
-    for name, build in _CORPUS.items():
-        for size in _WALL_CLOCK_SIZES:
-            profile[(name, size)] = _time_dispatch(build(size))
-    for name in ("many_segments_git", "many_segments_benign", "historical_bash_c_no_whitespace"):
-        profile[(name, _SIZE_OVER_CEILING)] = _time_dispatch(_CORPUS[name](_SIZE_OVER_CEILING))
-    for index, cmd in enumerate(_REALISTIC):
-        profile[("realistic_%d" % index, 0)] = _time_dispatch(cmd)
+    with own_settings_home():
+        for name, build in _CORPUS.items():
+            for size in _WALL_CLOCK_SIZES:
+                profile[(name, size)] = _time_dispatch(build(size))
+        for name in ("many_segments_git", "many_segments_benign", "historical_bash_c_no_whitespace"):
+            profile[(name, _SIZE_OVER_CEILING)] = _time_dispatch(_CORPUS[name](_SIZE_OVER_CEILING))
+        for index, cmd in enumerate(_REALISTIC):
+            profile[("realistic_%d" % index, 0)] = _time_dispatch(cmd)
     return profile
 
 
 @pytest.fixture(scope="module")
-def spawn_count_profile() -> Dict[Tuple[str, int], int]:
+def spawn_count_profile(own_settings_home) -> Dict[Tuple[str, int], int]:
     """One measurement pass over `_SPAWN_CORPUS`, shared by every row of
     `TestDispatchSubprocessSpawnCount`. Module-scoped like the other two
     profile fixtures, and, like them, deterministic: a spawn count is an
@@ -677,7 +687,7 @@ def spawn_count_profile() -> Dict[Tuple[str, int], int]:
     fast tier (see module docstring), and why this leg is fast-tier too.
     """
     profile: Dict[Tuple[str, int], int] = {}
-    with _SpawnCountCounter() as counter:
+    with own_settings_home(), _SpawnCountCounter() as counter:
         for name, build in _SPAWN_CORPUS.items():
             for size in (_SIZE_SMALL, _SIZE_LARGE):
                 profile[(name, size)] = counter.measure(build(size))
@@ -685,7 +695,7 @@ def spawn_count_profile() -> Dict[Tuple[str, int], int]:
 
 
 @pytest.fixture(scope="module")
-def rm_spawn_count_profile() -> Dict[Tuple[str, int], int]:
+def rm_spawn_count_profile(own_settings_home) -> Dict[Tuple[str, int], int]:
     """One measurement pass over `_RM_SPAWN_CORPUS`, sized by TARGET COUNT
     (`_RM_TARGET_COUNT_SMALL`/`_LARGE`), not character length -- see
     `_RM_SAME_DIR`/`_RM_MULTI_DIRS` module comment for why a char-length
@@ -703,13 +713,13 @@ def rm_spawn_count_profile() -> Dict[Tuple[str, int], int]:
 
 
 @pytest.fixture(scope="module")
-def branch_spawn_count_profile() -> Dict[Tuple[str, int], int]:
+def branch_spawn_count_profile(own_settings_home) -> Dict[Tuple[str, int], int]:
     """One measurement pass over `_BRANCH_SPAWN_CORPUS`, sized by TOKEN
     COUNT (`_BRANCH_TOKEN_COUNT_SMALL`/`_LARGE`), same rationale as
     `rm_spawn_count_profile`.
     """
     profile: Dict[Tuple[str, int], int] = {}
-    with _SpawnCountCounter() as counter:
+    with own_settings_home(), _SpawnCountCounter() as counter:
         for name, build in _BRANCH_SPAWN_CORPUS.items():
             for count in (_BRANCH_TOKEN_COUNT_SMALL, _BRANCH_TOKEN_COUNT_LARGE):
                 profile[(name, count)] = counter.measure(build(count))

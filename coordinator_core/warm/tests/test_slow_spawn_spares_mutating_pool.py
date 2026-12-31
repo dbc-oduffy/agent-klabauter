@@ -251,6 +251,7 @@ class _ParkThenAnswerPools:
         self.shutdown_args = (wait, cancel_futures)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the first op hangs; the next must not wait for its slot")
 def test_a_timed_out_mutating_op_releases_its_gate_slot_and_the_next_op_completes(rig, monkeypatch):
     _ParkThenAnswerPools.submits = 0
     monkeypatch.setattr(server.concurrent.futures, "ProcessPoolExecutor", _ParkThenAnswerPools)

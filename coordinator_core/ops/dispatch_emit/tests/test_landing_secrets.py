@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_refusal_kinds as kinds
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import landing_secrets as ls
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )
 

@@ -824,3 +824,50 @@ def test_the_parent_close_never_raises_into_the_stamp(_fire_registry, tmp_path, 
     _research_run(tmp_path, finished=True)
     stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
     assert stamp.get("skipped") == "research finished" and stamp["parents_closed"] == {}
+
+
+@pytest.mark.parametrize("began, halted", [(60, "run_failed"), (-60, "minted_without_dispatch")])
+def test_a_halt_older_than_the_fire_gives_way_to_the_failure_of_the_fire(tmp_path, monkeypatch, began, halted):
+    """A run found never dispatched was started without its marker turning to `resumed`; a halt the fire wrote itself stays."""
+    from datetime import datetime
+
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    monkeypatch.setattr(failed_fire_halt, "_commit", lambda *_a, **_k: {"committed": False})
+    rd = record_dir(tmp_path, RUN)
+    halted_run.write_halt_marker(rd, halted="minted_without_dispatch", sizing_rel="state/sizings/x.yaml", reason="never dispatched")
+    before = halted_run.read_strict(rd)
+    written = datetime.fromisoformat(before["halted_at"]).timestamp()
+    record = {"repo_root": str(tmp_path), "run_id": RUN, "started_at": written + began}
+    headless._halt_failed_fire(record, None, "RuntimeError: roadmap-blitz returned no gate_report_path")
+    marker = halted_run.read_strict(rd)
+    assert marker["halted"] == halted and record["halted_runs"] == ([RUN] if began > 0 else [])
+    assert ("roadmap-blitz returned no gate_report_path" in marker["reason"]) is (began > 0)
+    assert marker["sizing_rel"] == "state/sizings/x.yaml"
+
+
+@pytest.mark.parametrize("other", ["sibling", "child", "new binding", "em", None])
+def test_only_the_exited_driver_may_retire_a_still_live_stage(_fire_registry, tmp_path, monkeypatch, other):
+    import time
+
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, minted_run
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.warm import live_runs
+
+    rd = _staged_run(tmp_path, stage="minted", fire_id="new" if other == "new binding" else "fire-1")
+    monkeypatch.setattr(live_runs, "run_stage_live", lambda *_: True)
+    monkeypatch.setattr(minted_run, "pending_chained_child", lambda *_: "child" if other == "child" else None)
+    monkeypatch.setattr(fire, "live_em_driver", lambda *_: {"session": "other"} if other == "em" else None)
+    if other == "sibling":
+        from coordinator_core.session_hub_path import hub_for_common
+
+        folder = hub_for_common(_git_root(tmp_path) / ".git") / "workflow-fires"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "sibling.json").write_text(json.dumps(
+            {"run_id": RUN, "state": "pending", "reserved_at": time.time(), "fire_id": "sibling"}
+        ))
+    row = _unstaged_record(tmp_path, outcome="failed", exit_code=1, execution_started=True,
+                           failure_subtype="no_terminal_envelope", outcome_basis="missing terminal result")
+    result = failed_fire_halt.halt_unlanded_fire(row)
+    assert result["runs"] == ([RUN] if other is None else [])
+    assert (rd / "halted.json").exists() == (other is None)

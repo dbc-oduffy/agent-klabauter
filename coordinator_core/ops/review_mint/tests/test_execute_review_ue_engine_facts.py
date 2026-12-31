@@ -22,10 +22,10 @@ def _fake_enabled(root: Path) -> bool:
 @pytest.fixture
 def addon(monkeypatch):
     pkg = types.ModuleType("project_rag_ue_addon")
-    mod = types.ModuleType("example_retrieval_repo_ue_addon.tooling_opt_in")
+    mod = types.ModuleType("project_rag_ue_addon.tooling_opt_in")
     mod.ue_tooling_enabled = _fake_enabled
     monkeypatch.setitem(sys.modules, "project_rag_ue_addon", pkg)
-    monkeypatch.setitem(sys.modules, "example_retrieval_repo_ue_addon.tooling_opt_in", mod)
+    monkeypatch.setitem(sys.modules, "project_rag_ue_addon.tooling_opt_in", mod)
     monkeypatch.setattr(uef.importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: False)
 

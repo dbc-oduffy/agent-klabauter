@@ -97,6 +97,9 @@ _TRIGGERS = {
     # real directory, so the tree-walk leg stays exercised.
     "inprocess-search": "grep -rn TODO /tmp/h6-search",
     "multiprobe-banner-rewrite": 'echo "=== SESSION FACTS ==="; pwd; whoami; date',
+    # `-P` is GNU-only: `grep-via-bash-rewrite` leaves it to this guard, whose message is a
+    # BSD-vs-GNU portability warning, so no host may suppress it.
+    "grep-via-bash-guard": "grep -Pn TODO src/",
     "grep-via-bash-rewrite": "grep -E '^status:|^deployment_state:|^closed_reason:' /tmp/h6-somefile.txt",
     "offer-git-c": "cd /tmp && git status",
     "validate-commit": None,
@@ -118,12 +121,24 @@ _EXPECTED_VALUE = {
     "head-tail-plumbing-rewrite": AdvisoryValue.WINDOWS_COST_ONLY,
     "inprocess-search": AdvisoryValue.HOST_INDEPENDENT,
     "multiprobe-banner-rewrite": AdvisoryValue.HOST_INDEPENDENT,
+    "grep-via-bash-guard": AdvisoryValue.HOST_INDEPENDENT,
     "grep-via-bash-rewrite": AdvisoryValue.HOST_INDEPENDENT,
     "offer-git-c": AdvisoryValue.NOT_COST_ARGUED,
     "validate-commit": AdvisoryValue.NOT_COST_ARGUED,
     "git-commit-safe-commit-advise": AdvisoryValue.NOT_COST_ARGUED,
     "offer-invoke-params-stdin": AdvisoryValue.NOT_COST_ARGUED,
 }
+
+
+#: Hard denies: a cost-only value here would let a non-Windows host suppress the refusal.
+_NEVER_SUPPRESSED_DENIES = (
+    "block-subagent-commit",
+    "block-stash-destruction",
+    "block-approval-sentinel-creation",
+    "block-reviewer-bash-outside-allowlist",
+    "check-test-suite-invocation",
+    "block-subagent-destructive-action",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -147,6 +162,13 @@ def _trigger(name, tmp_path) -> str:
 
 
 _MATRIX_NAMES = [name for name, cmd in _TRIGGERS.items() if cmd is not None]
+
+
+@pytest.mark.parametrize("name", _NEVER_SUPPRESSED_DENIES)
+def test_a_hard_deny_is_not_argued_from_cost(name: str) -> None:
+    chain = dispatch._build_guard_chain("git status", "s-deny", "/tmp", {}, None, None, None)
+    (entry,) = [e for e in chain if e.name == name]
+    assert entry.advisory_value is AdvisoryValue.NOT_COST_ARGUED
 
 
 @pytest.mark.parametrize("name", _MATRIX_NAMES)

@@ -32,7 +32,7 @@ _ON = "code_lookup: engine_corpus_only"
 
 def test_default_without_param_or_setting(repo):
     root, _, _ = repo
-    assert cl.resolve(root, None) == cl.CodeLookup("example_retrieval_repo_first", None, "default")
+    assert cl.resolve(root, None) == cl.CodeLookup("project_rag_first", None, "default")
 
 
 def test_param_string_pins_head(repo):
@@ -127,7 +127,7 @@ def test_run_cannot_loosen_repo_mode_or_commit(repo):
     root, first, head = repo
     _settings(root, _ON, f"code_lookup_commit: {first}")
     with pytest.raises(ValueError, match="loosen"):
-        cl.resolve(root, "example_retrieval_repo_first")
+        cl.resolve(root, "project_rag_first")
     with pytest.raises(ValueError, match="differs"):
         cl.resolve(root, {"mode": "engine_corpus_only", "commit": head})
 

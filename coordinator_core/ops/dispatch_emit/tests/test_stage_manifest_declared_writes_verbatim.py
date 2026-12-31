@@ -73,7 +73,8 @@ def test_no_path_absent_from_the_tree_is_invented_beside_declared_sources(tmp_pa
 
 
 def test_existing_companion_is_a_test_target_until_explicitly_declared(tmp_path):
-    existing = "remote_compute/tests/test_bands.py"
+    # Not the companion of the first source: that one is the test file an extra-small row writes itself.
+    existing = "remote_compute/tests/test_repair.py"
     _on_disk(tmp_path, [existing, *SOURCES])
     m = _stage(tmp_path, list(SOURCES))
     assert existing in m.test_targets

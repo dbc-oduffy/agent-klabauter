@@ -1,14 +1,15 @@
-"""Mistral (Vibe CLI) writer: a managed example-retrieval-repo MCP block in config.toml, a managed
+"""Mistral (Vibe CLI) writer: a managed MCP block (this-repo, reference-library) in config.toml, a managed
 instruction block in AGENTS.md, and append-only repo-root trust in trusted_folders.toml.
 
 apply() reads and writes three files under <home>/.vibe (or $VIBE_HOME): the delimited managed block
 in config.toml, when a catalog root is supplied the delimited managed block in AGENTS.md that
 names that root, and the `trusted` array of trusted_folders.toml. Vibe's MCP shape is an array of
 tables — `[[mcp_servers]]` with `name`, `transport`, `url` — so the managed block renders that shape
-and a foreign example-retrieval-repo entry is any element of `mcp_servers` whose `name` is example-retrieval-repo. It never
+and a foreign entry is any element of `mcp_servers` outside it with a managed `name`. It never
 writes hooks.toml (hook delivery is the SessionStart installer's) and never overwrites a foreign
-Example-retrieval-repo entry: one that exists is reported present (same url) or drift (different), and
-config.toml is left byte-identical.
+entry: when one exists the pair is reported present (both, same urls) or drift, and
+config.toml is left byte-identical. A block that still holds the retired example-retrieval-repo entry is rewritten in
+place; a foreign example-retrieval-repo entry stays, with a note.
 Everything outside a managed block is preserved byte for byte, so a repeat apply leaves all files
 byte-identical. The trust write only inserts entries (and a comma after a last entry that lacks
 one): a root already in `trusted` or `untrusted` is never added, nothing is dropped or reordered,
@@ -26,14 +27,16 @@ from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
-from coordinator_core.install.host_targets import HOST_MISTRAL, MCP_SERVER_NAME, HostPlan, plan
+from coordinator_core.install.host_targets import (HOST_MISTRAL, RETIRED_MCP_SERVER_NAME, HostPlan, foreign_differences,
+                                                   plan, retired_entry_note, server_urls)
 from coordinator_core.install.host_install_agy import HostInstallRefused  # shared exception type
 from coordinator_core.install.host_install_grok import default_checkouts as _default_checkouts
 
 TRUSTED_FILE = "trusted_folders.toml"
 
-BLOCK_BEGIN = f"# >>> coordinator-managed mcp_servers {MCP_SERVER_NAME} >>>"
-BLOCK_END = f"# <<< coordinator-managed mcp_servers {MCP_SERVER_NAME} <<<"
+# invariant: installed configs carry these markers, so their text never follows the server names.
+BLOCK_BEGIN = f"# >>> coordinator-managed mcp_servers {RETIRED_MCP_SERVER_NAME} >>>"
+BLOCK_END = f"# <<< coordinator-managed mcp_servers {RETIRED_MCP_SERVER_NAME} <<<"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = "8767"
@@ -84,7 +87,7 @@ class MistralApply:
         """(component, detail) rows for setup's aggregate change footer: only files actually written, with their exact paths."""
         rows = []
         if self.mcp == MCP_WRITTEN:
-            rows.append(("host:mistral", f"{self.config_path}: managed example-retrieval-repo MCP block {MCP_WRITTEN}"))
+            rows.append(("host:mistral", f"{self.config_path}: managed project-rag MCP block {MCP_WRITTEN}"))
         if self.instructions == MCP_WRITTEN and self.instructions_path is not None:
             rows.append(("host:mistral", f"{self.instructions_path}: managed instruction block {MCP_WRITTEN}"))
         if self.trusted == MCP_WRITTEN and self.trusted_path is not None:
@@ -131,27 +134,24 @@ def _apply_instructions(hp: HostPlan, catalog_root: Optional[Path], check: bool,
 
 
 def expected_url(env: Mapping[str, str]) -> str:
-    """The example-retrieval-repo Streamable HTTP address: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
+    """The daemon's base MCP url: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
     host = env.get("PROJECT_RAG_HTTP_HOST") or DEFAULT_HOST
     port = env.get("PROJECT_RAG_HTTP_PORT") or DEFAULT_PORT
     return f"http://{host}:{port}/mcp"
 
 
 def render_block(url: str) -> str:
-    """The managed block text, newline-terminated, with a TOML-escaped url.
+    """The managed block text for the daemon at base ``url``, newline-terminated, with TOML-escaped urls.
 
     Vibe loads `[[mcp_servers]]` array-of-tables entries (name + transport + url); `http` and
     `streamable-http` transports are equivalent for this server, streamable-http is the canonical
     spelling per `vibe mcp add`.
     """
-    return (
-        f"{BLOCK_BEGIN}\n"
-        f"[[mcp_servers]]\n"
-        f'name = "{MCP_SERVER_NAME}"\n'
-        f'transport = "streamable-http"\n'
-        f"url = {json.dumps(url)}\n"
-        f"{BLOCK_END}\n"
+    entries = "".join(
+        f'[[mcp_servers]]\nname = "{name}"\ntransport = "streamable-http"\nurl = {json.dumps(at)}\n'
+        for name, at in server_urls(url).items()
     )
+    return f"{BLOCK_BEGIN}\n{entries}{BLOCK_END}\n"
 
 
 def split_block(text: str, begin: str = BLOCK_BEGIN, end_marker: str = BLOCK_END) -> tuple[str, Optional[str], str]:
@@ -167,16 +167,13 @@ def split_block(text: str, begin: str = BLOCK_BEGIN, end_marker: str = BLOCK_END
     return text[:start], text[start:stop], text[stop:]
 
 
-def _foreign_entry(text: str) -> Optional[dict]:
-    """The foreign example-retrieval-repo entry, when one exists outside the managed block; None otherwise."""
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return None
+def _entry_urls(data: dict) -> dict[str, Optional[str]]:
+    """``{name: url or None}`` for every named `mcp_servers` entry; the first of a repeated name wins."""
+    urls: dict[str, Optional[str]] = {}
     for entry in data.get("mcp_servers") or []:
-        if isinstance(entry, dict) and entry.get("name") == MCP_SERVER_NAME:
-            return entry
-    return None
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            urls.setdefault(entry["name"], entry.get("url"))
+    return urls
 
 
 #: Keys Vibe warns about when they appear inside a [[models]] entry (2026-11-28 probe: the CLI
@@ -237,23 +234,20 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
         return MCP_MALFORMED
     foreign_text = before + after
     try:
-        tomllib.loads(foreign_text)
+        found = _entry_urls(tomllib.loads(foreign_text))
     except tomllib.TOMLDecodeError as exc:
         notes.append(f"{hp.config_path}: not valid TOML ({exc}); left untouched")
         return MCP_MALFORMED
     _config_health(foreign_text, hp.config_path, notes)
-    entry = _foreign_entry(foreign_text)
-    if entry is not None:
+    urls = server_urls(url)
+    if any(name in found for name in urls):
         if block is not None:
-            notes.append(f"{hp.config_path}: managed block coexists with a foreign {MCP_SERVER_NAME} entry; left untouched")
-        got = entry.get("url") if isinstance(entry, dict) else None
-        if got == url:
-            return MCP_PRESENT
-        notes.append(
-            f"{hp.config_path}: foreign {MCP_SERVER_NAME} entry differs from {url} "
-            f"(found {got if got else 'a non-url transport'}); not overwritten"
-        )
-        return MCP_DRIFT
+            notes.append(f"{hp.config_path}: managed block coexists with a foreign entry of the same name; left untouched")
+        differences = foreign_differences(hp.config_path, found, urls)
+        notes.extend(differences)
+        return MCP_DRIFT if differences else MCP_PRESENT
+    if RETIRED_MCP_SERVER_NAME in found:
+        notes.append(retired_entry_note(hp.config_path))
     wanted = render_block(url)
     if block == wanted:
         return MCP_CURRENT
@@ -421,7 +415,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
     clauses=(
         StaticClause(
             entries=(
-                WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/config.toml (or $VIBE_HOME/config.toml)", reason="_apply_mcp: merges the managed example-retrieval-repo MCP block into the Vibe config"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/config.toml (or $VIBE_HOME/config.toml)", reason="_apply_mcp: merges the managed project-rag MCP block into the Vibe config"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/AGENTS.md (or $VIBE_HOME/AGENTS.md)", reason="_apply_instructions: merges the managed instruction block naming the catalog root"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/trusted_folders.toml (or $VIBE_HOME/trusted_folders.toml)", reason="_apply_trusted: appends this box's missing repo roots to the trusted array, insert-only"),
             ),

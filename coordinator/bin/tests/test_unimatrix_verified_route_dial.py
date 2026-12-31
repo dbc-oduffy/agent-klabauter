@@ -330,11 +330,31 @@ def test_the_plain_ssh_probe_takes_the_tunnel_over_a_routed_dead_alias(rig) -> N
     dialled = []
 
     def run(cmd, **kw) -> subprocess.CompletedProcess:
-        dialled.append(cmd[-2])
+        dialled.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
+    held = {f"HostKeyAlias={ALIAS}", "StrictHostKeyChecking=accept-new"}
     assert rig.autolink.probe(rig.roster, ALIAS, rig.key, run=run) is None
-    assert dialled == [TUNNEL]
+    assert dialled[-1][-2] == TUNNEL and held <= set(dialled[-1])
+
+    # a name the caller gave is dialled as given
+    assert rig.autolink.probe(rig.roster, ALIAS, rig.key, run=run, remote=TUNNEL) is None
+    assert not held & set(dialled[-1])
+
+    rig.edges.up = {ALIAS_HOST}
+    rig.edges.good_keys.add(ALIAS)
+    assert rig.autolink.probe(rig.roster, ALIAS, rig.key, run=run) is None
+    assert dialled[-1][-2] == ALIAS and not held & set(dialled[-1])
+
+
+def test_a_tunnel_is_dialled_under_the_alias_of_the_box_by_bridge_and_inbox(rig) -> None:
+    rig.edges.up = {TUNNEL_HOST}
+    rig.monkeypatch.setenv("UNIMATRIX_TUNNEL_REMOTE", TUNNEL)
+    bridge, inbox = start_supervisors(rig)
+    argvs = [poll[-1] for poll in run_bridge(rig, bridge)] + [run_inbox(rig, inbox)]
+    for argv in argvs:
+        assert argv[-2] == TUNNEL
+        assert f"HostKeyAlias={ALIAS}" in argv and "StrictHostKeyChecking=accept-new" in argv
 
 
 def test_every_supervisor_leg_picks_the_remote_under_its_own_key(rig) -> None:

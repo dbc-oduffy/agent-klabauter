@@ -60,6 +60,8 @@ def _module_level_names(tree: ast.Module) -> tuple[dict[str, ast.expr | None], b
 
 
 _ADVISORY_ONLY = (
+    "coordinator_core.bash_guards.guard_grep_via_bash",
+    "coordinator_core.bash_guards.guard_powershell_via_bash",
 )
 
 

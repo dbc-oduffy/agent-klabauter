@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit import run_token
+from coordinator_core.testing import git_setup
 
 
 def _repo(tmp_path):
@@ -167,7 +168,7 @@ def test_halt_commit_gate_admits_only_the_landing_committed_halt_write(tmp_path)
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=str(tmp_path), check=True, capture_output=True,
+        return git_setup.run(["git", *args], cwd=str(tmp_path), check=True, capture_output=True,
                               text=True, **no_console_creationflags()).stdout
 
     git("init", "-q")

@@ -476,10 +476,10 @@ def measure(concurrent_runs: int = DEFAULT_CONCURRENT_RUNS, runs: int = DEFAULT_
     door = door or installed_door()
     if door is None:
         raise RuntimeError(f"no installed {ENTRYPOINT} door under the settings home")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     source_root = Path(__file__).resolve().parents[2]
-    scratch = make_managed_temp_dir(prefix="submit-legs-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-legs-")
     rounds: list[list[dict]] = []
     try:
         repo = scratch / "repo"
@@ -534,11 +534,11 @@ def measure_installed(runs: int = DEFAULT_RUNS, door: Optional[Path] = None,
     door = door or installed_door()
     if door is None:
         raise RuntimeError(f"no installed {ENTRYPOINT} door under the settings home")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     log = _fail_open_log()
     before = log.stat().st_size if log.exists() else 0
-    scratch = make_managed_temp_dir(prefix="submit-legs-inst-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-legs-inst-")
     rows: list[dict] = []
     try:
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "legs-installed-probe",
@@ -693,11 +693,11 @@ def measure_starved(runs: int = 1, door: Optional[Path] = None, legs: tuple = ST
     door = door or installed_door()
     if door is None:
         raise RuntimeError(f"no installed {ENTRYPOINT} door under the settings home")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
     from coordinator_core.warm import breadcrumb
 
     source_root = Path(__file__).resolve().parents[2]
-    scratch = make_managed_temp_dir(prefix="submit-legs-starve-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-legs-starve-")
     rows: list[dict] = []
     try:
         repo = scratch / "repo"

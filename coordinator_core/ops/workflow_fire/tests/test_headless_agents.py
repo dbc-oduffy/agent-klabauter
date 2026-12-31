@@ -312,7 +312,7 @@ def test_claude_alternate_structured_output(tmp_path: Path, monkeypatch: pytest.
     original = agents.subprocess.Popen
     monkeypatch.setattr(agents.shutil, "which", lambda *_a, **_k: "claude")
     def launch(argv, **kwargs) -> Popen[str]:
-        assert argv[:5] == ["claude", "-p", "--output-format", "stream-json", "--verbose"]
+        assert argv[:6] == ["claude", "-p", "--disable-slash-commands", "--output-format", "stream-json", "--verbose"]
         assert "--json-schema" in argv
         return original([sys.executable, str(script)], **kwargs)
     monkeypatch.setattr(agents.subprocess, "Popen", launch)
@@ -1379,6 +1379,18 @@ def test_clamp_max_length_truncates_over_long_capped_strings() -> None:
     assert len(clamped["tldr"]["decisions"][0]["anchor"]) == 240 and clamped["tldr"]["decisions"][0]["anchor"].endswith("...")
     assert clamped["tldr"]["decisions"][1] == {"item": "short", "anchor": "kept"}
     assert headless_agents.clamp_max_length({"n": 5}, {"type": "object", "properties": {"n": {"type": "integer"}}}) == {"n": 5}
+
+
+@pytest.mark.parametrize("schema, given, read", [
+    ({"type": "integer", "minimum": 0}, "None", 0),
+    ({"type": "integer", "minimum": 0}, "several", "several"),
+    ({"type": "integer"}, "none", "none"),
+    ({"type": "integer", "minimum": 1}, "none", "none"),
+    ({"type": "string"}, "none", "none"),
+])
+def test_none_is_zero_only_where_the_schema_asks_for_a_tally(schema, given, read) -> None:
+    counts = {"type": "object", "additionalProperties": schema}
+    assert headless_agents.clamp_max_length({"rules": given}, counts) == {"rules": read}
 
 
 def test_clamp_max_length_coerces_string_decisions_and_caps_max_items_for_return_tldr() -> None:

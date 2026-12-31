@@ -43,7 +43,7 @@ CONSUMING_DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE", "EPHEMERAL"})
 _ENDED_STATES = frozenset({"landed", "closed", "abandoned"})
 _HELD_MARKERS = ("kept.json", "withheld-own-delta.json")
 _PAGE_DISPOSITIONS = frozenset({"DISTILLED", "PROMOTE"})
-_WIKI_PATH_RE = re.compile(r"docs/wiki/[A-Za-z0-9._/-]+\.md")
+_WIKI_PATH_RE = re.compile(r"(?:coordinator/)?docs/wiki/[A-Za-z0-9._/-]+\.md")
 
 RECORD_FILE = "distill-record.md"
 #: The run files a wipe drops or shells.

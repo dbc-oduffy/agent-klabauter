@@ -1,6 +1,7 @@
 """codex-coordinator launches codex as a coordinator EM and does not shadow a bare codex."""
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -310,3 +311,46 @@ def test_alias_delegates_to_codex_coordinator_through_runpy():
     text = ALIAS.read_text(encoding="utf-8")
     assert "runpy.run_path" in text and 'with_name("codex-coordinator.py")' in text
     assert BIN.is_file()
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("fresh", "bound"), ("worker-marker", "worker"), ("worker-row", "not-em"),
+    ("missing-thread", "missing-thread"), ("foreign-thread", "unverified-thread"),
+    ("foreign-caller", "unverified-thread"), ("stale", "unverified-thread"),
+    ("inherited-session", "caller-mismatch"),
+])
+def test_hosted_thread_check(case, expected, monkeypatch, tmp_path, capsys):
+    import psutil
+    from coordinator_core.session import core, host_session_registry
+
+    thread = "00000000-0000-4000-8000-0000000000aa"
+    foreign = "00000000-0000-4000-8000-0000000000bb"
+    for name in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "COORDINATOR_SESSION_ID",
+                 "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    if case != "missing-thread":
+        monkeypatch.setenv("CODEX_THREAD_ID", foreign if case == "foreign-thread" else thread)
+    if case == "worker-marker":
+        monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    if case == "inherited-session":
+        monkeypatch.setenv("COORDINATOR_SESSION_ID", foreign)
+    monkeypatch.setattr(host_session_registry, "_search_dirs", lambda directory: [tmp_path])
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **kw: case != "stale")
+    host = types.SimpleNamespace(
+        pid=4242, name=lambda: "codex", cmdline=lambda: ["codex"], create_time=lambda: 1_700_000_000
+    )
+    monkeypatch.setattr(psutil, "Process", lambda pid: types.SimpleNamespace(
+        parents=lambda: [] if case == "foreign-caller" else [host]
+    ))
+    row = {
+        "schema_version": 1, "provider": "codex", "session_id": thread, "cwd": str(tmp_path),
+        "pid": host.pid, "start_epoch": host.create_time(), "observed_at": 1.0,
+        "role": "worker" if case == "worker-row" else "em",
+    }
+    (tmp_path / f"{thread}.json").write_text(json.dumps(row), encoding="utf-8")
+    monkeypatch.setattr(cc, "load_launcher", lambda: pytest.fail("the hosted check must not launch Codex"))
+
+    assert cc.main(["--check-hosted-thread"]) == (0 if expected == "bound" else 1)
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["status"] == expected
+    assert reply["session_id"] == (thread if expected == "bound" else None)

@@ -14,6 +14,8 @@ import pytest
 
 from coordinator_core.write_guards import engine
 from coordinator_core.write_guards import block_dev_repo_sentinel_write
+from coordinator_core.write_guards import check_claude_md_size
+from coordinator_core.claude_md_budget import DEV_REPO_SENTINEL, HARD_LIMIT_BYTES
 
 
 def _assert_deny(out, *, must_contain: str = ""):
@@ -41,10 +43,29 @@ class TestBlockDevRepoSentinelWrite:
         _assert_deny(out)
 
 
+class TestCheckClaudeMdSize:
+    def test_denies_through_engine(self, tmp_path):
+        (tmp_path / ".git").mkdir(parents=True, exist_ok=True)
+        (tmp_path / DEV_REPO_SENTINEL).write_text("sentinel", encoding="utf-8")
+        coord_dir = tmp_path / "coordinator"
+        coord_dir.mkdir()
+        target = coord_dir / "CLAUDE.md"
+        payload = {
+            "tool_name": "Write",
+            "tool_input": {
+                "file_path": str(target),
+                "content": "x" * (HARD_LIMIT_BYTES + 1),
+            },
+        }
+        out = engine.evaluate(payload)
+        _assert_deny(out)
+
+
 @pytest.mark.parametrize(
     "module,priority",
     [
         (block_dev_repo_sentinel_write, 122),
+        (check_claude_md_size, 106),
     ],
 )
 def test_restored_module_is_registered_hard_deny_at_expected_slot(module, priority):

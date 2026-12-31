@@ -45,6 +45,14 @@ def test_recorder_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     telemetry.record_election_lost(endpoint="sock", engine_root=tmp_path)
 
 
+@pytest.fixture
+def no_process_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The boot's own process settings: applied here they would hold for the whole test process."""
+    monkeypatch.setattr(server, "_raise_engine_priority", lambda: False)
+    monkeypatch.setattr(server.hang_restart, "apply_service_affinity", lambda: None)
+
+
+@pytest.mark.usefixtures("no_process_settings")
 def test_run_guarded_records_the_loss_and_still_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     recorded: list = []
 
@@ -68,6 +76,7 @@ def test_run_guarded_records_the_loss_and_still_exits_zero(tmp_path: Path, monke
     assert recorded[0]["engine_root"] == tmp_path
 
 
+@pytest.mark.usefixtures("no_process_settings")
 def test_a_failing_instrument_never_stops_a_clean_loss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "_engine_clone_root", lambda: tmp_path)
     monkeypatch.setattr(server.skew, "compute_client_token", lambda root: "tok-1")

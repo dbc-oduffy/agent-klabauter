@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_byte_gate
 from coordinator_core.ops.dispatch_emit.land_byte_gate import LandAdmissionTimeout, admit
 
@@ -37,7 +38,7 @@ _HOLDER = textwrap.dedent("""\
 def _repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True,
+    git_setup.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True,
                    creationflags=_NO_WINDOW)
     return root
 

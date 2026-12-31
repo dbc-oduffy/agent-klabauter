@@ -187,7 +187,7 @@ _CLASSES: dict = {
     "untrack-spine-unreadable": _harm("refusal", MALFORMED_REQUEST, _TCI,
                                       "a plan spine that cannot be read cannot say which declared paths an untrack row removes"),
     # -- land_run refusals.
-    "verdict-pin-stale": _bug("refusal", _LI, _q("verdict-pin-stale"), note="a reviewer-applied edit that passes reverify invalidates the pin; fixed by this audit (C3)"),
+    "verdict-pin-stale": _bug("refusal", _LI, _q("verdict-pin-stale"), note="a run-owned edit a clean reverify judged (reviewer or halt-fix leg) reads as stale when the pin exemption cannot date the reverify or the run's first start"),
     "blob-drift": _harm("refusal", HEAD_INTEGRITY, _LI),
     "commit": _bug("refusal", _LI, _q("commit"), note="a commit failure passed through, not a rule"),
     "no-credited-chunk-landed": _bug("refusal", _LI, _q("no-credited-chunk-landed")),
@@ -212,7 +212,7 @@ _CLASSES: dict = {
     "fanout-plan-path": _harm("refusal", MALFORMED_REQUEST, _e(_FANOUT, "_resolve_plans")),
     "fanout-plan-empty": _harm("refusal", MALFORMED_REQUEST, _e(_FANOUT, "_resolve_plans")),
     "fanout-waves": _harm("refusal", MALFORMED_REQUEST, _e(_FANOUT, "_plan_waves")),
-    "fanout-parent-sizing": _harm("refusal", MALFORMED_REQUEST, _e(_FANOUT, "_parent_mode")),
+    "fanout-parent-sizing": _harm("refusal", MALFORMED_REQUEST, _e(_FANOUT, "_parent_sizing")),
     "fanout-not-fired": _bug("refusal", _e(_FANOUT, "_land_and_fan_out"), _q("fanout-not-fired")),
     "grind-params": _harm("refusal", MALFORMED_REQUEST, _e("land_run_grind", "land_green_rows")),
     "work-root": _harm("refusal", MALFORMED_REQUEST, _e("land_run_grind", "commit_grind_rows"),

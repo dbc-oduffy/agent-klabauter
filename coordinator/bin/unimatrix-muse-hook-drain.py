@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enroll Muse root sessions, name them, and drain pending messages on UserPromptSubmit."""
+"""Enroll Muse roots and hand off pending messages on UserPromptSubmit, PostToolUse and PreLLMCall."""
 
 from __future__ import annotations
 import argparse

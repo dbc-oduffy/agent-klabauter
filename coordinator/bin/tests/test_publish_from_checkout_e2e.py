@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_stamp_ancestry
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import _author, _declare, _land, _record_dir
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -30,7 +31,7 @@ _DOORS = ("coordinator-publish", "percolate-round")
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, encoding="utf-8", check=True,
         creationflags=_NO_WINDOW,
     ).stdout

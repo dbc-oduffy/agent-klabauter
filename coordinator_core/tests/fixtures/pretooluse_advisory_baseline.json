@@ -1,10 +1,14 @@
 {
-  "advisory_sites": 9,
-  "fires": 15,
+  "advisory_sites": 11,
+  "fires": 16,
   "median_bytes": 179,
   "sites": {
     "agent:block-unenumerated-agent-type": {
       "bytes": 190,
+      "fires": 1
+    },
+    "agent:enforce-agent-model-pin": {
+      "bytes": 186,
       "fires": 1
     },
     "bash:git-commit-safe-commit-advise": {
@@ -20,8 +24,8 @@
       "fires": 4
     },
     "hooks.block_ungranted_opus_subagent:check": {
-      "bytes": 702,
-      "fires": 3
+      "bytes": 516,
+      "fires": 2
     },
     "hooks.enforce_agent_dispatch_mode:_handler": {
       "bytes": 154,
@@ -38,7 +42,11 @@
     "hooks.preuse_sendmessage_dispatch:_chain": {
       "bytes": 76,
       "fires": 1
+    },
+    "write:nudge_windows_subprocess_popup": {
+      "bytes": 249,
+      "fires": 1
     }
   },
-  "total_bytes": 2755
+  "total_bytes": 3004
 }

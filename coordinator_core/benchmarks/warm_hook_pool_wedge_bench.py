@@ -40,14 +40,12 @@ PROBE_PROCESS_BAR_MS = 500.0
 _WEDGE_WAIT_SECS = 30.0
 
 
-def _wedge_worker_init(
-    stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False
-) -> None:
+def _wedge_worker_init(*initargs: Any) -> None:
     """Pool-worker initializer: the engine's own init, the boot delay once the load marker exists, then a body
     wrapper that parks a `HOLD_FLAG` frame and stamps each op's worker CPU ms and spawn count into its reply."""
     from coordinator_core.warm import server
 
-    server._worker_process_init(stderr_dir, stall_dir, forward_queue, prewarm_emit, hook_lane)
+    server._worker_process_init(*initargs)
     from coordinator_core import ipc
 
     ipc.allow_unstamped_dispatch()

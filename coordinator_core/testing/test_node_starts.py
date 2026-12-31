@@ -27,6 +27,12 @@ _THIS_FILE = "coordinator_core/testing/test_node_starts.py"
 _CAPTURE = {"capture_output": True, "text": True, "creationflags": _NOWIN}
 
 
+@pytest.fixture(autouse=True)
+def _no_node_options(monkeypatch) -> None:
+    """The box's own NODE_OPTIONS would turn the host off."""
+    monkeypatch.delenv("NODE_OPTIONS", raising=False)
+
+
 @pytest.fixture
 def recording(request, monkeypatch):
     """Swap in a private Recorder, so these starts never count against the running session."""
@@ -169,9 +175,11 @@ def test_the_hosts_own_start_is_not_a_native_start(recording) -> None:
     assert private.hosts == 1 and not private.native_by_file and not private.native_by_product
 
 
-@pytest.mark.parametrize("mode, served_count", [(None, 1), ("count", 0)])
-def test_a_live_pipe_script_is_counted_once_per_route(mode, served_count, recording, monkeypatch) -> None:
+@pytest.mark.parametrize("mode, options, served_count", [(None, None, 1), ("count", None, 0), (None, "--no-warnings", 0)])
+def test_a_live_pipe_script_is_counted_once_per_route(mode, options, served_count, recording, monkeypatch) -> None:
     private = recording(mode)
+    if options:
+        monkeypatch.setenv("NODE_OPTIONS", options)
     if mode:
         monkeypatch.setenv(node_starts.MODE_VAR, mode)
     else:

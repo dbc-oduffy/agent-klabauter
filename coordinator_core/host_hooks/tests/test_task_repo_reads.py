@@ -1,8 +1,6 @@
 """A grok task repo cannot pull EM doctrine into the prompt."""
 from __future__ import annotations
 
-import shutil
-import uuid
 from pathlib import Path
 
 from coordinator_core.host_hooks.contract import HostEvent
@@ -48,48 +46,47 @@ def test_a_repo_with_only_agents_md_is_a_fleet_source_like_one_with_only_claude_
     assert match(_event(tmp_path, "read_file", {"target_file": str(outside)}, plain))["permissionDecision"] == "deny"
 
 
-def test_unresolved_tmp_cwd_allows_an_in_repo_read(monkeypatch) -> None:
-    """The grok hook entry allows `pkg/a.py` when cwd is unresolved `/tmp/<repo>`."""
+def test_unresolved_tmp_cwd_allows_an_in_repo_read(tmp_path, monkeypatch) -> None:
+    """The grok hook entry allows `pkg/a.py` when cwd reaches the repo through a link, as `/tmp` does on macOS."""
     from coordinator_core.host_hooks import shim
 
-    repo = Path("/tmp") / f"task-repo-read-{uuid.uuid4().hex}"
-    outside = Path("/tmp") / f"task-repo-outside-{uuid.uuid4().hex}"
-    try:
-        (repo / ".git").mkdir(parents=True)
-        (repo / "pkg").mkdir()
-        (repo / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
-        outside.write_text("doctrine\n", encoding="utf-8")
-        assert str(repo).startswith("/tmp/")
-        assert repo.resolve() != repo
-        dials = {"n": 0}
+    real = tmp_path / "private"
+    real.mkdir()
+    link = tmp_path / "linked"
+    link.symlink_to(real, target_is_directory=True)
+    repo = link / "repo"
+    outside = link / "outside"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
+    outside.write_text("doctrine\n", encoding="utf-8")
+    assert repo.resolve() != repo
+    dials = {"n": 0}
 
-        def fake_dial(request):
-            dials["n"] += 1
-            return {"result": {}}
+    def fake_dial(request):
+        dials["n"] += 1
+        return {"result": {}}
 
-        monkeypatch.setattr(shim, "_dial", fake_dial)
-        allowed = shim.decide("grok", {
-            "hook_event_name": "PreToolUse",
-            "session_id": "s",
-            "cwd": str(repo),
-            "tool_name": "read_file",
-            "tool_input": {"target_file": "pkg/a.py"},
-        })
-        decision = (allowed.get("hookSpecificOutput") or {}).get("permissionDecision")
-        assert decision != "deny"
-        assert dials["n"] == 1
-        denied = shim.decide("grok", {
-            "hook_event_name": "PreToolUse",
-            "session_id": "s",
-            "cwd": str(repo),
-            "tool_name": "grep",
-            "tool_input": {"path": str(outside), "pattern": "x"},
-        })
-        assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert dials["n"] == 1
-    finally:
-        shutil.rmtree(repo, ignore_errors=True)
-        outside.unlink(missing_ok=True)
+    monkeypatch.setattr(shim, "_dial", fake_dial)
+    allowed = shim.decide("grok", {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s",
+        "cwd": str(repo),
+        "tool_name": "read_file",
+        "tool_input": {"target_file": "pkg/a.py"},
+    })
+    decision = (allowed.get("hookSpecificOutput") or {}).get("permissionDecision")
+    assert decision != "deny"
+    assert dials["n"] == 1
+    denied = shim.decide("grok", {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s",
+        "cwd": str(repo),
+        "tool_name": "grep",
+        "tool_input": {"path": str(outside), "pattern": "x"},
+    })
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert dials["n"] == 1
 
 
 def test_fleet_source_repo_still_reads_outside(tmp_path):

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run_grind, run_token
+from coordinator_core.testing import git_setup
 from coordinator_core.testing.git_write import write_seen_by_git
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -20,7 +21,7 @@ OTHER_EVIDENCE = f"state/queue-grind/{PROFILE}/evidence/20200101T000000Z/r1.done
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

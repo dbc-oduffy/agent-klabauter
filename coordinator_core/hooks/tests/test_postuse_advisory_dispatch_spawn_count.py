@@ -8,6 +8,7 @@ touch-record leg. The figures are read from the budget manifest, never chosen he
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import sys
 
@@ -53,43 +54,50 @@ def _fire(repo, monkeypatch, params):
 
 _IO_EVENTS = ("open", "os.listdir", "os.scandir")
 _io_active = False
-_io_count = 0
+_io_reads = 0
+_io_writes: list[str] = []
 
 
 def _io_hook(event: str, args: tuple) -> None:
-    global _io_count
-    if _io_active and event in _IO_EVENTS:
-        _io_count += 1
+    global _io_reads
+    if not (_io_active and event in _IO_EVENTS):
+        return
+    if event == "open" and args[2] & (os.O_WRONLY | os.O_RDWR):
+        _io_writes.append(Path(args[0]).name)
+    else:
+        _io_reads += 1
 
 
 sys.addaudithook(_io_hook)
 
-# Steady-call file opens per payload shape: the context-window sidecar, plus for an Edit the
-# session meta and the edited file. Any further per-call read is a regression.
+# invariant: reads are the context-window sidecar, plus for an Edit the session meta and the
+# edited file; the Edit's touch-record append raises no "open" event on Windows (CreateFileW).
 @pytest.mark.parametrize(
-    ("params", "bound"),
+    ("params", "bound", "append"),
     [
-        ({"session_id": "sid-io", "tool_name": "Bash", "tool_input": {"command": "echo hi"}}, 1),
-        ({"session_id": "sid-io", "tool_name": "Edit", "file_path": "plain.py"}, 3),
-        ({"session_id": "sid-io", "tool_name": "Read", "file_path": "plain.py"}, 1),
+        ({"session_id": "sid-io", "tool_name": "Bash", "tool_input": {"command": "echo hi"}}, 1, []),
+        ({"session_id": "sid-io", "tool_name": "Edit", "file_path": "plain.py"}, 3, ["touch-record.jsonl"]),
+        ({"session_id": "sid-io", "tool_name": "Read", "file_path": "plain.py"}, 1, []),
     ],
     ids=["bash", "edit", "read"],
 )
 def test_a_steady_call_opens_at_most_the_bounded_file_count(
-    repo, monkeypatch: pytest.MonkeyPatch, params, bound
+    repo, monkeypatch: pytest.MonkeyPatch, params, bound, append
 ) -> None:
-    global _io_active, _io_count
+    global _io_active, _io_reads
     monkeypatch.setenv("CLAUDE_HOME", str(repo.parent / "claude-home"))
     (repo / "plain.py").write_text("x = 1\n", encoding="utf-8")
     params = {**params, **({"file_path": str(repo / "plain.py")} if "file_path" in params else {})}
     asyncio.run(pad._handler(params, repo_root=repo / ".git"))
-    _io_count = 0
+    _io_reads = 0
+    _io_writes.clear()
     _io_active = True
     try:
         asyncio.run(pad._handler(params, repo_root=repo / ".git"))
     finally:
         _io_active = False
-    assert _io_count <= bound, _io_count
+    assert _io_reads <= bound, _io_reads
+    assert _io_writes in ([], append), _io_writes
 
 
 def test_ascii_write_touch_spawns_nothing(repo, monkeypatch: pytest.MonkeyPatch) -> None:

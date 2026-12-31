@@ -8,13 +8,14 @@ import subprocess
 import pytest
 
 from coordinator_core.warm import engine_converge, engine_roll, live_runs, pair_stop
+from coordinator_core.testing import git_setup
 from coordinator_core.warm.tests.test_engine_roll import env  # noqa: F401
 
 pytestmark = pytest.mark.spawns_process
 
 
 def _git(clone, *a):
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t", *a],
         check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

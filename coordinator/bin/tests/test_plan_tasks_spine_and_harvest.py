@@ -788,7 +788,6 @@ def test_malformed_row_fails_schema_validation() -> None:
 
 
 _select_harvest_candidates = _harvest_mod._select_harvest_candidates
-_compute_grouping_digest = _harvest_mod.compute_grouping_digest
 
 
 def _harvest_row(row_id: str = "H1", **overrides) -> dict:
@@ -807,7 +806,7 @@ def _harvest_row(row_id: str = "H1", **overrides) -> dict:
 
 def _governed_plan_fm(*, status: str = "approved", digest: str | None = None) -> dict:
     if digest is None:
-        digest = _compute_grouping_digest([{"id": "H1", "disposition": "backlogged"}], "defer")
+        digest = _harvest_mod.compute_grouping_digest([{"id": "H1", "disposition": "backlogged"}], "defer")
     return {
         "title": "Test Plan",
         "status": "draft",

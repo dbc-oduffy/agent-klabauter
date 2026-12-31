@@ -211,6 +211,63 @@ def test_entry_budget_truncates_without_blocking(repo: Path) -> None:
     assert rec["truncated"] is True
 
 
+def test_lists_throwaway_folders_from_both_places_and_writes_nothing(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core import run_scratch
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    from coordinator_core.locked_write import _plat_try_lock, _plat_unlock
+
+    scratch_root = tmp_path / "scratch-root"
+    scratch_root.mkdir()
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(scratch_root))
+    made = mkdtemp_for_clone(repo, prefix="lr-")
+    clone = _shared_clone(repo, made / "c")
+    leftover = repo / "scratch" / "benchmark-clones" / "oddname-999999999-abcdef"
+    leftover.mkdir(parents=True)
+    mirror = scratch_root / "throwaway.noindex" / repo.name / "warm-idle-mirror"
+    for key in ("held", "free"):
+        (mirror / key).mkdir(parents=True)
+        (mirror / f"{key}.lock").write_bytes(b"")
+    before = _tree_snapshot(repo / "scratch", scratch_root)
+
+    fd = os.open(mirror / "held.lock", os.O_RDWR)
+    try:
+        assert _plat_try_lock(fd)
+        result = inv.inventory(repo, budget_secs=30)
+        _plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+    rows = {Path(r["path"]).name: r for r in result["throwaway"]}
+    row = rows[made.name]
+    assert row["folder"] == str(made.parent)
+    assert row["maker"] == "land_run_slow_disk_profile"
+    assert (row["maker_pid"], row["maker_alive"]) == (os.getpid(), True)
+    assert row["age_secs"] >= 0 and row["disk_bytes"] > 0 and row["truncated"] is False
+    assert (rows[leftover.name]["maker"], rows[leftover.name]["maker_alive"]) == ("oddname", False)
+    assert (rows["held"]["maker"], rows["held"]["maker_pid"], rows["held"]["maker_alive"]) == ("warm-idle-mirror", None, True)
+    assert rows["free"]["maker_alive"] is False
+    assert _by_path(result)[_key(clone)]["kind"] == "engine_snapshot"
+    assert _tree_snapshot(repo / "scratch", scratch_root) == before
+
+
+def test_repo_fallback_folder_is_listed_once_and_not_as_a_scratch_tree(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import run_scratch
+
+    monkeypatch.delenv(run_scratch.SCRATCH_PIN_ENV, raising=False)
+    monkeypatch.setattr(run_scratch, "configured", lambda key: None)
+    entry = repo / "scratch" / "throwaway.noindex" / repo.name / "wic-999999999-abcdef"
+    clone = _shared_clone(repo, entry / "c")
+
+    result = inv.inventory(repo, budget_secs=30)
+
+    assert [r["path"] for r in result["throwaway"]] == [str(entry.resolve())]
+    assert result["scratch_trees"] == []
+    assert _by_path(result)[_key(clone)]["kind"] == "engine_snapshot"
+    assert result["summary"]["git_spawns"] == 1
+
+
 def test_refuses_a_filesystem_root_and_a_non_repo(tmp_path: Path) -> None:
     assert inv.inventory(Path(tmp_path.anchor))["exit_code"] == 2
     plain = tmp_path / "plain"

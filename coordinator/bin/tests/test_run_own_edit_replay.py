@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 BIN = Path(__file__).resolve().parents[1]
 RUN = "ask-20261220T000000-aaaaaa"
@@ -21,13 +22,14 @@ def _load(monkeypatch):
     spec = importlib.util.spec_from_file_location("run_own_edit_replay", BIN / "run-own-edit-replay.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._bootstrap()
     return module
 
 
 def _git(root: Path, *args: str) -> None:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-    subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=false", "-c", "core.hooksPath=none", *args],
+    git_setup.run(["git", "-C", str(root), "-c", "core.autocrlf=false", "-c", "core.hooksPath=none", *args],
                    check=True, capture_output=True, env=env, creationflags=_NO_WINDOW)
 
 

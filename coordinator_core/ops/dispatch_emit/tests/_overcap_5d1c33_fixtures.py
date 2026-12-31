@@ -197,18 +197,30 @@ def _covered(body: str, code: str, staged: Iterable[str] = ()) -> bool:
     return reach[-1] or any(reach[i] and any(lit.startswith(body[i:]) for lit in pool) for i in range(1, len(body) - 1))
 
 
+def _cut_at_a_sentence(body: str, code: str, staged: list[str]) -> bool:
+    """Whether ``body`` was cut once at a sentence end: one part in a staged file, the other in the script beside the value it belongs to."""
+    cuts = [m.end() for m in re.finditer(r"[.:;]\s+|\n", body) if m.end() < len(body)]
+    return any(
+        (any(body[:i] in s for s in staged) and body[i:] in code) or (body[:i] in code and any(body[i:] in s for s in staged))
+        for i in cuts
+    )
+
+
 def dropped(outcome: Outcome) -> list[str]:
     """The ``kind:name`` of every fixture input absent from the parent, the children and the sink.
 
     A staged prompt is present when its name keys the sink or its body text sits in a script or a sink value; a
     reviewer id or note is present as a substring of a script or of a staged value."""
     code = (outcome.script or "") + "\n".join(outcome.children.values())
-    present = code + "\n" + _unescaped(code) + "\n" + "\n".join(str(v) for v in outcome.sink.values())
+    staged = [str(v) for v in outcome.sink.values()]
+    present = code + "\n" + _unescaped(code) + "\n" + "\n".join(staged)
     read = [v for k, v in outcome.sink.items() if k in code]
     missing: list[str] = []
     for name in outcome.inputs["staged"]:
         body = outcome.reference[name]
-        if name not in outcome.sink and not (isinstance(body, str) and body and (body in present or _covered(body, code, read))):
+        if name not in outcome.sink and not (isinstance(body, str) and body and (
+            body in present or _covered(body, code, read) or _cut_at_a_sentence(body, _unescaped(code), staged)
+        )):
             missing.append(f"staged:{name}")
     missing += [f"reviewer:{r}" for r in outcome.inputs["reviewer"] if r not in present]
     heads = {n["id"]: " ".join(n["note"].split(" ", 2)[:2]) for n in carried_notes(REFIRE_NOTES)}

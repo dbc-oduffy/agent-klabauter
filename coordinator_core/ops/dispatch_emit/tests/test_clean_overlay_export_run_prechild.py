@@ -244,6 +244,7 @@ def test_a_halt_marker_that_cleared_and_returned_stops_the_leg(leg_root: Path, t
     assert code == 2 and "[halted]" in err
 
 
+@pytest.mark.deliberate_wall_clock(reason="a halt meets the exit of the child; the leg must not hang")
 @pytest.mark.parametrize("attempt", [0, 1])
 def test_a_halt_landing_as_the_child_exits_never_hangs_the_leg(leg_root: Path, tmp_path: Path, attempt: int) -> None:
     pidfile = tmp_path / "pid"

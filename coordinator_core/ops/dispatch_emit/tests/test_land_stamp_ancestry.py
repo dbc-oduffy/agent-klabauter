@@ -6,11 +6,12 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_stamp_ancestry as lsa
 
 
 def _g(root: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

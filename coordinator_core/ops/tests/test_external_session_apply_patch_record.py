@@ -6,6 +6,7 @@ import pytest
 
 from coordinator_core.host_hooks.codex_tools import patch_targets
 from coordinator_core.ops import external_session as op
+from coordinator_core.testing import git_setup
 
 SID = "11111111-2222-3333-4444-555555555555"
 # The three header kinds and a move, as Codex 0.180 sent them.
@@ -23,7 +24,7 @@ def _payload(cwd, command=PATCH):
 def repo(tmp_path):
     root = tmp_path / "repo"
     (root / "sub").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    git_setup.run(["git", "init", "-q", str(root)], check=True)
     for name in ("new.txt", "sub/old.txt", "moved.txt"):
         (root / name).write_text("x\n", encoding="utf-8")
     return root

@@ -404,6 +404,44 @@ def test_a_roll_is_ok_only_once_the_front_door_answers(tmp_path, monkeypatch, an
     assert payload["outcome"] == ("rolled" if ok else "front_door_unanswered")
 
 
+@pytest.mark.parametrize("router, ok", [
+    ("pid 5, unimatrix-peer-router.py", True),
+    (None, True),
+    ("error: routed by pid 7, the native engine's server, not by unimatrix-peer-router.py", False),
+])
+def test_a_roll_is_ok_only_while_the_installed_router_routes(tmp_path, monkeypatch, router, ok) -> None:
+    from coordinator_core.warm import engine_converge, front_door
+
+    installs = {"unimatrix": "current"} if router is None else {"unimatrix": "current", "router": router}
+    monkeypatch.setattr(front_door, "ensure_front_door", lambda _clone: "http://door")
+    monkeypatch.setattr(
+        engine_roll, "roll", lambda clone, now=False: {"outcome": "rolled", "ok": True, "reason": "", "installs": installs}
+    )
+    monkeypatch.setattr(engine_converge, "record_path", lambda: tmp_path / "engine-converge.json")
+    payload = engine_roll._run_roll(tmp_path, True)
+    assert payload["ok"] is ok and payload["outcome"] == ("rolled" if ok else "router_not_ours")
+    assert ok or router in payload["reason"]
+
+
+def test_refresh_installs_names_who_routes_and_reports_a_failure_to_ask(tmp_path, monkeypatch) -> None:
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
+    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", lambda co, home: None)
+    monkeypatch.setattr(kfa, "ensure_link_job", lambda co, home: None)
+    monkeypatch.setattr(kfa, "settle_router", lambda co, home: "pid 5, unimatrix-peer-router.py")
+    assert engine_roll.refresh_installs(tmp_path / "clone")["router"] == "pid 5, unimatrix-peer-router.py"
+
+    def boom(co, home):
+        raise OSError("disk")
+
+    monkeypatch.setattr(kfa, "settle_router", boom)
+    assert engine_roll.refresh_installs(tmp_path / "clone")["router"] == "error: OSError: disk"
+
+
 def test_refresh_installs_levels_stale_claude_author_copies_and_only_those(tmp_path, monkeypatch):
     """The copy in ~/.local/bin comes first on PATH: left stale, a release never reaches new sessions."""
     from coordinator_core import _settings_home

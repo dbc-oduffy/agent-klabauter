@@ -537,9 +537,7 @@ def main(argv: List[str]) -> int:
         _print(f"bootstrap-repo.sh: target root does not exist: {root_path}", file=sys.stderr)
         return 1
 
-    from coordinator_core.bash_guards.guard_repo_setup_claude_home_refusal import (
-        resolves_to_claude_home,
-    )
+    from coordinator_core.install.claude_home_target import resolves_to_claude_home
 
     if resolves_to_claude_home(root_path, dict(os.environ)):
         _print(

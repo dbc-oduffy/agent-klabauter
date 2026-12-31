@@ -1616,7 +1616,19 @@ def restartable(router_on, tmp_path, monkeypatch):
     monkeypatch.setattr(e.roster, "sessions_dir", lambda: str(sessions))
     monkeypatch.setattr(e.al, "run_launchctl", lambda *a: None)  # never reach the real launchd
     monkeypatch.setattr(e.al, "ROUTER_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(e.al, "ROUTER_START_PAUSE", 0)
     (e.sdir / "router").mkdir(parents=True)
+    supervise, holder = e.al.supervise_router, e.sdir / "router" / "router.pid.json"
+
+    def started_router_takes_the_lease(*a, **k) -> None:
+        before = holder.read_text() if holder.is_file() else None
+        supervise(*a, **k)
+        rec = e.sdir / "autolink-router.json"
+        if rec.is_file() and (holder.read_text() if holder.is_file() else None) == before:
+            holder.write_text(rec.read_text())
+            e.live.add(json.loads(rec.read_text())["pid"])
+
+    monkeypatch.setattr(e.al, "supervise_router", started_router_takes_the_lease)
     e.sessions = sessions
     e.say_lines = []
     e.say = e.say_lines.append
@@ -1762,6 +1774,7 @@ def _agent_writes_record(e, pid=5001):
     def write():
         e.live.add(pid)
         (e.sdir / "autolink-router.json").write_text(json.dumps({"pid": pid, "procStart": f"start-{pid}"}))
+        write_pid_json(e, pid)
     return write
 
 
@@ -1782,6 +1795,8 @@ class _NativeServer:
         self.e, self.lease, self.gives_up, self.asked = e, lease, gives_up, 0
 
     def request(self, req):
+        if req == {"op": "discovery-stats"}:
+            return {"ok": False, "error": "unknown op"}
         assert req == {"op": "shutdown"}
         self.asked += 1
         if self.asked > 1 and not self.gives_up:
@@ -1821,6 +1836,107 @@ def test_restart_says_so_when_the_lease_went_to_another_and_is_not_given_back(re
     native = _NativeServer(e, lease, gives_up=False)
     with pytest.raises(e.al.RouterRestartError, match="went to pid 7001"):
         e.al.restart_router(e.roster, e.sdir, e.say, spawn=native.spawn(sp), request=native.request, lock_held_fn=lease)
+
+
+def _ends_without_the_lease(e, sp, times) -> object:
+    """A spawn whose first `times` routers end at once, as one does that finds the lease held."""
+    def run(cmd) -> FakeProc:
+        p = sp(cmd)
+        if len(sp.cmds) <= times:
+            write_pid_json(e, 7001, f"at start {len(sp.cmds)}")  # the native server's record; its process goes on
+            e.live.add(7001)
+        return p
+    return run
+
+
+def test_a_router_that_ended_while_the_lease_is_free_is_started_again(restartable) -> None:
+    e, sp = restartable, Spawner()
+    res = e.al.restart_router(e.roster, e.sdir, e.say, spawn=_ends_without_the_lease(e, sp, 2), lock_held_fn=Lease(held=False))
+    assert res["new_pid"] == 1003 and len(router_cmds(sp)) == 3
+
+
+def test_a_restart_that_never_gets_the_lease_fails_and_says_so(restartable) -> None:
+    e, sp = restartable, Spawner()
+    with pytest.raises(e.al.RouterRestartError, match="ended without lease .*4 starts"):
+        e.al.restart_router(e.roster, e.sdir, e.say, spawn=_ends_without_the_lease(e, sp, 99), lock_held_fn=Lease(held=False))
+    assert len(router_cmds(sp)) == e.al.ROUTER_STARTS
+
+
+def test_a_router_another_pass_started_meanwhile_counts_and_is_left_alone(restartable) -> None:
+    e, sp, lease = restartable, Spawner(), Lease(held=False)
+
+    def spawn(cmd):
+        p = sp(cmd)
+        write_pid_json(e, 8001)
+        e.live.add(8001)
+        lease.held = True
+        return p
+
+    def request(req):
+        assert req == {"op": "discovery-stats"}
+        return {"ok": True, "cycles": []}
+
+    res = e.al.restart_router(e.roster, e.sdir, e.say, spawn=spawn, request=request, lock_held_fn=lease)
+    assert res["new_pid"] == 8001 and len(router_cmds(sp)) == 1
+
+
+def test_a_running_router_that_does_not_take_the_lease_is_an_error_not_a_success(restartable) -> None:
+    e, sp = restartable, Spawner()
+
+    def spawn(cmd):
+        p = sp(cmd)
+        e.live.add(p.pid)
+        write_pid_json(e, 7001)
+        return p
+
+    with pytest.raises(e.al.RouterRestartError, match="runs, but did not take lease"):
+        e.al.restart_router(e.roster, e.sdir, e.say, spawn=spawn, lock_held_fn=Lease(held=False))
+    assert len(router_cmds(sp)) == 1
+
+
+def test_an_ended_child_nobody_collected_has_ended() -> None:
+    """On POSIX it is a zombie, which the pid check alone takes for a live router."""
+    al = load("unimatrix-autolink")
+    p = subprocess.Popen([sys.executable, "-S", "-c", "input()"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        roster = al._roster()
+        assert al._has_ended(roster, p.pid) is False
+        p.stdin.close()
+        deadline = time.monotonic() + 20
+        while not al._has_ended(roster, p.pid):
+            assert time.monotonic() < deadline, "an ended child still counts as running"
+            time.sleep(0.02)
+    finally:
+        p.wait()
+
+
+@pytest.mark.parametrize("held, reply, want", [
+    (False, None, {"pid": None, "program": None}),
+    (True, {"ok": True, "cycles": []}, {"pid": 7001, "program": "unimatrix-peer-router.py"}),
+    (True, {"ok": False, "error": "unknown op"}, {"pid": 7001, "program": "the native engine's server"}),
+    (True, OSError("no answer"), {"pid": 7001, "program": "unknown"}),
+])
+def test_the_holder_is_named_by_what_it_answers_not_by_the_record_alone(restartable, held, reply, want) -> None:
+    e = restartable
+    write_pid_json(e, 7001)
+
+    def request(req):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    assert e.al.router_holder(e.roster, e.sdir, request, Lease(held=held)) == want
+
+
+def test_a_router_this_box_started_is_known_without_an_answer(restartable) -> None:
+    e = restartable
+    _agent_writes_record(e, 5001)()
+
+    def request(req):
+        raise AssertionError("not asked")
+
+    assert e.al.router_holder(e.roster, e.sdir, request, Lease()) == {"pid": 5001, "program": "unimatrix-peer-router.py"}
 
 
 def test_login_agent_label_matches_the_installer_label():
@@ -3497,9 +3613,13 @@ def _agy_enroll_rig(inst, tmp_path, monkeypatch, mcp_bytes):
     monkeypatch.setattr(inst, "external_session_capability", lambda root: (True, ""))
     monkeypatch.setattr(inst, "install_scripts", lambda *a, **k: None)
     monkeypatch.setattr(inst, "launcher_sac_blocked", lambda: True)
+    skills = tmp_path / "plugin" / "skills"
+    (skills / "one").mkdir(parents=True)
+    (skills / "one" / "SKILL.md").write_text("---\nname: one\n---\n# one\n", encoding="utf-8")
+    (skills / "codex-core-skills.txt").write_text("one\n", encoding="utf-8")
     monkeypatch.setattr(inst, "_resolve_agy_plugin_root", lambda p: tmp_path / "plugin")
     monkeypatch.setattr(inst, "_enroll_source", lambda host, plugin_root, dest, engine_root=None: inst.EnrollSource(
-        tmp_path / "plugin", tmp_path / "plugin" / "skills", tmp_path / "plugin", tmp_path / "plugin" / "t.md", "test"))
+        tmp_path / "plugin", skills, tmp_path / "plugin", tmp_path / "plugin" / "t.md", "test"))
     monkeypatch.setattr(inst, "_write_agy_plugin_tree", lambda ns, out, dest: True)
     monkeypatch.setattr(inst, "agy_sidecars_dir", lambda: tmp_path / "agy" / "sidecars")
     monkeypatch.setattr(inst, "agy_rules_path", lambda: tmp_path / "agy" / "GEMINI.md")
@@ -3518,7 +3638,7 @@ def test_enroll_agy_runtime_registers_example_retrieval_repo_in_an_empty_or_miss
     out = io.StringIO()
     assert inst.enroll_agy_runtime(tmp_path / "root", consent=True, dest_dir=tmp_path / "dest", out=out) == 0
     assert "Agy runtime ready" in out.getvalue()
-    assert "project-rag" in json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+    assert set(json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]) == {"this-repo", "reference-library"}
 
 
 def test_enroll_agy_runtime_registers_example_retrieval_repo_before_a_later_step_fails(tmp_path, monkeypatch):
@@ -3532,7 +3652,7 @@ def test_enroll_agy_runtime_registers_example_retrieval_repo_before_a_later_step
     out = io.StringIO()
     assert inst.enroll_agy_runtime(tmp_path / "root", consent=True, dest_dir=tmp_path / "dest", out=out) == 7
     assert "Agy runtime ready" not in out.getvalue()
-    assert "project-rag" in json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+    assert set(json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]) == {"this-repo", "reference-library"}
 
 
 def test_enroll_agy_runtime_never_reports_ready_over_an_empty_mcp_config(tmp_path, monkeypatch):

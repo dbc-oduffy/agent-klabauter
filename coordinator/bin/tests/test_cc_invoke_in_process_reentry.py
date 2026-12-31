@@ -64,8 +64,9 @@ def test_the_mirrored_route_spelling_matches_the_engine():
 
 
 def test_the_pool_worker_actually_sets_what_this_reads(monkeypatch):
-    from coordinator_core.warm import server
+    from coordinator_core.warm import residency, server
 
+    monkeypatch.setattr(residency, "_serving", False)
     monkeypatch.setenv(cc_invoke._ROUTE_ENV, "in_process")
     server._declare_execution_route()
     assert os.environ.get(cc_invoke._ROUTE_ENV) == cc_invoke._ROUTE_WARM_SERVER

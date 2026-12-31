@@ -9,6 +9,24 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
+def test_reads_do_not_load_the_git_comparison_parser() -> None:
+    code = r"""
+import sys
+from coordinator_core.host_hooks import backstop
+from coordinator_core.host_hooks.contract import HostEvent
+
+for command in ("git status", r'type "C:\Users\example\src\readme.txt"', r"git grep -n '\bexample\w+' -- src"):
+    event = HostEvent(host="codex", event="PreToolUse", session_id="s", tool_name="Bash",
+                      tool_input={"command": command}, cwd=".")
+    assert backstop.degrade_match(event) is None
+    assert "coordinator_core.host_hooks.host_commands" not in sys.modules, command
+    assert "coordinator_core.hooks._unjudged_work_loss" not in sys.modules, command
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def test_degrade_new_classifiers_load_no_guard_module() -> None:
     code = (
         "import sys\n"

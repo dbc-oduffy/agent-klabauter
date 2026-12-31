@@ -881,7 +881,13 @@ def _decision_to_response(event_name: str, result: Mapping[str, Any]) -> Dict[st
             )
         return deny_response(event_name, reason)
 
-    return allow_response(event_name, result)
+    answer = allow_response(event_name, result)
+    if event_name == "Stop":
+        from coordinator_core.agent_pipe.mailbox_advisory import StopReply
+
+        if isinstance(result, StopReply):
+            return result.include_mail(answer)
+    return answer
 
 
 def retired_response(op: str, event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -892,7 +898,8 @@ def retired_response(op: str, event: Mapping[str, Any]) -> Optional[Dict[str, An
 
 
 def interpret_result(
-    event_name: str, frame: bytes, session_id: Optional[str] = None
+    event_name: str, frame: bytes, session_id: Optional[str] = None, *,
+    op_name: Optional[str] = None, event: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Turn one `_serve_line` response frame into the hook's response body.
 
@@ -924,7 +931,13 @@ def interpret_result(
     if not isinstance(result, dict):
         return unreachable_response(event_name, "engine returned no result", session_id=session_id)
 
-    return _decision_to_response(event_name, result)
+    answer = _decision_to_response(event_name, result)
+    # JSON-RPC keeps only data. Reconstruct the in-process marker from the actual door op.
+    if event_name == "Stop" and op_name == "hooks.guard_turn_intent" and event is not None:
+        from coordinator_core.agent_pipe.mailbox_advisory import StopReply
+
+        return StopReply(result, event).include_mail(answer)
+    return answer
 
 
 def evaluate_cold(event: Mapping[str, Any]) -> Dict[str, Any]:

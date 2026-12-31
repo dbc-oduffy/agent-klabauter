@@ -19,7 +19,6 @@ from coordinator_core import machine_profile
 
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import block_noncanonical_branch_creation
-from coordinator_core.bash_guards import check_raw_pid_liveness
 from coordinator_core.bash_guards import block_dev_repo_sentinel_removal
 
 
@@ -79,10 +78,8 @@ class TestBlockNoncanonicalBranchCreation:
 
 
 class TestCheckRawPidLiveness:
-    def test_fires_deny_through_dispatch(self, monkeypatch):
-        monkeypatch.delenv(check_raw_pid_liveness._OVERRIDE_ENV, raising=False)
+    def test_advises_through_dispatch(self):
         out = _evaluate(_payload_dict("ps -p 12345"))
-        # check-raw-pid-liveness: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403).
         _assert_advisory_not_deny(out, must_contain="session-liveness-cli")
 
 

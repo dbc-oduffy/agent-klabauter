@@ -8,6 +8,7 @@ to a log-only advisory through ``machine_profile.apply_guard_level``.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +22,7 @@ from coordinator_core.bash_guards import (
     block_subagent_destructive_action as sub_guard,
     check_test_suite_invocation,
     dispatch,
+    guard_disk_fill,
     guard_em_post_fire_shell_write,
 )
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
@@ -160,7 +162,9 @@ def fired(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "mkdir -p {sp}/tree && cp -R . {sp}/tree",
     ],
 )
-def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path, cmd) -> None:
+def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path, monkeypatch, cmd) -> None:
+    # guard-disk-fill refuses a tree copy on a nearly full volume, whoever asks.
+    monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda _path: shutil._ntuple_diskusage(10**12, 0, 10**12))
     sp = tmp_path / "scratchpad"
     sp.mkdir()
     cmd = cmd.format(sp=f'"{sp.as_posix()}"')

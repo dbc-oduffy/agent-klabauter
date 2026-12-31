@@ -45,6 +45,7 @@ def _newer(tmp_path, count=3):
 
 def _sweep(tmp_path, alive=lambda pid: False, **kw):
     sleeps = []
+    kw.setdefault("proc_start", lambda pid: None)  # trap: the faked pids can name real processes of this box
     report = sw.sweep_once(
         temp_root=str(tmp_path), now=NOW, pid_alive=alive, sleep=sleeps.append, **kw
     )

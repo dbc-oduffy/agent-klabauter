@@ -361,6 +361,8 @@ def _list_units(cat, root: str, budget: _Budget) -> "list[_U]":
                     continue
                 for e in entries:
                     erel = f"{rel}/{e.name}"
+                    if e.name in rss.RESERVED_DIRNAMES:
+                        continue
                     if fnmatch.fnmatchcase(e.name, pat):
                         u = _entry_unit(e, erel)
                         if u and child_pat:
@@ -384,7 +386,7 @@ def _list_units(cat, root: str, budget: _Budget) -> "list[_U]":
     except OSError:
         return units
     for e in entries:
-        if not fnmatch.fnmatchcase(e.name, glob):
+        if not fnmatch.fnmatchcase(e.name, glob) or (cat.relpath == "scratch" and e.name in rss.RESERVED_DIRNAMES):
             continue
         u = _entry_unit(e, f"{cat.relpath}/{e.name}")
         if u is None:
@@ -564,7 +566,8 @@ def _resume_inflight(ctx: _Ctx, cat) -> None:
     for key in [k for k in ctx.inflight if k[0] == cat.name]:
         rel = key[1]
         parts = rel.split("/")
-        if not rel.startswith(cat.relpath + "/") or ".." in parts:
+        reserved = parts[0] == "scratch" and not _deps()[2].RESERVED_DIRNAMES.isdisjoint(parts)
+        if not rel.startswith(cat.relpath + "/") or ".." in parts or reserved:
             ctx.inflight.pop(key, None)
             continue
         path = os.path.join(ctx.repo_root, *parts)

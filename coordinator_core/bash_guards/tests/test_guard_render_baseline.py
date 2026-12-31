@@ -24,6 +24,7 @@ from typing import Dict, List
 
 import pytest
 
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.bash_guards.tests.guard_message_corpus import (
@@ -82,12 +83,14 @@ def _drop_platform_clauses(text: str) -> str:
 
 def _normalise_text(text: str) -> str:
     """Rewrite only what varies per fire or per host: session ids, the per-row scratch
-    dir, the day-branch name a guard suggests, the interpreter path it renders, the macOS
+    dir, the day-branch name a guard suggests, the interpreter path it renders, the name of
+    the settings home (legacy on a box not migrated yet), the macOS
     `/private` realpath prefix, and Windows-only clauses."""
     text = _SESSION_RE.sub("<session>", text)
     text = _DAY_BRANCH_RE.sub("work/<machine>/<date>", text)
     text = _OWNER_MACHINE_DATE_RE.sub(r"\1<date>", text)
     text = _PYTHON_RE.sub("<python>", text)
+    text = text.replace(f"~/{LEGACY_SETTINGS_DIR_NAME}/", f"~/{SETTINGS_DIR_NAME}/")
     for start, end in sorted(fixture_scratch_spans(text), reverse=True):
         span = text[start:end].replace("\\", "/")
         span = _SCRATCH_RE.sub("<scratch>", span)
@@ -118,6 +121,8 @@ def render_all() -> Dict[str, str]:
         # The write-bump guards stand down on a host with no fleet; pin the host so the
         # render does not depend on where it runs.
         mp.setenv("COORDINATOR_CAP_FLEET_PRESENT", "1")
+        # A cloud box needs no suite grant, which shortens the suite guard's text.
+        mp.delenv("CLAUDE_CODE_REMOTE", raising=False)
         for row in _ROWS:
             if not row.expected_speaker:
                 continue

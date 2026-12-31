@@ -127,3 +127,17 @@ def test_render_focus_line_detached_and_level():
     assert "cut a branch" in mod.render_focus_line("f", "acme/acme", "main", "main", False)
     assert "level with base" in mod.render_focus_line("f", "acme/acme", "z", "main", False)
     assert "First act" in mod.render_focus_line("f", "acme/acme", "z", "main", True)
+
+
+@pytest.mark.parametrize("url", ["", "https://door.example"])
+def test_unimatrix_starts_only_where_a_door_is_named(tmp_path, monkeypatch, url):
+    started = []
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    installed = []
+    monkeypatch.setattr("coordinator_core.unimatrix_https.program.install", installed.append)
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw["env"])))
+    monkeypatch.setattr(mod, "CHECKOUT_ROOTS", ())
+    env = _cloud_env(**({mod.DOOR_ENV: url} if url else {}))
+    mod.compute_context({"cwd": str(tmp_path), "env": env})
+    assert [(Path(cmd[-1]).name, e) for cmd, e in started] == ([("unimatrix-autolink.py", env)] if url else [])
+    assert installed == ([tmp_path / "settings" / "unimatrix" / "bin"] if url else [])

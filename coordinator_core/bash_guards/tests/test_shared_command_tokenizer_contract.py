@@ -8,7 +8,6 @@ from coordinator_core.bash_guards import block_approval_sentinel_creation
 from coordinator_core.bash_guards import block_subagent_commit
 from coordinator_core.bash_guards import block_subagent_destructive_action
 from coordinator_core.bash_guards import block_worktree_creation
-from coordinator_core.bash_guards import block_worktree_sentinel_creation
 from coordinator_core.bash_guards import _sentinel_creation_guard
 from coordinator_core.bash_guards import dispatch_checks
 
@@ -360,10 +359,6 @@ class TestEvaluateArityMatchesConsumers:
     def test_approval_sentinel_guard_check_does_not_crash(self):
         for cmd in self._COMMANDS:
             block_approval_sentinel_creation.check(_payload(cmd))
-
-    def test_worktree_sentinel_guard_check_does_not_crash(self):
-        for cmd in self._COMMANDS:
-            block_worktree_sentinel_creation.check(_payload(cmd))
 
 
 class TestSplitUnquotedNewlines:

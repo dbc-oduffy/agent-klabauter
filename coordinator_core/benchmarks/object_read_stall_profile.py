@@ -41,7 +41,7 @@ if str(_REPO) not in sys.path:
 
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
 from coordinator_core.git import git_objects as _default_go  # noqa: E402
-from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: E402
 
 BATCH_READS = 500
 BIG_LOOSE_BYTES = 8 * 1024 * 1024
@@ -715,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
             _print(report)
         return 0
     go = load_git_objects(args.git_objects_file)
-    tmp = make_managed_temp_dir(prefix="object-read-stall-")
+    tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="object-read-stall-")
     saved = go.PACK_READ_DEADLINE_SECS
     try:
         report = profile(go, args.deadline, tmp)

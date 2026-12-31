@@ -11,6 +11,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ask_spool import held
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_stage, co_tenant_cycle, stage_wait
 
 D8 = "ask-20261203T100000-d8bdde"
@@ -20,7 +21,7 @@ C94_SIZING = "state/sizings/c94.yaml"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture

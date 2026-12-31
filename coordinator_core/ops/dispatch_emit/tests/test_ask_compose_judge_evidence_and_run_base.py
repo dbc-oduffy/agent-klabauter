@@ -77,7 +77,7 @@ def test_the_worker_reply_receipt_reaches_every_dispatch_and_the_terminal_result
     assert script.count("result = _captureWork(id, await reroute());") == 1  # reroute after refusal
     # A status-only re-ask updates the status of its originating work attempt; the empty/BLOCKED
     # re-ask fallback grades PARTIAL on the same attempt; the final status binds it otherwise.
-    assert script.count("_bindWorkStatus(id, _re, true);") == 1
+    assert script.count("_bindWorkStatus(id, _re, true);") == 2
     assert script.count("_bindWorkStatus(id, result, true);") == 1
     assert script.count("_bindWorkStatus(id, result, false);") == 1
     # The terminal result carries the labeled data field no verdict or credit computation parses.

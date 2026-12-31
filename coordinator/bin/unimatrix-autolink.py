@@ -92,8 +92,12 @@ KEYS_PREFIX = "unimatrix.keys."
 SSH_DEFAULT_IDENTITIES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss"}
 SUPERVISORS = (("bridge", "unimatrix-roster.py"), ("inbox", "unimatrix-mirror-all.py"))
 ROUTER_SCRIPT = "unimatrix-peer-router.py"
+NATIVE_SERVER = "the native engine's server"
 NO_ROUTER_ENV = "UNIMATRIX_AUTOLINK_NO_ROUTER"
-ROUTER_SETTLE_SECONDS = 5  # for a router just started to show who holds the lease
+ROUTER_SETTLE_SECONDS = 10  # for a router just started to show that it holds the lease
+ROUTER_STARTS = 4  # per restart: the native server or a probe may have the lease at the first ones
+ROUTER_START_PAUSE = 1  # between two of them
+HAND_BACK_SECONDS = 5  # for the native server to free the lease in a link pass
 BOOT_WINDOW_SECONDS = 600
 BOOT_POLL_SECONDS = 30
 LOGIN_AGENT_LABEL = "com.unimatrix.autolink"  # mirrors unimatrix-install.py; autolink does not import it
@@ -472,9 +476,13 @@ def probe(roster, alias, key, run=subprocess.run, remote=None) -> "str | None":
 
     `remote` overrides the dialled name (a stable-name fallback for a stale `alias`)."""
     # This dial is plain ssh, which cannot use an address route: pick only between the alias and the tunnel.
-    remote = remote or roster.pick_remote(alias, roster.default_tunnel(), route=lambda *_: None)
+    held = []
+    if not remote:
+        remote = roster.pick_remote(alias, roster.default_tunnel(), route=lambda *_: None)
+        if remote != alias:  # the tunnel is checked under the box's key, as the box channel does
+            held = ["-o", f"HostKeyAlias={roster._box_mux().resolve_remote(alias)[1]}", "-o", "StrictHostKeyChecking=accept-new"]
     cmd = ["ssh", "-n", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "AddressFamily=inet",
-           "-o", f"ConnectTimeout={PROBE_CONNECT_SECONDS}", remote, "roster"]
+           *held, "-o", f"ConnectTimeout={PROBE_CONNECT_SECONDS}", remote, "roster"]
     try:
         r = run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS, creationflags=roster.no_window())
     except (OSError, subprocess.SubprocessError) as ex:
@@ -805,6 +813,15 @@ class Started(list):
     reason = None
 
 
+def cloud_probe(roster, alias, key, **_kw) -> "str | None":
+    """`probe` through the door; one roster, as over ssh."""
+    done = roster._box_mux().for_remote(alias, key=key).run("roster", timeout=PROBE_TIMEOUT_SECONDS)
+    if not done.returncode:
+        return None
+    err = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    return f"rc={done.returncode}" + (f": {err[-1][:120]}" if err else "")
+
+
 def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn=None, now=None, liveness=None,
               pull_fn=None, mdns_fn=None, alias_fn=None, hosts=None, lan_fn=None, addr_fn=None) -> Started:
     """Start whichever of the peer's two supervisors is not live; the roles started, empty when none. Never raises for a down peer.
@@ -853,13 +870,18 @@ def link_peer(roster, alias, key, say, spawn=detached, probe_fn=probe, stable_fn
         if not missing:
             migrate()
             return started
-        route = (lan_fn or lan_route)(roster, alias, key)
+        route = None if _core_module("cloud_door").serves(alias) else (lan_fn or lan_route)(roster, alias, key)
         if route is not None:
             remote, why, note = alias, None, None  # the supervisors keep the logical peer: an IP remote would key HostKeyAlias and mirror names to the address
             say(f"far box {alias}: verified LAN route {route.endpoint}; supervisors keep {alias} and dial a verified route while it does not answer")
         else:
             why = probe_fn(roster, alias, key)
             remote, note = alias, None
+            if why and _core_module("cloud_door").serves(alias):  # there is no second way to a door
+                liveness.note_probe(sdir, alias, False, now)
+                say(f"far box {alias} unreachable through its door: {why}")
+                started.reason = f"unreachable: {why}"
+                return started
             if why:
                 remote, why, note = mdns_fallback(roster, alias, key, why, probe_fn, mdns_fn)
             if why:
@@ -1094,6 +1116,8 @@ def box_key(roster, name, hosts=None, run=subprocess.run):
     text = str(name).strip()
     if "@" in text:
         return _host_key(text.rpartition("@")[2])
+    if _core_module("cloud_door").serves(text):
+        return _core_module("cloud_door").box()
     hosts = {} if hosts is None else hosts
     if text not in hosts:
         hosts[text] = _host_key(ssh_hostname(roster, text, run=run) or "")
@@ -1694,6 +1718,15 @@ def native_server_routes(roster, sdir, request=None) -> bool:
     return reply.get("ok") is False and reply.get("error") == "unknown op"
 
 
+def _lease_freed(sdir, lock_held_fn, seconds) -> bool:
+    deadline = time.monotonic() + seconds
+    while lock_held_fn(sdir):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _take_back(roster, sdir, say, request, lock_held_fn) -> bool:
     """Ask the native server to hand routing back; True once the lease is free. The next pass tries again."""
     pid = read_record(sdir / "router" / "router.pid.json").get("pid")
@@ -1701,12 +1734,9 @@ def _take_back(roster, sdir, say, request, lock_held_fn) -> bool:
         obeys = (request or _router_request())({"op": "shutdown"}).get("ok") is True
     except (OSError, ValueError):
         obeys = False
-    deadline = time.monotonic() + (ROUTER_SETTLE_SECONDS if obeys else 0)
-    while lock_held_fn(sdir):
-        if time.monotonic() >= deadline:
-            say(f"the native server (pid {pid}) routes this box and did not hand it back; run unimatrix-autolink.py restart")
-            return False
-        time.sleep(0.05)
+    if not _lease_freed(sdir, lock_held_fn, HAND_BACK_SECONDS if obeys else 0):
+        say(f"the native server (pid {pid}) routes this box and did not hand it back; run unimatrix-autolink.py restart")
+        return False
     say(f"the native server (pid {pid}) routed this box; it handed routing back")
     return True
 
@@ -1813,6 +1843,16 @@ def niced_router_warning(pid, agent_label=None, nice_fn=None):
     return f"WARNING: peer router pid {pid} runs at nice {nice}, inherited from this caller; {fix}"
 
 
+def _record_shows(path, shows, seconds, over=lambda: False) -> bool:
+    """True once `shows(record at path)`; False after `seconds`, or as soon as `over()` says that it never will."""
+    deadline = time.monotonic() + seconds
+    while not shows(read_record(path)):
+        if over() or time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _kickstart_and_wait(target, rec_path, launchctl, say, wait_seconds):
     """Kickstart the agent so launchd starts the router; False when launchctl refuses or no router record
     appears within wait_seconds (a kickstart is a no-op while the agent job is mid-run); caller falls back."""
@@ -1820,31 +1860,48 @@ def _kickstart_and_wait(target, rec_path, launchctl, say, wait_seconds):
     if started is None or started.returncode != 0:
         say(f"launchctl kickstart {target} failed; starting the router directly")
         return False
-    deadline = time.monotonic() + wait_seconds
-    while not isinstance(read_record(rec_path).get("pid"), int):
-        if time.monotonic() >= deadline:
-            say(f"launchd agent {target} wrote no router record in {wait_seconds}s; starting the router directly")
-            return False
-        time.sleep(0.05)
+    if not _record_shows(rec_path, lambda rec: isinstance(rec.get("pid"), int), wait_seconds):
+        say(f"launchd agent {target} wrote no router record in {wait_seconds}s; starting the router directly")
+        return False
     say(f"peer router started by launchd agent {target}")
     return True
 
 
-def _lease_taker(roster, sdir, new_pid, old_pid):
-    """The pid of another live router that took the lease before `new_pid` did, else None.
+def _has_ended(roster, pid) -> bool:
+    """True when `pid` no longer runs. trap: on POSIX an ended child of this process counts as alive until it is collected."""
+    if hasattr(os, "WNOHANG"):
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except OSError:  # not our child
+            pass
+    return not roster.pid_alive(pid)
 
-    trap: read the holder's record, never the lease: a probe takes it for a moment, and the new router then gives up."""
-    deadline = time.monotonic() + ROUTER_SETTLE_SECONDS
-    while True:
-        rec = read_record(sdir / "router" / "router.pid.json")
-        pid = rec.get("pid")
-        if pid == new_pid:
-            return None
-        if pid != old_pid and supervisor_live(roster, rec) and not (new_pid and roster.pid_alive(new_pid)):
-            return pid
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(0.05)
+
+def _took_lease(roster, sdir, pid) -> bool:
+    """True once the router's own record names the live process `pid`; False when it ended or took too long.
+
+    trap: read the record, never the lease: a probe takes the lease for a moment, from the very router it waits for."""
+    return _record_shows(sdir / "router" / "router.pid.json",
+                         lambda rec: rec.get("pid") == pid and supervisor_live(roster, rec),
+                         ROUTER_SETTLE_SECONDS, over=lambda: _has_ended(roster, pid))
+
+
+def router_holder(roster, sdir, request=None, lock_held_fn=None) -> dict:
+    """Who routes this box now: {"pid", "program"}; `program` is ROUTER_SCRIPT, NATIVE_SERVER, "unknown" or None (nobody).
+
+    trap: router.pid.json alone is no proof: the native server leaves its pid there when it hands the lease back."""
+    if not (lock_held_fn or router_lock_held)(sdir):
+        return {"pid": None, "program": None}
+    pid = read_record(sdir / "router" / "router.pid.json").get("pid")
+    started = read_record(sdir / "autolink-router.json")
+    if pid is not None and started.get("pid") == pid and supervisor_live(roster, started):
+        return {"pid": pid, "program": ROUTER_SCRIPT}
+    try:
+        reply = (request or _router_request())({"op": "discovery-stats"})
+    except (OSError, ValueError):
+        reply = {}
+    program = ROUTER_SCRIPT if reply.get("ok") is True else NATIVE_SERVER if reply.get("error") == "unknown op" else "unknown"
+    return {"pid": pid, "program": program}
 
 
 def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, lock_held_fn=None, wait_seconds=10,
@@ -1856,23 +1913,17 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
 
     A live router is asked to `shutdown` over its control endpoint; one that predates the op, or does not
     answer, is tree-killed by a recorded pid whose process start still matches (that takes its faces with it).
-    The native engine's server waits for the lease and may take it in between: it is asked to `shutdown` too, which
-    makes it leave the lease alone for half a minute, and the router is started once more.
-    Raises RouterRestartError when the old lease stays held or no new router record appears."""
+    Done only when the installed router is alive and its own record names it. The native engine's server waits for the
+    lease and may take it in between: it is asked to `shutdown` too, which makes it leave the lease alone for half a
+    minute. A router that ended without the lease is started again, ROUTER_STARTS times in all; one that another pass
+    started meanwhile counts.
+    Raises RouterRestartError when the old lease stays held or the installed router does not get it."""
     if _core_module("paths").native_router(sdir):
         say("the native engine routes for this box; its router is left alone")
         return {"stopped": "none", "old_pid": None, "new_pid": None}
     lock_held_fn = lock_held_fn or router_lock_held
     kill = kill or roster.tree_kill
     lease = sdir / "router" / "router.lock"
-
-    def lease_freed():
-        deadline = time.monotonic() + wait_seconds
-        while lock_held_fn(sdir):
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.05)
-        return True
 
     stopped, old_pid = "none", None
     if lock_held_fn(sdir):
@@ -1883,7 +1934,7 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
         if reply.get("ok") is True:
             stopped, old_pid = "handshake", reply.get("pid")
             say(f"router pid {old_pid} acknowledged shutdown")
-        if stopped == "none" or not lease_freed():
+        if stopped == "none" or not _lease_freed(sdir, lock_held_fn, wait_seconds):
             verified = [pid for pid, stamp in router_pid_candidates(roster, sdir)
                         if roster.pid_alive(pid) and roster.proc_start(pid) == stamp]
             if not verified:
@@ -1894,11 +1945,14 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
             say(f"router did not shut down by request; killing pid {old_pid} and its faces")
             kill(old_pid)
             stopped = "tree_kill"
-            if not lease_freed():
+            if not _lease_freed(sdir, lock_held_fn, wait_seconds):
                 raise RouterRestartError(f"router pid {old_pid} still holds lease {lease} after {wait_seconds}s")
     rec_path = sdir / "autolink-router.json"
-    for again in (False, True):
-        if again or stopped != "none" or not supervisor_live(roster, read_record(rec_path)):
+    failure = None
+    for start in range(ROUTER_STARTS):
+        if start:
+            time.sleep(ROUTER_START_PAUSE)
+        if start or stopped != "none" or not supervisor_live(roster, read_record(rec_path)):
             try:
                 os.remove(rec_path)
             except OSError:
@@ -1915,18 +1969,31 @@ def restart_router(roster, sdir, say, spawn=detached, request=None, kill=None, l
                 if saved is not None:
                     os.environ[NO_ROUTER_ENV] = saved
         new_pid = read_record(rec_path).get("pid")
-        taker = _lease_taker(roster, sdir, new_pid, old_pid)
-        if taker is None:
+        if isinstance(new_pid, int):
+            if _took_lease(roster, sdir, new_pid):
+                break
+            if not _has_ended(roster, new_pid):
+                raise RouterRestartError(f"router pid {new_pid} runs, but did not take lease {lease} in {ROUTER_SETTLE_SECONDS}s")
+        holder = router_holder(roster, sdir, request, lock_held_fn)
+        if holder["program"] == ROUTER_SCRIPT and holder["pid"] != old_pid:
+            new_pid = holder["pid"]
+            say(f"router pid {new_pid}, started by another pass, holds the lease")
             break
-        say(f"pid {taker} took the router lease first" + ("" if again else "; asking it to hand it over"))
+        if holder["program"] is None:
+            failure = (f"router pid {new_pid} ended without lease {lease}" if isinstance(new_pid, int)
+                       else f"no router was started: {rec_path} was not written")
+            say(failure)
+            continue
+        failure = f"router lease {lease} went to pid {holder['pid']} ({holder['program']}), not to the installed router"
+        say(f"pid {holder['pid']} took the router lease first; asking it to hand it over")
         try:
-            reply = {} if again else (request or _router_request())({"op": "shutdown"})
+            reply = (request or _router_request())({"op": "shutdown"})
         except (OSError, ValueError):
             reply = {}
-        if reply.get("ok") is not True or not lease_freed():
-            raise RouterRestartError(f"router lease {lease} went to pid {taker}, not to the installed router")
-    if not isinstance(new_pid, int):
-        raise RouterRestartError(f"no router was started: {rec_path} was not written")
+        if reply.get("ok") is not True or not _lease_freed(sdir, lock_held_fn, wait_seconds):
+            raise RouterRestartError(failure)
+    else:
+        raise RouterRestartError(f"{failure}, {ROUTER_STARTS} starts")
     if not started_by_launchd:
         warning = niced_router_warning(new_pid, LOGIN_AGENT_LABEL if target else None)
         if warning:
@@ -1992,6 +2059,11 @@ def run(roster=None, boxes=None, spawn=detached, probe_fn=probe, key_fn=None, st
     key_fn = key_fn or resolve_key
     agent_fn = agent_fn or agent_state
     roster = roster or _roster()
+    door = _core_module("cloud_door")
+    if boxes is None and door.configured():
+        # A cloud session reaches one box and no other, whatever a member list says.
+        boxes, custom_key_fn, key_fn = [door.box()], True, lambda *_: str(door.program())
+        agent_fn, probe_fn = (lambda _key: None), cloud_probe
     liveness = _liveness()
     sdir = state_dir(roster)
     sdir.mkdir(parents=True, exist_ok=True)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+from coordinator_core.testing import git_setup
 
 ENGINE = Path(__file__).resolve().parents[3]
 SLOW_ONLY = "import pytest\n\n\n@pytest.mark.slow\ndef test_slow():\n    assert True\n"
@@ -26,8 +27,8 @@ def fixture_repo(tmp_path_factory) -> Path:
     (root / "tests" / "test_mixed.py").write_text(MIXED, encoding="utf-8")
     (root / "tests" / "test_empty.py").write_text("VALUE = 1\n", encoding="utf-8")
     init_repo_from_template(root)
-    subprocess.run(["git", "add", "pytest.ini", "tests"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    subprocess.run([*GIT, "commit", "-qm", "init"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "add", "pytest.ini", "tests"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run([*GIT, "commit", "-qm", "init"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return root
 
 

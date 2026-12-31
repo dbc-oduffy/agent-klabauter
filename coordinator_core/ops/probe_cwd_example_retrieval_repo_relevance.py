@@ -13,7 +13,7 @@ Spec backlink (behavior): docs/plans/2026-05-20-portable-code-substrate.md § Ch
 DoE-side test oracle: coordinator/tests/test_probe_cwd_example_retrieval_repo_relevance.sh
 
 Output format (zero or more lines):
-    [example-retrieval-repo-relevance] <tag>: <message>
+    [project-rag-relevance] <tag>: <message>
 
 AC-9 visibility matrix:
     cwd type           | example-retrieval-repo bound? | MCP works? | Surface
@@ -78,7 +78,7 @@ Reads:
   - whoami output (project_kind probe, when example-retrieval-repo tools registered)
   - presence of *.uproject file at PWD top level (canonical UE signal)
   - ~/.claude/plugins/coordinator-claude/data/mcp-registration-last-check.json (sentinel cache, optional)
-  - ~/.claude/plugins/example-retrieval-repo-ue-addon/data/doctor-last-run.json (engine-corpus heuristic)
+  - ~/.claude/plugins/project-rag-ue-addon/data/doctor-last-run.json (engine-corpus heuristic)
 
 Emits ZERO OR MORE lines following the AC-9 visibility matrix.
 Exit 0 always.
@@ -364,26 +364,26 @@ def main(argv: List[str]) -> int:
 
     if not is_ue:
         if mcp_healthy:
-            print("[example-retrieval-repo-relevance] healthy: example-retrieval-repo MCP up for this cwd.")
+            print("[project-rag-relevance] healthy: project-rag MCP up for this cwd.")
         else:
             print(
-                "[example-retrieval-repo-relevance] broken: example-retrieval-repo MCP not responding "
+                "[project-rag-relevance] broken: project-rag MCP not responding "
                 "for this cwd. Run /project-rag:doctor to restore."
             )
     else:
         if not mcp_healthy:
             print(
-                "[example-retrieval-repo-relevance] p0-broken-ue: > Going alone on a UE "
-                "codebase: example-retrieval-repo MCP is the knowledge tool for this terrain."
+                "[project-rag-relevance] p0-broken-ue: > Going alone on a UE "
+                "codebase: project-rag MCP is the knowledge tool for this terrain."
             )
             print(
-                "[example-retrieval-repo-relevance] p0-broken-ue: > Restore it first — "
+                "[project-rag-relevance] p0-broken-ue: > Restore it first — "
                 "/project-rag:doctor. Without it you're grepping a 100K-file "
                 "engine source by hand."
             )
         else:
             print(
-                "[example-retrieval-repo-relevance] healthy-ue: example-retrieval-repo MCP up — "
+                "[project-rag-relevance] healthy-ue: project-rag MCP up — "
                 "subsystems, blueprint graph, referencers, C++ symbols ready."
             )
             print(
@@ -392,7 +392,7 @@ def main(argv: List[str]) -> int:
             )
             if not engine_corpus_ok:
                 print(
-                    "[example-retrieval-repo-relevance] suggest-engine-corpus: Engine "
+                    "[project-rag-relevance] suggest-engine-corpus: Engine "
                     "corpus not loaded. Run /project-rag-ue-addon:doctor to bootstrap."
                 )
 

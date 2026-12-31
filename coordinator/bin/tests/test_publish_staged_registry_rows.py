@@ -30,6 +30,14 @@ publish = _load_publish_module()
 publish._bootstrap_engine()
 
 
+@pytest.fixture(autouse=True)
+def _mirror_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The target row names its mirror and its own repo key, which a box that never publishes has not set."""
+    row = _TARGET.replace("-", "_")
+    monkeypatch.setenv(f"MACHINE_LOCAL_PUBLISH_MIRRORS_{row.upper()}_PATH", str(tmp_path / "mirror"))
+    monkeypatch.setenv("COORDINATOR_CODENAME_REGISTRY_KEYS", f"repos.{row}")
+
+
 def _registering(op: str) -> str:
     return f'from coordinator_core.ipc import register_op\n\n\n@register_op("{op}")\ndef h(p):\n    return p\n'
 
@@ -78,7 +86,7 @@ def _dispatch(
     return (stage / "ops" / "_registry_map.py").read_text(encoding="utf-8")
 
 
-_HOOK = ("hooks.example_retrieval_repo_detect", "ops.example_retrieval_repo_detect")
+_HOOK = ("hooks.project_rag_detect", "ops.example_retrieval_repo_detect")
 _KEPT = ("ops.kept", "ops.kept")
 _PERCOLATE = ("percolate.run", "ops.percolate_run")
 

@@ -19,8 +19,10 @@ ALLOW = {
         "network/CLI reachability, not a delivery claim",
     ("unimatrix-inbound-gate.py", "reached at "):
         "network reachability of the gate peer",
-    ("unimatrix-peer-router.py", "transport capacity reached ("):
-        "listener capacity limit, not a delivery claim",
+    ("unimatrix-peer-router.py", "transport capacity reached: "):
+        "capacity limit, not a delivery claim",
+    ("unimatrix-peer-router.py", " reached ("):
+        "the cap that capacity refusal names, not a delivery claim",
     ("unimatrix-peer-router.py", "TRANSPORT-REPLY-ALREADY-DELIVERED"):
         "router log tag, never rendered to a sender",
     ("unimatrix-peer-router.py", "INJECTED"):
@@ -41,6 +43,8 @@ ALLOW = {
         "Muse wire value read from receipts older builds wrote",
     ("muse.py", "delivered"):
         "legacy custody directory name older builds wrote",
+    ("muse.py", ".delivered"):
+        "file suffix of a finished custody record, never rendered",
     ("message_status.py", "delivered"):
         "legacy custody name, tuple LEGACY_CUSTODY",
     ("message_status.py", "injected"):
@@ -61,6 +65,8 @@ ALLOW = {
         "router log tag matched when reading evidence, never rendered",
     ("unimatrix-send.py", "a late echo reads delivered"):
         "help text naming the router echo wire word",
+    ("unimatrix-send.py", " is dormant, delivered at its next turn; hold expires "):
+        "held message: follows `not yet read` and says when it will be handed over",
     ("unimatrix-send.py", "lost, not delivered; "):
         "lost-outcome notice: negative claim",
     ("unimatrix-send.py", "delivered late to "):
@@ -74,7 +80,7 @@ ALLOW = {
 }
 
 
-EXACT = {("muse.py", "delivered-native"), ("muse.py", "delivered"), ("message_status.py", "delivered"),
+EXACT = {("muse.py", "delivered-native"), ("muse.py", "delivered"), ("muse.py", ".delivered"), ("message_status.py", "delivered"),
          ("unimatrix-peer-router.py", "queued-late-after-timeout"),
          ("unimatrix-peer-router.py", "injected"), ("unimatrix-peer-router.py", "INJECTED"),
          ("message_status.py", "injected"), ("message_status.py", "INJECTED"),

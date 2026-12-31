@@ -528,10 +528,12 @@ def test_wrap_launches_the_native_argv_with_an_ampersand_schema_verbatim(tmp_pat
     settings_bin.mkdir(parents=True)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
     monkeypatch.setenv("PATH", "base")
+    monkeypatch.setattr(alr, "registered_plugin_flags", lambda: ["--plugin-dir", "/far/coordinator"])
     assert alr._wrap(jdir) == 0
     cmd, kw = next(c for c in calls if c[0][0] == native)
     assert kw["env"]["PATH"].split(os.pathsep) == ["base", str(settings_bin)]
     assert not cmd[0].lower().endswith((".cmd", ".bat"))
+    assert cmd[cmd.index("--plugin-dir") + 1] == "/far/coordinator"
     assert cmd[cmd.index("--json-schema") + 1] == json.dumps(schema)
     assert not kw.get("shell")
     assert not (jdir / "wrap.err").exists(), (jdir / "wrap.err").read_text() if (jdir / "wrap.err").exists() else ""

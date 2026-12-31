@@ -1,6 +1,6 @@
 """Spike driver: process time and spawn count of deliverable.cascade_terminal on a corpus the size of the live one.
 
-Builds a throwaway git repo under the OS temp dir holding CORPUS_HANDOFFS handoffs and CORPUS_SIZINGS
+Builds a throwaway git repo in the throwaway folder holding CORPUS_HANDOFFS handoffs and CORPUS_SIZINGS
 sizings (the census counts of the live corpus), then measures four cases, each CASE_RUNS times, as
 median and max process time (time.process_time, never wall clock) plus subprocess count:
 
@@ -22,6 +22,7 @@ are the internal fresh-interpreter entries.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import statistics
@@ -29,6 +30,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Iterator
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -36,8 +38,18 @@ if str(_REPO) not in sys.path:
 
 from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
 from coordinator_core.git.run import run_git  # noqa: E402
-from coordinator_core.temp_layout import managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+
+
+@contextlib.contextmanager
+def _fixture_dir(prefix: str) -> "Iterator[Path]":
+    """A fixture dir in the throwaway folder, removed on exit."""
+    path = mkdtemp_for_clone(_REPO, prefix=prefix)
+    try:
+        yield path
+    finally:
+        rmtree_or_raise(path, label=prefix.rstrip("-"))
 
 CORPUS_HANDOFFS = 757
 CORPUS_SIZINGS = 1253
@@ -236,8 +248,8 @@ def case_halt_not_terminal(parent: Path) -> dict:
 def case_job_legs() -> dict:
     totals: list[float] = []
     for _ in range(CASE_RUNS):
-        with managed_temp_dir(prefix="bench-job-") as tmp:
-            out = json.loads(_run_child(["--job-child", tmp])[-1])
+        with _fixture_dir("bench-job-") as tmp:
+            out = json.loads(_run_child(["--job-child", str(tmp)])[-1])
         totals.append(out["job_ms"])
     median, worst = _stats(totals)
     return {"median_ms": median, "max_ms": worst, "samples_ms": totals}
@@ -291,8 +303,7 @@ def main(argv: list[str]) -> int:
         return 2
     declare_benchmark_origin()
     os.environ["COORDINATOR_SESSION_ID"] = SESSION_ID
-    with managed_temp_dir(prefix="bench-cascade-") as tmp:
-        parent = Path(tmp)
+    with _fixture_dir("bench-cascade-") as parent:
         repo_a, base_a = build_corpus(parent, peer=False)
         repo_b, base_b = build_corpus(parent, peer=True)
         n_h = len(list((repo_a / "state" / "handoffs").glob("*.md")))

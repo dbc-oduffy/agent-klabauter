@@ -851,8 +851,16 @@ def swept_repos(served: Iterable[object], registered: frozenset[Path]) -> list:
     return [repo for repo in _roster([Path(str(root)) for root in served], registered) if not automatic_recovery_held(repo)]
 
 
+#: CPU seconds of the tick's own thread after which `_unlanded_pass` leaves the remaining repos to the next tick.
+#: Each repo has a limit of its own; without this one a box with many repos pays all of them in a single tick.
+UNLANDED_PASS_CPU_S = 0.2
+_unlanded_next: list = []
+
+
 def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
-    """`unlanded_ask.tick` over `repos`; each call is guarded so one repo's failure stops no other."""
+    """`unlanded_ask.tick` over `repos`; each call is guarded so one repo's failure stops no other.
+
+    Past `UNLANDED_PASS_CPU_S` it stops, and the next pass begins with the repo it did not reach."""
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     acted = False
@@ -861,7 +869,13 @@ def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
         lambda key: not (isinstance(key, tuple) and key[:1] == (_UNLANDED_GATE_KEY,)) or key[1] in kept
     )
     moment = time.time() if now is None else now
-    for repo in repos:
+    first = next((at for at, repo in enumerate(repos) if str(repo) in _unlanded_next), 0)
+    _unlanded_next.clear()
+    began = time.thread_time()
+    for repo in [*repos[first:], *repos[:first]]:
+        if time.thread_time() - began >= UNLANDED_PASS_CPU_S:
+            _unlanded_next.append(str(repo))
+            break
         try:
             if idle_watch.GATE.run(
                 (_UNLANDED_GATE_KEY, str(repo)), lambda repo=repo: bool(unlanded_ask.tick(Path(repo), now)), moment

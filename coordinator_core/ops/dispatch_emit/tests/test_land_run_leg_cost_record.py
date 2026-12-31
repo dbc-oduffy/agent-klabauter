@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_deadline, land_leg_record, land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -19,7 +20,7 @@ RUN = "ask-20261030T000000-abcdef"
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_creationflags())
     monkeypatch.setattr("coordinator_core.lifecycle.main_worktree_root", lambda repo_root: tmp_path)
     return tmp_path
 
@@ -109,7 +110,7 @@ STAT_CLEAN = 12
 
 
 def _git(root, *args) -> None:
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

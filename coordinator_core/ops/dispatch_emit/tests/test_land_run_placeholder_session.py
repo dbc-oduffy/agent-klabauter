@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.land_run import bookkeeping_session, with_run_session
+from coordinator_core.testing import git_setup
 from coordinator_core.session import host_session_registry as registry
 
 _UUID = "8f35005a-ac92-4936-b079-52ba82ec0454"
@@ -67,7 +68,7 @@ def _terminal_fire(tmp_path, session_id):
     from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 
     def git(*a):
-        return subprocess.run(["git", *a], cwd=str(tmp_path), check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+        return git_setup.run(["git", *a], cwd=str(tmp_path), check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
     git("init", "-q")
     git("config", "user.email", "t@t.example")

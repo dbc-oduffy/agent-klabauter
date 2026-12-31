@@ -54,6 +54,7 @@ _ANALYZER_SOURCES: tuple[pathlib.Path, ...] = (
     _TESTS_DIR.parent / "testing" / "__init__.py",
     _TESTS_DIR.parent / "testing" / "git_setup.py",
     _TESTS_DIR.parent / "testing" / "git_template.py",
+    _TESTS_DIR.parent / "testing" / "hub_witness.py",
     pathlib.Path(__file__).resolve(),
 )
 

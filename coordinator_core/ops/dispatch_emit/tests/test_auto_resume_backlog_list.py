@@ -78,3 +78,60 @@ def test_a_run_that_halts_after_the_switch_on_resumes_and_is_not_listed(repo, ma
     unlanded_ask.tick(repo, now)
     assert len(spool.list_pending(str(repo))) == 1
     assert not [text for _, text in mail if "before this box began" in text and run in text]
+
+
+def _unstarted(root, n: int, now: float, *, session: str, ago: float) -> str:
+    sizing = f"state/sizings/2026-12/2026-12-25-made-up-{n}.yaml"
+    (root / sizing).parent.mkdir(parents=True, exist_ok=True)
+    (root / sizing).write_text(f'status: routed\nplan: "{PLAN}"\n', encoding="utf-8")
+    run = f"ask-{_stamp(now - ago, f'{n:06x}')}"
+    _run(root, run, now=now, stage="minted", session=session, sizing=sizing)
+    return run
+
+
+def test_runs_nobody_started_before_the_switch_on_go_once_to_their_owner(repo, mail, switched_on) -> None:
+    """Also on a box that sent its list of halted runs before this list existed."""
+    now = switched_on
+    first = repo / ".coordinator-local/unlanded-ask" / unlanded_ask._BACKLOG_FILE
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text(json.dumps({"rows": [], "sent": {}, "tried": now - 9000, "open": False}), encoding="utf-8")
+    mine, ancient = _unstarted(repo, 1, now, session="sess-1", ago=3600), _unstarted(repo, 2, now, session="sess-1", ago=90000)
+    new = _unstarted(repo, 3, now, session="sess-1", ago=300)
+    for step in range(3):
+        unlanded_ask.tick(repo, now + step * 2000)
+    told = [text for to, text in mail if to == "sess-1" and "nobody started them" in text]
+    assert len(told) == 1 and mine in told[0] and ancient not in told[0] and new not in told[0]
+    assert "fault of its own" not in told[0] and "engine_ask.submit" in told[0]
+
+
+def test_a_resume_the_old_engine_turned_down_is_listed_with_the_reason(repo, gem, ended, mail, switched_on) -> None:
+    now = switched_on
+    run = _unstarted(repo, 1, now, session="gone", ago=3600)
+    folder = repo / "scratch/warp" / run
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "submission.json").write_text(json.dumps({"spool_id": "spool1"}), encoding="utf-8")
+    entry = repo / ".coordinator-local/ask-spool/spool1.minted"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(json.dumps({"spool_id": "spool1", "recovery_retired": "recovery_witness_void"}) + "\n{}", encoding="utf-8")
+    unlanded_ask.tick(repo, now)
+    assert mail == [] and run in str(gem) and "by a fault of its own, did not start it" in str(gem)
+
+
+@pytest.mark.parametrize("reason, tries", [("no binding", 1), ("codex queue: no upgrade reply from the app-server (code -1)", 4)])
+def test_an_owner_nothing_reaches_passes_to_the_group_em_in_one_message(repo, gem, mail, monkeypatch, switched_on, reason, tries) -> None:
+    """Such an owner is rarely recorded as ended. Its list and its notices together ask it `tries` times."""
+    from types import SimpleNamespace
+
+    from coordinator_core.agent_pipe import bridge, unreached
+
+    clock, asked = [1000.0], []
+    monkeypatch.setattr(unreached.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(bridge, "route", lambda msg: asked.append(msg.to_identity) or SimpleNamespace(status="unroutable", reason=reason))
+    now = switched_on
+    runs = [_halted(repo, n, now, session="lost", ago=3600 + n) for n in range(5)]
+    for step in range(6):
+        unlanded_ask.tick(repo, now + step * 2000)
+        clock[0] += 400
+    lists = [text for text in gem if "before this box began" in text]
+    assert len(lists) == 1 and all(run in lists[0] for run in runs)
+    assert asked == ["lost"] * tries

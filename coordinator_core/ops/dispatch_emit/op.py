@@ -1383,6 +1383,7 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
         supersedes=ask_ctx.get("predecessor_run") or None,
         # invariant: a resume alone never makes a record owed; the close reads the mark of the runs it resumes.
         falsifier_step=not (ask_ctx.get("stop_after") or ask_ctx.get("rebound") or resumed_from),
+        request_generation=SUBMITTED_REQUEST_GENERATION.get(),
     )
     if ask_ctx.get("stop_after_clear"):
         write_stop_after_clear(root, run_dir_)
@@ -1522,6 +1523,9 @@ def _unstamped_stem(sizing_rel: str) -> str:
 #: failure (which rolls the first mint back) hands it back as `preminted_run_id` and the reported id survives.
 FRESH_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_fresh_run_id", default=None)
 SUBMITTED_EM_ROUTE: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("submitted_em_route", default=None)
+SUBMITTED_REQUEST_GENERATION: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "submitted_request_generation", default=None
+)
 PRE_GATE_ASK_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_pre_gate_ask_run_id", default=None)
 _OWN_MINT: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_own_mint", default=None)
 
@@ -3337,6 +3341,9 @@ def _emit_script_file(
     marks a path the halted run being refired already owns: its bytes are overwritten whichever
     session emitted them, since a halted run has no live emission to protect. A path no halted
     run owns still refuses a differing emission."""
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+
+    source = script
     script, loaded = _bind_agent_types(script, session_id, agent_type_host)
     check_agent_types_resolve(
         script,
@@ -3356,7 +3363,7 @@ def _emit_script_file(
         }
         for f in findings
     ]
-    script = deliver_script(script)  # the delivered text: composers keep the portable command form
+    script = deliver_script(admission.carry(source, script))  # the delivered text: composers keep the portable command form
     script_bytes = script.encode("utf-8")
     # Binding can grow the script past the cap `compose_script` measured it under; the cap binds the delivered bytes.
     from coordinator_core.ops.dispatch_emit import emit as _emit_mod
@@ -3400,7 +3407,9 @@ def _emit_script_file(
                 remedy=_FOREIGN_REMEDY_ASK if ask_run else _FOREIGN_REMEDY_DEFAULT,
             )
         before_write()
+        admission.invalidate(path)
         atomic_write_bytes(path, script_bytes)
+        admission.publish(path, script, script_bytes)
         script_sha256 = hashlib.sha256(script_bytes).hexdigest()
         receipt = _write_emission_receipt(
             path,
@@ -3908,6 +3917,7 @@ def _dispatch_emit(
     only_review_plans: Optional[frozenset] = None,
     _research_ready: Optional[tuple] = None,
     _tagged_row_ids: Optional[frozenset[str]] = None,
+    _targeted_runner: bool = False,
     _own_run_chain_verified: bool = False,
     _mint_only: bool = False,
 ) -> dict:
@@ -4027,15 +4037,17 @@ def _dispatch_emit(
 
         pins_token = _EXACT_PINS_MADE.set(pins_made)
         from coordinator_core.ops.dispatch_emit.em_family import family_scope
+        from coordinator_core.ue_project_detection import repo_kind_scope
 
         try:
-            with family_scope():
+            with family_scope(), repo_kind_scope():
                 reply = _dispatch_emit_body(
                     params,
                     repo_root,
                     only_review_plans=only_review_plans,
                     _research_ready=_research_ready,
                     _tagged_row_ids=_tagged_row_ids,
+                    _targeted_runner=_targeted_runner,
                     _writes=writes,
                     _mint_only=_mint_only,
                 )
@@ -4342,6 +4354,7 @@ def _dispatch_emit_body(
     _writes: _EmitWrites,
     _tagged_row_ids: Optional[frozenset[str]] = None,
     _mint_only: bool = False,
+    _targeted_runner: bool = False,
 ) -> dict:
     """JSON-RPC "dispatch.emit" handler.
 
@@ -5374,6 +5387,7 @@ def _dispatch_emit_body(
             review_stage_schemas=review_stage_schemas,
             stage_models=stage_models,
             tagged_row_ids=_tagged_row_ids,
+            targeted_runner=_targeted_runner,
         )
         script = emission.script
         receipt_extras = {**emission.receipt_extras, **(receipt_extras or {})}

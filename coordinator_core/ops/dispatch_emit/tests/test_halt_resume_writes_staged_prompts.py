@@ -54,6 +54,55 @@ def test_the_resume_build_writes_each_staged_prompt_under_the_record_dir(repo: P
     assert verify(record_dir(repo, RUN)) is None
 
 
+def test_s_resume_publishes_admission_but_compose_only_does_not(repo: Path, monkeypatch, tmp_path_factory) -> None:
+    from coordinator_core import locked_write
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+    from coordinator_core.hooks import block_workflow_unmodeled_agent as tier_hook
+
+    private = tmp_path_factory.mktemp("private-records")
+    monkeypatch.setattr(admission, "engine_record_dir", lambda root: private)
+    monkeypatch.setattr(locked_write, "_machine_lock_dir", lambda: repo / "locks")
+    sizing_path = repo / REL
+    sizing = yaml.safe_load(sizing_path.read_text())
+    sizing["estimate"]["tshirt"] = "S"
+    sizing["route"] = "spec-dispatch"
+    sizing_path.write_text(yaml.safe_dump(sizing), encoding="utf-8")
+    monkeypatch.setattr(tier_hook, "agent_tiers", lambda: {"plan-author": 3})
+    capture = repo / "capture"
+    hrb.compose_only(repo, RUN, capture)
+    assert not (private / "script-tier-admission").exists()
+    record = hrb.build(repo, RUN)
+    path = repo / record["composed_script_rel"]
+    content = path.read_bytes()
+    assert content.count(b"?2:0)") == 2
+    assert admission.admitted_content(repo, path) == content
+    result = tier_hook._handler({"tool_name": "Workflow", "cwd": str(repo), "tool_input": {"scriptPath": str(path)}})
+    assert result["hookSpecificOutput"]["updatedInput"]["script"] == content.decode()
+
+    from coordinator_core.hooks import block_workflow_foreign_emission as foreign_hook
+    from coordinator_core.hooks import preuse_workflow_dispatch as dispatch_hook
+
+    original_handler = foreign_hook._handler
+
+    def replace_after_receipt(payload):
+        result = original_handler(payload)
+        assert result == {}
+        replacement = path.with_name("replacement.mjs")
+        replacement.write_text("export const unverified = true;\n", encoding="utf-8")
+        replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(foreign_hook, "_handler", replace_after_receipt)
+    result = dispatch_hook._handler({
+        "tool_name": "Workflow", "cwd": str(repo), "env": {},
+        "tool_input": {"scriptPath": str(path), "args": {"resume": True}},
+    }, repo_root=repo)
+    output = result["hookSpecificOutput"]
+    assert "Receipt verifies:" in output["additionalContext"]
+    assert output["updatedInput"] == {"script": content.decode(), "args": {"resume": True}}
+    assert admission.admitted_content(repo, path) is None
+
+
 def test_every_prompt_file_the_recomposed_script_names_exists_after_the_build(repo: Path) -> None:
     record = hrb.build(repo, RUN)
     script = (repo / record["composed_script_rel"]).read_text(encoding="utf-8")

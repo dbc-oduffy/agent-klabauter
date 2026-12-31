@@ -39,7 +39,9 @@ _REAL_DEFAULT_ENROL_HOSTS = frozenset(cie._DEFAULT_ENROL_HOSTS)
 
 @pytest.fixture(autouse=True)
 def _no_default_enrolment(monkeypatch):
+    """No host enrols by default, and every vendor CLI counts as installed whatever this box carries."""
     monkeypatch.setattr(cie, "_DEFAULT_ENROL_HOSTS", frozenset())
+    monkeypatch.setattr(cie, "_cli_present", lambda host: True)
 
 
 def _stub_agent_klabauter_root(monkeypatch, repo_root: Path) -> None:
@@ -465,6 +467,16 @@ def test_host_failure_is_forwarded_without_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: (calls.append(cmd), 7 if len(calls) == 2 else 0)[1])
     assert main([]) == 7
     assert len(calls) == 2
+
+
+def test_consented_host_whose_cli_is_absent_gets_no_strict_leg(tmp_path, monkeypatch, capsys):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    monkeypatch.setattr(cie, "_cli_present", lambda host: host != "codex")
+    answers = _answers(codex_runtime="enrol", grok_runtime="enrol",
+                       consent_codex_runtime=True, consent_grok_runtime=True)
+    assert main(["--answers", answers]) == 0
+    assert _enrolled_hosts(calls) == ["grok"]
+    assert "codex CLI not on PATH" in capsys.readouterr().out
 
 
 def test_check_only_probes_once_without_collecting_consent(tmp_path, monkeypatch):

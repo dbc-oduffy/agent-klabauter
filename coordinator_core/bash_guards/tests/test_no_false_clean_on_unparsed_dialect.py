@@ -94,15 +94,17 @@ _NEVER_A_GUARD = frozenset({"dispatch", "dispatch_checks", "commit_tripwires"})
 #: than a basename hand-copied here and liable to drift from the guard's
 #: own constant.
 _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
+    "check_raw_pid_liveness": lambda mod: "Get-Process -Id 12345",
+    "guard_grep_via_bash": lambda mod: "Select-String -Pattern foo -Path bar.py",
+    "guard_piped_pytest_exit": lambda mod: "python -m pytest x | tail -3",
     # Positional-target form ("New-Item <target>"), NOT "-Path ...
     # -ItemType File" -- matches each sentinel-creation guard's own
     # PowerShell test class (`TestPowerShellDialect._ps_payload`,
     # `test_new_item_cmdlet_denies`) exactly. The flagged form was
     # confirmed (debug session, this chunk's rescope) to genuinely miss
-    # detection for the disarm-marker/worktree-sentinel guards' PS
-    # cmdlet matcher -- a fixture artifact in the ORIGINAL test, not a
-    # guard defect: the plain form these guards' own authors already
-    # wrote reaches detection cleanly.
+    # detection in the original disarm-marker and worktree-sentinel
+    # fixtures. Those cases are historical. The plain form reaches
+    # the retained approval-sentinel check.
     "block_approval_sentinel_creation": (
         lambda mod: f"New-Item {mod._TARGET_BASENAME}"
     ),
@@ -138,10 +140,6 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     "block_worktree_creation": (
         lambda mod: "git worktree add ../wt-1 feature-branch"
     ),
-    "block_worktree_sentinel_creation": (
-        lambda mod: f"New-Item {mod._TARGET_BASENAME}"
-    ),
-    "check_raw_pid_liveness": lambda mod: "Get-Process -Id 12345",
     "check_test_suite_invocation": lambda mod: "pytest tests/",
     "guard_inprocess_search": lambda mod: "Select-String -Pattern foo -Path bar.py",
     "bump_foreign_repo_write": (
@@ -178,15 +176,6 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     # certifying anything. Each command below was measured against its own
     # guard under this file's own `_powershell_payload` shape before being
     # written here -- not invented from the module's prose.
-    #
-    # Same positional-target `New-Item <target>` form as the sentinel-
-    # creation guards above, and for the same reason.
-    "guard_repo_setup_claude_home_refusal": (
-        lambda mod: (
-            "python3 -m coordinator_core.install.scaffold_structure --root "
-            + os.path.join(os.path.expanduser("~"), ".claude").replace("\\", "/")
-        )
-    ),
     # A PowerShell-native write cmdlet at a governed surface. This one was
     # a MISS until 2026-08-30: the guard declared PowerShell but carried
     # only POSIX write markers, so `Set-Content <gov>` bare-cleaned. The

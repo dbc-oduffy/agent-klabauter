@@ -248,6 +248,7 @@ def test_a_hook_that_never_exits_is_a_recorded_failure_at_the_cap(child_root, mo
     assert "still held the emit" in (child_root / "state" / "housekeeping-failures.log").read_text(encoding="utf-8")
 
 
+@pytest.mark.deliberate_wall_clock(reason="nobody holds the emit; the child must not wait out its cap")
 def test_a_child_with_no_holder_identity_emits_at_once_without_the_cap_wait(child_root):
     started = time.monotonic()
 

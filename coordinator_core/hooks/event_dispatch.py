@@ -16,7 +16,6 @@ the dependency-free envelope leaf at import; the op machinery loads lazily insid
 
 from __future__ import annotations
 
-import inspect
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional, Tuple
@@ -72,6 +71,8 @@ _ANY_START = "startup|resume|clear|compact|fork"
 #: own async registration, `hook-run --stdin-hook hooks.<op>`. `hooks.claude_external_registry`
 #: must run in a child of the session, so it stays a script.
 #: On Stop, `hooks.stop_dispatch` already composes the tripwire and watchdog ops.
+# Internal to this frame. There is no standalone op to advance another session's mailbox.
+_MAILBOX = "agent_pipe.mailbox_advisory"
 EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_bash_dispatch"),
     _deny_row("PreToolUse", f"Bash|PowerShell|{ANY_TOOL_MATCHER}", "hooks.guard_engine_corpus_only"),
@@ -108,6 +109,11 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "hooks.preuse_write_dispatch"),
     _deny_row("PreToolUse", "EnterWorktree|ExitWorktree", "hooks.block_worktree_tool"),
     _advise_row("PreToolUse", "AskUserQuestion", "hooks.nudge_autonomous_askuserquestion"),
+    _advise_row(
+        "PreToolUse",
+        "TaskList|TaskGet|TaskOutput|ListAgents|ReadNotifications",
+        "hooks.flag_em_poll_in_flight",
+    ),
     _advise_row("PreToolUse", "TaskStop", "hooks.taskstop_reaper"),
     # Thread caps before priority: the priority op must see the capped command.
     _advise_row("PreToolUse", "Bash|PowerShell", "hooks.preuse_python_thread_caps"),
@@ -118,6 +124,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _deny_row("PreToolUse", "Bash|PowerShell", "hooks.plugin_leg_guard_family_stage_prompt_preamble"),
     _deny_row("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "hooks.plugin_leg_preuse_write_dispatch"),
     _deny_row("PreToolUse", "Write|Edit|MultiEdit", "hooks.plugin_leg_pretooluse_config_abs_path_guard"),
+    _advise_row("PreToolUse", "Write|Edit|MultiEdit", "hooks.plugin_leg_guard_python_syntax_on_write"),
     _advise_row("PostToolUse", "", "hooks.postuse_subagent_compaction_warning"),
     _advise_row(
         "PostToolUse", "Write|Edit|MultiEdit|Bash|PowerShell", "hooks.postuse_stop_family_dispatch"
@@ -134,14 +141,15 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         "hooks.postuse_advisory_dispatch",
     ),
     _advise_row("PostToolUse", "Skill|Agent|Workflow", "hooks.watchdog_undischarged_next_move"),
-    _advise_row("PostToolUse", REGISTERED_TOOL_MATCHER, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("PostToolUse", REGISTERED_TOOL_MATCHER, "hooks.project_rag_abort_banner"),
+    _advise_row("PostToolUse", "", _MAILBOX),
     # invariant: no row follows these in their event; one may wait to the hook deadline.
     _advise_row("PostToolUse", "Write|Edit|MultiEdit", "hooks.plugin_leg_postuse_split_readme_autosync"),
     _advise_row("PostToolUse", "SendMessage", "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"),
     _advise_row("SessionStart", _ANY_START, "hooks.sessionstart_dispatch"),
     _advise_row("SessionStart", _ANY_START, "hooks.assert_em_role"),
     _advise_row("SessionStart", "startup|resume|clear", "hooks.session_start_group_em_autoenter"),
-    _advise_row("SessionStart", "startup|resume|clear", "hooks.example_retrieval_repo_detect"),
+    _advise_row("SessionStart", "startup|resume|clear", "hooks.project_rag_detect"),
     _advise_row("SessionStart", "startup|resume|clear|fork", "hooks.session_start_thread_caps"),
     _deny_row("Stop", "", "hooks.stop_dispatch"),
     _deny_row("Stop", "", "hooks.guard_turn_intent"),
@@ -160,7 +168,7 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
     _advise_row("PreCompact", "", "hooks.context_pressure_precompact"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_cross_repo_memo_remediate"),
     _advise_row("PostToolUseFailure", "", "hooks.postusefailure_path_fault_advisory"),
-    _advise_row("PostToolUseFailure", REGISTERED_TOOL_MATCHER, "hooks.example_retrieval_repo_abort_banner"),
+    _advise_row("PostToolUseFailure", REGISTERED_TOOL_MATCHER, "hooks.project_rag_abort_banner"),
     _advise_row("PostToolUseFailure", "SendMessage", "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"),
     _advise_row("CwdChanged", "", "hooks.nudge_cross_repo_cwd_boundary"),
     _advise_row("ConfigChange", "", "hooks.guard_config_change_hookstack_selfdefence"),
@@ -356,6 +364,15 @@ def _code_search_duty(event: dict) -> str:
         return ""
 
 
+def _mailbox(event: dict) -> dict:
+    from coordinator_core._hook_envelope import post_advisory
+    from coordinator_core.agent_pipe.mailbox_advisory import read_for_hook
+
+    text, mark = read_for_hook(event, spool_text=event["_shown_advisory"])
+    event["_mailbox_read"].append((text or event["_shown_advisory"], mark))
+    return post_advisory(text) if text else no_advisory()
+
+
 def _precompact(event: dict) -> dict:
     """The compaction steering line as plain stdout; {} when there is none."""
     import json
@@ -376,6 +393,7 @@ _EVENT_LEGS: dict[Tuple[str, str], Callable[[dict], Any]] = {
     ("SubagentStart", "hooks.track_dispatched_agents"): _subagent_start,
     ("SubagentStart", "hooks.cater_subagent_start"): _ran_with_first_of_row,
     ("PreCompact", "hooks.context_pressure_precompact"): _precompact,
+    ("PostToolUse", _MAILBOX): _mailbox,
 }
 
 
@@ -387,18 +405,10 @@ def _call_op(op: str, event: dict, leg_fn: Optional[Callable[[dict], Any]] = Non
     """Run `leg_fn`, else the op's registered handler, in-process; one that raises (bar a deadline
     stop) answers `_BROKEN`, so one broken leg never blanks the frame."""
     from coordinator_core.hooks._preuse_phases import DeadlineStop
-    from coordinator_core.ipc import get_op_handler
+    from coordinator_core.warm.entry_seam import reentrant_dispatch
 
     try:
-        handler = leg_fn or get_op_handler(op)
-        if handler is None:
-            return _BROKEN
-        out = handler(event)
-        if inspect.isawaitable(out):
-            import asyncio
-
-            out = asyncio.run(_await(out))
-        return out
+        return leg_fn(event) if leg_fn else reentrant_dispatch(op, event)
     except DeadlineStop:
         raise
     except Exception as exc:  # noqa: BLE001 - per-leg fail-open
@@ -406,10 +416,6 @@ def _call_op(op: str, event: dict, leg_fn: Optional[Callable[[dict], Any]] = Non
 
         print(f"[event_dispatch] {op} skipped (fail-open): {type(exc).__name__}", file=sys.stderr)
         return _BROKEN
-
-
-async def _await(awaitable: Any) -> Any:
-    return await awaitable
 
 
 _SHELL_GUARDS = "hooks.preuse_bash_dispatch"
@@ -507,7 +513,7 @@ def _call_within(seconds: float, op: str, event: dict, leg_fn: Optional[Callable
     return True, box["value"]
 
 
-def _chain(event: dict) -> dict:
+def _chain(event: dict, mailbox_read=None) -> dict:
     import time
 
     from coordinator_core.bash_guards.leg_attribution import leg
@@ -524,6 +530,7 @@ def _chain(event: dict) -> dict:
     over: list[str] = []
     envelopes: list[Any] = []
     denying = _deny_ops(event)
+    shown = ""
     for op in ops_for(name, subject):
         is_plugin_leg = op.startswith(_PLUGIN_LEG_PREFIX)
         if is_plugin_leg:
@@ -531,9 +538,15 @@ def _chain(event: dict) -> dict:
             # could have denied is told as well, once, by whoever answers for the stopped chain.
             told = _told_beside(name, tuple(envelopes), sent) if op in denying else None
             hold_verdict(merge_envelopes(name, envelopes), latest=True, unfinished=told)
-        check_deadline(op)
+        if op == _MAILBOX:
+            if past_deadline():
+                continue
+        else:
+            check_deadline(op)
         leg_fn = _EVENT_LEGS.get((name, op))
         seen = sent if op.startswith(_PLUGIN_LEG_PREFIX) else event
+        if op == _MAILBOX:
+            seen = {**sent, "_shown_advisory": shown, "_mailbox_read": mailbox_read}
         with leg(op):
             # Two arguments unless the op has its own leg: in-test doubles take (op, event).
             leg_args = (leg_fn,) if leg_fn else ()
@@ -557,6 +570,13 @@ def _chain(event: dict) -> dict:
             else:
                 out = _shape(name, answer, op)
         envelopes.append(out)
+        if name == "Stop" and op == "hooks.guard_turn_intent" and mailbox_read is not None:
+            from coordinator_core.agent_pipe.mailbox_advisory import StopReply
+
+            if isinstance(out, StopReply):
+                mailbox_read.append(out)
+        if op == "hooks.postuse_advisory_dispatch":
+            shown = _hso(out).get("additionalContext") or ""
         # The shell guards, or every op that can deny, have answered: a later advisory op running late is no
         # missing verdict.
         if _is_deny(out) or op == _SHELL_GUARDS or op == (denying or (None,))[-1]:
@@ -584,7 +604,17 @@ def dispatch_event(event: dict) -> dict:
 
     if not isinstance(event, dict) or not ops_for(event.get("hook_event_name") or "", matcher_subject(event)):
         return no_advisory()
-    return run_phased(OP_NAME, event, _chain, _no_verdict_for(event))
+    if event.get("hook_event_name") not in ("PostToolUse", "Stop"):
+        return run_phased(OP_NAME, event, _chain, _no_verdict_for(event))
+
+    mailbox_read = []
+    answer = run_phased(OP_NAME, event, lambda row: _chain(row, mailbox_read), _no_verdict_for(event))
+    if event.get("hook_event_name") == "Stop":
+        return mailbox_read[0].include_mail(answer) if mailbox_read else answer
+    for text, mark in mailbox_read:
+        if text in (_hso(answer).get("additionalContext") or ""):
+            mark()
+    return answer
 
 
 @register_op(OP_NAME)

@@ -59,8 +59,8 @@ def _bootstrap() -> None:
     ensure_engine_on_path(__file__)
 
 
-def scratch_base() -> Path:
-    """`<paths.scratch_root>/safe-commit-kill-drill`; refuses naming the key when it is unset."""
+def scratch_base(prefix: str = "safe-commit-kill-drill-") -> Path:
+    """A fresh folder under the throwaway folder; refuses naming `paths.scratch_root` when it is unset."""
     _bootstrap()
     from coordinator_core import run_scratch
 
@@ -70,7 +70,9 @@ def scratch_base() -> Path:
             f"machine-local key {_SCRATCH_KEY} is unset: set it (or {run_scratch.SCRATCH_PIN_ENV}) so the "
             "drill's scratch repos land under the configured scratch root, never a drive root"
         )
-    return Path(value) / "safe-commit-kill-drill"
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    return mkdtemp_for_clone(_REPO_ROOT, prefix=prefix)
 
 
 def ensure_root_entry(folder: Path, writer: str) -> Path:

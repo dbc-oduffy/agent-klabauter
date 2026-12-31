@@ -110,6 +110,7 @@ from coordinator_core.frontmatter.primitives import (
     split_frontmatter,
 )
 from coordinator_core.session.output_tree_layout import locate
+from coordinator_core.session.record_homes import home_rel
 from coordinator_core.telemetry.composition_record import (
     flush_composition_record,
     make_fleet_budget,
@@ -278,7 +279,7 @@ def _dispatch_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, A
 
 def _unfilled_live_handoff_reasons(repo_root: Path, basename: str) -> list[str]:
     """Why the live handoff `basename` is still a scaffold; empty when it is filled or not on disk."""
-    rel = locate(str(repo_root), f"state/handoffs/{basename}")
+    rel = locate(str(repo_root), f"{home_rel('handoffs')}/{basename}")
     return _unfilled_scaffold_reasons(repo_root, rel) if (repo_root / rel).is_file() else []
 
 

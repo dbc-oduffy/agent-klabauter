@@ -138,6 +138,7 @@ def test_failed_request_does_not_strand_the_rest_of_the_session_queue(monkeypatc
 PROGRESS_BUDGET_S = 1.0
 
 
+@pytest.mark.deliberate_wall_clock(reason="four refreshes sleep; the title must not wait for them")
 def test_progress_title_is_not_delayed_by_four_cold_lifecycle_refreshes_and_terminal_title_survives(monkeypatch):
     cold = [f"00000000-0000-0000-0000-00000000004{i}" for i in range(4)]
     progress_sid = "00000000-0000-0000-0000-000000000049"

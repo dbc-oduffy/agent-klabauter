@@ -399,3 +399,31 @@ def test_plugin_dir_box_with_absent_hook_file_stays_unarmed(tmp_path):
     plane = hpv.derive_hook_plane(claude_home=home, plugin_root=root, settings_home=None)
     assert plane["plugin_hooks"]["armed"] is False
     assert hpv.hook_plane_status_line(plane).startswith("HOOK PLANE: UNARMED")
+
+
+def _registered_marketplace(claude_home: Path, name: str, *plugins: str) -> None:
+    location = claude_home / "plugins" / "marketplaces" / name
+    _json(location / ".claude-plugin" / "marketplace.json", {"name": name, "plugins": [{"name": p} for p in plugins]})
+    _json(claude_home / "plugins" / "known_marketplaces.json", {name: {"installLocation": str(location)}})
+
+
+def test_registered_coordinator_plugin_key_names_only_a_shipped_plugin(tmp_path):
+    claude_home = tmp_path / ".claude"
+    assert hpv.registered_coordinator_plugin_key(claude_home, "game-dev") is None
+
+    _registered_marketplace(claude_home, "my-coordinator", "coordinator", "game-dev")
+
+    assert hpv.registered_coordinator_plugin_key(claude_home, "game-dev") == "game-dev@my-coordinator"
+    assert hpv.registered_coordinator_plugin_key(claude_home, "web-dev") is None
+
+
+def test_the_cache_segment_is_the_registered_marketplace_and_never_the_retired_one(tmp_path):
+    claude_home = tmp_path / ".claude"
+    assert hpv.coordinator_cache_segment(claude_home) == "agent-coordinator"
+
+    _registered_marketplace(claude_home, "my-coordinator", "coordinator")
+    assert hpv.coordinator_cache_segment(claude_home) == "my-coordinator"
+
+    _registered_marketplace(claude_home, "coordinator-claude", "coordinator")
+    assert hpv.registered_coordinator_marketplace(claude_home) is None
+    assert hpv.coordinator_cache_segment(claude_home) == "agent-coordinator"

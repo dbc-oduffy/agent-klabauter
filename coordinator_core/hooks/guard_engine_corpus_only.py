@@ -178,7 +178,8 @@ def _refusal(payload: dict) -> Optional[str]:
 
 @register_op("hooks.guard_engine_corpus_only")
 def _handler(params: dict, repo_root=None) -> dict:
-    reason = _refusal(payload_of(params))
+    payload = payload_of(params)
+    reason = _refusal(payload)
     if reason is None:
         return no_advisory()
     return apply_guard_level(GUARD_NAME, deny("PreToolUse", reason)) or no_advisory()

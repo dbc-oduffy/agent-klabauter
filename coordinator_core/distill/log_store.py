@@ -11,6 +11,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from coordinator_core.distill._common import _ROW_RE, _RUN_HEADER_RE, NO_RUN_MARKER
+from coordinator_core.session.record_homes import home_rel
 
 __all__ = [
     "CANONICAL_LOG_RELPATH",
@@ -24,8 +25,8 @@ __all__ = [
     "is_log_path",
 ]
 
-CANONICAL_LOG_RELPATH = "state/distillation-log.md"
-SHARD_DIR_RELPATH = "state/distillation-log"
+SHARD_DIR_RELPATH = home_rel("distillation-log")
+CANONICAL_LOG_RELPATH = f"{SHARD_DIR_RELPATH}.md"
 
 _SHARD_NAME_RE = re.compile(r"([0-9]{4}-(?:0[1-9]|1[0-2]))(?:-([0-9]{2,}))?\.md")
 

@@ -3,131 +3,15 @@ dispatched subagent's Write/Edit/MultiEdit/NotebookEdit against EITHER
 EM-guard-grant artifact: the durable record, or the DR-260 unlock sentinel
 itself.
 
-Purpose: chunk C4,
-docs/plans/2026-08-13-em-exercisable-in-band-grant-route.md. Models
-directly on ``block_subagent_grant_record_write`` (the CLAUDE.md-grant
-write-channel leg) but covers TWO artifacts, not one:
+Use the grant filename and sentinel prefix from their writers. Check every
+session directory under the resolved common directory and both temporary
+roots used by ``guard_unlock_sentinel.sentinel_path``. The subagent may name
+another session, so checking only the current id would miss those writes.
 
-  (1) The durable grant record at its git-common-dir-RESOLVED path,
-      ``<session hub>/<sid>/em-guard-grant.json`` — the
-      record ``coordinator_core.session.em_guard_grant`` (chunk C1, landing
-      in the same wave) writes.
-  (2) The DR-260 unlock sentinel itself, at the path
-      ``coordinator_core.session.guard_unlock_sentinel.sentinel_path``
-      resolves — ``<platform-temp-dir>/coordinator-guard-unlock-
-      <sid>.<guard-name>``.
-
-Leg (2) is the more important of the two and has NO analogue in
-``block_subagent_grant_record_write``/``claude_md_grant``: that sibling
-pair's record IS the thing that clears its guard, so guarding the record
-alone is complete. Here, the DURABLE RECORD is descriptive metadata (why a
-grant was made) — the sentinel is the artifact
-``write_guards.engine``/``bash_guards.dispatch`` actually ``consume()`` to
-clear a hard-deny. A guard that covered only leg (1) would leave the real
-bypass wide open: a subagent could hand-author a live-looking sentinel file
-at the resolved temp-dir path for ANY ``(sid, guard_name)`` pair it chooses
-and self-clear any grantable guard on its very next attempt, without ever
-touching the durable record at all.
-
-IDENTITY-GATE aspect: agent_id-PRESENCE only, same shape as
-``block_subagent_grant_record_write`` — any dispatched subagent, of any
-type, is in scope. Not narrowed to a single ``subagent_type`` for the same
-reason that sibling gives: narrowing here would leave the exact write path
-this module exists to close open to every other subagent type.
-
-PATH-RESOLUTION aspect, leg (1) (the durable record): identical shape to
-``block_subagent_grant_record_write``'s own — resolves the repo root via
-``coordinator_core.write_guards._repo_root.resolve_repo_root``, then the
-git COMMON dir via ``coordinator_core.git.git_dir.resolve_git_common_dir``,
-derives the session hub from that resolved common dir, and gates
-containment/filename match on the RESOLVED, case-folded path — never a bare
-lexical/regex match on the raw ``file_path`` string. A ``..`` traversal
-segment is lexically COLLAPSED via ``posixpath.normpath`` before the
-containment/filename check runs (same rationale as the sibling module's own
-docstring: denying every ``..``-bearing candidate unconditionally would be
-an unscoped false positive, not a fix).
-
-The record's filename is imported as ``_GRANT_FILENAME`` from
-``coordinator_core.session.em_guard_grant`` (chunk C1 of this same plan),
-never hand-copied — so a rename there cannot silently desync the two
-modules. This matches both the modelled precedent
-(``block_subagent_grant_record_write`` imports the same constant from
-``claude_md_grant``) and leg (2)'s ``_SENTINEL_PREFIX`` discipline below.
-
-PATH-RESOLUTION aspect, leg (2) (the sentinel): resolves the platform temp
-directory via ``tempfile.gettempdir()`` and the fleet root via
-``temp_layout.fleet_temp_root`` — the two homes
-``guard_unlock_sentinel.sentinel_path`` can return — and matches any
-candidate whose containing directory equals either (case-folded) and whose basename
-starts with ``guard_unlock_sentinel._SENTINEL_PREFIX``. Deliberately NOT
-scoped to one specific ``(session_id, guard_name)`` pair: a subagent
-attempting this bypass could name ANY session id or ANY grantable guard
-name it wants (its own session id, a guessed guard name, anything) — the
-guard must close the whole sentinel-shaped filename family under the
-resolved temp dir, not one hand-picked pair. ``_SENTINEL_PREFIX`` is
-imported (not hand-copied) from ``guard_unlock_sentinel`` itself, so a
-rename there cannot silently desync the two modules — mirrors the
-constant-import discipline the record leg would use once C1 lands.
-
-Allow-conditions (fail-CLOSED is NOT appropriate here — mirrors
-``block_subagent_grant_record_write``'s own shape, since the EM is the
-legitimate writer of both artifacts):
-  (1) No ``agent_id`` (top-level EM write) -> always allow.
-  (2) Resolved path matches neither the grant-record shape nor the
-      sentinel-filename-under-temp-dir shape -> allow.
-  (3) ``tool_name`` not in ``_INTERCEPTED_TOOLS`` -> allow (defense-in-
-      depth, matches every sibling ``write_guards`` module's convention).
-
-Design-as-offers: the deny text does NOT name the grant CLI, and — per the
-dispatch brief's B6/B8 framing — never reveals to a dispatched subagent
-that an unlock mechanism exists at all. It states the refusal and offers
-exactly one terse alternative (report BLOCKED to the EM), nothing more —
-no self-legitimacy, no repetition, no apology, no override key.
-
-Complementary channel, named honestly (not closed by this module alone):
-this leg covers the Write-tool channel ONLY, for BOTH artifacts. The
-Bash-channel sibling for the SAME two artifacts is
-``coordinator_core.bash_guards.block_subagent_guard_grant`` (chunk C3,
-landing in the same wave) — it classifies Bash invocation token shapes
-instead of Write-tool payloads. Neither leg subsumes the other: a
-Bash-spawned write that the C3 classifier does not recognise still reaches
-either artifact, and this module cannot see it either, because its own
-matcher is the Write-tool surface, not a write performed inside a spawned
-process. This module does not, and does not claim to, provide complete
-coverage on its own.
-
-Negative-spec:
-  - Does NOT gate on ``subagent_type`` — agent_id PRESENCE only.
-  - Does NOT hand-copy the grant-record filename — imported as
-    ``_GRANT_FILENAME`` from ``coordinator_core.session.em_guard_grant``,
-    holding the modelled precedent's import-not-hand-copy discipline.
-  - Does NOT scope the sentinel-leg match to one specific
-    ``(session_id, guard_name)`` pair — matches the whole sentinel-filename
-    family under the resolved platform temp dir (see PATH-RESOLUTION
-    aspect, leg (2), above).
-  - Does NOT reveal, in its deny text, that an unlock/sentinel mechanism
-    exists — the text never names the grant CLI and never describes what
-    either artifact is FOR, only that the write is not available to a
-    dispatched agent.
-  - Does NOT allow a ``..`` traversal segment to bypass the record leg's
-    segment-count check — collapsed via ``posixpath.normpath`` before the
-    containment/filename check runs, same as
-    ``block_subagent_grant_record_write``.
-  - Does NOT compare candidate and reference paths case-sensitively — both
-    legs case-fold via ``casefold_path`` before comparison (Windows and
-    macOS/APFS are case-insensitive filesystems).
-  - Does NOT claim completeness on its own — see "Complementary channel"
-    above; the Bash-channel sibling (C3) covers a different surface this
-    module structurally cannot see.
-
-Spec backlink:
-  docs/plans/2026-08-13-em-exercisable-in-band-grant-route.md § C4.
-Precedent (identity-gate + record-leg path-resolution shape):
-  coordinator_core/write_guards/block_subagent_grant_record_write.py
-Sentinel-path source of truth:
-  coordinator_core/session/guard_unlock_sentinel.py
-Complementary leg (Bash channel, same two artifacts):
-  coordinator_core/bash_guards/block_subagent_guard_grant.py (chunk C3)
+Collapse traversal before matching the record shape. Fold case on both
+sides of the comparison. Keep the path and the grant mechanism out of the
+subagent message.
+invariant: Unexpected errors in check() must propagate. Never turn them into an allow.
 """
 
 from __future__ import annotations
@@ -149,13 +33,6 @@ from coordinator_core.write_guards._repo_root import resolve_repo_root
 CLASS = "hard-deny"
 MATCHERS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
 
-#: PRIORITY 47 -- unique within the HARD-DENY phase (46 and 50 taken by
-#: this module's grant-adjacent neighbours,
-#: ``block_subagent_grant_record_write`` (46) and
-#: ``block_consumed_handoff_edit`` (50)). Slotting immediately after 46
-#: keeps the two grant-write-channel legs co-located in evaluation order;
-#: the phase runs first-non-None-wins, so relative order among
-#: non-overlapping-path guards has no behavioral effect — grouping only.
 PRIORITY = 47
 
 _INTERCEPTED_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
@@ -206,11 +83,7 @@ def _resolve_abs_candidate(normalized_file_path: str, base_dir: str) -> str:
 
 
 def _is_grant_record_path(normalized_file_path: str, common_dir: str) -> bool:
-    """``True`` iff ``normalized_file_path``, resolved against
-    ``common_dir``, is a
-    ``<session hub>/<any-sid>/<_GRANT_FILENAME>`` path under the
-    resolved git common dir. Mirrors
-    ``block_subagent_grant_record_write._is_grant_record_path`` exactly."""
+    """Match a grant record in any session under the resolved common directory."""
     abs_candidate_cf = casefold_path(
         _resolve_abs_candidate(normalized_file_path, common_dir)
     )

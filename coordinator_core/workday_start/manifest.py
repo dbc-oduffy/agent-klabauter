@@ -192,7 +192,7 @@ def structural_index_refresh_admitted(repo_root: Path) -> tuple[int, str]:
 
 NEWER_INDEX_STEP = "index-newer-index-check"
 NEWER_INDEX_RELEASE_REPO_ENV = "COORDINATOR_INDEX_RELEASE_REPO"
-NEWER_INDEX_RELEASE_TAG = "example-retrieval-repo-index"
+NEWER_INDEX_RELEASE_TAG = "project-rag-index"
 LOCAL_INDEX_REV_RELPATH = ".structural-index/refresh-last.json"
 _NEWER_INDEX_PROBE_TIMEOUT_SECS = 20
 
@@ -281,7 +281,7 @@ STEP_TABLE: tuple[dict[str, Any], ...] = (
     _cli("hyg-gitignore-template-drift", "check-gitignore-template-drift", [],
          "Report-only gitignore template drift."),
     _cli("hyg-check-bin-forwarders", "check-bin-forwarders", [],
-         "DoE bin files the engine owns must stay thin forwarders."),
+         "DoE's bin and lib files must match agent-klabauter HEAD."),
     _cli("hyg-fleet-claude-md-handoff-convention", "check-fleet-claude-md-handoff-convention", [],
          "Fleet CLAUDE.md files teaching the retired handoff location."),
     _op("hyg-git-maintenance-daily", "git.maintenance", '{"tier":"daily","repo":"{repo_root}"}',
@@ -365,7 +365,7 @@ STEP_TABLE: tuple[dict[str, Any], ...] = (
     _cli("weekly-draft-plan-aging", "draft-plan-aging", ["docs/plans"], "Weekly: stale draft plans."),
     _cli("weekly-check-harvest-debt", "check-harvest-debt", [], "Harvest debt; daily when no doc commit is in scan depth."),
     _cli("weekly-central-run-due", "central-run-due", [], "Weekly: central run volume."),
-    _cli("weekly-verify-snippet-sync", "verify-snippet-sync", ["example-retrieval-repo-preamble"],
+    _cli("weekly-verify-snippet-sync", "verify-snippet-sync", ["project-rag-preamble"],
          "Weekly, or early when Step 0 changed coordinator/snippets/."),
     _cli("weekly-check-provisional-expiry", "check-provisional-expiry", ["docs/plans"],
          "Weekly: expired provisionals."),

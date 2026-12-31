@@ -104,6 +104,11 @@ from typing import Dict, List, Optional, Tuple
 
 from coordinator_core import machine_resolver
 from coordinator_core._settings_home import is_doubled_claude_home
+from coordinator_core.install.hook_plane_verdict import (
+    PUBLISHED_MARKET,
+    coordinator_cache_segment,
+    registered_coordinator_marketplace,
+)
 from coordinator_core.path_identity import dir_identity
 
 # ---------------------------------------------------------------------------
@@ -258,43 +263,36 @@ def _read_json(path: str) -> Optional[dict]:
         return None
 
 
-def _settings_coordinator_path(file_path: str) -> str:
-    """Read agent-coordinator marketplace path from a settings JSON file
-    (settings.json or settings.local.json).
-    Path is at: extraKnownMarketplaces["agent-coordinator"]["source"]["path"].
-    Returns empty string on any failure."""
-    data = _read_json(file_path)
-    if data is None:
-        return ""
-    mkts = data.get("extraKnownMarketplaces", {})
-    if isinstance(mkts, dict):
-        entry = mkts.get("agent-coordinator", {})
-    else:
-        entry = {}
-    if not isinstance(entry, dict):
-        return ""
-    src = entry.get("source", {})
-    if not isinstance(src, dict):
-        return ""
-    path = src.get("path", "")
-    return str(path) if path else ""
+def _coordinator_marketplace_names(claude_base: str) -> Tuple[str, ...]:
+    """Marketplace names a coordinator entry may sit under: the registered one, then the published one."""
+    registered = registered_coordinator_marketplace(claude_base)
+    return tuple(dict.fromkeys(([registered[0]] if registered else []) + [PUBLISHED_MARKET]))
 
 
-def _known_marketplaces_coordinator_path(file_path: str) -> str:
-    """Read agent-coordinator marketplace path from known_marketplaces.json.
-    Path is at: ["agent-coordinator"]["source"]["path"].
-    Returns empty string on any failure."""
+def _marketplace_source_path(marketplaces: object, names: Tuple[str, ...]) -> Tuple[str, str]:
+    """`(name, source.path)` of the first of `names` with a dict entry in `marketplaces`, else `("", "")`."""
+    if not isinstance(marketplaces, dict):
+        return "", ""
+    for name in names:
+        entry = marketplaces.get(name)
+        if isinstance(entry, dict):
+            src = entry.get("source", {})
+            path = src.get("path", "") if isinstance(src, dict) else ""
+            return name, str(path) if path else ""
+    return "", ""
+
+
+def _settings_coordinator_path(file_path: str, names: Tuple[str, ...]) -> Tuple[str, str]:
+    """`(name, path)` of the coordinator marketplace in a settings JSON file's extraKnownMarketplaces."""
     data = _read_json(file_path)
-    if data is None:
-        return ""
-    entry = data.get("agent-coordinator", {})
-    if not isinstance(entry, dict):
-        return ""
-    src = entry.get("source", {})
-    if not isinstance(src, dict):
-        return ""
-    path = src.get("path", "")
-    return str(path) if path else ""
+    if not isinstance(data, dict):
+        return "", ""
+    return _marketplace_source_path(data.get("extraKnownMarketplaces", {}), names)
+
+
+def _known_marketplaces_coordinator_path(file_path: str, names: Tuple[str, ...]) -> Tuple[str, str]:
+    """`(name, path)` of the coordinator marketplace in known_marketplaces.json."""
+    return _marketplace_source_path(_read_json(file_path), names)
 
 
 # ---------------------------------------------------------------------------
@@ -611,7 +609,8 @@ def _doe_with_fallback(trees: _TreeSet, claude_base: str, live_path: str) -> boo
     live = Path(_to_plugin_root(live_path)).resolve()
     if not (live / ".coordinator-dev-repo").is_file() or not (live / ".git").exists():
         return False
-    cache = (Path(claude_base) / "plugins" / "cache" / "agent-coordinator" / "coordinator").resolve()
+    segment = coordinator_cache_segment(claude_base)
+    cache = (Path(claude_base) / "plugins" / "cache" / segment / "coordinator").resolve()
     paths = {Path(path).resolve() for path in trees.paths}
     others = paths - {live}
     return len(others) == 1 and next(iter(others)).parent == cache and live in paths
@@ -620,9 +619,9 @@ def _doe_with_fallback(trees: _TreeSet, claude_base: str, live_path: str) -> boo
 def _check5_settings_tri_file(claude_base: str, live_path: str) -> Optional[Tuple[str, str, dict]]:
     """CHECK 5 — Settings tri-file cross-check.
 
-    Compare the agent-coordinator marketplace path across three settings
+    Compare the coordinator marketplace path across three settings
     files. Absent settings.local.json -> concordant (not a disagreement).
-    FAIL only when two PRESENT files name different coordinator-claude paths
+    FAIL only when two PRESENT files name different coordinator marketplace paths
     (after canonical dedupe when the directories exist on disk).
 
     Returns (msg, remedy, found_paths) on failure, else None. found_paths
@@ -632,13 +631,10 @@ def _check5_settings_tri_file(claude_base: str, live_path: str) -> Optional[Tupl
     settings_local = f"{claude_base}/settings.local.json"
     known_mkts = f"{claude_base}/plugins/known_marketplaces.json"
 
-    p_settings = _settings_coordinator_path(settings_json) if Path(settings_json).is_file() else ""
-    # Guard: only read settings.local.json if it exists (absent -> concordant
-    # per false-FAIL guard c)
-    p_local = _settings_coordinator_path(settings_local) if Path(settings_local).is_file() else ""
-    p_known = (
-        _known_marketplaces_coordinator_path(known_mkts) if Path(known_mkts).is_file() else ""
-    )
+    names = _coordinator_marketplace_names(claude_base)
+    n_settings, p_settings = _settings_coordinator_path(settings_json, names)
+    n_local, p_local = _settings_coordinator_path(settings_local, names)
+    n_known, p_known = _known_marketplaces_coordinator_path(known_mkts, names)
 
     mkt_seen: "Dict[str, int]" = {}
 
@@ -659,20 +655,21 @@ def _check5_settings_tri_file(claude_base: str, live_path: str) -> Optional[Tupl
         return None
 
     found = {"settings.json": p_settings, "settings.local.json": p_local, "known_marketplaces.json": p_known}
+    market = next(n for n, path in ((n_settings, p_settings), (n_local, p_local), (n_known, p_known)) if path)
 
     if live_path:
         return (
-            f"Settings files disagree on the agent-coordinator marketplace path "
+            f"Settings files disagree on the {market} marketplace path "
             f"({len(mkt_seen)} distinct paths found).",
-            "Maximalist post-W4.2 shape: Remove the agent-coordinator marketplace entry from "
+            f"Maximalist post-W4.2 shape: Remove the {market} marketplace entry from "
             "all present settings files — in this shape the coordinator is delivered via "
             "--plugin-dir and must NOT appear as a marketplace path. Re-run "
             "platform-localize.sh to regenerate known_marketplaces.json without the "
-            "coordinator-claude entry.",
+            f"{market} entry.",
             found,
         )
     return (
-        f"Settings files disagree on the agent-coordinator marketplace path "
+        f"Settings files disagree on the {market} marketplace path "
         f"({len(mkt_seen)} distinct paths found).",
         "Pre-cutover shape: Re-run platform-localize.sh (fires on SessionStart) so all "
         "present settings files agree on ${CLAUDE_HOME:-$HOME}/.claude/plugins/agent-coordinator.",

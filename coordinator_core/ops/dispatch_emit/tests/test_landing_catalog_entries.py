@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.contract import catalog_entry_split as ces
+from coordinator_core.testing import git_setup
 from coordinator_core.contract.emit_op_catalog import render_contracts
 from coordinator_core.ops.dispatch_emit import (
     halted_record_commit,
@@ -171,7 +172,7 @@ def test_commit_routes_read_an_inherited_withhold_with_no_sizing(tmp_path, modul
 
 
 def _git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout
 

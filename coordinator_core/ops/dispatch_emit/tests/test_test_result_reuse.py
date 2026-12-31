@@ -271,3 +271,11 @@ def test_a_reselected_entry_reports_its_handed_node_as_not_run(repo):
     node = "tests/test_a.py::test_gone"
     _store(repo, [node], {"tests/test_a.py::test_other": "passed"})
     assert _verdict(repo, node) == ("not-run", 0)
+
+
+@pytest.mark.parametrize(("failing", "hit"), [("src/a.test.ts > adds", False), ("src/a.test.ts::adds", True)])
+def test_a_stored_vitest_red_named_the_old_way_is_measured_again(monkeypatch, failing, hit):
+    result = {"status": "fail", "failing": [failing], "js_runner": {"kind": "vitest"}}
+    monkeypatch.setattr(reuse, "_store_path", lambda *a: None)
+    monkeypatch.setattr(reuse, "_read_store", lambda _p: {"k": {"key": "k", "result": result, "nodes": {}}})
+    assert (reuse.lookup("r", "run", "k") is not None) is hit

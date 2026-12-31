@@ -181,7 +181,7 @@ from coordinator_core.bash_guards._dialect import (
     tokenize_command,
 )
 from coordinator_core.bash_guards._helpers import resolve_git_root
-from coordinator_core.bash_guards.dispatch_checks import _is_hazard_repo
+from coordinator_core.bash_guards._hazard_repo import _is_hazard_repo
 from coordinator_core._hook_envelope import _stamp
 from coordinator_core.daily_branch import is_canonical_branch
 from coordinator_core.daily_day import local_day

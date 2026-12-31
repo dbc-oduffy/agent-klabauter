@@ -28,6 +28,7 @@ def test_no_deadline_runs_the_stage_unbounded():
     assert not tlr._BOUNDED_PHASES
 
 
+@pytest.mark.deliberate_wall_clock(reason="the stage stands still; its share of the deadline must end it")
 def test_stalled_stage_is_a_typed_export_error_within_the_share():
     release = threading.Event()
     tlr._PRE_PYTEST_DEADLINE[:] = [time.monotonic() + 0.3]

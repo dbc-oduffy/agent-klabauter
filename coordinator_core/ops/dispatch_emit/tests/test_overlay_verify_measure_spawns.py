@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import overlay_verify_measure as ovm
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write
 from coordinator_core.win_portability import no_console_creationflags
@@ -34,7 +35,7 @@ def _isolated_system_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 def _repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     _write(root, "coordinator.local.md", f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n')
     _write(root, _PASSING, "def test_ok():\n    assert True\n")
     _write(root, _FAILING, "def test_bad():\n    assert False\n")

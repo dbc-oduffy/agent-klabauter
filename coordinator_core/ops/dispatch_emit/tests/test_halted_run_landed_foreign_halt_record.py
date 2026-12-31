@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run_landed as hrl
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -27,7 +28,7 @@ def _no_launch(monkeypatch):
 def _fixture(tmp_path: Path, kept_rel: str):
     """A halted run whose product landed and whose kept.json names *kept_rel*, a file not at HEAD."""
     def git(*a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
+        return git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=str(tmp_path),
                               check=True, capture_output=True, text=True, **no_console_creationflags()).stdout.strip()
 
     git("init", "-q", "-b", "main")

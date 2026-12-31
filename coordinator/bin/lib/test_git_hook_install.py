@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -136,7 +137,7 @@ def test_shim_body_missing_interpreter_and_missing_script_read_the_same_shape() 
 # rungs, and losing either must still be caught.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_BODY_SHAPE_CHECKSUM = "41d7505bd01d3f1ac1b424a6c6c35d5cfb07ecfddbd9196213a0dd154033f606"
+_EXPECTED_BODY_SHAPE_CHECKSUM = "ed7139fcf5d1f5fc34867684163639bd703a125b7d5a2a5602a15c49aed32a78"
 
 _BAKED_PY_PLACEHOLDER = "<BAKED-INTERPRETER>"
 
@@ -149,6 +150,7 @@ def _normalize_baked_py(body: str) -> str:
         body,
         flags=re.M,
     )
+    body = re.sub(r"(?<=/plugins/cache/)[^/]+(?=/coordinator/)", "<MARKETPLACE>", body)
     body = re.sub(r"(?<=machine-local )repos\.[a-z_]+", "repos.<ENGINE-REPO>", body)
     return re.sub(r"(?<=/)\.[a-z]+(?:-[a-z]+)*-root\b", ".<ROOT-POINTER>", body)
 
@@ -1218,6 +1220,24 @@ def test_shim_resolves_the_installed_cache_root_at_run_time(tmp_path: Path, monk
     body = _shim_body("/dead/baked/bin", "coordinator-prepare-commit-msg", 'exec "$_PY" "$SCRIPT" "$@"')
     r = _run_shim(body, home, tmp_path)
     assert r.returncode == 0 and "cache-ran" in r.stdout
+
+
+def test_cache_probe_takes_the_marketplace_name_from_the_registered_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "renamed-market", "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    monkeypatch.setattr(ghi.os.path, "expanduser", lambda p: p.replace("~", str(home), 1))
+    assert "/plugins/cache/agent-coordinator/coordinator/*/bin" in ghi._cache_root_probe()
+    (home / ".claude" / "plugins").mkdir(parents=True)
+    (home / ".claude" / "plugins" / "known_marketplaces.json").write_text(
+        json.dumps({"stale-key": {"installLocation": str(clone)}}), encoding="utf-8"
+    )
+    assert "/plugins/cache/renamed-market/coordinator/*/bin" in ghi._cache_root_probe()
 
 
 def test_shim_exits_zero_when_no_root_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

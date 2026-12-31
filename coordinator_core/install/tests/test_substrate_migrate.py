@@ -198,7 +198,7 @@ def test_migrate_tree_dry_run_fails_loud_on_missing_empty_subdir_only(tmp_path, 
 def test_install_compat_pointer_posix_symlink(tmp_path, monkeypatch):
     from coordinator_core.install import substrate as substrate_mod
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "Darwin")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: False)
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
 
     legacy = tmp_path / "machine-local"
@@ -217,7 +217,7 @@ def test_install_compat_pointer_posix_symlink(tmp_path, monkeypatch):
 def test_install_compat_pointer_dry_run_mutates_nothing_posix(tmp_path, monkeypatch, capsys):
     from coordinator_core.install import substrate as substrate_mod
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "Darwin")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: False)
 
     legacy = tmp_path / "machine-local"
     dst = tmp_path / "settings-home" / "machine-local"
@@ -237,7 +237,7 @@ def test_install_compat_pointer_dry_run_mutates_nothing_posix(tmp_path, monkeypa
 
 def test_install_compat_pointer_windows_junction_mocked(tmp_path, monkeypatch):
     """Platform-gated Windows branch, exercised via mocks since this host is
-    POSIX: uname reports MINGW, cygpath/mklink are mocked to succeed."""
+    POSIX: the host reads as Windows, cygpath/mklink are mocked to succeed."""
     from coordinator_core.install import substrate as substrate_mod
 
     legacy = tmp_path / "machine-local"
@@ -245,7 +245,7 @@ def test_install_compat_pointer_windows_junction_mocked(tmp_path, monkeypatch):
     legacy.mkdir()
     dst.mkdir(parents=True)
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "MINGW64_NT")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
     monkeypatch.setattr(sm.shutil, "which", lambda name: "/usr/bin/cygpath")
     monkeypatch.setattr(
         substrate_mod, "_cygpath_w", lambda p: p.replace("/", "\\")
@@ -274,7 +274,7 @@ def test_install_compat_pointer_windows_cygpath_absent_fails_loud(tmp_path, monk
     legacy.mkdir()
     dst.mkdir(parents=True)
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "MSYS_NT")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
     monkeypatch.setattr(sm.shutil, "which", lambda name: None)
 
     rc = sm._install_compat_pointer(legacy, dst, check_only=False)
@@ -285,6 +285,88 @@ def test_install_compat_pointer_windows_cygpath_absent_fails_loud(tmp_path, monk
     assert "cygpath not found" in err
 
 
+class _NativePath:
+    """A real directory whose string form is a drive-letter path, as `Path` gives on Windows."""
+
+    def __init__(self, real: Path, native: str):
+        self._real, self._native = real, native
+
+    def __str__(self):
+        return self._native
+
+    def rmdir(self):
+        self._real.rmdir()
+
+
+def test_install_compat_pointer_native_paths_need_no_uname_and_no_cygpath(tmp_path, monkeypatch):
+    """Stock Windows: neither tool is on PATH and both paths are already native."""
+    from coordinator_core.install import substrate as substrate_mod
+
+    real_legacy = tmp_path / "machine-local"
+    real_legacy.mkdir()
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
+    monkeypatch.setattr(sm.shutil, "which", lambda name: None)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    spawned = []
+
+    class _FakeProc:
+        returncode = 0
+
+    def _never(argv, env=None):
+        raise AssertionError(f"platform probe spawned: {argv}")
+
+    monkeypatch.setattr(substrate_mod, "_quiet_output", _never)
+    monkeypatch.setattr(substrate_mod, "_run", lambda argv, **kw: spawned.append(argv) or _FakeProc())
+
+    rc = sm._install_compat_pointer(
+        _NativePath(real_legacy, "Q:/u/.claude/machine-local"),
+        _NativePath(tmp_path / "dst", "\\\\host\\share\\machine-local"),
+        check_only=False,
+    )
+
+    assert rc == 0
+    # mklink reads a forward slash as a switch, so the link path is normalised.
+    assert spawned == [
+        ["cmd", "/c", "mklink", "/J", "Q:\\u\\.claude\\machine-local", "\\\\host\\share\\machine-local"]
+    ]
+    assert not real_legacy.exists()
+
+
+def test_host_is_windows_follows_the_interpreter_not_uname(monkeypatch):
+    from types import SimpleNamespace
+
+    from coordinator_core.install import substrate as substrate_mod
+
+    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "")
+    # `sm.os` is replaced, never `os.name` itself: a process-wide flip makes every
+    # `Path` built during the test a WindowsPath.
+    for name, platform, expected in (
+        ("nt", "win32", True),
+        ("posix", "cygwin", True),
+        ("posix", "msys", True),
+        ("posix", "linux", False),
+        ("posix", "darwin", False),
+    ):
+        monkeypatch.setattr(sm, "os", SimpleNamespace(name=name))
+        monkeypatch.setattr(sm, "sys", SimpleNamespace(platform=platform))
+        assert sm._host_is_windows() is expected, (name, platform)
+
+
+def test_install_compat_pointer_failed_conversion_keeps_the_legacy_dir(tmp_path, monkeypatch, capsys):
+    from coordinator_core.install import substrate as substrate_mod
+
+    legacy = tmp_path / "machine-local"
+    legacy.mkdir()
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
+    monkeypatch.setattr(sm.shutil, "which", lambda name: "/usr/bin/cygpath")
+    monkeypatch.setattr(substrate_mod, "_cygpath_w", lambda p: "")
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+
+    assert sm._install_compat_pointer(legacy, tmp_path / "dst", check_only=False) == 1
+    assert legacy.is_dir()
+    assert "could not convert" in capsys.readouterr().err
+
+
 def test_install_compat_pointer_windows_mklink_failure_fails_loud(tmp_path, monkeypatch, capsys):
     from coordinator_core.install import substrate as substrate_mod
 
@@ -293,7 +375,7 @@ def test_install_compat_pointer_windows_mklink_failure_fails_loud(tmp_path, monk
     legacy.mkdir()
     dst.mkdir(parents=True)
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "CYGWIN_NT")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
     monkeypatch.setattr(sm.shutil, "which", lambda name: "/usr/bin/cygpath")
     monkeypatch.setattr(substrate_mod, "_cygpath_w", lambda p: p)
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
@@ -318,7 +400,7 @@ def test_install_compat_pointer_dry_run_windows_reports_junction(tmp_path, monke
     legacy.mkdir()
     dst.mkdir(parents=True)
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "MINGW64_NT")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
 
     rc = sm._install_compat_pointer(legacy, dst, check_only=True)
 
@@ -336,7 +418,7 @@ def test_install_compat_pointer_dry_run_windows_reports_junction(tmp_path, monke
 def _mock_posix(monkeypatch):
     from coordinator_core.install import substrate as substrate_mod
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "Darwin")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: False)
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
 
 
@@ -552,7 +634,7 @@ def test_is_windows_junction_falls_back_to_ctypes_pre_312(tmp_path, monkeypatch)
 def test_install_compat_pointer_posix_refuses_when_mutation_disabled(tmp_path, monkeypatch, capsys):
     from coordinator_core.install import substrate as substrate_mod
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "Darwin")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: False)
     monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
 
     legacy = tmp_path / "machine-local"
@@ -574,7 +656,7 @@ def test_install_compat_pointer_posix_refuses_when_mutation_disabled(tmp_path, m
 def test_install_compat_pointer_posix_proceeds_when_mutation_enabled(tmp_path, monkeypatch):
     from coordinator_core.install import substrate as substrate_mod
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "Darwin")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: False)
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
 
     legacy = tmp_path / "machine-local"
@@ -600,7 +682,7 @@ def test_install_compat_pointer_windows_refuses_when_mutation_disabled(tmp_path,
     (legacy / "leftover.toml").write_text("x")
     dst.mkdir(parents=True)
 
-    monkeypatch.setattr(substrate_mod, "_quiet_output", lambda argv, env=None: "MINGW64_NT")
+    monkeypatch.setattr(sm, "_host_is_windows", lambda: True)
     monkeypatch.setattr(sm.shutil, "which", lambda name: "/usr/bin/cygpath")
     monkeypatch.setattr(substrate_mod, "_cygpath_w", lambda p: p.replace("/", "\\"))
 

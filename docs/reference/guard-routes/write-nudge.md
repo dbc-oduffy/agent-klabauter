@@ -20,3 +20,17 @@
 - Purpose: Advisory guard: a Write/Edit/MultiEdit adds a read of a needed file from a scratch folder.
 - Override: none found in the module
 - Channels: write plane; mechanics in guard-override-keys.md
+
+## gr:nudge-tasks-state-folder-split
+
+- Write: `coordinator_core/write_guards/nudge_tasks_state_folder_split.py`
+- Purpose: advisory guard.
+- Override: none found in the module
+- Channels: write plane; mechanics in guard-override-keys.md
+
+## gr:nudge-windows-subprocess-popup
+
+- Write: `coordinator_core/write_guards/nudge_windows_subprocess_popup.py`
+- Purpose: advisory guard.
+- Override: none found in the module
+- Channels: write plane; mechanics in guard-override-keys.md

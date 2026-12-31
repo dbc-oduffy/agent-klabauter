@@ -16,6 +16,7 @@ from coordinator_core import warp_fire
 from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.ops import baton_pm_turns as PT
+from coordinator_core.ops.ceremony import detached_spawn
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import ask_contract
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
@@ -87,6 +88,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
     monkeypatch.setattr(mod, "_defers_group", lambda payload, launch: False)
+    monkeypatch.setattr(detached_spawn, "spawn_detached", lambda *args, **kwargs: True)
     return root
 
 

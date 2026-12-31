@@ -37,7 +37,12 @@ IRREVERSIBLE_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, MALFORME
 #: ``restricted-source``: a guard-only class for a read of content the repo bars, which cannot
 #: be undone (engine-corpus-only run). Not an op refusal class.
 RESTRICTED_SOURCE = "restricted-source"
-GUARD_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, DISRUPTIVE, CROSS_REPO, RESTRICTED_SOURCE})
+#: ``timed-pause``: a guard-only class for a PM-ruled pause that ends by itself. Nothing is lost: the same
+#: call goes through once the pause is over. Not an op refusal class.
+TIMED_PAUSE = "timed-pause"
+GUARD_CLASSES = frozenset(
+    {BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, DISRUPTIVE, CROSS_REPO, RESTRICTED_SOURCE, TIMED_PAUSE}
+)
 
 #: Guards that may deny, each with its class. Keys are kebab-case guard names. A guard
 #: registered here denies only its degrading shape; narrowing a shape is the guard's own fix.
@@ -48,6 +53,8 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "block-held-push": IRREVERSIBLE_EXTERNAL,
     "block-perforce-submit": IRREVERSIBLE_EXTERNAL,
     "p4-verb-fence": IRREVERSIBLE_EXTERNAL,
+    "block-perforce-discard": BOX_DEGRADING,
+    "block-perforce-take": BOX_DEGRADING,
     # Codex host only (host_hooks/branch_creation.py); PM turn 2026-11-20, session 217c73d7 (pm_turns.jsonl).
     "branch-creation": DISRUPTIVE,
     "destructive-git-orphan": BOX_DEGRADING,
@@ -93,7 +100,7 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: PM R4, 2026-12-11: "it's if the target is in _another git-tracked repo_ then _on author mode_
     #: (a setting!) we block writes unless a key is given.  for a folder in general outside the repo,
     #: just warn.  unless it's G-EM or General_work." Supersedes the DR-475 / DR-277 advisory fate
-    #: for these two guards. R6 retires the warning outside Git.
+    #: for these two guards; `bump-outside-repo-write` stays advisory (non-repo folders warn).
     "bump-foreign-repo-write": CROSS_REPO,
     "bump-out-of-repo-tool-write": CROSS_REPO,
     "guard-doctrine-surface-edits": DISRUPTIVE,
@@ -106,6 +113,18 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "deploy-dirty-tree": IRREVERSIBLE_EXTERNAL,
     "validate-commit": DISRUPTIVE,
     "stale-write": BOX_DEGRADING,
+    #: PM turn 2026-12-24T15:03Z (coordinator-content-repo session 968409e4, pm_turns.jsonl): "they should probably get a
+    #: timed block after `n+x` code file edits, where the timer elapses after a cooling off period, because
+    #: EMs have a tendency to ignore the nagging."
+    "em-code-edit-pause": TIMED_PAUSE,
+}
+
+
+#: Registered shell guards whose only body is in the Rust engine (no Python module, no roster
+#: entry), each with the Rust source that holds its name. The census and the registry tests read it here.
+RUST_ONLY_GUARDS: Dict[str, str] = {
+    "block-perforce-discard": "crates/agent-klabauter-guards-shell/src/parts/perforce/mod.rs",
+    "block-perforce-take": "crates/agent-klabauter-guards-shell/src/parts/perforce/mod.rs",
 }
 
 
@@ -162,15 +181,20 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "block-group-em-agent-cap-grant": "prose in a message; nothing is destroyed",
     "block-unenumerated-agent-type": "dispatch roster hygiene; a bad type is a failed dispatch",
     "block-ungranted-opus-subagent": "PM ruling: substitute Sonnet, never reject",
+    "check-claude-md-size": "a size budget on a text file; recoverable",
     "enforce-agent-dispatch-mode": "dispatch parameter rewrite",
+    "enforce-agent-model-pin": "model pin mismatch; correctable by rewrite",
     "guard-agent-route-admission": "routing mismatch; the dispatch can be redone",
     "guard-brief-prescribed-method": "brief lint; prose only",
+    "guard-doctrine-changelog-prose": "doctrine prose style; recoverable",
+    "guard-doctrine-surface-ratio": "doctrine weight ratio; recoverable",
     "guard-editor-python-direct": "routing nudge; editor Python is not destructive here",
     "guard-named-dispatch-tool-restriction": "dispatch tool strip; correctable by rewrite",
-    "guard-repo-setup-claude-home-refusal": "repo-setup config overwrite under ~/.claude; recoverable from the repo",
+    "guard-python-syntax-on-write": "an unparseable file on disk; recoverable by rewrite",
     "guard-turn-intent": "Stop-hook turn record; no side effect",
     "block-published-engine-mirror-write": "a write into the published mirror; recoverable by re-publish",
     "rewrite-repo-root-search": "search-scope rewrite nudge; no side effect",
+    "hand-dispatch-planner": "a hand dispatch of a workflow-owned planner; the run can be redone",
     "nudge-foreground-agent-dispatch": "foreground to background rewrite",
     "submit-bug-blitz": "submission-shape check; the submit can be redone",
     "watchdog-undischarged-next-move": "watchdog nudge; no side effect",
@@ -180,22 +204,24 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "block-confined-agent-write": "dispatch or agent-scope rule; recoverable by redo",
     "block-cross-repo-agent-write": "dispatch or agent-scope rule; recoverable by redo",
     "block-dev-repo-sentinel-removal": "sentinel marker file; recreatable",
-    "block-dev-repo-sentinel-removal-advisory": "advisory twin; a sentinel is recreatable",
     "block-dev-repo-sentinel-write": "sentinel marker file; recreatable",
     "block-disarm-marker-sentinel-write": "sentinel marker file; recreatable",
+    "block-duplicate-decision-record-id": "work-state artifact write rule; recoverable by revert",
+    "block-fleet-delegation-write": "dispatch or agent-scope rule; recoverable by redo",
+    "block-hand-set-test-verdict": "work-state artifact write rule; recoverable by revert",
     "block-noncanonical-branch-creation": "git hygiene rule; recoverable",
     "block-reviewer-bash-outside-allowlist": "dispatch or agent-scope rule; recoverable by redo",
     "block-subagent-commit": "a subagent commit is recoverable by reset; the Commit Gate is doctrine",
     "block-subagent-grant-record-write": "work-state artifact write rule; recoverable by revert",
     "block-subagent-guard-grant-write": "work-state artifact write rule; recoverable by revert",
     "block-unauthorized-claude-md-write": "work-state artifact write rule; recoverable by revert",
-    "block-worktree-sentinel-creation": "sentinel marker file; recreatable",
-    "block-worktree-sentinel-write": "sentinel marker file; recreatable",
+    "bump-outside-repo-write": "out-of-repo write bump; recoverable",
     "check-raw-pid-liveness": "shell hygiene or routing rule; recoverable",
     "destructive-git-revert-advisory": "advisory twin of the registered destructive-git-revert",
     "find-exec-rewrite": "command rewrite or offer; the command still runs",
     "git-commit-safe-commit-advise": "nudge; no side effect",
     "git-no-optional-locks": "command rewrite or offer; the command still runs",
+    "grep-via-bash-guard": "shell hygiene or routing rule; recoverable",
     "grep-via-bash-rewrite": "command rewrite or offer; the command still runs",
     "guard-class-relay": "shell hygiene or routing rule; recoverable",
     "guard-memory-store-cap": "work-state artifact write rule; recoverable by revert",
@@ -207,12 +233,19 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "multiprobe-banner-rewrite": "command rewrite or offer; the command still runs",
     "no-verify": "hook bypass flag; the commit is recoverable and the hook's own verdict stands",
     "nudge-peer-notice-unread": "nudge; no side effect",
+    "nudge-tasks-state-folder-split": "nudge; no side effect",
+    "nudge-windows-subprocess-popup": "nudge; no side effect",
     "nudge-scratch-needed-file": "warning on writing a file that needs something kept in scratch; the write stands",
     "offer-git-c": "command rewrite or offer; the command still runs",
     "offer-invoke-params-stdin": "command rewrite or offer; the command still runs",
     "p4-checkout-before-edit": "shell hygiene or routing rule; recoverable",
+    "piped-pytest-exit-advisory": "nudge; no side effect",
+    "powershell-via-bash-guard": "shell hygiene or routing rule; recoverable",
     "reap-stale-git-lock": "lock reaper; removing a stale lock is recoverable",
+    "stash-apply-verification-advisory": "nudge; no side effect",
+    "trailing-background-ampersand": "shell hygiene or routing rule; recoverable",
     "block-workflow-unmodeled-agent": "never denies; pins agent tiers by a silent input rewrite",
+    "flag-em-poll-in-flight": "poll nudge; never denies",
     "rewrite-sendmessage-peer-name": "peer-name rewrite; never denies",
     "record-run-own-edit": "edit journal recorder; never a verdict",
     "guard-family-stage-prompt-preamble": "a vendor stage prompt missing its preamble; the call can be redone",
@@ -256,6 +289,8 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.reverify_delivery:ReverifyRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.sibling_hold:SupersedeRefused": MALFORMED_REQUEST,
     _OPS + "review_mint.supersede:SupersedeRefused": MALFORMED_REQUEST,
+    # A recorded research run nothing can be recomputed from; its owner is told why. A transient failure is retried.
+    _OPS + "dispatch_emit.research_resume:RerunRefused": MALFORMED_REQUEST,
     _OPS + "verdict_record_op:TestVerdictRefused": MALFORMED_REQUEST,
     _OPS + "tracker.push_suggestion:PushSuggestionRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.repo_gate_env:RepoGateEnvRefused": MALFORMED_REQUEST,
@@ -280,6 +315,12 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.run_landing:_Refused": HEAD_INTEGRITY,
     _OPS + "dispatch_emit.land_blobs:_Refused": HEAD_INTEGRITY,
     _OPS + "dispatch_emit.ask_staged_prompts:StagedBodyRefused": HEAD_INTEGRITY,
+    _OPS + "dispatch_emit.halt_resume_build:StagedBodyRefused": HEAD_INTEGRITY,
+    # A commit onto a merge another writer has open, or onto a HEAD that moved since the disposals were judged.
+    _OPS + "dispatch_emit.land_run:CommitRefused": HEAD_INTEGRITY,
+    _OPS + "distill_apply_disposal:CommitRefused": HEAD_INTEGRITY,
+    # A repo this machine's registry keeps out of distill, or a list of those repos that cannot be read.
+    _OPS + "_distill_refused_repos:RefusedRepoError": MALFORMED_REQUEST,
     _OPS + "workflow_fire.headless:LandRefused": HEAD_INTEGRITY,
     # A subagent or engine child firing a new engine run is a recursive runaway.
     _OPS + "workflow_fire.authority:EngineFireRefused": BOX_DEGRADING,

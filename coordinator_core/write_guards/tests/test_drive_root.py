@@ -7,6 +7,7 @@ import os
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_sink_shapes as sinks
+from coordinator_core.machine_profile import _NUDGE_MAX
 from coordinator_core.write_guards import _drive_root as dr
 from pathlib import Path
 
@@ -114,10 +115,15 @@ def test_deny_reason_names_scratch_and_leaks_nothing() -> None:
     text = dr.deny_reason("fresh")
     assert "<repo>/scratch/" in text
     assert "fresh" in text
-    for key in ("paths.scratch_root", "paths.build_root", "paths.durable_root"):
+    for key in ("paths.scratch_root", "paths.build_root", "paths.durable_root", "paths.tools_root"):
         assert key in text
     assert "COORDINATOR_" not in text
     assert not any(tok.startswith((os.sep, "/")) and len(tok) > 1 for tok in text.split())
+
+
+def test_a_tools_folder_is_sent_to_the_tools_root() -> None:
+    text = dr.deny_reason("ml-tools")
+    assert "`paths.tools_root`, in <tool>/" in text and "scratch" not in text
 
 
 def _pin(monkeypatch, value) -> None:
@@ -231,3 +237,37 @@ def test_scope_equals_enforcement(world) -> None:
     ]
     assert all(dr.new_top_level_entry(t, None) for t in in_scope)
     assert not any(dr.new_top_level_entry(t, None) for t in out_of_scope)
+
+
+@pytest.mark.parametrize(
+    "words,key",
+    [
+        (("scratch", "tmp", "temp", "staging"), "paths.scratch_root"),
+        (("build", "builds", "cook", "cooked", "bake", "dist"), "paths.build_root"),
+        (("durable", "archive", "store", "data", "dataset"), "paths.durable_root"),
+        (("tool", "tools", "weights"), "paths.tools_root"),
+    ],
+)
+def test_each_word_group_names_its_key(words, key) -> None:
+    for word in words:
+        for part in (word, word.upper(), "x-%s_y" % word, "a.%s b" % word):
+            assert dr.documented_key_for(part) == key, part
+
+
+def test_word_must_be_whole() -> None:
+    assert dr.documented_key_for("rebuilder") is None
+
+
+@pytest.mark.parametrize("name", ["build", "data", "scratch", "tools", "stuff"])
+def test_deny_reason_fits_the_nudge_cut(name) -> None:
+    reason = " ".join(dr.deny_reason(name).split())
+    assert len(reason) <= _NUDGE_MAX and " Instead: " in reason
+
+
+def test_deny_reason_names_the_matching_key() -> None:
+    assert "`paths.build_root`" in dr.deny_reason("builds")
+    assert "`paths.scratch_root`" in dr.deny_reason("x-staging")
+    kept = dr.deny_reason("durable")
+    assert "`paths.durable_root`" in kept and "scratch/" not in kept
+    unknown = dr.deny_reason("fresh")
+    assert "<repo>/scratch/" in unknown and "paths.<category>_root" in unknown

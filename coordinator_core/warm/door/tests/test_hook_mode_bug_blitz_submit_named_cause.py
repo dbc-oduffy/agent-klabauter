@@ -2,7 +2,7 @@
 
 Both post-delivery routes are driven: the engine gives no answer inside the live bound, and the engine replies
 -32004 (warm dispatch indeterminate). Each answers a named-cause advisory with the re-submit remedy, never a deny,
-and never spools; another op on the same routes keeps the generic allow.
+and never spools, whichever op carries the submission; another call on the same routes keeps the generic allow.
 """
 
 from __future__ import annotations
@@ -55,19 +55,23 @@ def door(tmp_path_factory) -> Path:
     return out
 
 
-def _payload(repo: Path) -> bytes:
+_SUBMISSION = {"tool_name": "Workflow", "tool_input": {"name": "bug-blitz", "args": {"target": "x"}}}
+_COMMAND = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+_OTHER_WORKFLOW = {"tool_name": "Workflow", "tool_input": {"name": "review", "args": {"target": "x"}}}
+
+
+def _payload(repo: Path, call: dict) -> bytes:
     body = {
         "hook_event_name": "PreToolUse",
         "session_id": "sess-1",
         "tool_use_id": "toolu_1",
         "cwd": str(repo),
-        "tool_name": "Workflow",
-        "tool_input": {"name": "bug-blitz", "args": {"target": "x"}},
+        **call,
     }
     return json.dumps(body).encode("utf-8")
 
 
-def _run(door: Path, root: Path, runtime_base: Path, tmp_path: Path, op: str):
+def _run(door: Path, root: Path, runtime_base: Path, tmp_path: Path, op: str, call: dict = _SUBMISSION):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True, exist_ok=True)
     settings = tmp_path / "settings"
@@ -81,7 +85,7 @@ def _run(door: Path, root: Path, runtime_base: Path, tmp_path: Path, op: str):
     )
     started = time.monotonic()
     proc = subprocess.run(
-        [str(door), op], input=_payload(repo), capture_output=True, env=env, cwd=str(repo), timeout=60,
+        [str(door), op], input=_payload(repo, call), capture_output=True, env=env, cwd=str(repo), timeout=60,
         **no_console_creationflags(),
     )
     return proc, (time.monotonic() - started) * 1000.0, repo
@@ -113,25 +117,27 @@ def test_a_starved_engine_answers_the_named_cause_advisory_after_the_live_bound(
     assert 7000 <= elapsed_ms < 10000
 
 
-def test_an_engine_replying_indeterminate_answers_the_named_cause_advisory(door, tmp_path, runtime_base):
+@pytest.mark.parametrize("op", [_BUG_BLITZ, "hooks.preuse_workflow_dispatch"])
+def test_an_engine_replying_indeterminate_answers_the_named_cause_advisory(door, tmp_path, runtime_base, op):
     root = _make_stub_engine_root(tmp_path)
     sock = _socket_path_for(runtime_base, root)
     _make_socket_dir(sock)
     server = _ReplyingServer(sock, _INDETERMINATE)
     try:
-        proc, _, repo = _run(door, root, runtime_base, tmp_path, _BUG_BLITZ)
+        proc, _, repo = _run(door, root, runtime_base, tmp_path, op)
     finally:
         server.close()
     _assert_named_cause_advisory(proc, repo)
 
 
-def test_a_guard_op_on_the_indeterminate_route_keeps_the_generic_allow(door, tmp_path, runtime_base):
+@pytest.mark.parametrize("call", [_COMMAND, _OTHER_WORKFLOW], ids=["command", "other-workflow"])
+def test_a_guard_op_on_the_indeterminate_route_keeps_the_generic_allow(door, tmp_path, runtime_base, call):
     root = _make_stub_engine_root(tmp_path)
     sock = _socket_path_for(runtime_base, root)
     _make_socket_dir(sock)
     server = _ReplyingServer(sock, _INDETERMINATE)
     try:
-        proc, _, _ = _run(door, root, runtime_base, tmp_path, _GUARD)
+        proc, _, _ = _run(door, root, runtime_base, tmp_path, _GUARD, call)
     finally:
         server.close()
     message = json.loads(proc.stdout.decode("utf-8"))["systemMessage"]

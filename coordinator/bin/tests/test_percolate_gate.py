@@ -1253,7 +1253,7 @@ def test_branch0_gate_and_list_targets_read_rows_at_source_ref(tmp_path):
 
 
 def _g(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.test", *args],
         check=True, capture_output=True, text=True,
     ).stdout.strip()

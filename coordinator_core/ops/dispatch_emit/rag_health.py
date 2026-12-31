@@ -197,3 +197,23 @@ def repo_verdict(repo_root: Any, rag_home: Optional[Path] = None) -> Optional[Di
             "health_unreadable", f"project-rag health unreadable: {type(exc).__name__}: {detail}",
             mid_recount=isinstance(exc, json.JSONDecodeError),
         )
+
+
+_OUTAGE_BASIS_MARKERS = ("project-rag unreachable", "no band searched")
+
+
+def basis_records_outage(run_dir: Path) -> bool:
+    """Whether the run's cached pre-planning (`corpus-basis.md`, `pre-planning/*/corpus-basis.md`, `research-found-material.json`) records an infra outage."""
+    paths = [run_dir / "corpus-basis.md", run_dir / "research-found-material.json"]
+    try:
+        paths.extend(sorted((run_dir / "pre-planning").glob("*/corpus-basis.md")))
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8").lower()
+        except (OSError, ValueError):
+            continue
+        if any(marker in text for marker in _OUTAGE_BASIS_MARKERS):
+            return True
+    return False

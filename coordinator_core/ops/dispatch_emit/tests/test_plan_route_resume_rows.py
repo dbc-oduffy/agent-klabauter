@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import plan_route
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_stage import _handler
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import read_stage_reply
 from coordinator_core.win_portability import no_console_creationflags
@@ -54,7 +55,7 @@ _REAL_GUARD = _dws.guard_against_dirty_write_set
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, **no_console_creationflags()
     )
 

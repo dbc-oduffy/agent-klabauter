@@ -259,7 +259,8 @@ def _read_manifest(prompts) -> dict[str, str] | None:
     return manifest
 
 
-_PROMPT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+#: `ask_compose._unique_stager` files a second text under a name already taken as `<name>~2`, `<name>~3`, ...
+_PROMPT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:~[0-9]+)?")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", re.IGNORECASE)
 
@@ -697,10 +698,22 @@ def compact_delivered(js: str) -> str:
 
 
 def deliver_script(js: str) -> str:
-    """The emitted run script as written to disk: launcher path and literals bound, names and keys compacted, every `agent()` model fixed by its agentType."""
-    from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, pin_agent_tiers
+    """Bind literals and pin tiers, including the compiler's two approved S plan sites."""
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, _pin_agent_tiers
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
 
-    return pin_agent_tiers(compact_delivered(bind_script_literals(bind_settings_home(js))), agent_tier_table())[0]
+    if admission.is_delivered(js):
+        return js
+    marker = admission.compiler_marker(js)
+    bound = bind_script_literals(bind_settings_home(js))
+    if marker:
+        pinned, _, sites = _pin_agent_tiers(bound, agent_tier_table(), marker=marker,
+                                           size_argument="_gate.tshirt==='S'?2:0")
+        body, separator, helper = pinned.rpartition("\nfunction __agentTier(")
+        pinned = compact_delivered(body) + separator + helper if separator else compact_delivered(pinned)
+    else:
+        pinned, _, sites = _pin_agent_tiers(compact_delivered(bound), agent_tier_table())
+    return admission.delivered_source(js, pinned, sites)
 
 
 #: The rewrite the writer applies to a composed script before delivering it; None measures the composed text.
@@ -709,8 +722,10 @@ _WRITTEN_FORM: "contextvars.ContextVar[Callable[[str], str] | None]" = contextva
 
 def delivered_size(js: str) -> int:
     """UTF-8 byte count of ``js`` as delivered, in the form `measured_as` names."""
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
+
     form = _WRITTEN_FORM.get()
-    return len(deliver_script(js if form is None else form(js)).encode("utf-8"))
+    return len(deliver_script(js if form is None else admission.carry(js, form(js))).encode("utf-8"))
 
 
 def measured_as(form: Callable[[str], str], compose: Callable[..., str]) -> Callable[..., str]:

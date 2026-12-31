@@ -26,18 +26,20 @@ FIRE_SCAN_CAP = 2000
 
 def _executing_fire(root: Path, source_run_id: str) -> tuple[Optional[str], Optional[bytes], str]:
     """`(fire id, index bytes, reason)` of the newest fire whose script is the source run's and whose agents dir holds the index."""
-    from coordinator_core.ops import research_rerun_emit_op
+    from coordinator_core.ops import research_rerun_emit_op, warp_run_deliverable
 
     try:
         registry = research_rerun_emit_op._fire_registry(root)
-        records = sorted(
-            ((p.stat().st_mtime, p) for p in registry.glob("*.json")), key=lambda item: item[0], reverse=True
-        )
     except (OSError, RuntimeError) as exc:
         return None, None, f"fire registry unreadable: {exc}"
+    records = sorted(
+        (e for e in warp_run_deliverable.listing(registry) or () if e.name.endswith(".json")),
+        key=lambda e: e.mtime, reverse=True,
+    )
     wanted = f"{source_run_id}{_SCRIPT_SUFFIX}"
     named = False
-    for _mtime, path in records[:FIRE_SCAN_CAP]:
+    for entry in records[:FIRE_SCAN_CAP]:
+        path = registry / entry.name
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

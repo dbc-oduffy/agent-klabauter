@@ -17,7 +17,7 @@ REAL_COSTS = json.loads((Path(structure.__file__).parent / "rag_read_costs.json"
 RUN_ID = "20261112T170000Z-ab12"
 PAGES = ["docs/architecture/a.md", "docs/architecture/b.md"]
 MAP = "project_structure_map"
-INDEX = "example_retrieval_repo_show_index"
+INDEX = "project_rag_show_index"
 SHA = "a" * 40
 HEAD = "b" * 40
 

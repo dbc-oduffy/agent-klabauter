@@ -42,6 +42,8 @@
   "required_env_vars": [],
   "override_flags": {
     "skip_dep_check": "--skip-dep-check",
-    "accept_hallucination_risk": "--accept-missing-deps-risk"
-  }
+    "accept_hallucination_risk": "--accept-missing-deps-risk",
+    "replace_newer_engine": "--replace-newer-engine"
+  },
+  "_comment_replace_newer_engine": "override_flags.replace_newer_engine is passed only when a person asks to go back to an older engine, never by a chain walker or by default."
 }

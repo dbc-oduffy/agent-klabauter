@@ -40,7 +40,7 @@ def _lock_holder(lock: str) -> Optional[int]:
 def _claim(lock: str) -> bool:
     os.makedirs(os.path.dirname(lock), exist_ok=True)
     try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="ascii") as fh:

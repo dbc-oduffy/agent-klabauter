@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from coordinator_core import temp_layout
 from coordinator_core.group_em import session_registry
 from coordinator_core.ops import deletion_log
 from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
@@ -228,6 +229,22 @@ def test_sweep_reaps_a_dead_run_under_a_disk_fallback_root(
     run = _mk(disk / "repo" / "pytest" / f"{dead_pid}-a1b2c3")
     sweep.sweep_dead_runs(registry_dir=registry)
     assert not run.exists()
+
+
+def test_sweep_covers_the_throwaway_folder_and_keeps_a_live_run(
+    temp, registry, dead_pid, keep_no_partials, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = temp.parent / "scratch" / "throwaway.noindex"
+    monkeypatch.setattr(temp_layout, "_registered_throwaway_root", lambda: shared)
+    monkeypatch.setattr(sweep, "pytest_sweep_roots", lambda: temp_layout.pytest_sweep_roots()[-1:])
+    live_pid = dead_pid - 1
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid == live_pid)
+    live = _mk(shared / "repo" / "pytest" / f"{live_pid}-a1b2c3")
+    dead = _mk(shared / "repo" / "pytest" / f"{dead_pid}-a1b2c3")
+    clone = _mk(shared / "repo" / f"g-{dead_pid}-a1b2c3")
+    sweep.sweep_dead_runs(registry_dir=registry)
+    assert not dead.exists()
+    assert live.exists() and clone.exists()
 
 
 def test_tombstone_renames_without_a_walk(temp, dead_pid, monkeypatch) -> None:

@@ -24,7 +24,7 @@ if str(_REPO) not in sys.path:
 
 from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
 from coordinator_core.git.run import run_git  # noqa: E402
-from coordinator_core.temp_layout import managed_temp_dir  # noqa: E402
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: E402
 
 BAR_MS = 500.0
 IMPORTERS = 20
@@ -109,8 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     declare_benchmark_origin()
-    with managed_temp_dir(prefix="lostdef-profile-") as tmp:
-        rows = profile(Path(tmp))
+    tmp = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lostdef-profile-")
+    try:
+        rows = profile(tmp)
+    finally:
+        rmtree_or_raise(tmp, label="lost-definition-profile")
     if args.json:
         print(json.dumps(rows))
     else:

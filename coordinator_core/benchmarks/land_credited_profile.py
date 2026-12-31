@@ -32,6 +32,7 @@ import sys
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Iterator
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -343,7 +344,7 @@ def seed_live_halted_markers(source_root: Path, clone: Path) -> int:
 
 
 @contextmanager
-def replay_clone(run_id: str, source_root: Path, halted_scale: int):
+def replay_clone(run_id: str, source_root: Path, halted_scale: int) -> Iterator[tuple]:
     """Yield `(clone, params, halted_before, halted_after)`: the throwaway clone of `source_root` with the
     run's record seeded and its in-window halted runs multiplied `halted_scale`-fold."""
     from coordinator_core.session import core as session_core
@@ -351,7 +352,7 @@ def replay_clone(run_id: str, source_root: Path, halted_scale: int):
     params = base_profile.real_record_params(source_root, run_id)
     with ExitStack() as stack:
         clone = base_profile.enter_record_fixture(stack, source_root, params, prefix="lcp", label="land_credited profile")
-        base_profile.seed_real_record(source_root, clone, run_id)
+        base_profile.seed_real_record(source_root, clone, run_id, stack)
         seed_live_halted_markers(source_root, clone)
         before = halted_seen(clone)
         base_profile.scale_halted_runs(clone, halted_scale)

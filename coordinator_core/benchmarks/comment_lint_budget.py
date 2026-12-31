@@ -7,7 +7,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -125,7 +124,9 @@ def run(expect: str, engine_root: Path) -> dict:
     from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 
     declare_benchmark_origin()
-    work = Path(tempfile.mkdtemp(prefix="comment-lint-budget-")).resolve()
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="comment-lint-budget-").resolve()
     try:
         with fixture_settings_home(work):
             return _run_in(expect, engine_root, work / "repo")

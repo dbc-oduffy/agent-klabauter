@@ -521,13 +521,16 @@ def _write_run(dir_: Path, data: dict, *, was: Optional[str] = None) -> None:
     from coordinator_core.locked_write import held_lock
 
     with held_lock(dir_ / RUN_FILE, timeout=0.1):
-        latest = verified_route(read_run(dir_) or {})
+        prior = read_run(dir_) or {}
+        latest = verified_route(prior)
         candidate = verified_route(data)
         if latest is not None and candidate is not None and latest != candidate:
             raise RoutingUnresolved(f"Run {dir_.name} is already bound to a different authenticated EM route.")
         route = latest or candidate
         if route is not None:
             data = {**data, VERIFIED_EM_ROUTE: route, EM_FAMILY_FIELD: route["provider"]}
+        if "request_generation" in prior:
+            data = {**data, "request_generation": prior["request_generation"]}
         _replace_run(dir_, data, was=was)
 
 
@@ -3086,6 +3089,7 @@ def start(
     repo_root: Path, run_id: str, *, all_of_pm_ask: bool = False, resumed_from: Optional[str] = None,
     session_id: Optional[str] = None, chain_parent: Optional[str] = None, supersedes: Optional[str] = None,
     em_family: Optional[str] = None, verified_em_route: Optional[dict] = None, falsifier_step: bool = False,
+    request_generation: Optional[str] = None,
 ) -> Path:
     """Make the run ledger-bearing (emit time). Returns the run dir. `resumed_from` names the halted
     run this one resumes; omitted, a rebound run keeps the link its run.json already carries.
@@ -3143,6 +3147,19 @@ def start(
         data[ALL_OF_AT_FIELD] = at
     if verified_em_route is not None:
         data.update({VERIFIED_EM_ROUTE: verified_em_route, EM_FAMILY_FIELD: verified_em_route.get("provider")})
+    route = verified_route(prior) or verified_route(data)
+    if route is not None:
+        inherited = prior.get("request_generation")
+        if inherited is None and request_generation is None:
+            predecessors = [data.get(key) for key in (RESUMED_FROM_FIELD, CHAIN_PARENT_FIELD, SUPERSEDES_FIELD)]
+            for predecessor in predecessors:
+                if isinstance(predecessor, str) and safe_id(predecessor):
+                    parent = read_run(run_dir(repo_root, predecessor)) or {}
+                    if verified_route(parent) == route and parent.get("request_generation"):
+                        inherited = parent["request_generation"]
+                        break
+        if inherited or request_generation:
+            data["request_generation"] = inherited or request_generation
     _write_run(dir_, data)
     if chain_parent is not None:
         parent_dir = run_dir(repo_root, chain_parent)
@@ -3157,7 +3174,21 @@ def start(
         if held is not None and run_id not in (named if isinstance(named, list) else []):
             _write_run(earlier_dir, {**held, SUCCESSORS_FIELD: [*(named if isinstance(named, list) else _seed_successors(held).get(SUCCESSORS_FIELD, [])), run_id]})
     _write_view(repo_root, dir_, run_id)
-    stamp_run_stage(repo_root, run_id, "minted", session_id=session_id)
+    stamp_run_stage(repo_root, run_id, "minted", session_id=session_id or (route["session_id"] if route and data.get("request_generation") else None))
+    if route is not None:
+        from coordinator_core.tui_status.session_status import SessionStatusStore, registered_session_owner
+
+        try:
+            generation = (read_run(dir_) or {}).get("request_generation")
+            owner = registered_session_owner(route["session_id"]) if generation else None
+            if owner is not None:
+                SessionStatusStore().bind_request_run(
+                    owner, repo_root, generation, run_id,
+                    predecessors=tuple(data[key] for key in (RESUMED_FROM_FIELD, CHAIN_PARENT_FIELD, SUPERSEDES_FIELD)
+                                       if isinstance(data.get(key), str)),
+                )
+        except (OSError, ValueError, TypeError, RuntimeError):
+            pass
     return dir_
 
 

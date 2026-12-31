@@ -121,3 +121,46 @@ def test_unsafe_run_key_refused(tmp_path: Path) -> None:
 def test_negated_note_does_not_rule(tmp_path: Path, note) -> None:
     _notes(tmp_path, RUN, [note])
     assert ruled_pre_existing(tmp_path, RUN, [T]) == {}
+
+
+def test_a_note_naming_a_vitest_test_as_the_runner_prints_it_still_rules_it(tmp_path: Path) -> None:
+    _notes(tmp_path, RUN, ["src/a.test.ts > math > adds is pre-existing"])
+    assert list(ruled_pre_existing(tmp_path, RUN, ["src/a.test.ts::math > adds"])) == ["src/a.test.ts::math > adds"]
+    assert ruled_pre_existing(tmp_path, RUN, ["src/a.test.ts::math", "web/src/b.test.ts::math > adds"]) == {}
+
+
+def test_a_ruling_on_a_longer_title_does_not_rule_the_test_whose_title_begins_it(tmp_path: Path) -> None:
+    _notes(tmp_path, RUN, ["src/a.test.ts > adds numbers is pre-existing"])
+    ids = ["src/a.test.ts::adds", "src/a.test.ts::adds numbers"]
+    assert list(ruled_pre_existing(tmp_path, RUN, ids)) == ids[1:]
+    assert ruled_pre_existing(tmp_path, RUN, ids[:1]) == {}
+    _notes(tmp_path, RUN, ["pre-existing: src/a.test.ts::adds numbers, src/a.test.ts::subtracts"])
+    assert ruled_pre_existing(tmp_path, RUN, ids[:1]) == {}
+    assert list(ruled_pre_existing(tmp_path, RUN, ids[1:])) == ids[1:]
+
+
+@pytest.mark.parametrize("sep", ["::", " > "])
+@pytest.mark.parametrize("title, longer", [
+    ("config", "config is valid"),
+    ("saves", "saves and reloads"),
+    ("total", "total (rounded)"),
+    ("total", "total - rounded"),
+    ("total", "total as text"),
+    ("config", "config is red-black"),
+    ("config", "config is red when broken"),
+    ("parses 1", "parses 1.5"),
+])
+@pytest.mark.parametrize("note", ["{}, pre-existing", "{} is pre-existing", "pre-existing: `{}`", "pre-existing: {}"])
+def test_a_ruling_on_a_longer_title_leaves_the_shorter_one_red(tmp_path: Path, sep, title, longer, note) -> None:
+    _notes(tmp_path, RUN, [note.format(f"src/a.test.ts{sep}{longer}")])
+    ids = [f"src/a.test.ts::{title}", f"src/a.test.ts::{longer}"]
+    assert list(ruled_pre_existing(tmp_path, RUN, ids)) == ids[1:]
+
+
+@pytest.mark.parametrize("note", [
+    "src/a.test.ts > adds is pre-existing", "src/a.test.ts::adds was red, pre-existing", "src/a.test.ts::adds is pre-existing on main", "pre-existing: `src/a.test.ts::adds`",
+    "pre-existing (src/a.test.ts > adds)", "src/a.test.ts::adds: pre-existing", "src/a.test.ts::adds\npre-existing",
+])
+def test_a_ruling_that_ends_the_title_plainly_counts(tmp_path: Path, note) -> None:
+    _notes(tmp_path, RUN, [note])
+    assert list(ruled_pre_existing(tmp_path, RUN, ["src/a.test.ts::adds"])) == ["src/a.test.ts::adds"]

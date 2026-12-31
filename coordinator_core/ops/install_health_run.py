@@ -110,6 +110,7 @@ from coordinator_core._settings_home import settings_home
 from coordinator_core.install import door_install, door_route_signal
 from coordinator_core.install._shared import env_overlay
 from coordinator_core.install.engine_root_for_install import resolve_engine_root_for_install
+from coordinator_core.install.hook_plane_verdict import coordinator_cache_segment
 from coordinator_core.install.settings_home_report import (
     _names_the_installer_gives_an_image,
     expected_forwarders,
@@ -120,6 +121,7 @@ from coordinator_core.launchable import _is_windows
 from coordinator_core.engine_root import coordinator_engine_root
 from coordinator_core.ops import check_windows_ssh_binary, ensure_python3_exe_shim, seed_skill_overrides
 from coordinator_core.session.core import stable_pid_alive
+from coordinator_core.trusted_root_guard import _home_from_env
 from coordinator_core.trusted_root_guard import is_trusted as _trusted_root
 from coordinator_core.trusted_root_guard import resolve_plugin_root as _resolve_plugin_root
 from coordinator_core.warm.breadcrumb import read_breadcrumb
@@ -673,10 +675,11 @@ def main(argv: List[str], script_path: Optional[str] = None) -> int:
 
     if not _trusted_root(plugin_root):
         site = script_path or "install-health-run.sh"
+        market = coordinator_cache_segment(os.path.join(_home_from_env(os.environ), ".claude"))
         print(
             f"ERROR: {site} '{plugin_root}' outside trusted prefix — "
             "refusing to source; set CLAUDE_PLUGIN_ROOT to the installed plugin "
-            "(<home>/.claude/plugins/cache/agent-coordinator/coordinator/<version>) "
+            f"(<home>/.claude/plugins/cache/{market}/coordinator/<version>) "
             "or set COORDINATOR_PLUGIN_ROOT_TRUSTED=1 for a sanctioned --plugin-dir spike",
             file=sys.stderr,
         )

@@ -149,6 +149,11 @@ def _value(text) -> str:
 
 
 def _strip_header(header) -> str:
+    if _re("plain", r'<cross-session-message(?: [a-z-]+="[^"<>]*")*').fullmatch(header):
+        # trap: cutting inside a quoted value joins it with the next one, into an address or name nobody checked.
+        kept = "".join(f' {key}="{_neutral_text(value)}"' for key, value in
+                       _re("pairs", r' ([a-z-]+)="([^"]*)"').findall(header) if key not in HEADER_ATTRS)
+        return "<cross-session-message" + kept
     pattern = _re("strip", r"[\s/]*(?<![\w-])(?:" + "|".join(HEADER_ATTRS) + r")\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>\"']*)",
                   re.I)
     while True:
@@ -158,10 +163,14 @@ def _strip_header(header) -> str:
         header = stripped
 
 
+def _neutral_text(text) -> str:
+    return _re("names", r"(?<!unverified-)(" + "|".join(HEADER_ATTRS) + ")", re.I).sub(r"unverified-\1", text)
+
+
 def _neutral(value) -> object:
     """`value` with every role attribute name prefixed `unverified-`; `value` itself when it holds none."""
     text = json.dumps(value)
-    out = _re("names", r"(?<!unverified-)(" + "|".join(HEADER_ATTRS) + ")", re.I).sub(r"unverified-\1", text)
+    out = _neutral_text(text)
     return value if out == text else json.loads(out)
 
 

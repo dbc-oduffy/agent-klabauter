@@ -11,6 +11,7 @@ from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
 from .test_ask_run_product_commit import _REVIEWED, _SID, RUN, _git, _put, _write, repo  # noqa: F401 -- fixture
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -39,7 +40,9 @@ def _tracked_seed(repo) -> None:
 def test_requirement_named_undeclared_file_widens_and_lands_other_stays_unstaged(repo):  # noqa: F811
     _tracked_seed(repo)
     rl.revise(repo, RUN, verbatim=f"make {NAMED}::test_x pass")
-    _put(repo, NAMED, "def test_x():\n    assert True\n")
+    journaled_write(repo, RUN, NAMED, "def test_x():\n    assert True\n")
+    journaled_write(repo, RUN, OTHER, "o = 1\n")
+    _put(repo, NAMED, "def test_x():\n    assert True\n")  # same-size rewrite: git may not see it otherwise
     _put(repo, OTHER, "o = 1\n")
     run_dir = repo / RUN_DIR_ROOT / RUN
 
@@ -59,7 +62,7 @@ def test_requirement_named_undeclared_file_widens_and_lands_other_stays_unstaged
 
 def test_unnamed_undeclared_file_is_never_widened(repo):  # noqa: F811
     _tracked_seed(repo)
-    _put(repo, NAMED, "def test_x():\n    assert True\n")
+    journaled_write(repo, RUN, NAMED, "def test_x():\n    assert True\n")
     run_dir = repo / RUN_DIR_ROOT / RUN
 
     _call(repo)
@@ -81,6 +84,8 @@ def test_requirement_named_but_sizing_excluded_file_is_never_widened(repo):  # n
     _git(repo, "add", SIZING)
     _git(repo, "commit", "-q", "-m", "sizing excludes other")
     rl.revise(repo, RUN, verbatim=f"make {NAMED}::test_x pass; do not touch {OTHER}")
+    journaled_write(repo, RUN, NAMED, "def test_x():\n    assert True\n")
+    journaled_write(repo, RUN, OTHER, "o = 1\n")
     _put(repo, NAMED, "def test_x():\n    assert True\n")
     _put(repo, OTHER, "o = 1\n")
     run_dir = repo / RUN_DIR_ROOT / RUN

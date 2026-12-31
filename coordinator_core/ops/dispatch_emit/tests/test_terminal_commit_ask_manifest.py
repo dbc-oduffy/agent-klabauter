@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import write_baseline
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -28,11 +29,12 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("unsplit_landing", "no_ambient_session")]
 
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 _REVIEWED = reviewed()
 
 
 def _git(args, cwd: Path) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )
@@ -77,8 +79,8 @@ def _call(repo: Path, script_text: str) -> dict:
 
 def test_manifest_sourced_request_commits_done_chunk_paths(repo):
     baseline = write_baseline.capture(repo, ["a.py"])
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     manifest = _stage(repo, baseline=baseline)
+    journaled_write(repo, "run1", "a.py", "a\n")
     out = _call(repo, f"// emitted\n{ASK_MANIFEST_MARKER}{manifest}\n")
     assert out["committed"] is True
     assert out["chunks_committed"] == ["C1"]
@@ -90,8 +92,8 @@ def test_manifest_sourced_request_commits_done_chunk_paths(repo):
 
 
 def test_withheld_rows_each_read_their_own_reason(repo):
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     manifest = _stage(repo)
+    journaled_write(repo, "run1", "a.py", "a\n")
     manifest_file = repo / RUN_DIR_ROOT / "run1" / "manifest.json"
     data = json.loads(manifest_file.read_text(encoding="utf-8"))
     data["gated"] = [
@@ -114,8 +116,8 @@ def test_withheld_rows_each_read_their_own_reason(repo):
 
 
 def test_both_markers_refuses(repo):
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     manifest = _stage(repo)
+    journaled_write(repo, "run1", "a.py", "a\n")
     inline = render_marker(CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=("a.py",)),)))
     out = _call(repo, f"{inline}\n{ASK_MANIFEST_MARKER}{manifest}\n")
     assert out["committed"] is False
@@ -148,13 +150,13 @@ def test_marker_path_escaping_run_root_refuses(repo):
 
 
 def test_manifest_under_the_record_root_is_admitted(repo):
-    (repo / "a.py").write_text("a\n", encoding="utf-8")
     _stage(repo)
     record_dir = repo / RECORD_DIR_ROOT / "run1"
-    record_dir.mkdir(parents=True)
+    record_dir.mkdir(parents=True, exist_ok=True)
     (record_dir / "manifest.json").write_text(
         (repo / RUN_DIR_ROOT / "run1" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
     )
+    journaled_write(repo, "run1", "a.py", "a\n")
     out = _call(repo, f"{ASK_MANIFEST_MARKER}{RECORD_DIR_ROOT}/run1/manifest.json\n")
     assert out["committed"] is True, out
 

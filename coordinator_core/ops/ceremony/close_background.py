@@ -737,22 +737,45 @@ def _landed_row_shas(ctx: JobContext, shas: Sequence[str], rows: Mapping[str, di
     return out
 
 
-def _land_if_withheld(text: str, root: "Optional[Path]" = None) -> str:
-    """``text`` with the plan's status advanced to ``landed`` when every open row is withheld behind an
-    uncleared gate or ``needs_slot`` (the rung ``roadmap.plan_gate`` counts as coded); else unchanged."""
-    from coordinator_core.ops.dispatch_emit.spine_read import coded_or_withheld
-    from coordinator_core.roadmap.blitz_land import LandingRefused, _read_field, _set_field
+def _finished_row_shas(
+    ctx: JobContext, shas: Sequence[str], plan_text: str, rows: Mapping[str, dict], skip: set
+) -> dict:
+    """``{open row id: (sha, detail or None)}`` for each row ``landed_run_rows.finished_rows`` credits to
+    this run's recorded landing: the first of *shas* that changed one of its paths, or the terminal commit
+    with a no-op detail for a row that declares no writes."""
+    from coordinator_core.ops.dispatch_emit import plan_row_coding as prc
+    from coordinator_core.ops.dispatch_emit.halted_run_landed import _changed_by_sha
+    from coordinator_core.ops.dispatch_emit.landed_run_rows import finished_rows
 
-    if (_read_field(text, "status") or "").lower() not in ("draft", "reviewed", "approved", "executing"):
-        return text
-    if not coded_or_withheld(text, root):
-        return text
-    crlf = "\r\n" in text
-    try:
-        new = _set_field(text.replace("\r\n", "\n"), "status", "landed")
-    except LandingRefused:
-        return text
-    return new.replace("\n", "\r\n") if crlf else new
+    changed = _changed_by_sha(ctx.root, list(shas))
+    ordered = [*(s for s in shas if s != ctx.terminal_sha), ctx.terminal_sha]
+    done = finished_rows(
+        ctx.root, run_close.bare_run_id(ctx.run_id), plan_text, set().union(*changed.values()), ordered
+    )
+
+    def _norm(value: Any) -> list:
+        return [str(p).replace("\\", "/").rstrip("/").casefold() for p in ([value] if isinstance(value, str) else value or [])]
+
+    out: dict = {}
+    for rid, kind in done.items():
+        if rid in skip:
+            continue
+        if kind == "noop":
+            out[rid] = (ctx.terminal_sha, prc.NOOP_DETAIL)
+            continue
+        files, dirs = set(_norm(rows[rid].get("writes"))), tuple(d + "/" for d in _norm(rows[rid].get("writes_under")))
+        for s in shas:
+            if any(p in files or p.startswith(dirs) for p in changed[s]):
+                out[rid] = (s, None)
+                break
+    return out
+
+
+def _land_if_withheld(text: str, root: "Optional[Path]" = None) -> str:
+    """``landed_run_rows.land_if_rows_closed``: ``text`` advanced to ``landed`` when no open row is left to code."""
+    from coordinator_core.ops.dispatch_emit.landed_run_rows import land_if_rows_closed
+
+    return land_if_rows_closed(text, root)
 
 
 def _coded_stamp(ctx: JobContext) -> LegResult:
@@ -785,6 +808,9 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
     groups: dict = {}  # (sha, detail or None) -> {run-plan row id}
     for rid, rsha in from_record.items():
         groups.setdefault((rsha, None), set()).add(rid)
+    if landed:
+        for rid, key in _finished_row_shas(ctx, landed, text, rows, set(credited) | set(from_record)).items():
+            groups.setdefault(key, set()).add(rid)
     undecided: list = []
     for cid in credited:
         paths = [w for w in (rows.get(cid, {}).get("writes") or []) if isinstance(w, str) and w]
@@ -839,6 +865,8 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
     from coordinator_core.session.claimed_write import replace_text
 
     coded = 0
+    # The run's own plan gets the status step even with no row to flip: the landing may have coded them already.
+    coding.setdefault(plan_rel, [])
     for plan, steps in sorted(coding.items()):
         original = _read(ctx, plan)
         if original is None:
@@ -850,10 +878,12 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
                 flipped_all.update(flipped)
         except SpineWriteRefused as exc:
             return _leg("failed", f"{plan}: stamped spine refused: {exc}", ctx)
-        if not flipped_all:
+        if not flipped_all and plan != plan_rel:
             continue
         if plan != plan_rel or not ctx.withheld_wait:
             updated = _land_if_withheld(updated, ctx.root)
+        if updated == original:
+            continue
         invalid = check_plan_tasks_source(updated)
         if invalid is not None and check_plan_tasks_source(original) is None:
             return _leg("failed", f"{plan}: stamped spine fails schema: {invalid}", ctx)
@@ -1009,6 +1039,18 @@ def _plan_flip(ctx: JobContext) -> LegResult:
     if engine["status"] not in ("pass", "not_possible", "not_applicable"):
         reason = str(engine.get("reason") or f"engine falsifier {engine['status']}")
         return _leg("failed", f"{reason}; {engine['next']}" if engine.get("next") else reason, ctx)
+    # A pass that came from a command holds only while what it judged is unchanged.
+    if engine["status"] == "pass" and ("how" in engine or "blobs" in engine):
+        from coordinator_core.ops.dispatch_emit import falsifier_job
+
+        paths = falsifier_job.declared_paths(ctx.root, run_close.bare_run_id(ctx.run_id), plan_rel)
+        stale = falsifier_job.stale_reason(ctx.root, engine, engine.get("how"), paths)
+        if stale:
+            return _leg(
+                "failed",
+                f"{stale}; call dispatch.terminal_commit with {{plan_path, run_id}} to run the falsifier again",
+                ctx,
+            )
 
     import contextlib
     import io

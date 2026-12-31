@@ -457,6 +457,7 @@ def _real_args(tmp_path: Path, repo: Path) -> list[str]:
     return ["--from-task-output", str(_task_output(tmp_path)), "--tests", "test_a.py", "--repo-root", str(repo), "--detached-child"]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the launcher hangs; the bound must end it")
 def test_hung_launcher_ends_as_error_verdict_within_the_bound(repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
@@ -2082,3 +2083,37 @@ def test_the_ask_shape_zero_items_then_one_passed_polls_a_typed_verdict_at_once(
     assert _poll(repo, tmp_path) == 2
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["status"] == "error" and record["zero_run_cause"] == "test_infra_failure"
+
+
+def test_launch_plan_foreign_wrapper_command_runs_under_the_declared_pin(repo, tmp_path, monkeypatch) -> None:
+    pin = _distinct_pin(tmp_path, monkeypatch)
+    monkeypatch.delenv("COORDINATOR_FAST_TEST_CMD")
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "run-tests.py").write_text("", encoding="utf-8")
+    _declare(repo, fast_test_cmd='"python3 scripts/run-tests.py"', targeted_test_python=f'"{pin}"')
+    base, _groups = retest_targeted._launch_plan(repo, ["test_a.py"])
+    assert base[:2] == [pin, "scripts/run-tests.py"]
+    (repo / "coordinator.local.md").write_text('---\nfast_test_cmd: "python3 scripts/run-tests.py"\n---\n', encoding="utf-8")
+    base, _groups = retest_targeted._launch_plan(repo, ["test_a.py"])
+    assert base[0] != pin and base[1] == "scripts/run-tests.py"
+
+
+def test_a_real_pass_records_passes_and_skips_by_repo_path(tmp_path, monkeypatch) -> None:
+    from coordinator_core.testing import spawn_depth
+
+    monkeypatch.delenv(spawn_depth.ENV_KEY, raising=False)
+    monkeypatch.setenv("COORDINATOR_FAST_TEST_CMD", "python -m pytest -q")
+    body = "import pytest\n\ndef test_a():\n    {}\n\n@pytest.mark.parametrize('x', ['a b'])\ndef test_b(x):\n    pass\n"
+    for where, first in (("tests", "pass"), ("sub/tests", "pytest.skip('no data file')")):
+        (tmp_path / where).mkdir(parents=True)
+        (tmp_path / where / "test_s.py").write_text(body.format(first), encoding="utf-8")
+    (tmp_path / "sub" / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    log = tmp_path / "l.log"
+    result = retest_targeted._run_pass(
+        retest_targeted._run_argv, tmp_path, ["tests/test_s.py", "sub/tests/test_s.py"], log, time.monotonic() + 60)
+    assert result[0] == "pass", log.read_text(encoding="utf-8")
+    record: dict = {}
+    retest_targeted._stamp_session_facts(record, log, True, result[2], tmp_path)
+    assert sorted(record["passed_tests"]) == [
+        "sub/tests/test_s.py::test_b[a b]", "tests/test_s.py::test_a", "tests/test_s.py::test_b[a b]"]
+    assert record["skips"] == [{"file": "sub/tests/test_s.py", "line": 4, "count": 1, "reason": "no data file"}]

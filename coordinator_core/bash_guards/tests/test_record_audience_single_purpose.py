@@ -7,8 +7,8 @@ import pytest
 
 from coordinator_core.bash_guards import block_noncanonical_branch_creation as noncanonical
 from coordinator_core.bash_guards import guard_no_optional_locks as locks
+from coordinator_core.bash_guards import guard_powershell_via_bash as ps_via_bash
 from coordinator_core.bash_guards import guard_reap_stale_git_lock as reap
-from coordinator_core.bash_guards import guard_repo_setup_claude_home_refusal as claude_home_refusal
 from coordinator_core.bash_guards import p4_verb_fence as p4_fence
 from coordinator_core.guard_messages.alternative_record import (
     AlternativeRecord,
@@ -16,7 +16,6 @@ from coordinator_core.guard_messages.alternative_record import (
 from coordinator_core.guard_messages.testing import envelope_of
 
 
-_CLAUDE_HOME_SCAFFOLD = "python3 -m coordinator_core.install.scaffold_structure --manifest-root x"
 
 
 def _fire(name: str, mp, tmp_path: Path):
@@ -26,20 +25,16 @@ def _fire(name: str, mp, tmp_path: Path):
         mp.setattr(noncanonical, "_is_hazard_repo", lambda root: True)
         p = lambda c: {"tool_name": "Bash", "tool_input": {"command": c}, "cwd": "/repo"}
         return noncanonical.check(p("git checkout -b fix/foo")), noncanonical.check(p("git status"))
+    if name == "powershell":
+        p = lambda c: {"tool_name": "Bash", "tool_input": {"command": c}}
+        return (
+            ps_via_bash.check(p('powershell -Command "Write-Host $HOME"')),
+            ps_via_bash.check(p("powershell -Command 'Write-Host $HOME'")),
+        )
     if name == "p4":
         mp.setattr(p4_fence, "_is_p4_gated", lambda cwd: True)
         p = lambda c: {"tool_name": "Bash", "tool_input": {"command": c}, "cwd": "/repo"}
         return p4_fence.check(p("p4 submit -c 1")), p4_fence.check(p("echo hi"))
-    if name == "claude_home":
-        home = tmp_path / "home"
-        claude_home = home / ".claude"
-        claude_home.mkdir(parents=True)
-        env = {"HOME": str(home), "USERPROFILE": str(home)}
-        p = lambda c, cwd: {"tool_name": "Bash", "tool_input": {"command": c}, "cwd": str(cwd), "env": env}
-        return (
-            claude_home_refusal.check(p(_CLAUDE_HOME_SCAFFOLD, claude_home)),
-            claude_home_refusal.check(p(_CLAUDE_HOME_SCAFFOLD, tmp_path)),
-        )
     p = lambda c: {"tool_name": "Bash", "tool_input": {"command": c}}
     return locks.check_git_no_optional_locks("git status", "s", payload=p("git status")), locks.check_git_no_optional_locks(
         "git log", "s", payload=p("git log")
@@ -48,8 +43,8 @@ def _fire(name: str, mp, tmp_path: Path):
 
 _EM_SPEAKING = [
     ("noncanonical", "deny"),
+    ("powershell", "advisory"),
     ("p4", "deny"),
-    ("claude_home", "deny"),
     ("locks", "rewrite"),
 ]
 

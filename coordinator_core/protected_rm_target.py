@@ -10,7 +10,7 @@ unrecoverable loss, so these targets are refused without the engine. The refusal
 target, never on the missing answer; every other recursive delete stays allowed with the not-evaluated note.
 
 Invariant: `native_refusal` refuses nothing the engine's guard allows; when in doubt it answers None.
-trap: runs exactly when engine imports are broken, so it must import nothing from the engine.
+trap: runs exactly when engine imports are broken, so no refusal of a target on this box may need an engine import.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import re
 import stat
 import sys
 import time
+from types import ModuleType
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 #: A final component that matches everything in its directory.
@@ -51,16 +52,146 @@ _PREFIX_VALUE_FLAGS = {
 }
 _POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 _PS_HOSTS = frozenset({"powershell", "pwsh"})
-_BRACE_GROUP_RE = re.compile(r"^(.*?)\{([^{}]*,[^{}]*)\}(.*)$", re.DOTALL)
+_BRACE_GROUP_RE = re.compile(
+    r"(?<!\$)\{([^{}]*,[^{}]*|(?:[A-Za-z]\.\.[A-Za-z]|-?[0-9]+\.\.-?[0-9]+)(?:\.\.-?[0-9]+)?)\}"
+)
+_TOO_MANY = "\x00!"
 _PS_VALUE_PARAMS = ("-exclude", "-include", "-filter", "-erroraction")
 _PS_PATH_PARAMS = ("-path", "-literalpath", "-pspath", "-lp")
 _PUSHD_VERBS = frozenset({"pushd", "push-location"})
 _POPD_VERBS = frozenset({"popd", "pop-location"})
 _HERE_STRING_BODY_RE = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.DOTALL)
+_PS_PIPE_BLOCK = re.compile(
+    r"\s*(?:[\w.]+\\)?(?:foreach(?:-object)?|%|where(?:-object)?|\?)\s*(?:-process\s*)?", re.I,
+)
+
+
+# Mark literal shell characters until the consuming verb is known. PowerShell
+# expands even a quoted -Path, whereas -LiteralPath does no matching.
+_QUOTED_META = {"*": "\x00s", "?": "\x00q", "[": "\x00b", "{": "\x00c"}
+_QUOTED_REF = "\x00v"
+_GLOB = re.compile(r"[*?\[]")
+
+
+def _quote_pattern(value: str) -> str:
+    for char, mark in _QUOTED_META.items():
+        value = value.replace(char, mark)
+    return value
+
+
+def _plain(value: str) -> str:
+    if "\x00" in value:
+        for char, mark in _QUOTED_META.items():
+            value = value.replace(mark, char)
+        value = value.replace(_QUOTED_REF, "")
+    return value
+
+
+class _WildcardScan:
+    """One budget shared by all operands, including those inside a shell command."""
+
+    def __init__(self):
+        self.entries = 4096
+        self.matches = 64
+        self.scans = 64
+        self.roots = None
+
+    def _free(self, parent: str, physical: str, drive: str) -> bool:
+        """No enumeration for disposable children, unless there is protected storage below."""
+        key = _path_key(physical)
+        registered = self.roots.by_name
+        temps = _key_set([os.environ.get(k) for k in ("TMPDIR", "TEMP", "TMP")])
+        if os.name != "nt":
+            temps.add("/tmp")
+        disposable = registered.scratch | self.roots.build | temps
+        in_repo_scratch = key.endswith("/scratch") and os.path.exists(posixpath.dirname(physical) + "/.git")
+        if not in_repo_scratch and not any(_under(key, p) for p in disposable if not _ROOT_SPELLING_RE.match(p)):
+            return False
+        if ".git" in key.split("/") or self.roots.scratch is None:
+            return False
+        if (not in_repo_scratch and not any(_under(key, p) for p in registered.scratch)
+                and _enclosing_repo(physical)):
+            return False
+        # A settings or protected tree can itself be in tmp, including through a link.
+        sets = self.roots._with_real_paths(drive)
+        protected = (sets.trees | sets.whole | sets.listed | sets.kept | sets.repos | sets.stores
+                     | _settings_names() | _key_set(_home_paths()))
+        for place in {key, _path_key(parent)}:
+            if place in sets.durable | sets.listed_deep or any(_under(place, p) for p in sets.trees):
+                return False
+            if _is_strict_ancestor(place, protected):
+                return False
+        return True
+
+    def expand(self, target: str, base: Optional[str], ps: bool, allow_free: bool) -> Optional[List[str]]:
+        """Expand one component. A fixed suffix needs a lookup, never a second directory walk."""
+        import fnmatch
+
+        head = target[:4] if target.startswith(("//?/", "//./")) else ""
+        parts = target[len(head):].split("/")
+        slots = [i for i, name in enumerate(parts) if _GLOB.search(name)]
+        if len(slots) != 1 or len(target) > _MAX_PATH or self.scans <= 0:
+            return None
+        self.scans -= 1
+        at = slots[0]
+        path = "/".join(parts[:at])
+        if at:
+            path += "/"
+        parent = _canonical(_plain(head + path) or ".", base)
+        if parent is None or not _askable(parent):
+            return None
+        if self.roots is None:
+            self.roots = StorageRoots()
+        if _drive(parent, self.roots.mounts) is None:
+            return None
+        suffix = _plain("/".join(parts[at + 1:]))
+        mask = parts[at].replace("\x00s", "[*]").replace("\x00q", "[?]").replace("\x00b", "[[]")
+        mask = _plain(mask)
+        fold = ps or _folds(parent)
+        if fold:
+            mask = mask.casefold()
+        if not ps:
+            mask = mask.replace("[^", "[!")
+        selected = []
+        try:
+            physical = _canonical(os.path.realpath(parent))
+            drive = _drive(physical, self.roots.mounts) if physical else None
+            if not drive:
+                return None
+            if not suffix and allow_free and self._free(parent, physical, drive):
+                return []
+            with os.scandir(parent) as names:
+                for entry in names:
+                    self.entries -= 1
+                    if self.entries < 0:
+                        return None
+                    name = entry.name
+                    if not ps and name.startswith(".") and not mask.startswith("."):
+                        continue
+                    if not fnmatch.fnmatchcase(name.casefold() if fold else name, mask):
+                        continue
+                    if suffix:
+                        if not entry.is_dir():
+                            continue
+                        try:
+                            os.lstat(os.path.join(entry.path, suffix))
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                    self.matches -= 1
+                    if self.matches < 0:
+                        return None
+                    # A link in the parent is followed, a link being removed is not.
+                    selected.append(_canonical(posixpath.join(physical, name, suffix)))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except (OSError, ValueError, re.error):
+            return None
+        return selected
 
 
 def _quoted_segments(
     cmd: str, escapes: bool = True, separators: Optional[List[Tuple[str, int]]] = None,
+    mark_patterns: bool = False,
 ) -> List[List[str]]:
     """`cmd` as segments of dequoted words. Separators, comments and quotes are
     read quote-aware, so text inside a quoted argument never becomes a command.
@@ -70,6 +201,8 @@ def _quoted_segments(
         separators[:] = [("", 0)]
     word: Optional[str] = None
     quote = ""
+    parameter = False
+    blocks: List[bool] = []
     i, n = 0, len(cmd)
     while i < n:
         c = cmd[i]
@@ -78,8 +211,19 @@ def _quoted_segments(
         if quote:
             if c == quote:
                 quote = ""
+                parameter = False
+            elif mark_patterns and c == "{" and prev == "$":
+                parameter = True
+                word += c
+            elif parameter and c == "}":
+                parameter = False
+                word += c
             elif separators is not None and quote == "'" and c == "$":
                 word += "\x00$"  # a literal dollar, restored when a shell reads this word as a command
+            elif mark_patterns and c in _QUOTED_META and not (parameter and c == "?"):
+                word += _QUOTED_META[c]
+            elif mark_patterns and separators is not None and c == "$" and (nxt.isalpha() or nxt in ("_", "{")):
+                word += _QUOTED_REF + c
             elif escapes and quote == '"' and c == "\\" and nxt == '"' and prev != ":":
                 word += nxt
                 i += 1
@@ -97,6 +241,26 @@ def _quoted_segments(
         elif c == "#" and word is None:
             while i + 1 < n and cmd[i + 1] != "\n":
                 i += 1
+        elif c in "{}" and separators is not None:
+            # Only an unquoted pipeline block changes the binding of $_.
+            # Balance other braces inside it, including those in ${name}.
+            sep, start = separators[-1]
+            if c == "{":
+                boundary = sep == "|" and _PS_PIPE_BLOCK.fullmatch(cmd, start, i) is not None
+                if boundary or blocks:
+                    blocks.append(boundary)
+            else:
+                boundary = blocks and blocks.pop()
+            if boundary:
+                if word is not None:
+                    segments[-1].append(word)
+                    word = None
+                segments.append([])
+                separators.append((c, i + 1))
+            else:
+                word = (word or "") + c
+        elif c == "\n" and separators is not None and separators[-1][0] == "|" and not segments[-1] and word is None:
+            pass
         elif c in " \t\r\n;&|()":
             if word is not None:
                 segments[-1].append(word)
@@ -109,7 +273,7 @@ def _quoted_segments(
             word = (word or "") + c
         i += 1
     if quote and escapes:
-        return _quoted_segments(cmd, escapes=False, separators=separators)
+        return _quoted_segments(cmd, escapes=False, separators=separators, mark_patterns=mark_patterns)
     if word is not None:
         segments[-1].append(word)
     return segments
@@ -191,15 +355,42 @@ def _recursive_operands(verb: str, args: List[str]) -> List[str]:
     return operands if recursive else []
 
 
+def _brace_items(body: str) -> List[str]:
+    if "," in body:
+        return body.split(",", 64)
+    first, last, *stride = body.split("..")
+    if max(map(len, (first, last, *stride))) > 18:
+        return []
+    number = not first[0].isalpha()
+    a, b = map(int if number else ord, (first, last))
+    direction = 1 if b >= a else -1
+    step = abs(int(stride[0])) if stride else 1
+    choices = range(a, b + direction, (step or 1) * direction)
+    if len(choices) > 64:
+        return []
+    if not number:
+        return [chr(i) for i in choices]
+    padded = re.match("-?0[0-9]", first) or re.match("-?0[0-9]", last)
+    width = max(len(first), len(last)) if padded else 0
+    return [str(i).zfill(width) for i in choices]
+
+
 def _brace_alternatives(word: str) -> List[str]:
-    """`a{b,c}` as its bash expansion; past 64 words the rest stay unexpanded."""
+    """Expand Bash lists and ranges before filename matching, up to 64 alternatives."""
+    if "{" not in word:
+        return [word]
     done: List[str] = []
     todo = [word]
+    remaining = 64
     while todo:
         cur = todo.pop(0)
-        group = _BRACE_GROUP_RE.match(cur) if len(done) + len(todo) < 64 else None
+        group = _BRACE_GROUP_RE.search(cur)
         if group:
-            todo[:0] = [group.group(1) + alt + group.group(3) for alt in group.group(2).split(",")]
+            remaining -= 1
+            items = _brace_items(group[1])
+            if remaining < 0 or not items or len(done) + len(todo) + len(items) > 64:
+                return [_TOO_MANY]
+            todo[:0] = [cur[:group.start()] + item + cur[group.end():] for item in items]
         else:
             done.append(cur)
     return done
@@ -372,33 +563,104 @@ UNVERIFIED = "cannot verify the target"
 WRITE_OUT = "BLOCKED: cannot verify the recursive delete target. Please write the path out."
 
 
+def _beside(name: str) -> ModuleType:
+    """The module `name` from the file beside this one, for when the engine cannot be imported. It may import only the
+    standard library and, at its top, this module; raises when the file cannot be loaded either."""
+    import importlib.util
+
+    here = "coordinator_core.protected_rm_target"
+    before = sys.modules.get(here)
+    borrowed = getattr(before, "__dict__", None) is not globals()
+    if borrowed:
+        # trap: the file imports this module by its package name, which does not resolve here or is another tree's.
+        sys.modules[here] = ModuleType(here)
+        sys.modules[here].__dict__.update(globals())
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+        spec = importlib.util.spec_from_file_location("_%s_by_file" % name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if borrowed:
+            sys.modules.pop(here, None)
+            if before is not None:
+                sys.modules[here] = before
+
+
+class _NoBindings:
+    """Stands in for `_rm_indirect.Bindings` where that file cannot be loaded: the home folder is known, any other
+    variable or piped name is one that cannot be verified, and an operand written out is judged as ever.
+    `lost`: a `cd` went where no one can tell, so a relative operand behind it cannot be verified either."""
+
+    unknown = lost = False
+
+    def remember(self, *_segment: object) -> None:
+        pass
+
+    def expand(self, word: str, ps: bool = False) -> List[str]:
+        word = word.replace(_QUOTED_REF, "")
+        if "$" not in _HOME_PREFIX_RE.sub("", word):
+            return [word]
+        self.lost = True
+        return [_TOO_MANY]
+
+    def source(self, _words: List[str], _ps: bool) -> List[str]:
+        self.unknown = True
+        return []
+
+    def paths(self, word: str, ps: bool) -> List[str]:
+        """`word` when only the home folder is in it. A quoted dollar is no variable and names no path to judge."""
+        if "$" not in word.replace("\x00$", ""):
+            return []
+        found = self.expand(word, ps)
+        self.unknown = self.unknown or found == [_TOO_MANY]
+        return [] if found == [_TOO_MANY] else found
+
+
+def _bindings(env: Optional[Mapping[str, str]]):
+    """What the variables of a command hold: `_rm_indirect.Bindings`, or its stand-in."""
+    try:
+        try:
+            from coordinator_core._rm_indirect import Bindings
+        except Exception:  # noqa: BLE001 -- a half-written engine can raise anything
+            Bindings = _beside("_rm_indirect").Bindings
+        return Bindings(env)
+    except Exception:  # noqa: BLE001 -- the verdict on the operands written out still follows
+        return _NoBindings()
+
+
 def protected_target(
     cmd: str, session_cwd: str, judge: Callable[..., Optional[str]], base: Optional[str] = FROM_SESSION, depth: int = 0,
     askable: Callable[[str], bool] = _statable, texts: Tuple[str, ...] = (), finds: bool = False,
     lifted: Optional[Callable[..., Optional[str]]] = None,
     indirect: Optional[List[Tuple[str, str, bool]]] = None, env: Optional[Mapping[str, str]] = None,
+    patterns: Optional[_WildcardScan] = None,
 ) -> Optional[Tuple[str, str]]:
     """(operand as typed, reason) for the first recursive removal in `cmd` that
     names a protected directory or the contents of one, else None. Follows `cd`
     within the command and into `sh -c`/`pwsh -Command` text. `base` is the directory
     the command starts in; None when unknown, which leaves relative operands unjudged.
-    No process start and no directory listing. `judge(canonical, contents, texts)` gives the reason or None;
+    No process start. A selective wildcard reads one directory within the shared budget. `judge(canonical, contents, texts)` gives the reason or None;
     `texts` are the command and the `sh -c` texts around this removal that the guard reads as commands too.
     `askable` says whether a path may be looked up on disk. With `finds` it judges the start folders of every
     `find` that deletes, as `rm -rf` of what is in them, and no other removal; `lifted` replaces `_find_reason`."""
     texts = texts or (cmd,)
+    # The engine revisits an unwrapped shell body without a base. Its relative
+    # paths have already been judged from the outer command's directory.
+    recheck = base is None and depth == 0
     if base == FROM_SESSION:
         base = _canonical(session_cwd)
     stack: List[Optional[str]] = []
     pushed: List[Optional[str]] = []
     scope = None
     if indirect is not None and ("$" in cmd or "|" in cmd):
-        from coordinator_core._rm_indirect import Bindings
-
-        scope = Bindings(env)
+        scope = _bindings(env)
     separators: List[Tuple[str, int]] = []
     body = _HERE_STRING_BODY_RE.sub(" ", cmd)
-    segments = _quoted_segments(body, separators=separators if scope else None)
+    if patterns is None and indirect is not None:
+        patterns = _WildcardScan()
+    segments = _quoted_segments(body, separators=separators if scope else None, mark_patterns=not finds)
     for at, words in enumerate(segments):
         closed = False  # behind `case x)` the guard sees no shell at the head
         if words[:1] == ["("]:
@@ -426,18 +688,18 @@ def protected_target(
             if scope and dest and "$" in dest[0]:
                 choices = scope.expand(dest[0], verb in ("set-location", "sl", "push-location"))
                 dest = choices if len(choices) == 1 and "\x00" not in choices[0] else []
-            raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], dest[0]) if dest else "-"
+            raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], _plain(dest[0])) if dest else "-"
             base = None if raw == "-" or re.search(r"[$%`*?]", raw) else _canonical(raw, base)
             base = base if base and len(base) < _MAX_PATH else None
             continue
         if verb in _POSIX_SHELLS or verb in _PS_HOSTS:
             nested = _nested_command(verb, args) if depth < 4 else None
             if nested:
-                nested = nested.replace("\x00$", "$")
+                nested = _plain(nested).replace("\x00$", "$")
             found = protected_target(
                 nested, session_cwd, judge, here, depth + 1, askable,
                 texts + (nested,) if not closed and _heads_a_shell(words) else texts, finds, lifted,
-                indirect, env,
+                indirect, env, patterns,
             ) if nested else None
             if found:
                 return found
@@ -450,7 +712,8 @@ def protected_target(
         else:
             continue
         ps = verb != "rm" or any(a.lower().startswith("-rec") for a in args)
-        targets = [(o, o, False) for o in operands]
+        original = set(args) if not ps and any("{" in arg for arg in args) else None
+        targets = [(o, o, original is not None and o not in original) for o in operands]
         if scope:
             via_pipe = separator == "|" and (
                 (ps and not operands) or "xargs" in words[:len(words) - len(args)]
@@ -465,18 +728,29 @@ def protected_target(
                 if "$" in word and not substitution:
                     targets.extend((word, path, True) for path in scope.paths(word, ps))
                 else:
-                    targets.append((word, word, False))
-            targets.extend((word, path, True) for word in feed for path in scope.paths(word, ps))
+                    targets.append((word, word, original is not None and word not in original))
+            for word in feed:
+                for item in ([word] if ps else _brace_alternatives(word)):
+                    targets.extend((word, path, True) for path in scope.paths(item, ps))
+        literal = ps and any(arg.lower().partition(":")[0] in ("-literalpath", "-lp", "-pspath") for arg in args)
         for operand, value, resolved in targets:
+            if value == _TOO_MANY and patterns is not None:
+                return "", UNVERIFIED
             if finds and _FIND_ROOT_RE.fullmatch(operand):
                 return operand, _FIND_ROOT
-            shown = value.rstrip("`")
-            if shown.count("}") > shown.count("{"):
+            operand = _plain(operand)
+            shown = (_plain(value) if ps else value).rstrip("`")
+            if literal:
+                shown = _quote_pattern(shown)
+            if shown.count("}") > _plain(shown).count("{"):
                 shown = shown.rstrip("}")
             raw = _HOME_PREFIX_RE.sub(lambda _m: (_home_paths() or ["~"])[0], shown)
             if not raw or "$" in raw or "`" in raw or raw.startswith("~") or re.search(r"%\w+%", raw):
                 continue
             parts = raw.replace("\\", "/").split("/")
+            # Keep the established whole-folder check, including quoted Windows forms.
+            if not literal and not ps and "\x00" in raw:
+                parts = [_plain(part) if _CONTENTS_GLOB_RE.match(_plain(part)) else part for part in parts]
             contents = False
             while parts and (_CONTENTS_GLOB_RE.match(parts[-1]) or (contents and not parts[-1] and len(parts) > 1)):
                 contents = True
@@ -487,27 +761,35 @@ def protected_target(
             target = "/".join(parts)
             if contents and not target:
                 target = "/" if raw.startswith(("/", "\\")) else "."
-            if re.search(r"[*?\[]", target.replace("//?/", "")):
-                continue
-            canonical = _canonical(target, here)
-            if canonical is None:
-                if scope and resolved:
-                    scope.unknown = True
-                continue
-            if resolved and indirect is not None:
-                indirect.append((operand, canonical, contents))
-            # A resolved operand has already been read by the same walker in the engine.
-            reason = judge(canonical, contents or finds, () if resolved else texts)
-            if finds:
-                reason = (lifted or _find_reason)(reason, canonical, narrowed, lambda parent: judge(parent, True, texts))
-            # A link without a trailing slash is unlinked, never followed.
-            if (
-                reason and reason not in _LINK_COUNTS and not contents and not follows and not raw.endswith(("/", "\\"))
-                and askable(canonical) and os.path.islink(canonical)
-            ):
-                continue
-            if reason:
-                return operand, reason
+            if _GLOB.search(target.removeprefix("//?/")):
+                if patterns is None or (recheck and here is None and _canonical(target) is None):
+                    continue
+                matches = patterns.expand(target, here, ps, not contents and not raw.endswith(("/", "\\")))
+                if matches is None:
+                    return operand, UNVERIFIED
+                resolved = True
+            else:
+                canonical = _canonical(_plain(target), here)
+                if canonical is None:
+                    if scope and (resolved or isinstance(scope, _NoBindings) and scope.lost):
+                        scope.unknown = True
+                    continue
+                matches = [canonical]
+            for canonical in matches:
+                if resolved and indirect is not None:
+                    indirect.append((operand, canonical, contents))
+                # A resolved operand has already been read by the same walker in the engine.
+                reason = judge(canonical, contents or finds, () if resolved else texts)
+                if finds:
+                    reason = (lifted or _find_reason)(reason, canonical, narrowed, lambda parent: judge(parent, True, texts))
+                # A link without a trailing slash is unlinked, never followed.
+                if (
+                    reason and reason not in _LINK_COUNTS and not contents and not follows and not raw.endswith(("/", "\\"))
+                    and askable(canonical) and os.path.islink(canonical)
+                ):
+                    continue
+                if reason:
+                    return operand, reason
     if scope and scope.unknown:
         return "", UNVERIFIED
     return None
@@ -790,7 +1072,7 @@ def _is_repo_root(canonical: str) -> bool:
 _POINTER_BYTES = 1500
 _REGISTRY_BYTES = 1 << 20
 _ROOT_LINE_RE = re.compile(
-    rb"^[ \t]*[\"']?(?:(?P<kind>(?:paths\.)?(?:scratch|build|durable)_root|repos\.[\w.-]+)"
+    rb"^[ \t]*[\"']?(?:(?P<kind>(?:paths\.)?(?:scratch|build|durable|tools)_root|repos\.[\w.-]+)"
     rb"|(?P<list>paths\.protected_roots)|stores\.(?P<store>[\w.-]+?)\.(?P<field>path|rebuildable))[\"']?"
     rb"[ \t]*=[ \t]*(?:(?P<open>\[)|(?P<quote>[\"'])(?P<value>.*?)(?P=quote)|(?P<bare>true|false)\b)", re.MULTILINE)
 _LIST_PART_RE = re.compile(rb"[\s,]+|#[^\n]*|\"(?P<double>[^\"\n]*)\"|'(?P<single>[^'\n]*)'")
@@ -884,10 +1166,13 @@ class _Mount(NamedTuple):
     kind: str
 
 
+def _unescape_mount(field: str) -> str:
+    """mountinfo writes a space in a mountpoint as the octal escape 040; decode those."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
 def _mounts() -> List[_Mount]:
     """Every mount, on Linux."""
-    from coordinator_core.temp_layout import _unescape_mount
-
     try:
         with open(_MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
             rows = [line.rstrip("\n").partition(" - ") for line in f]
@@ -978,7 +1263,7 @@ class _Sets(NamedTuple):
     kept: set  # paths.durable_root, build_root, scratch_root
     repos: set
     stores: set  # stores.*.path that are not rebuildable
-    durable: set
+    durable: set  # paths.tools_root is held the same way
     rebuildable: set
 
 
@@ -999,6 +1284,7 @@ class StorageRoots:
         self._no_link: set = set()
         self.mounts = _mounts() if sys.platform.startswith("linux") else []
         stores: Dict[bytes, set] = {}
+        tools: set = set()
         rebuildable: Dict[bytes, bool] = {}
         texts, unread = _registry_texts()
         for text in map(_full_names, texts):
@@ -1016,6 +1302,8 @@ class StorageRoots:
                     self.by_name.repos.update(_named(value))
                 elif line["kind"].endswith(b"durable_root"):
                     self.by_name.durable.update(_named(value))
+                elif line["kind"].endswith(b"tools_root"):
+                    tools.update(_named(value))
                 else:
                     self.by_name.kept.update(_named(value))
                     if line["kind"].endswith(b"scratch_root"):
@@ -1024,6 +1312,7 @@ class StorageRoots:
                         self.build.update(_named(value))
         if not self.by_name.durable:
             self.by_name.durable.update(_key_set([home.rstrip("/\\") + "/durable" for home in _home_paths()[:1]]))
+        self.by_name.durable.update(tools)
         self.by_name.kept.update(self.by_name.durable)
         for name, keys in stores.items():
             (self.by_name.rebuildable if rebuildable.get(name) else self.by_name.stores).update(keys)
@@ -1183,14 +1472,18 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
     walks: list = []
 
     def untracked(canonical: str) -> Optional[str]:
-        """A file of the record folder `canonical` that git does not track; no process start."""
-        from coordinator_core.bash_guards import _rm_untracked
+        """A file of the record folder `canonical` that git does not track; no process start. None too where the
+        engine's search cannot be loaded: that never costs the verdict on another target of the command."""
+        try:
+            from coordinator_core.bash_guards import _rm_untracked
 
-        folder = _rm_untracked.record_folder(canonical)
-        if folder is None:
+            folder = _rm_untracked.record_folder(canonical)
+            if folder is None:
+                return None
+            walks[:] = walks or [_rm_untracked.Untracked(ask_git=False)]
+            return walks[0].first(folder.root, folder.rel, records=True).found
+        except Exception:  # noqa: BLE001 -- a half-written engine can raise anything
             return None
-        walks[:] = walks or [_rm_untracked.Untracked(ask_git=False)]
-        return walks[0].first(folder.root, folder.rel, records=True).found
 
     def guard_reads(key: str, texts: Tuple[str, ...]) -> bool:
         for text in texts:
@@ -1256,13 +1549,23 @@ def _native_judge(session_cwd: str, finds: bool = False) -> Callable[[str, bool,
     return judge
 
 
+def _remote_refusal(cmd: str) -> Optional[str]:
+    """`remote_rm_target.remote_refusal`; None when neither the engine nor the file beside this one gives it."""
+    try:
+        try:
+            from coordinator_core.remote_rm_target import remote_refusal
+        except Exception:  # noqa: BLE001 -- a half-written engine can raise anything
+            remote_refusal = _beside("remote_rm_target").remote_refusal
+        return remote_refusal(cmd)
+    except Exception:  # noqa: BLE001 -- the verdict on this box's targets still follows
+        return None
+
+
 def refusal(cmd: str, session_cwd: str, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """The refusal text for a recursive delete in `cmd` that names a protected directory, else None."""
-    from coordinator_core.remote_rm_target import remote_refusal
-
     if len(cmd) > _MAX_COMMAND:
         return None
-    remote = remote_refusal(cmd)
+    remote = _remote_refusal(cmd)
     if remote:
         return remote
     cmd = _as_judged(cmd)

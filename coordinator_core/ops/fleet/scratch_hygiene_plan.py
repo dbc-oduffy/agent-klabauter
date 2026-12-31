@@ -3,6 +3,11 @@
 contract's action set. Nothing under ``state/queue-grind`` or ``.coordinator-local/coordinator-sessions``
 (live claims, commit ledger, run fires; ``session.reap`` owns ended sessions) is ever a candidate.
 
+``scratch/benchmark-clones`` and this repo's ``throwaway.noindex/<repo>`` folders
+(``throwaway_roots``) are not entries: their children are, and one whose name carries a live
+maker pid is ``skipped-live`` at any age. ``pytest/`` in a throwaway folder is never one, and
+each ``warm-idle-mirror/<key>`` is kept while another process holds ``<key>.lock``.
+
 ``scratch/warp/`` is not an entry: each run's directory and its ``.workflow.mjs`` and
 ``.workflow.mjs.emitted.json`` files are. An entry of an open run is ``skipped-live``
 (``open-run-close-job:<run_id>``) while its close-job record holds a ``queued`` leg inside
@@ -22,6 +27,7 @@ apply side, not here.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -30,8 +36,10 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 
+from coordinator_core import run_scratch
+from coordinator_core.benchmarks.isolated_clone import _MAKER_PID_RE
 from coordinator_core.group_em import session_registry
 from coordinator_core.install.junction import is_junction
 from coordinator_core.ops.deletion_journal import codex_scratch_in_use
@@ -45,8 +53,17 @@ from coordinator_core.run_plan_state import (
     UNREADABLE,
     run_plan_state,
 )
-from coordinator_core.temp_layout import coordinator_temp_root
+from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.temp_layout import (
+    THROWAWAY_DIRNAME,
+    coordinator_temp_root,
+    throwaway_dir,
+    throwaway_folder_of,
+)
 
+BENCHMARK_CLONES_DIRNAME = "benchmark-clones"
+MIRROR_PARENT_DIRNAME = "warm-idle-mirror"
+_LOCK_SUFFIX = ".lock"
 _DAY = 86400.0
 _PYTEST_DIRNAME = "pytest"
 _WARP_DIRNAME = "warp"
@@ -185,6 +202,73 @@ def _norm(path: str | os.PathLike[str]) -> str:
 
 def _is_link(path: str | os.PathLike[str]) -> bool:
     return os.path.islink(path) or is_junction(path)
+
+
+def throwaway_roots(repo_root: str | os.PathLike[str]) -> list[Path]:
+    """This repo's throwaway folders, existing or not: the configured one, then the repo fallback.
+
+    A ``repo_root`` that is itself inside a throwaway folder answers only its own fallback, so a
+    copy never claims the folder holding its siblings."""
+    repo_root = Path(repo_root)
+    fallback = repo_root / "scratch" / THROWAWAY_DIRNAME / coordinator_temp_root(repo_root).name
+    if throwaway_folder_of(repo_root) is not None:
+        return [fallback]
+    configured = throwaway_dir(repo_root)
+    return [fallback] if configured == fallback else [configured, fallback]
+
+
+def maker_pid(name: str) -> Optional[int]:
+    """The maker pid a throwaway folder name carries (``<prefix><pid>-<6 hex>``), else None."""
+    match = _MAKER_PID_RE.search(name)
+    return int(match.group(1)) if match else None
+
+
+def is_mirror_entry(entry: str | os.PathLike[str]) -> bool:
+    """True for a child of ``throwaway.noindex/<repo>/warm-idle-mirror``."""
+    parent = Path(entry).parent
+    return parent.name == MIRROR_PARENT_DIRNAME and parent.parent.parent.name == THROWAWAY_DIRNAME
+
+
+def _is_copy_entry(entry: str) -> bool:
+    parent = Path(entry).parent
+    if parent.name == BENCHMARK_CLONES_DIRNAME:
+        return parent.parent.name == "scratch"
+    return parent.parent.name == THROWAWAY_DIRNAME
+
+
+@contextlib.contextmanager
+def mirror_lock(entry: str | os.PathLike[str]) -> Iterator[bool]:
+    """Yield False while another holder has the mirror key's ``<key>.lock``; else True, holding it
+    for the scope. Never blocks, creates or deletes the lock file; an unopenable one reads as held."""
+    from coordinator_core.locked_write import _plat_try_lock, _plat_unlock
+
+    path = os.fspath(entry)
+    if not path.endswith(_LOCK_SUFFIX):
+        path += _LOCK_SUFFIX
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        yield True
+        return
+    except OSError:
+        yield False
+        return
+    try:
+        if not _plat_try_lock(fd):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            _plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+
+def mirror_held(entry: str | os.PathLike[str]) -> bool:
+    """True while the mirror key's lock is held."""
+    with mirror_lock(entry) as free:
+        return not free
 
 
 @dataclass
@@ -341,7 +425,7 @@ def _walk(top: str, cutoff: float, deadline: Optional[float] = None) -> _Walk:
 
 
 #: Clones the benchmark helper makes and reaps itself; what they hold is never anyone's work.
-_DISPOSABLE_CLONES = "benchmark-clones"
+_DISPOSABLE_CLONES = frozenset({BENCHMARK_CLONES_DIRNAME, THROWAWAY_DIRNAME})
 
 
 def _may_hold_repository(w: _Walk) -> bool:
@@ -512,6 +596,16 @@ def classify_entry(
     if hold_pending_marker(entry) is not None:
         return rec("skipped-hold-pending", reason="move-to-hold-marker")
 
+    if is_mirror_entry(entry):
+        if mirror_held(entry):
+            return rec("skipped-live", reason="mirror-lock-held")
+        if entry.endswith(_LOCK_SUFFIX) and os.path.isdir(entry[: -len(_LOCK_SUFFIX)]):
+            return rec("skipped-live", reason="mirror-lock-of-kept-folder")
+    elif _is_copy_entry(entry):
+        pid = maker_pid(os.path.basename(entry))
+        if pid is not None and run_scratch.pid_alive(pid):
+            return rec("skipped-live", reason=f"maker-alive:{pid}")
+
     open_run = _open_run_state(entry, repo_root, now)
     if open_run is not None and open_run[0] == "record":
         return rec("skipped-live", reason=f"open-run-close-job:{open_run[1]}")
@@ -580,7 +674,7 @@ def classify_entry(
     if held:
         return rec("skipped-live", w, reason="open-handle")
 
-    if rel and _may_hold_repository(w) and _DISPOSABLE_CLONES not in rel.split("/"):
+    if rel and _may_hold_repository(w) and _DISPOSABLE_CLONES.isdisjoint(rel.split("/")):
         try:
             only_here = work_only_in(entry, lambda: limit is not None and time.monotonic() >= limit)
         except TooBig:
@@ -617,6 +711,10 @@ def _candidate_roots(repo_root: Path) -> tuple[tuple[Path, Optional[str], Path],
         (repo_root / "scratch", _WARP_DIRNAME, repo_root),
         (repo_root / "state" / "scratch", None, repo_root),
         (temp_root, _PYTEST_DIRNAME, temp_root.parent),
+        *(
+            (root, MIRROR_PARENT_DIRNAME, repo_root if root.is_relative_to(repo_root) else root.parents[1])
+            for root in throwaway_roots(repo_root)
+        ),
     )
 
 
@@ -662,6 +760,14 @@ def candidate_scan(repo_root: str | os.PathLike[str]) -> list[tuple[str, bool]]:
         for p, is_dir in _entries(root):
             base = os.path.basename(p)
             if base.startswith(CURSOR_NAME):
+                continue
+            if root == repo_root / "scratch":
+                if base == THROWAWAY_DIRNAME:
+                    continue
+                if base == BENCHMARK_CLONES_DIRNAME and is_dir:
+                    found.extend(_entries(Path(p)))
+                    continue
+            if per_run == MIRROR_PARENT_DIRNAME and base == _PYTEST_DIRNAME:
                 continue
             if base == per_run and is_dir:
                 found.extend(_entries(Path(p)))

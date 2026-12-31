@@ -362,9 +362,10 @@ def test_image_form_crlf_head_without_attributes_returns_the_bytes(tmp_path: Pat
     assert sel._image_form(root, CRLF_REL, CRLF_BASE, CRLF_BASE) == CRLF_BASE
 
 
-def test_image_form_crlf_head_lone_cr_stays_refused(tmp_path: Path) -> None:
+def test_image_form_crlf_head_lone_cr_returns_the_bytes(tmp_path: Path) -> None:
     root = _crlf_repo(tmp_path)
-    assert sel._image_form(root, CRLF_REL, CRLF_EDIT + b"x\rend\r\n", CRLF_BASE) is None
+    image = CRLF_EDIT + b"x\rend\r\n"
+    assert sel._image_form(root, CRLF_REL, image, CRLF_BASE) == image
 
 
 def test_image_form_crlf_head_under_a_text_pin_stays_refused(tmp_path: Path) -> None:

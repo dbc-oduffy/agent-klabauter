@@ -81,10 +81,11 @@ class Repo:
         self.snap = snap
 
     def arm(self, writes: dict | None = None) -> None:
-        """Install the no-spawn trap after all git setup."""
+        """Install the no-spawn trap after all git setup; the comment scan, which may spawn git, is stubbed."""
         self.monkeypatch.setattr(review_edits, "review_writes", lambda *_a, **_k: writes or {})
         self.monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: [])
         self.monkeypatch.setattr(rr, "declare_write", lambda p: self.declared.append(Path(p).as_posix()))
+        self.monkeypatch.setattr(rr, "_land_findings", lambda *_a, **_k: ([], []))
 
         # The comment-lint scan is the one part that runs git; the trap covers everything else.
         self.monkeypatch.setattr(rr, "_land_findings", lambda *_a, **_k: ([], []))

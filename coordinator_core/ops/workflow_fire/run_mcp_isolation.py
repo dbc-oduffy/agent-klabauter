@@ -1,4 +1,4 @@
-"""Run-scoped example-retrieval-repo MCP isolation: validate the spec, build per-backend argv, write the stage receipt.
+"""Run-scoped project-rag MCP isolation: validate the spec, build per-backend argv, write the stage receipt.
 
 A run's isolation spec names one private loopback example-retrieval-repo listener. Codex also keeps the managed
 hook transport. The stage receipt records the applied arguments.
@@ -16,13 +16,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from coordinator_core.install.host_install_codex import expected_url
-from coordinator_core.install.host_targets import MCP_SERVER_NAME
 from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_SERVER_NAME
 from coordinator_core.ops.workflow_fire.worker_mcp_config import fenced_entry
 from coordinator_core.rag_servers import LOOKUP_SERVERS, RAG_SERVER
 
 FIELD = "mcp_isolation"
-_KEYS = frozenset({"example_retrieval_repo_url"})
+_KEYS = frozenset({"project_rag_url"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 RECEIPT_NAME = "mcp-isolation.json"
 MCP_STARTUP_TIMEOUT_SEC = 120
@@ -42,7 +41,7 @@ def _port(url: str) -> int | None:
 
 
 def validate(value: Any) -> dict[str, str] | None:
-    """``None`` for ``None``; else ``{"example_retrieval_repo_url": url}``.
+    """``None`` for ``None``; else ``{"project_rag_url": url}``.
 
     Raises ``ValueError`` naming ``mcp_isolation`` when ``value`` is not a dict, carries an unknown
     key, names a non-http(s) or non-loopback url, or names the shared listener's port on any
@@ -55,7 +54,7 @@ def validate(value: Any) -> dict[str, str] | None:
     unknown = sorted(set(value) - _KEYS)
     if unknown:
         raise ValueError(f"{FIELD} has unknown keys {unknown}; allowed: {sorted(_KEYS)}")
-    url = value.get("example_retrieval_repo_url")
+    url = value.get("project_rag_url")
     if not isinstance(url, str) or not url.strip():
         raise ValueError(f"{FIELD}.example_retrieval_repo_url must be a non-empty string")
     url = url.strip()
@@ -71,12 +70,12 @@ def validate(value: Any) -> dict[str, str] | None:
         raise ValueError(f"{FIELD}.example_retrieval_repo_url must name a loopback host (127.0.0.1, localhost, ::1)")
     if port is not None and port in shared_ports:
         raise ValueError(f"{FIELD}.example_retrieval_repo_url names the shared example-retrieval-repo listener (port {port})")
-    return {"example_retrieval_repo_url": url}
+    return {"project_rag_url": url}
 
 
 def claude_argv(spec: dict[str, str], agent_dir: Path) -> list[str]:
     """Write ``agent_dir/mcp.json`` naming only example-retrieval-repo at the private url; return the strict-config argv."""
-    entry = fenced_entry(EXAMPLE_RETRIEVAL_REPO_SERVER_NAME, {"type": "http", "url": spec["example_retrieval_repo_url"]})
+    entry = fenced_entry(EXAMPLE_RETRIEVAL_REPO_SERVER_NAME, {"type": "http", "url": spec["project_rag_url"]})
     path = Path(agent_dir) / "mcp.json"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -171,7 +170,7 @@ def codex_argv(spec: dict[str, str] | None, *, config: Path | None = None) -> li
     if config is not None:
         argv.extend(_codex_hook_argv(config))
     if spec is not None:
-        argv.extend(server_argv(MCP_SERVER_NAME, spec["example_retrieval_repo_url"]))
+        argv.extend(server_argv(RAG_SERVER, spec["project_rag_url"]))
     return argv
 
 
@@ -181,7 +180,7 @@ class McpServerUnavailable(RuntimeError):
 
 def required_servers(url: str) -> dict[str, str]:
     """Map each required server to its url: the one example-retrieval-repo server."""
-    return {MCP_SERVER_NAME: url}
+    return {RAG_SERVER: url}
 
 
 def assert_declared(argv: list[str], servers: Mapping[str, str]) -> None:
@@ -237,7 +236,7 @@ def write_receipt(agent_dir: Path, backend: str, spec: dict[str, str], argv_tail
     path = Path(agent_dir) / RECEIPT_NAME
     receipt = {
         "backend": backend,
-        "example_retrieval_repo_url": spec["example_retrieval_repo_url"],
+        "project_rag_url": spec["project_rag_url"],
         "applied": list(argv_tail),
         "shared_url_refused": expected_url(os.environ),
     }

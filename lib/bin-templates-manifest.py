@@ -89,6 +89,12 @@ GIT_BASH_FAST_PROFILE_FILES: "tuple[BinTemplateEntry, ...]" = (
     BinTemplateEntry("git-bash-fast-profile.sh", "code", False, True),
 )
 
+# An operator runs the first from the plugin's folder; it copies the second to %ProgramData% itself.
+BOX_CACHE_TRIM_FILES: "tuple[BinTemplateEntry, ...]" = (
+    BinTemplateEntry("install-box-cache-trim-task.py", "code", True, True),
+    BinTemplateEntry("trim-system-cache.ps1", "code", False, True),
+)
+
 LAUNCHER_TEMPLATE_FILES: "tuple[BinTemplateEntry, ...]" = (
     BinTemplateEntry("claude-author-launcher.cmd.tmpl", "code", False, True),
     BinTemplateEntry("claude-author-launcher.ps1.tmpl", "code", False, True),
@@ -99,5 +105,6 @@ ALL_BIN_TEMPLATE_FILES: "tuple[BinTemplateEntry, ...]" = (
     + ML_EXPLICIT_FILES
     + PLATFORM_LOCALIZE_FILES
     + GIT_BASH_FAST_PROFILE_FILES
+    + BOX_CACHE_TRIM_FILES
     + LAUNCHER_TEMPLATE_FILES
 )

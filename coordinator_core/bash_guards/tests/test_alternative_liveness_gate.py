@@ -27,12 +27,12 @@ Spec backlink: coordinator_core/bash_guards/_alternative_liveness.py
 from __future__ import annotations
 
 import os
-import shutil
 from typing import Dict
 
 import pytest
 
 from coordinator_core.bash_guards import _alternative_liveness as altlive
+from coordinator_core.bash_guards import guard_grep_via_bash
 from coordinator_core.bash_guards import guard_inprocess_search
 from coordinator_core.guard_messages.alternative_record import (
     AdaptableOffer,
@@ -275,21 +275,19 @@ EXPECTED_LIVE_FLOORS: Dict[str, int] = {
     "check_offer_git_c": 2,
     "check_raw_pid_liveness": 1,
     "check_stale_write": 1,
+    "guard_grep_via_bash": 1,
     "guard_inprocess_search": 2,
+    "guard_powershell_via_bash": 1,
 }
 
 
-#: Guards whose alternatives name a binary only an installed door provides, so their grading
-#: depends on the box rather than the package; `..._agent_klabauter_corpus.py` runs them.
+#: Their alternatives name a binary only an installed door provides, so their grading
+#: depends on the box rather than the package.
 _INSTALLED_BINARY_GUARDS = frozenset({"check_raw_pid_liveness"})
 
 
 @pytest.mark.parametrize("guard", sorted(set(altlive.LIVE_TRIGGERS) - _INSTALLED_BINARY_GUARDS))
 def test_named_alternatives_are_not_dead(guard) -> None:
-    assert_named_alternatives_are_not_dead(guard)
-
-
-def assert_named_alternatives_are_not_dead(guard) -> None:
     ev = altlive.evaluate_guard(guard)
     if not ev.fire.fired:
         pytest.skip("covered by test_registered_trigger_fires; not re-asserted here")
@@ -306,8 +304,6 @@ def assert_named_alternatives_are_not_dead(guard) -> None:
 
     unverifiable = [v for _alt, v in ev.verdicts if v.status is altlive.VerdictStatus.UNVERIFIABLE]
     expected = EXPECTED_UNVERIFIABLE_COUNTS.get(guard, 0)
-    if guard == "check_raw_pid_liveness" and shutil.which("session-liveness-cli"):
-        expected = 0
     assert len(unverifiable) == expected, (
         "%s: expected %d UNVERIFIABLE alternative(s), got %d (%s) -- update "
         "EXPECTED_UNVERIFIABLE_COUNTS if this is a real, reviewed change"
@@ -354,7 +350,6 @@ RUNG_FLOORS: Dict[str, str] = {
     "block_subagent_destructive_action": "CCC",
     "block_whole_filesystem_scan": "DDD",
     "block_worktree_creation": "ACC",
-    "block_worktree_sentinel_creation": "DCC",
     "check_blanket_git_add": "BCC",
     "check_destructive_git_clean": "BCC",
     "check_destructive_git_revert": "ACC",
@@ -367,19 +362,21 @@ RUNG_FLOORS: Dict[str, str] = {
     "check_multiprobe_banner_rewrite": "CCC",
     "check_no_verify": "CCC",
     "check_offer_git_c": "ACA",
+    "check_move_from_inside_cwd": "BDD",
     "check_raw_pid_liveness": "BCC",
-    "check_removal_from_cwd": "BDD",
     "check_runaway_find": "BCB",
     "check_stale_write": "ACA",
+    "em_code_edit_pause": "BDD",
     "guard_deploy_dirty_tree": "ADA",
     "guard_disk_fill": "DDD",
     "guard_doctrine_surface_bash_write": "DCC",
+    "guard_grep_via_bash": "CCC",
     "guard_heavy_command_admission": "DCC",
     "guard_inprocess_search": "BBB",
+    "guard_powershell_via_bash": "CCC",
     "guard_codex_exec_windows_sandbox": "BCC",
     "guard_msys_ps_wait": "BCC",
     "guard_recursive_grep_repo_root": "BCC",
-    "guard_repo_setup_claude_home_refusal": "BCC",
     "guard_self_clone_into_repo": "BCC",
     "guard_subagent_heavy_ue_launch": "CCC",
     "guard_ue_automation_nullrhi": "BCC",
@@ -409,8 +406,9 @@ EM_TEXT_OFFER_GAPS = frozenset(
         "block_editor_kill_by_name",
         "block_whole_filesystem_scan",
         "block_worktree_creation",
-        "block_worktree_sentinel_creation",
         "check_no_verify",
+        "guard_grep_via_bash",
+        "guard_powershell_via_bash",
     }
 )
 
@@ -427,7 +425,7 @@ def _fired_record(guard):
 
 
 def test_removal_warning_names_the_way_out_without_denying():
-    record = _fired_record("check_removal_from_cwd")
+    record = _fired_record("check_move_from_inside_cwd")
     assert record.verdict_kind == "advisory"
     assert "Windows cannot remove it. Run `cd <a directory outside the one being removed>` first." in record.em_text
     assert not altlive.em_text_gaps(record)
@@ -470,8 +468,7 @@ _EM_RUNG_AB_FLOORS = {
     "check_git_commit_safe_commit_advise",
     "check_head_tail_plumbing_rewrite",
     "check_offer_git_c",
-    "check_raw_pid_liveness",
-    "check_removal_from_cwd",
+    "check_move_from_inside_cwd",
     "check_runaway_find",
     "check_stale_write",
     "guard_codex_exec_windows_sandbox",
@@ -479,7 +476,6 @@ _EM_RUNG_AB_FLOORS = {
     "guard_inprocess_search",
     "guard_msys_ps_wait",
     "guard_recursive_grep_repo_root",
-    "guard_repo_setup_claude_home_refusal",
     "guard_self_clone_into_repo",
     "guard_ue_automation_nullrhi",
     "guard_uncapped_pytest_plugin",
@@ -604,15 +600,12 @@ class TestMetaGateProvenToFail:
         assert verdict.status is altlive.VerdictStatus.DEAD
 
     def test_dead_override_not_read_by_guard_is_caught(self) -> None:
-        # check_raw_pid_liveness's real trigger genuinely never reads this
-        # made-up var, so the behavioral re-fire must reproduce an
-        # IDENTICAL verdict -- DEAD.
         alt = altlive.Alternative(
             altlive.AlternativeKind.OVERRIDE, "COORDINATOR_ALLOW_TOTALLY_MADE_UP", "COORDINATOR_ALLOW_TOTALLY_MADE_UP"
         )
-        baseline = altlive.fire_guard("check_raw_pid_liveness")
+        baseline = altlive.fire_guard("block_dev_repo_sentinel_removal")
         assert baseline.fired
-        verdict = altlive.probe_override(alt, "check_raw_pid_liveness", baseline)
+        verdict = altlive.probe_override(alt, "block_dev_repo_sentinel_removal", baseline)
         assert verdict.status is altlive.VerdictStatus.DEAD
 
     def test_live_command_alternative_passes(self) -> None:
@@ -628,11 +621,11 @@ class TestMetaGateProvenToFail:
 
     def test_live_override_read_by_guard_passes(self) -> None:
         alt = altlive.Alternative(
-            altlive.AlternativeKind.OVERRIDE, "COORDINATOR_OVERRIDE_RAW_PID_LIVENESS", "COORDINATOR_OVERRIDE_RAW_PID_LIVENESS"
+            altlive.AlternativeKind.OVERRIDE, "COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL", "COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL"
         )
-        baseline = altlive.fire_guard("check_raw_pid_liveness")
+        baseline = altlive.fire_guard("block_dev_repo_sentinel_removal")
         assert baseline.fired
-        verdict = altlive.probe_override(alt, "check_raw_pid_liveness", baseline)
+        verdict = altlive.probe_override(alt, "block_dev_repo_sentinel_removal", baseline)
         assert verdict.status is altlive.VerdictStatus.LIVE
 
     def test_key_specific_trigger_not_reading_its_var_is_still_dead(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -662,6 +655,25 @@ class TestCapabilityManifestOracle:
         capability_verdicts = [v for alt, v in ev.verdicts if alt.kind is altlive.AlternativeKind.HARNESS_CAPABILITY]
         assert capability_verdicts, "expected guard_inprocess_search's real record to carry its in-process capability"
         assert all(v.status is altlive.VerdictStatus.LIVE for v in capability_verdicts), capability_verdicts
+
+    def test_guard_grep_via_bash_composed_advisory_no_longer_claims_in_process(self) -> None:
+        """A plain `&&`-chained grep is SILENT. A genuine GNU-only construct
+        with no partial rewrite still fires, and its record offers the
+        subagent-dispatch fallback as a template -- never an `in-process`
+        capability claim."""
+        silent_payload = {
+            "tool_name": "Bash",
+            "tool_input": {"command": "grep -rn foo . && echo done"},
+        }
+        assert guard_grep_via_bash.check(silent_payload, host_is_windows=False) is None
+
+        payload = {"tool_name": "Bash", "tool_input": {"command": "grep -Pn foo . && echo done"}}
+        record = guard_grep_via_bash.check(payload, host_is_windows=False)
+        assert isinstance(record, AlternativeRecord)
+        assert "registered ahead of this guard" not in (record.em_text or record.summary)
+        refs = [m for m in record.members if isinstance(m, CapabilityRef)]
+        assert not [r for r in refs if "in-process" in r.capability_id], refs
+        assert any(isinstance(m, AdaptableOffer) and "subagent" in m.template for m in record.members)
 
 
     def test_planted_t8_shape_defect_is_not_corroborated_by_prose_coincidence(self) -> None:
@@ -828,6 +840,7 @@ class TestRecordAlternatives:
 
 EXPECTED_OURS = frozenset(
     {
+        "guard_grep_via_bash",
         "check_find_exec_rewrite",
         "check_grep_via_bash_rewrite",
         "check_git_commit_safe_commit_advise",

@@ -25,8 +25,8 @@ The fixture profile is the dispatch-emit test profile, not the plugin's `bug` pr
 only; the legs measurement runs anywhere.
 
 Run: `python coordinator_core/benchmarks/submit_bug_blitz_door_outcomes.py [--starve-outcomes] [--runs N]
-[--targets N] [--enforce-bar]`. Without `--starve-outcomes` only the op legs run. Scratch lives in managed temp
-dirs this script removes.
+[--targets N] [--enforce-bar]`. Without `--starve-outcomes` only the op legs run. Fixture repos live in the
+throwaway folder and are removed on exit; the socket runtime base stays a short temp dir.
 """
 
 from __future__ import annotations
@@ -138,9 +138,11 @@ def _unique_engine_root(parent: Path) -> Path:
 
 def _short_runtime_base() -> Path:
     """A runtime base short enough for `sockaddr_un.sun_path` (`/tmp` before the long macOS `$TMPDIR`)."""
-    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    import tempfile
 
-    return Path(os.path.realpath(mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="bb-")))
+    roots = [r for r in ("/tmp", tempfile.gettempdir()) if os.path.isdir(r)]
+    roots.sort(key=lambda r: len(os.fsencode(os.path.realpath(r))))
+    return Path(os.path.realpath(tempfile.mkdtemp(prefix="bb-", dir=roots[0])))
 
 
 def _socket_path(runtime_base: Path, engine_root: Path) -> Path:
@@ -303,9 +305,9 @@ def measure_outcomes(legs: tuple = STARVE_LEGS, door: Optional[Path] = None) -> 
     `RuntimeError` off POSIX or with no C compiler."""
     if os.name == "nt":
         raise RuntimeError("the door outcome driver is the POSIX door; run it on macOS or Linux")
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    scratch = make_managed_temp_dir(prefix="bb-door-outcomes-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="bb-door-outcomes-")
     base = _short_runtime_base()
     rows: list[dict] = []
     try:
@@ -353,7 +355,7 @@ def measure_outcomes(legs: tuple = STARVE_LEGS, door: Optional[Path] = None) -> 
                              "log": _log_fields(line), "fail_open_log": line[:400], "reply": call["stdout"][:600]})
     finally:
         shutil.rmtree(base, ignore_errors=True)
-        shutil.rmtree(scratch, ignore_errors=True)
+        rmtree_or_raise(scratch, label="bb-door")
     starved = [r for r in rows if r["leg"] != CONTROL_LEG]
     counts = {o: sum(r["outcome"] == o for r in starved) for o in OUTCOMES}
     return {
@@ -465,9 +467,9 @@ def measure_legs(runs: int = DEFAULT_RUNS, targets: int = DEFAULT_TARGETS) -> di
     other_ms, under_bar, bar_ms, largest_leg, resubmit: {new_rows, new_run_dirs, same_script}}`; `legs` covers
     `OP_LEGS` plus `other` (the total less the named legs: token, decisions, accounting)."""
     from coordinator_core.hooks import submit_bug_blitz as mod
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
-    scratch = make_managed_temp_dir(prefix="bb-door-legs-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="bb-door-legs-")
     saved = {k: os.environ.get(k) for k in ("COORDINATOR_AGENT_TYPE_HOST", "CLAUDE_PLUGIN_ROOT", "DELIVERABLE_ID")}
     samples: list[dict] = []
     resubmit: dict = {}
@@ -509,7 +511,7 @@ def measure_legs(runs: int = DEFAULT_RUNS, targets: int = DEFAULT_TARGETS) -> di
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        shutil.rmtree(scratch, ignore_errors=True)
+        rmtree_or_raise(scratch, label="bb-door")
     legs_report = {
         leg: {"median_ms": round(statistics.median(s["legs"][leg]["ms"] for s in samples), 1),
               "max_ms": round(max(s["legs"][leg]["ms"] for s in samples), 1),

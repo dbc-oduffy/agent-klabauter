@@ -26,7 +26,7 @@ if __package__ in (None, ""):
 
 from coordinator_core.git.run import run_git
 from coordinator_core.telemetry import spawn_counter
-from coordinator_core.temp_layout import managed_temp_dir
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
 OP = "post_run.finish"
 BASE_SHA = "c90cf75a0b"
@@ -278,8 +278,8 @@ def run_bench(pages: int = DEFAULT_PAGES) -> dict:
     report: dict = {"op": OP, "base": {"sha": BASE_SHA, "verdict": base_verdict()}}
     budget = spawn_budget()
     rows, failed = [], []
-    with managed_temp_dir(prefix="post-run-finish-bench-") as tmp:
-        base = Path(tmp)
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="post-run-finish-bench-")
+    try:
         try:
             run_pipeline(handler, "lessons", base / "warmup", pages)
         except OpUnavailableError:
@@ -290,6 +290,8 @@ def run_bench(pages: int = DEFAULT_PAGES) -> dict:
             row["failed"] = verdict(row, budget)
             failed.extend(f"{pipeline}: {f}" for f in row["failed"])
             rows.append(row)
+    finally:
+        rmtree_or_raise(base, label="post-run-finish-bench")
     census = hardcoded_root_census()
     if census:
         failed.extend(f"hardcoded root literal at {c}" for c in census)

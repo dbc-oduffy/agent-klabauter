@@ -1,7 +1,8 @@
 """`subprocess.run`-shaped seam that serves common test git-setup commands in process.
 
 A command is modelled only when every flag and piece of repo state is understood; anything else
-reaches `subprocess.run` unchanged, so failures keep git's own messages and exit codes. Modelled
+reaches `subprocess.run` unchanged, so failures keep git's own messages and exit codes. `process_starts`
+gives the same answers to tests that call `subprocess` themselves. Modelled
 writes to the engine checkout are refused. `AGENT_KLABAUTER_GIT_SETUP_REAL=1` sends every call to real git.
 
 Invariant: a fallback starts from an unchanged repo. Planning writes nothing, each file is replaced
@@ -18,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from datetime import datetime
@@ -26,7 +28,7 @@ from typing import Any
 
 from coordinator_core.win_portability import no_console_creationflags
 
-from coordinator_core.testing import git_template
+from coordinator_core.testing import git_template, hub_witness
 
 _ENGINE_CHECKOUT = Path(__file__).resolve().parents[2]
 
@@ -37,10 +39,16 @@ _KWARGS = frozenset(
 )
 _ENV_OK = re.compile(
     r"^GIT_(DIR|WORK_TREE|INDEX_FILE|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+)"
-    r"|TERMINAL_PROMPT|OPTIONAL_LOCKS|CEILING_DIRECTORIES|PAGER|EDITOR|ASKPASS|SSH.*|TRACE.*|EXEC_PATH|LFS_.*|INSTALL_ROOT)$"
+    r"|TERMINAL_PROMPT|OPTIONAL_LOCKS|CEILING_DIRECTORIES|PAGER|EDITOR|ASKPASS|SSH.*|SSL_.*|HTTP_.*|TRACE.*|EXEC_PATH|LFS_.*|INSTALL_ROOT)$"
 )
+# Settings that change no file `init` writes and no answer of `config`, given for one command.
+_NO_EFFECT_ON_SETUP = re.compile(r"^(user|commit|tag|gc|maintenance|credential|url|advice|protocol|http|safe|color|push|pull|fetch)\.")
 _REF_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
 _MAX_INDEX_ENTRIES = 2000
+_SAYS_NO_REPOSITORY = frozenset({"rev-parse", "add", "commit", "branch", "symbolic-ref", "ls-tree", "rev-list", "ls-files", "grep"})
+# Checkouts besides the engine's that no answer writes to: the repository whose tests run.
+session_checkouts: set[Path] = set()
+_asked_for_git = threading.local()  # `.now` while `real_git` runs
 
 
 class EngineCheckoutWriteRefused(RuntimeError):
@@ -53,6 +61,10 @@ class SetupWriteFailed(RuntimeError):
 
 class _Fallback(Exception):
     """The command or repo state is not modelled; real git must answer."""
+
+
+class _NoRepository(_Fallback):
+    """git finds no repository at or above the folder."""
 
 
 # --- public surface --------------------------------------------------------
@@ -89,7 +101,11 @@ def real_git(argv: Any, *, reason: str, **kwargs: Any) -> subprocess.CompletedPr
     """Always spawn: for a test whose subject is the setup command itself; `reason` says which."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("real_git needs a non-empty reason naming the behaviour under test")
-    return subprocess.run(argv, **{**no_console_creationflags(), **kwargs})
+    _asked_for_git.now = True
+    try:
+        return subprocess.run(argv, **{**no_console_creationflags(), **kwargs})
+    finally:
+        _asked_for_git.now = False
 
 
 # --- command parsing -------------------------------------------------------
@@ -116,7 +132,7 @@ class _Command:
             elif flag == "-c" and index + 1 < len(parts):
                 name, sep, value = parts[index + 1].partition("=")
                 self.overrides.append((_canonical(name), value if sep else "true"))
-            elif flag == "--no-pager":
+            elif flag in ("--no-pager", "--no-optional-locks"):
                 index += 1
                 continue
             else:
@@ -171,19 +187,35 @@ def _basetemps() -> set[Path]:
     return found
 
 
+def _speaks_english(env: Any) -> bool:
+    language = next((env[n] for n in ("LC_ALL", "LC_MESSAGES", "LANG") if env.get(n)), "C")
+    return not env.get("LANGUAGE") and language.startswith(("C", "POSIX", "en"))
+
+
+def _is_git_dir(path: Path) -> bool:
+    """Whether git takes the folder `path` for a repository; a `.git` file always counts."""
+    return path.is_file() or (
+        os.path.lexists(path / "HEAD") and (path / "objects").is_dir() and (path / "refs").is_dir()
+    )
+
+
 def _discover(start: Path, env: Any) -> Path | None:
-    """The nearest directory at or above `start` that holds a `.git`."""
+    """The nearest directory at or above `start` whose `.git` is a repository."""
     ceilings = {Path(c).resolve() for c in (env.get("GIT_CEILING_DIRECTORIES") or "").split(os.pathsep) if c}
     for directory in (start, *start.parents):
         if directory != start and directory in ceilings:
             return None
-        if (directory / ".git").exists():
+        if (directory / ".git").exists() and _is_git_dir(directory / ".git"):
             return directory
     return None
 
 
 def _refuse_engine_write(command: _Command) -> None:
-    engine = _ENGINE_CHECKOUT.resolve()
+    for checkout in {_ENGINE_CHECKOUT.resolve(), *session_checkouts}:
+        _refuse_write_in(command, checkout)
+
+
+def _refuse_write_in(command: _Command, engine: Path) -> None:
     private_roots = [engine / "scratch", *_basetemps()]
 
     def private(path: Path) -> bool:
@@ -216,7 +248,7 @@ def _refuse_engine_write(command: _Command) -> None:
         if private(target) and repo is not None and private(repo):
             continue
         raise EngineCheckoutWriteRefused(
-            f"git {command.verb} refused: {target} resolves to the engine checkout {engine}; "
+            f"git {command.verb} refused: {target} resolves to the checkout {engine}; "
             "a test repo lives under tmp_path, or under scratch/ with its own .git"
         )
 
@@ -243,14 +275,42 @@ def _modelled(argv: Any, kwargs: dict) -> subprocess.CompletedProcess | None:
         return None
     if command.verb in _WRITE_VERBS and not _is_read(command):
         _refuse_engine_write(command)
+    done = _performed(command, kwargs)
+    if done is None or done[0] != 0:
+        return None
+    return _completed(argv, kwargs, done[1], done[2])
+
+
+def _performed(command: _Command, kwargs: dict) -> tuple[int, str, str] | None:
+    """`(exit code, stdout, stderr)` of a modelled command after its writes, or None with nothing written."""
     try:
         _require_modelled_call(command, kwargs)
-        stdout, stderr = _HANDLERS[command.verb](command)
+        stdout, stderr, *code = _HANDLERS[command.verb](command)
     except (_Fallback, KeyError, OSError, ValueError, UnicodeError, zlib.error, struct.error) as exc:
+        if isinstance(exc, _NoRepository) and command.verb in _SAYS_NO_REPOSITORY and _speaks_english(command.env):
+            return 128, "", "fatal: not a git repository (or any of the parent directories): .git\n"
         if command.wrote:
             raise SetupWriteFailed(f"git {command.verb} stopped part-way in {command.cwd}: {exc!r}") from exc
         return None
-    return _completed(argv, kwargs, stdout, stderr)
+    return (code[0] if code else 0), stdout, stderr
+
+
+def answer(argv: Any, *, cwd: Any = None, env: Any = None) -> tuple[int, bytes, bytes] | None:
+    """What git would answer to `argv` without input, its writes done, or None for real git to answer.
+
+    For a caller that did not choose this seam: a write to the engine checkout is left to git as well.
+    """
+    if os.environ.get("AGENT_KLABAUTER_GIT_SETUP_REAL") == "1" or getattr(_asked_for_git, "now", False):
+        return None
+    kwargs = {"cwd": cwd, "env": env}
+    try:
+        command = _Command(argv, kwargs)
+        if command.verb in _WRITE_VERBS and not _is_read(command):
+            _refuse_engine_write(command)
+    except (_Fallback, EngineCheckoutWriteRefused, OSError, ValueError):
+        return None
+    done = _performed(command, kwargs)
+    return None if done is None else (done[0], done[1].encode("utf-8"), done[2].encode("utf-8"))
 
 
 def _require_modelled_call(command: _Command, kwargs: dict) -> None:
@@ -266,8 +326,12 @@ def _require_modelled_call(command: _Command, kwargs: dict) -> None:
         raise _Fallback
     if not command.cwd.is_dir():
         raise _Fallback
-    if any(k.startswith("GIT_") and not _ENV_OK.match(k) for k in command.env):
-        raise _Fallback
+    for name, value in command.env.items():
+        if name.startswith("GIT_") and not _ENV_OK.match(name):
+            raise _Fallback
+        # The hub witness's journal records what a git child starts; an answer in process starts nothing.
+        if name.startswith("GIT_TRACE") and _truthy(value) and value != os.environ.get(hub_witness.FILE_ENV):
+            raise _Fallback
 
 
 def _completed(argv: Any, kwargs: dict, out: str, err: str) -> subprocess.CompletedProcess:
@@ -384,6 +448,13 @@ def _truthy(value: str | None) -> bool:
 # --- repo state ------------------------------------------------------------
 
 
+def _env_config(env: Any) -> list[tuple[str, str]]:
+    return [
+        (_canonical(env[f"GIT_CONFIG_KEY_{number}"]), env[f"GIT_CONFIG_VALUE_{number}"])
+        for number in range(int(env.get("GIT_CONFIG_COUNT") or 0))
+    ]
+
+
 class _Repo:
     """A plain non-bare repo whose every relevant setting the seam understands."""
 
@@ -394,8 +465,13 @@ class _Repo:
             self.work_tree = (cwd / env["GIT_WORK_TREE"]).resolve() if env.get("GIT_WORK_TREE") else cwd
         else:
             root = _discover(cwd, env)
-            if root is None or env.get("GIT_WORK_TREE"):
+            if env.get("GIT_WORK_TREE") or env.get("GIT_CEILING_DIRECTORIES"):
                 raise _Fallback
+            if root is None:
+                # git stops at another file system or a bare repository, and says so in other words.
+                if any(os.stat(d).st_dev != os.stat(cwd).st_dev or _is_git_dir(d) for d in (cwd, *cwd.parents)):
+                    raise _Fallback
+                raise _NoRepository
             self.git_dir, self.work_tree = root / ".git", root
         if not (self.git_dir.is_dir() and (self.git_dir / "HEAD").is_file() and (self.git_dir / "objects").is_dir()):
             raise _Fallback
@@ -405,12 +481,11 @@ class _Repo:
         self.command = command
         self.index_path = (cwd / env["GIT_INDEX_FILE"]).resolve() if env.get("GIT_INDEX_FILE") else self.git_dir / "index"
         self.local = [(n, v) for n, v, _ in _parse_config(_read_text(self.git_dir / "config")) if n[0] != "["]
-        extra = []
-        for number in range(int(env.get("GIT_CONFIG_COUNT") or 0)):
-            extra.append((_canonical(env[f"GIT_CONFIG_KEY_{number}"]), env[f"GIT_CONFIG_VALUE_{number}"]))
+        extra = _env_config(env)
         shared = git_template.effective_config(env, command.program)
         self.merged = [*shared, *self.local, *extra, *command.overrides]
         self.config = dict(self.merged)
+        self.chosen = dict([*self.local, *extra, *command.overrides])  # what is not the box's own setting
         names = set(self.config)
         if any(n.startswith(("include.", "includeif.", "extensions.", "author.", "committer.")) for n in names):
             raise _Fallback
@@ -423,6 +498,8 @@ class _Repo:
         """Refuse to model a write when anything could rewrite content or run code."""
         config = self.config
         if set(config) & {"core.hookspath", "core.excludesfile", "core.attributesfile", "core.safecrlf"}:
+            raise _Fallback
+        if config.get("index.version", "2") != "2" or _truthy(config.get("core.splitindex")) or _truthy(config.get("feature.manyfiles")):
             raise _Fallback
         for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
                      "index.lock", "info/attributes", "objects/info/alternates"):
@@ -511,14 +588,76 @@ class _Repo:
             os.replace(temp, path)
         return sha
 
-    def read_commit_tree(self, sha: str) -> str:
+    def read_object(self, sha: str) -> tuple[str, bytes]:
+        """`(kind, content)` of a loose object; a packed or absent one is for git."""
         path = self.git_dir / "objects" / sha[:2] / sha[2:]
         if not path.is_file():
             raise _Fallback
-        body = zlib.decompress(path.read_bytes()).partition(b"\0")[2]
-        if not body.startswith(b"tree "):
+        head, _, body = zlib.decompress(path.read_bytes()).partition(b"\0")
+        return head.split(b" ")[0].decode("ascii"), body
+
+    def read_commit_tree(self, sha: str) -> str:
+        kind, body = self.read_object(sha)
+        if kind != "commit" or not body.startswith(b"tree "):
             raise _Fallback
         return body[5:45].decode("ascii")
+
+    def tree_entry(self, tree: str, path: str) -> tuple[int, str] | None:
+        """`(mode, sha)` at `path` below `tree`, or None when there is none."""
+        mode, sha = 0o40000, tree
+        for part in path.split("/"):
+            if mode != 0o40000:
+                return None
+            found = {name: (m, s) for m, name, s in _tree_rows(self.read_object(sha)[1])}.get(part.encode("utf-8"))
+            if found is None:
+                return None
+            mode, sha = found
+        return mode, sha
+
+    def resolve(self, revision: str) -> str | None:
+        """The object a simple revision names; None when it names nothing."""
+        base, colon, path = revision.partition(":")
+        if colon:
+            if path.startswith("./") and self.cwd == self.work_tree:
+                path = path[2:]
+            if not base or not path or path.startswith((".", "/")) or path.endswith("/") or "//" in path:
+                raise _Fallback
+            commit = self.resolve(base)
+            found = self.tree_entry(self.read_commit_tree(commit), path) if commit else None
+            return found[1] if found else None
+        match = re.fullmatch(r"([A-Za-z0-9_][A-Za-z0-9_./-]*?)((?:~\d*|\^)*)(\^\{(?:commit|tree)\})?", base)
+        if match is None or ".." in base or "@" in base:
+            raise _Fallback
+        name, steps, peel = match.groups()
+        sha = self._named(name)
+        if sha is None:
+            return None
+        for step in re.findall(r"~\d*|\^", steps):
+            for _ in range(1 if step in ("^", "~") else int(step[1:])):
+                parent = re.match(rb"tree [0-9a-f]{40}\nparent ([0-9a-f]{40})\n", self.read_object(sha)[1])
+                if parent is None:
+                    return None
+                sha = parent[1].decode("ascii")
+        if peel == "^{tree}":
+            return self.read_commit_tree(sha)
+        # HEAD names a commit without a look at the object, which a clone may hold packed.
+        if peel and base != "HEAD^{commit}" and self.read_object(sha)[0] != "commit":
+            raise _Fallback
+        return sha
+
+    def _named(self, name: str) -> str | None:
+        if name == "HEAD":
+            return self.head_sha()
+        if re.fullmatch(r"[0-9a-f]{40}", name):
+            return name
+        if re.fullmatch(r"[0-9a-f]{4,39}", name) or (self.git_dir / name).is_file():
+            raise _Fallback  # an abbreviated object name, or a file such as FETCH_HEAD
+        if name.startswith("refs/"):
+            return self.resolve_ref(name)
+        found = [f for f in map(self.resolve_ref, (f"refs/tags/{name}", f"refs/heads/{name}", f"refs/remotes/{name}")) if f]
+        if len(found) > 1 or (found and self.resolve_ref(f"refs/tags/{name}")):
+            raise _Fallback  # ambiguous, or a tag that may be an object of its own
+        return found[0] if found else None
 
     # identity
 
@@ -541,7 +680,7 @@ def _git_date(raw: str | None) -> str:
     match = re.fullmatch(r"@?(\d{9,}) ([+-]\d{4})", raw)
     if match:
         return f"{match[1]} {match[2]}"
-    iso = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d) ?(Z|[+-]\d\d:?\d\d)", raw)
+    iso = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d{2}:\d{2}:\d{2}) ?(Z|[+-]\d{2}:?\d{2})", raw)
     if not iso:
         raise _Fallback
     zone = "+0000" if iso[3] == "Z" else iso[3].replace(":", "")
@@ -618,36 +757,77 @@ def _stat_fields(info: os.stat_result) -> tuple:
     return tuple(value & 0xFFFFFFFF for value in fields)
 
 
-def _walk_worktree(repo: _Repo, start: Path) -> list[Path]:
+_IGNORE_LINE = re.compile(r"(/?)((?:[A-Za-z0-9_.@+=~ -]|\*(?!\*)|\?)+)(/?)")
+
+
+def _ignore_rules(repo: _Repo, directory: Path) -> list[tuple[bool, re.Pattern, bool]]:
+    """`(only in this folder, name, only folders)` of each line of a `.gitignore` that names one path component."""
+    path = directory / ".gitignore"
+    if not os.path.lexists(path):
+        return []
+    rules = []
+    case = re.IGNORECASE if _truthy(repo.config.get("core.ignorecase")) else 0
+    for line in _read_text(path).splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = _IGNORE_LINE.fullmatch(line)
+        if match is None or line != line.strip() or path.is_symlink():
+            raise _Fallback
+        name = re.escape(match[2]).replace(r"\*", ".*").replace(r"\?", ".")
+        rules.append((bool(match[1]), re.compile(name, re.DOTALL | case), bool(match[3])))
+    return rules
+
+
+def _is_ignored(name: str, is_folder: bool, directory: Path, rules: list[tuple[Path, list]]) -> bool:
+    return any(
+        pattern.fullmatch(name) and (is_folder or not folders) and (directory == where or not here)
+        for where, listed in rules
+        for here, pattern, folders in listed
+    )
+
+
+def _walk_worktree(repo: _Repo, start: Path, entries: dict[bytes, _Entry]) -> list[Path]:
+    """The files below `start` that git looks at: every tracked one, and the others that no rule ignores."""
     found: list[Path] = []
-    pending = [start]
+    above = [(d, _ignore_rules(repo, d)) for d in start.parents if d.is_relative_to(repo.work_tree)]
+    pending = [(start, above, False)]
+    seen = 0
     while pending:
-        directory = pending.pop()
+        directory, rules, ignored = pending.pop()
+        rules = [*rules, (directory, _ignore_rules(repo, directory))]
         with os.scandir(directory) as listing:
             for item in listing:
                 if item.name.lower() == ".git":
                     if directory != repo.work_tree:
                         raise _Fallback
                     continue
-                if item.is_symlink() or item.name in (".gitignore", ".gitattributes"):
+                if item.is_symlink() or item.name == ".gitattributes":
                     raise _Fallback
-                if item.is_dir():
-                    pending.append(Path(item.path))
-                else:
+                seen += 1
+                folder = item.is_dir()
+                skip = ignored or _is_ignored(item.name, folder, directory, rules)
+                if folder:
+                    pending.append((Path(item.path), rules, skip))
+                elif not skip or _index_name(repo, Path(item.path)) in entries:
                     found.append(Path(item.path))
-        if len(found) > _MAX_INDEX_ENTRIES:
+        if seen > _MAX_INDEX_ENTRIES:
             raise _Fallback
     return found
 
 
-def _require_no_rule_files(repo: _Repo, path: Path) -> None:
-    """A path added by name is still subject to ignore and attribute files above it."""
-    for directory in path.parents:
-        if not directory.is_relative_to(repo.work_tree):
+def _require_named_path_counts(repo: _Repo, path: Path, tracked: bool) -> None:
+    """A path given by name is still subject to ignore and attribute files above it."""
+    inside = [d for d in path.parents if d.is_relative_to(repo.work_tree)]
+    if any((d / ".gitattributes").exists() or (d != repo.work_tree and (d / ".git").exists()) for d in inside):
+        raise _Fallback
+    if tracked:
+        return
+    rules = [(d, _ignore_rules(repo, d)) for d in inside]
+    for part in [path, *path.parents]:
+        if part == repo.work_tree or not part.is_relative_to(repo.work_tree):
             return
-        if (directory / ".gitignore").exists() or (directory / ".gitattributes").exists():
-            raise _Fallback
-        if directory != repo.work_tree and (directory / ".git").exists():
+        reach = [(d, listed) for d, listed in rules if part.is_relative_to(d) and part != d]
+        if _is_ignored(part.name, part.is_dir(), part.parent, reach):
             raise _Fallback
 
 
@@ -682,6 +862,17 @@ def _stage(repo: _Repo, entries: dict[bytes, _Entry], path: Path, blobs: list[by
     sha = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
     blobs.append(data)
     entries[name] = _Entry(_stat_fields(info), mode, sha)
+
+
+def _tree_rows(data: bytes) -> list[tuple[int, bytes, str]]:
+    """`(mode, name, sha)` of each entry of a tree object."""
+    rows = []
+    while data:
+        head, _, rest = data.partition(b"\0")
+        mode, _, name = head.partition(b" ")
+        rows.append((int(mode, 8), name, rest[:20].hex()))
+        data = rest[20:]
+    return rows
 
 
 def _build_tree(entries: dict[bytes, _Entry], objects: list[tuple[str, bytes]]) -> str:
@@ -730,9 +921,14 @@ def _verb_init(command: _Command) -> tuple[str, str]:
             raise _Fallback
         else:
             operands.append(arg)
-    if len(operands) > 1 or command.overrides or command.env.get("GIT_INDEX_FILE") or command.env.get("GIT_CONFIG_COUNT"):
+    if len(operands) > 1 or command.env.get("GIT_INDEX_FILE"):
         raise _Fallback
     env = command.env
+    for name, value in [*_env_config(env), *command.overrides]:
+        if name == "init.defaultbranch":
+            branch = branch if branch is not None else value
+        elif not _NO_EFFECT_ON_SETUP.match(name):
+            raise _Fallback
     cwd = command.cwd.resolve()
     dest = (cwd / operands[0]).resolve() if operands else cwd
     target = dest if bare else dest / ".git"
@@ -776,16 +972,25 @@ def _verb_config(command: _Command) -> tuple[str, str]:
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(\.[^\n]+)?\.[A-Za-z][A-Za-z0-9-]*", args[0]):
         raise _Fallback
     name = _canonical(args[0])
-    repo = _Repo(command)
+    try:
+        repo = _Repo(command)
+    except _NoRepository:
+        if len(args) != 1 or local:
+            raise
+        outside = [*git_template.effective_config(command.env, command.program), *_env_config(command.env), *command.overrides]
+        if any(n.startswith(("include.", "includeif.")) for n, _ in outside):
+            raise
+        values = [v for n, v in outside if n == name]
+        return (values[-1] + "\n", "") if values else ("", "", 1)
     if len(args) == 1:
         values = [v for n, v in (repo.local if local else repo.merged) if n == name]
         if not values:
-            raise _Fallback
+            return "", "", 1
         return values[-1] + "\n", ""
     value = args[1]
     path = repo.git_dir / "config"
     text = _read_text(path)
-    if "\r" in text or (repo.git_dir / "config.lock").exists() or command.overrides:
+    if "\r" in text or (repo.git_dir / "config.lock").exists():
         raise _Fallback
     entries = _parse_config(text)
     matches = [number for n, _, number in entries if n == name]
@@ -847,10 +1052,10 @@ def _verb_add(command: _Command) -> tuple[str, str]:
             raise _Fallback
         if path.exists() and path.resolve() != path:
             raise _Fallback
-        _require_no_rule_files(repo, path)
         prefix = b"" if path == repo.work_tree else _index_name(repo, path)
+        _require_named_path_counts(repo, path, prefix in entries)
         if path.is_dir():
-            present = _walk_worktree(repo, path)
+            present = _walk_worktree(repo, path, entries)
         elif path.is_file():
             if spec.endswith(("/", os.sep)):
                 raise _Fallback
@@ -909,7 +1114,8 @@ def _verb_commit(command: _Command) -> tuple[str, str]:
         raise _Fallback
     repo = _Repo(command)
     repo.require_plain_state()
-    if _truthy(repo.config.get("commit.gpgsign")) or any(n == "user.signingkey" for n, _ in repo.local):
+    # A box that signs its owner's commits does not make a test's commit another one.
+    if _truthy(repo.chosen.get("commit.gpgsign")) or "user.signingkey" in repo.chosen:
         raise _Fallback
     if set(repo.config) & {"commit.cleanup", "i18n.commitencoding"}:
         raise _Fallback
@@ -924,7 +1130,7 @@ def _verb_commit(command: _Command) -> tuple[str, str]:
         for name in list(entries):
             path = repo.work_tree / name.decode("utf-8")
             if path.is_file():
-                _require_no_rule_files(repo, path)
+                _require_named_path_counts(repo, path, True)
                 _stage(repo, entries, path, blobs)
             else:
                 del entries[name]
@@ -956,13 +1162,13 @@ def _verb_commit(command: _Command) -> tuple[str, str]:
 
 
 def _verb_remote(command: _Command) -> tuple[str, str]:
-    if len(command.args) != 3 or command.args[0] != "add" or command.overrides:
+    if len(command.args) != 3 or command.args[0] != "add":
         raise _Fallback
     _, name, url = command.args
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name) or url.startswith("-") or "\n" in url:
         raise _Fallback
     repo = _Repo(command)
-    if any(n.startswith((f"remote.{name}.", "url.")) for n in repo.config):
+    if any(n.startswith(f"remote.{name}.") for n in repo.config):
         raise _Fallback
     path = repo.git_dir / "config"
     text = _read_text(path)
@@ -1050,27 +1256,315 @@ def _verb_symbolic_ref(command: _Command) -> tuple[str, str]:
     return "", ""
 
 
-def _verb_rev_parse(command: _Command) -> tuple[str, str]:
-    args = command.args
-    if args not in (["HEAD"], ["--show-toplevel"], ["--abbrev-ref", "HEAD"]):
+def _verb_rev_parse(command: _Command) -> tuple:
+    repo = _Repo(command)
+    verify = quiet = abbrev = False
+    lines: list[str] = []
+    for arg in command.args:
+        if arg == "--verify":
+            verify = True
+        elif arg in ("-q", "--quiet"):
+            quiet = True
+        elif arg == "--abbrev-ref":
+            abbrev = True
+        elif arg == "--show-toplevel":
+            lines.append(repo.work_tree.as_posix())
+        elif arg == "--show-prefix":
+            inside = repo.cwd.relative_to(repo.work_tree).as_posix()
+            lines.append("" if inside == "." else inside + "/")
+        elif arg == "--is-inside-work-tree":
+            lines.append("true")
+        elif arg == "--absolute-git-dir":
+            lines.append(repo.git_dir.as_posix())
+        elif arg in ("--git-dir", "--git-common-dir") and repo.cwd == repo.work_tree and not command.env.get("GIT_DIR"):
+            lines.append(".git")
+        elif arg.startswith("-"):
+            raise _Fallback
+        elif abbrev:
+            if arg != "HEAD" or len(command.args) != 2 or repo.head_sha() is None:
+                raise _Fallback
+            ref = repo.head_ref() or "refs/heads/HEAD"
+            if not ref.startswith("refs/heads/"):
+                raise _Fallback
+            lines.append(ref[len("refs/heads/") :])
+        else:
+            found = repo.resolve(arg)
+            if found is None:
+                if verify and quiet and not lines:
+                    return "", "", 1
+                raise _Fallback
+            lines.append(found)
+    if not lines or (verify and len([a for a in command.args if not a.startswith("-")]) != 1):
+        raise _Fallback
+    return "".join(line + "\n" for line in lines), ""
+
+
+def _split_reading(command: _Command, allowed: dict[str, str]) -> tuple[set[str], list[str]]:
+    """The meanings of the options before `--`, and the operands; an option not in `allowed` is for git."""
+    options: set[str] = set()
+    operands: list[str] = []
+    args = list(command.args)
+    while args:
+        arg = args.pop(0)
+        if arg == "--":
+            operands += args
+            break
+        if arg.startswith("-"):
+            if arg not in allowed:
+                raise _Fallback
+            options.add(allowed[arg])
+        else:
+            operands.append(arg)
+    return options, operands
+
+
+def _under(repo: _Repo, operands: list[str], names: Any) -> list[bytes]:
+    """The `names` that are an operand or lie below one, sorted; all of them without operands."""
+    if repo.cwd != repo.work_tree:
+        raise _Fallback
+    wanted = []
+    for operand in operands if "." not in operands else ():
+        if not operand or set(operand) & set("*?[\\:") or operand.startswith(("-", "/", ".")) or "//" in operand:
+            raise _Fallback
+        wanted.append(operand.rstrip("/").encode("utf-8"))
+    return sorted(n for n in names if not wanted or any(n == w or n.startswith(w + b"/") for w in wanted))
+
+
+def _listed(names: list[str], zero: bool) -> str:
+    if zero:
+        return "".join(name + "\0" for name in names)
+    if any(not name.isascii() or not name.isprintable() or set(name) & set('"\\') for name in names):
+        raise _Fallback  # git quotes them
+    return "".join(name + "\n" for name in names)
+
+
+def _verb_ls_files(command: _Command) -> tuple[str, str]:
+    options, operands = _split_reading(command, {"-z": "z", "-s": "s", "--stage": "s", "-c": "c", "--cached": "c"})
+    repo = _Repo(command)
+    entries = _read_index(repo)
+    names = _under(repo, operands, entries)
+    lines = [name.decode("utf-8") for name in names]
+    if "s" in options:
+        text = _listed(lines, "z" in options)  # judges the names alone; the tab before each is not quoted
+        lines = [f"{entries[n].mode:06o} {entries[n].sha} 0\t{line}" for n, line in zip(names, lines)]
+        end = "\0" if "z" in options else "\n"
+        return "".join(line + end for line in lines) if text else "", ""
+    return _listed(lines, "z" in options), ""
+
+
+def _tree_entries(repo: _Repo, commit: str | None) -> dict[bytes, tuple[int, str]]:
+    """`(mode, sha)` of every file of `commit`."""
+    found: dict[bytes, tuple[int, str]] = {}
+    pending = [(b"", repo.read_commit_tree(commit))] if commit else []
+    while pending:
+        prefix, tree = pending.pop()
+        for mode, name, child in _tree_rows(repo.read_object(tree)[1]):
+            if mode == 0o40000:
+                pending.append((prefix + name + b"/", child))
+            else:
+                found[prefix + name] = (mode, child)
+    return found
+
+
+def _staged_changes(repo: _Repo, entries: dict[bytes, _Entry]) -> dict[bytes, str]:
+    head = _tree_entries(repo, repo.head_sha())
+    changes = {name: "D" for name in head if name not in entries}
+    for name, entry in entries.items():
+        if name not in head:
+            changes[name] = "A"
+        elif head[name] != (entry.mode, entry.sha):
+            changes[name] = "M"
+    return changes
+
+
+def _verb_diff(command: _Command) -> tuple:
+    options, operands = _split_reading(
+        command,
+        {"--cached": "cached", "--staged": "cached", "--name-only": "names", "--name-status": "status", "-z": "z",
+         "--no-renames": "no renames", "--quiet": "quiet"},
+    )
+    if "cached" not in options or operands or len(options & {"names", "status", "quiet"}) != 1:
         raise _Fallback
     repo = _Repo(command)
-    if args == ["--show-toplevel"]:
-        return repo.work_tree.as_posix() + "\n", ""
-    sha = repo.head_sha()
+    if repo.cwd != repo.work_tree or repo.head_sha() is None or any(n.startswith("diff.") for n in repo.config):
+        raise _Fallback
+    changes = _staged_changes(repo, _read_index(repo))
+    if "quiet" in options:
+        return "", "", int(bool(changes))
+    if "no renames" not in options and {"A", "D"} <= set(changes.values()):
+        raise _Fallback
+    names = [name.decode("utf-8") for name in sorted(changes)]
+    text = _listed(names, "z" in options)
+    if "status" in options:
+        between, end = ("\0", "\0") if "z" in options else ("\t", "\n")
+        text = "".join(f"{changes[name.encode('utf-8')]}{between}{name}{end}" for name in names)
+    return text, ""
+
+
+def _verb_status(command: _Command) -> tuple[str, str]:
+    options, operands = _split_reading(
+        command,
+        {"--porcelain": "porcelain", "--porcelain=v1": "porcelain", "-z": "z", "--no-renames": "no renames",
+         "--untracked-files=all": "all", "-uall": "all", "--untracked-files=no": "none", "-uno": "none"},
+    )
+    if "porcelain" not in options or (operands and not options & {"all", "none"}):
+        raise _Fallback
+    repo = _Repo(command)
+    if any(name.startswith("status.") for name in repo.config) or repo.cwd != repo.work_tree:
+        raise _Fallback
+    repo.require_plain_state()
+    entries = _read_index(repo)
+    staged = _staged_changes(repo, entries)
+    if "no renames" not in options and {"A", "D"} <= set(staged.values()):
+        raise _Fallback
+    present = {_index_name(repo, path): path for path in _walk_worktree(repo, repo.work_tree, entries)}
+    modes = _truthy(repo.config.get("core.filemode", "true")) and os.name != "nt"
+    changed = {}
+    for name, entry in entries.items():
+        path = present.pop(name, None)
+        if path is None:
+            changed[name] = "D"
+            continue
+        data = path.read_bytes()
+        if b"\r" in data and (repo.config.get("core.autocrlf", "false").lower() != "false" or "core.eol" in repo.config):
+            raise _Fallback
+        executable = bool(path.stat().st_mode & 0o100)
+        # external-constraint: git calls a file changed whose size is not the recorded one (0 records none), also when
+        # its content, once line ends are converted, is the recorded one.
+        resized = entry.stat[-1] not in (0, len(data))
+        if resized or hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != entry.sha or (
+            modes and executable != (entry.mode == 0o100755)
+        ):
+            changed[name] = "M"
+    untracked = set() if "none" in options else set(present)
+    if "all" not in options:
+        kept = {b"/".join(n.split(b"/")[:i]) for n in entries for i in range(1, n.count(b"/") + 1)}
+        untracked = {_untracked_folder(name, kept) for name in untracked}
+    rows = [(name, staged.get(name, " ") + changed.get(name, " ")) for name in sorted({*staged, *changed})]
+    rows += [(name, "??") for name in sorted(untracked)]
+    shown = set(_under(repo, operands, [name for name, _ in rows]))
+    rows = [row for row in rows if row[0] in shown]
+    names = [name.decode("utf-8") for name, _ in rows]
+    _listed(names, "z" in options)
+    if "z" not in options and any(" " in name for name in names):
+        raise _Fallback
+    end = "\0" if "z" in options else "\n"
+    return "".join(f"{state} {name}{end}" for name, (_, state) in zip(names, rows)), ""
+
+
+def _untracked_folder(name: bytes, kept: set[bytes]) -> bytes:
+    """`name`, or the highest folder above it that holds nothing tracked, as `status` shows it."""
+    parts = name.split(b"/")
+    for depth in range(1, len(parts)):
+        folder = b"/".join(parts[:depth])
+        if folder not in kept:
+            return folder + b"/"
+    return name
+
+
+def _verb_cat_file(command: _Command) -> tuple:
+    if len(command.args) != 2 or command.args[0] not in ("-e", "-t", "-p", "-s", "blob"):
+        raise _Fallback
+    how, revision = command.args
+    repo = _Repo(command)
+    sha = repo.resolve(revision)
     if sha is None:
         raise _Fallback
-    if args == ["HEAD"]:
-        return sha + "\n", ""
-    ref = repo.head_ref()
-    if ref is None:
-        return "HEAD\n", ""
-    if not ref.startswith("refs/heads/"):
+    kind, body = repo.read_object(sha)
+    if how == "-e":
+        return "", ""
+    if how in ("-t", "-s"):
+        return f"{kind if how == '-t' else len(body)}\n", ""
+    if kind == "tree" or (how == "blob" and kind != "blob") or b"\r" in body:
         raise _Fallback
-    return ref[len("refs/heads/") :] + "\n", ""
+    return body.decode("utf-8"), ""
+
+
+def _verb_ls_tree(command: _Command) -> tuple[str, str]:
+    options, operands = _split_reading(command, {"-r": "r", "-z": "z", "--name-only": "names"})
+    if "r" not in options or not operands:
+        raise _Fallback
+    repo = _Repo(command)
+    revision, *paths = operands
+    commit = repo.resolve(revision)
+    if commit is None:
+        raise _Fallback
+    entries = _tree_entries(repo, commit)
+    if any(mode == 0o160000 for mode, _ in entries.values()):
+        raise _Fallback
+    names = _under(repo, paths, entries)
+    lines = [name.decode("utf-8") for name in names]
+    text = _listed(lines, "z" in options)
+    if "names" in options:
+        return text, ""
+    end = "\0" if "z" in options else "\n"
+    return "".join(f"{entries[n][0]:06o} blob {entries[n][1]}\t{line}{end}" for n, line in zip(names, lines)), ""
+
+
+def _verb_show(command: _Command) -> tuple[str, str]:
+    """`show REVISION:path` of a file."""
+    if len(command.args) != 1 or ":" not in command.args[0]:
+        raise _Fallback
+    repo = _Repo(command)
+    sha = repo.resolve(command.args[0])
+    kind, body = repo.read_object(sha) if sha else ("", b"")
+    if kind != "blob" or b"\r" in body:
+        raise _Fallback
+    return body.decode("utf-8"), ""
+
+
+def _verb_hash_object(command: _Command) -> tuple[str, str]:
+    options, operands = _split_reading(command, {"-w": "w"})
+    repo = _Repo(command)
+    repo.require_plain_state()
+    lines = []
+    for operand in operands:
+        path = repo.cwd / operand
+        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(repo.work_tree):
+            raise _Fallback
+        _require_named_path_counts(repo, path, True)
+        data = path.read_bytes()
+        if b"\r" in data and (repo.config.get("core.autocrlf", "false").lower() != "false" or "core.eol" in repo.config):
+            raise _Fallback
+        lines.append((data, hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()))
+    if not lines:
+        raise _Fallback
+    for data, _sha in lines if "w" in options else ():
+        repo.write_object("blob", data)
+    return "".join(f"{sha}\n" for _, sha in lines), ""
+
+
+def _verb_rev_list(command: _Command) -> tuple[str, str]:
+    if len(command.args) != 2 or command.args[0] != "--count":
+        raise _Fallback
+    repo = _Repo(command)
+    if (repo.git_dir / "shallow").exists():
+        raise _Fallback
+    start = repo.resolve(command.args[1])
+    if start is None:
+        raise _Fallback
+    seen: set[str] = set()
+    pending = [start]
+    while pending:
+        sha = pending.pop()
+        if sha in seen:
+            continue
+        seen.add(sha)
+        kind, body = repo.read_object(sha)
+        if kind != "commit":
+            raise _Fallback
+        pending += [line[7:].decode() for line in body.partition(b"\n\n")[0].split(b"\n") if line.startswith(b"parent ")]
+    return f"{len(seen)}\n", ""
+
+
+def _verb_grep(command: _Command) -> tuple[str, str]:
+    """Only that there is no repository to search."""
+    _Repo(command)
+    raise _Fallback
 
 
 _HANDLERS = {
+    "grep": _verb_grep,
     "init": _verb_init,
     "config": _verb_config,
     "add": _verb_add,
@@ -1080,4 +1574,12 @@ _HANDLERS = {
     "checkout": _verb_checkout,
     "symbolic-ref": _verb_symbolic_ref,
     "rev-parse": _verb_rev_parse,
+    "ls-files": _verb_ls_files,
+    "diff": _verb_diff,
+    "status": _verb_status,
+    "cat-file": _verb_cat_file,
+    "rev-list": _verb_rev_list,
+    "ls-tree": _verb_ls_tree,
+    "show": _verb_show,
+    "hash-object": _verb_hash_object,
 }

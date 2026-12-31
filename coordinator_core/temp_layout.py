@@ -17,10 +17,10 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 from types import ModuleType
+from typing import NamedTuple
 
 FLEET_DIRNAME = "_fleet"
 PYTEST_KEPT_MARKER = ".coordinator-kept-failing"
@@ -167,13 +167,37 @@ def _pytest_temp_parent() -> Path:
     return _disk_backed_parent(_system_temp_dir())
 
 
-def pytest_basetemp_root(repo_root: Path | str) -> Path:
-    """``<pytest temp parent>/coordinator/<repo>/pytest/``: parent of per-run pytest basetemps.
+def _registered_throwaway_root() -> Path | None:
+    """``<paths.scratch_root>/throwaway.noindex``, or None when the key is unset or inside a worktree.
 
-    Outside every worktree even when ``gettempdir()`` is redirected into one (see ``_system_temp_dir``),
-    and off tmpfs on Linux when a disk-backed fallback exists (see ``_pytest_temp_parent``).
+    trap: reads the registered key, never ``COORDINATOR_SCRATCH_ROOT_PIN``. The pin names a per-session
+    claim that no dead-owner sweep walks.
     """
-    return _pytest_temp_parent() / _ROOT_DIRNAME / coordinator_temp_root(repo_root).name / "pytest"
+    configured = _run_scratch_module().configured(_SCRATCH_ROOT_KEY)
+    if not configured or _inside_worktree(Path(configured)):
+        return None
+    return Path(configured) / THROWAWAY_DIRNAME
+
+
+def pytest_basetemp_root(repo_root: Path | str) -> Path:
+    """Parent of per-run pytest basetemps: ``<paths.scratch_root>/throwaway.noindex/<repo>/pytest/``.
+
+    Creates ``throwaway.noindex`` when it is missing, so the Time Machine exclusion applies whoever makes it first.
+    With the key unset, inside a worktree or the repo, or uncreatable, it is ``<pytest temp parent>/coordinator/<repo>/pytest/``:
+    outside every worktree even when ``gettempdir()`` is redirected into one (see ``_system_temp_dir``), and off tmpfs
+    on Linux when a disk-backed fallback exists (see ``_pytest_temp_parent``).
+    """
+    name = coordinator_temp_root(repo_root).name
+    shared = _registered_throwaway_root()
+    if shared is not None and not Path(_real(shared)).is_relative_to(_real(Path(repo_root))):
+        try:
+            if not shared.is_dir():
+                _ensure_shared_throwaway(shared)
+        except OSError:
+            pass
+        else:
+            return shared / name / "pytest"
+    return _pytest_temp_parent() / _ROOT_DIRNAME / name / "pytest"
 
 
 def pytest_fleet_basetemp_root() -> Path:
@@ -182,10 +206,11 @@ def pytest_fleet_basetemp_root() -> Path:
 
 
 def pytest_sweep_roots() -> list[Path]:
-    """Every ``<base>/coordinator`` a per-run pytest dir may live under, deduplicated.
+    """Every root holding ``<repo>/pytest`` per-run dirs, deduplicated: each ``<base>/coordinator``
+    and the registered ``throwaway.noindex``.
 
-    The dead-owner sweep walks all of them: the basetemp root moves between the system temp and a
-    Linux disk fallback as tmpfs state and env change, so a dir from an earlier choice must still reap.
+    The dead-owner sweep walks all of them: the basetemp root moves as the scratch-root key, tmpfs
+    state and env change, so a dir from an earlier choice must still reap.
     """
     bases = [
         Path(tempfile.gettempdir()),
@@ -200,7 +225,96 @@ def pytest_sweep_roots() -> list[Path]:
         root = base / _ROOT_DIRNAME
         if root not in roots:
             roots.append(root)
+    throwaway = _registered_throwaway_root()
+    if throwaway is not None:
+        roots.append(throwaway)
     return roots
+
+
+THROWAWAY_DIRNAME = "throwaway.noindex"
+_SCRATCH_ROOT_KEY = "paths.scratch_root"
+_TIME_MACHINE_ATTR = b"com.apple.metadata:com_apple_backup_excludeItem"
+
+
+def throwaway_folder_of(path: Path | str) -> Path | None:
+    """The ``throwaway.noindex/<repo>`` folder ``path`` is in, else None.
+
+    A pytest basetemp (``<folder>/pytest/...``) is not one of the folder's copies, so it reads as None.
+    """
+    target = Path(os.path.abspath(path))
+    parts = target.parts
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i] == THROWAWAY_DIRNAME:
+            if parts[i + 2 : i + 3] == ("pytest",):
+                return None
+            return Path(*parts[: i + 2])
+    return None
+
+
+def _device(path: Path) -> int:
+    """``st_dev`` of ``path`` or of its nearest existing parent."""
+    for candidate in (path, *path.parents):
+        try:
+            return os.stat(candidate).st_dev
+        except FileNotFoundError:
+            continue
+    return os.stat(path).st_dev
+
+
+def throwaway_dir(repo_root: Path | str, *, same_volume: bool = False) -> Path:
+    """Where ``repo_root``'s throwaway trees go; a path only, nothing is created.
+
+    ``<paths.scratch_root>/throwaway.noindex/<repo>/``, or ``<repo>/scratch/throwaway.noindex/<repo>/`` when the key is
+    unset, or when ``same_volume`` is asked (a hardlinked copy) and the scratch root is on another volume. A
+    ``repo_root`` already inside a throwaway folder answers that folder, so a copy of a copy does not nest.
+    """
+    enclosing = throwaway_folder_of(repo_root)
+    if enclosing is not None:
+        return enclosing
+    repo = Path(repo_root)
+    name = coordinator_temp_root(repo).name
+    run_scratch = _run_scratch_module()
+    configured = os.environ.get(run_scratch.SCRATCH_PIN_ENV) or run_scratch.configured(_SCRATCH_ROOT_KEY)
+    if configured and not (same_volume and _device(repo) != _device(Path(configured))):
+        return Path(configured) / THROWAWAY_DIRNAME / name
+    return repo / "scratch" / THROWAWAY_DIRNAME / name
+
+
+def _exclude_from_time_machine(folder: Path) -> None:
+    """Set the attribute ``tmutil addexclusion`` sets, without its process. Best effort, macOS only."""
+    if sys.platform != "darwin":
+        return
+    import ctypes
+    import plistlib
+
+    value = plistlib.dumps("com.apple.backupd", fmt=plistlib.FMT_BINARY)
+    try:
+        setxattr = ctypes.CDLL(None, use_errno=True).setxattr
+        setxattr.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int
+        ]
+        setxattr(os.fsencode(folder), _TIME_MACHINE_ATTR, value, len(value), 0, 0)
+    except (OSError, AttributeError):
+        pass
+
+
+def _ensure_shared_throwaway(shared: Path) -> None:
+    """Create a ``throwaway.noindex`` dir, standing-marked under a configured root; exclude it when new."""
+    existed = shared.is_dir()
+    _run_scratch_module().ensure_root_entry(shared, "temp_layout.ensure_throwaway_dir", process_bound=False)
+    if not existed:
+        _exclude_from_time_machine(shared)
+
+
+def ensure_throwaway_dir(repo_root: Path | str, *, same_volume: bool = False) -> Path:
+    """Create and return ``throwaway_dir``; a ``throwaway.noindex`` this call makes is excluded from Time Machine.
+
+    Under a configured root ``throwaway.noindex`` gets a standing engine owner mark, never a process-bound one.
+    """
+    folder = throwaway_dir(repo_root, same_volume=same_volume)
+    _ensure_shared_throwaway(folder.parent)
+    folder.mkdir(exist_ok=True)
+    return folder
 
 
 RUN_TEMP_DIRNAME = "run-temp"
@@ -737,8 +851,7 @@ _FLEET_CACHE_DIR_PREFIXES = ("agent-klabauter-publish-inject-", "mk-git-seed-", 
 _BARE_MKDTEMP_PATTERN = r"tmp[a-z0-9_]{8}"
 
 
-@dataclass(frozen=True)
-class RootWriter:
+class RootWriter(NamedTuple):
     """One writer's output shape under a repo or ``_fleet`` dir: owner signal, age bound, keep-latest."""
 
     name: str

@@ -247,6 +247,23 @@ _EXEMPT_SITES: set[str] = {
     # `/proc` inside the POSIX-only branch of the forwarder pid probe. Same
     # class as `lifecycle.py::global_sentinel_dir`. 2026-10-02.
     "coordinator_core/hooks/sessionstart_ensure_http_forwarder.py::_pid_is_a_forwarder_posix",
+    # Paths that the operating system or Claude Code sets, the same on every machine: no registry key could
+    # resolve them.
+    # OpenSSH's system-wide client config on POSIX.
+    "coordinator_core/group_em/member_box.py::_system_ssh_config",
+    # Claude Code's own folder for managed settings, one fixed path for each operating system.
+    "coordinator_core/hook_registrations.py::managed_settings_dir",
+    # POSIX's `/tmp` and `/var/tmp`, asked for because `tempfile` answers with the redirected folder.
+    "coordinator_core/temp_layout.py::_system_temp_dir",
+    # `/var/tmp`, the temp folder that Linux keeps on disk when `/tmp` is in memory.
+    "coordinator_core/temp_layout.py::_linux_disk_fallbacks",
+    # POSIX's `/tmp`, the short base that leaves room for a socket path; this file also loads where
+    # `temp_layout` is absent, and `tempfile` can answer with a long folder.
+    "coordinator_core/testing/fs_containment.py::_short_run_temp_base",
+    # Git's POSIX `/etc/gitconfig` system rung, for the git program and environment that the caller names.
+    "coordinator_core/testing/git_template.py::_config_files",
+    # The Linux kernel's list of online CPUs.
+    "coordinator_core/warm/hang_restart.py::_linux_service_cpus",
 }
 
 

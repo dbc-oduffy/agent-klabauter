@@ -2521,7 +2521,7 @@ def adopt_run_stage_at(record_path: Path, session_id: str, *, now: str | None = 
     return path
 
 
-@_locks_run_stage()
+@_locks_run_stage(durable=True)
 def record_driver_session_at(record_path: Path, session_id: str, *, initial_only: bool = False) -> Path:
     """Append `session_id` to `<record_path>/run-stage.json`'s `driver_session_ids` (once); every other field
     stays. The stall detector reads these sessions for liveness beside `session_id`. Raises ValueError when
@@ -2609,6 +2609,30 @@ def stamp_run_stage(
         )
     except ValueError:
         pass
+
+
+def publish_request_fire(repo_root: Path, run_id: str, fire_id: str, owner, reserved_at: float | None) -> tuple[str | None, bool]:
+    """Associate a reserved fire with its current admission, reporting whether the stage was handled."""
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import read_run, verified_route
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    try:
+        run = read_run(record_dir(repo_root, run_id)) or {}
+        route = verified_route(run)
+        generation = run.get("request_generation")
+        if not isinstance(generation, str) or route is None or route["session_id"] != owner.session_id:
+            return None, False
+        store = SessionStatusStore()
+        if store.bind_request_run(owner, repo_root, generation, run_id, fire_id=fire_id, reserved_at=reserved_at,
+                                  stamp_fire=lambda: stamp_run_fire(repo_root, run_id, fire_id, owner.generation)):
+            return generation, True
+        # A stale reservation for this same run must not overwrite a newer stage stamp.
+        current = store.request_binding(owner.session_id, repo_root)
+        if current is not None and current.get("run_id") == run_id:
+            return None, True
+    except (OSError, ValueError, TypeError, RuntimeError):
+        pass
+    return None, False
 
 
 def stamp_run_stage_at(

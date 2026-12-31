@@ -1,4 +1,4 @@
-"""`record_fixture_repo` builds a record-only repo in the OS temp dir: no clone, no alternates."""
+"""`record_fixture_repo` builds a record-only repo in the throwaway folder: no clone, no alternates."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import run_scratch
 from coordinator_core.benchmarks.isolated_clone import record_fixture_repo
 
 
@@ -21,7 +22,8 @@ def _source(tmp_path: Path) -> Path:
     return src
 
 
-def test_fixture_is_removed_on_error(tmp_path):
+def test_fixture_is_removed_on_error(tmp_path, monkeypatch):
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path / "box"))
     kept = None
     with pytest.raises(RuntimeError):
         with record_fixture_repo(_source(tmp_path), [], prefix="rfr-test", label="t") as repo:

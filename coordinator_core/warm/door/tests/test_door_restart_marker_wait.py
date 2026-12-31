@@ -97,6 +97,7 @@ def arranged():
 
 def _run(door: Path, root: Path, sentinel: Path):
     env = dict(os.environ)
+    env.pop("COORDINATOR_WARM", None)  # a caller's opt-out sends every door call cold
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     env[_SENTINEL_ENV] = str(sentinel)
     env.pop("COORDINATOR_DOOR_STDIN_MODE", None)
@@ -191,6 +192,7 @@ def test_fresh_restart_marker_queues_the_door_and_spawns_nothing_while_held(arra
     root, door, svc, sentinel, _ = arranged
     marker = _hold(svc)
     env = dict(os.environ)
+    env.pop("COORDINATOR_WARM", None)  # a caller's opt-out sends every door call cold
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     env[_SENTINEL_ENV] = str(sentinel)
     proc = subprocess.Popen(

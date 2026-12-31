@@ -7,10 +7,13 @@ box has installed. Every detector routes through `ue_evidence`. Stdlib only, no 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import re
+from collections.abc import Generator
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from coordinator_core.resolve_validation_cmd import _extract_frontmatter
 
@@ -72,8 +75,34 @@ def root_uprojects(root: str | os.PathLike) -> list[str]:
         return []
 
 
+_ANSWERS: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("ue_evidence_memo", default=None)
+
+
+@contextlib.contextmanager
+def repo_kind_scope() -> Generator[None, None, None]:
+    """Reuse one `ue_evidence` answer per root for the block (one emit or compose, during which no repo changes kind); nested scopes share the outer one."""
+    if _ANSWERS.get() is not None:
+        yield
+        return
+    token = _ANSWERS.set({})
+    try:
+        yield
+    finally:
+        _ANSWERS.reset(token)
+
+
 def ue_evidence(root: str | os.PathLike) -> str:
     """Root-relative file that makes `root` an Unreal repo: its declaration, else its root .uproject; "" when not one."""
+    answers = _ANSWERS.get()
+    if answers is None:
+        return _read_evidence(root)
+    key = os.fspath(root)
+    if key not in answers:
+        answers[key] = _read_evidence(root)
+    return answers[key]
+
+
+def _read_evidence(root: str | os.PathLike) -> str:
     declared = declared_project(root)
     if declared is not None:
         return declared.source_file.relative_to(Path(root)).as_posix() if declared.ue else ""

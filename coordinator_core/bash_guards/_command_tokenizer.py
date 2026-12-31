@@ -18,7 +18,7 @@ DIFFERENT pair of helpers during that chunk's authoring) and one in
 ``block_subagent_destructive_action.py``, from which FOUR other guard
 modules (``block_worktree_creation.py``, ``dispatch_checks.py``,
 ``_sentinel_creation_guard.py``, and transitively
-``block_approval_sentinel_creation.py``/``block_worktree_sentinel_creation.py``
+``block_approval_sentinel_creation.py``
 via ``_sentinel_creation_guard``) already imported directly. Cross-module
 import of these three primitives was therefore already the DOMINANT pattern,
 not a novel choice this change introduces -- ``block_subagent_commit.py``

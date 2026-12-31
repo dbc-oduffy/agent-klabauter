@@ -19,6 +19,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered
     _write,
     repo,  # noqa: F401  (fixture)
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -32,7 +33,7 @@ def _declare_prefix_chunk(root) -> None:
         deliverable_id=DLV, plan_path=PLAN,
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", render_marker(request) + "\n")
-    _write(root, REPORT, "DONE\ncreated-under-prefix: none\n")
+    journaled_write(root, RUN, REPORT, "DONE\ncreated-under-prefix: none\n")
 
 
 def _verdict(evidence: str, acts=("commit",)) -> dict:
@@ -57,7 +58,7 @@ def _tree(root) -> list:
 
 def _seed_dir(root) -> None:
     for n in range(3):
-        _write(root, f"{DIRNAME}/f{n}.txt", f"file {n}\n")
+        journaled_write(root, RUN, f"{DIRNAME}/f{n}.txt", f"file {n}\n")
 
 
 def test_an_untracked_dir_named_by_a_commit_row_lands_whole_or_the_commit_refuses(repo):  # noqa: F811

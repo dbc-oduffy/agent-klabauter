@@ -79,6 +79,7 @@ _BASH_CASES = {
     "guard-codex-exec-windows-sandbox": ("codex exec --json x", False),
     "refuse-unrecordable-detached-spawn": ("nohup $CMD &", False),
     "deny-subagent-engine-fire": ("coordinator-invoke engine_ask.submit", True),
+    "em-code-edit-pause": ("echo x > pkg.py", False),
 }
 
 #: Bash guards that deny only on win32; the live case pins the guard module's own platform.
@@ -316,7 +317,7 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
 
 
 def test_every_registered_guard_has_a_case():
-    cased = set(_BASH_CASES) | _HOOK_GUARDS
+    cased = set(_BASH_CASES) | _HOOK_GUARDS | set(deny_registry.RUST_ONLY_GUARDS)
     assert set(_registered()) - cased == set(), "registry entries with no live-input case"
     assert cased - set(_registered()) == set(), "cases for guards no longer registered"
 
@@ -327,7 +328,8 @@ def test_live_run_write_guards_are_advisory_by_ruling(guard):
     assert guard in deny_registry.ADVISORY_BY_RULING
 
 
-@pytest.mark.parametrize("guard", _registered())
+#: A Rust-only guard's live denial is pinned by its crate's tests, not by the Python dispatcher.
+@pytest.mark.parametrize("guard", [g for g in _registered() if g not in deny_registry.RUST_ONLY_GUARDS])
 def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, monkeypatch):
     if guard in _HOOK_GUARDS:
         monkeypatch.chdir(world["repo"])
@@ -383,6 +385,14 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             from coordinator_core import push_hold
 
             assert push_hold.set_hold(world["repo"], None, "pr freeze")
+        if guard == "em-code-edit-pause":
+            from coordinator_core.hooks import nudge_em_code_dispatch
+            from coordinator_core.session import xs_lane_budget
+
+            monkeypatch.setattr(nudge_em_code_dispatch, "_is_scratch_or_tmp", lambda path: False)
+            record = xs_lane_budget.lane_path(world["repo"], f"sess-deny-{guard}").with_name("code-edits.json")
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"count": xs_lane_budget.PAUSE_AT - 1}), encoding="utf-8")
         if guard == "validate-commit":
             from datetime import datetime, timezone
 

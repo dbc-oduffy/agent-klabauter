@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from coordinator_core.ops._path_guard import contained_path
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, RUN_STAGE_FILE, record_dir
 from coordinator_core.ops.dispatch_emit.plan_row_coding import yaml_load
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
 from coordinator_core.session.record_homes import home_dir
@@ -69,6 +69,19 @@ def run_started_at(worktree_root: Path, run_id: Optional[str]) -> Optional[float
     except (ValueError, AttributeError):
         return None
     return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else None
+
+
+def earliest_run_start(worktree_root: Path, run_id: str, submitted_at: float) -> float:
+    """``submitted_at`` lowered to the write-once ``started_at`` of the run's ``run-stage.json``.
+
+    Trap: a resume under the same run id rewrites ``submission.json``, so ``run_started_at`` then
+    answers the resume time."""
+    try:
+        stage = json.loads((record_dir(worktree_root, run_id) / RUN_STAGE_FILE).read_text(encoding="utf-8"))
+        first = datetime.fromisoformat(stage["started_at"].replace("Z", "+00:00"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return submitted_at
+    return min(submitted_at, first.timestamp()) if first.tzinfo is not None else submitted_at
 
 
 def withheld_register_rows(worktree_root: Path, plan_path: Optional[str], criterion: dict) -> frozenset:

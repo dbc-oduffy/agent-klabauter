@@ -21,7 +21,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -30,10 +29,10 @@ if __package__ in (None, ""):
 
 from coordinator_core import _settings_home
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.contract.emit_op_catalog import render_contracts
 from coordinator_core.contract.landing_render import GENERATED
 from coordinator_core.git.run import run_git
-from coordinator_core.temp_layout import mkdtemp_in
 from coordinator_core.win_portability import no_console_creationflags
 
 SELF = "5e1f0000-0000-4000-8000-0000000000c5"
@@ -169,7 +168,7 @@ class Run:
     def __init__(
         self, repo: Path, run_id: str, paths: list, written: list, tokens: list, *, resumed_from: str | None = None
     ) -> None:
-        from coordinator_core.ops.dispatch_emit import requirements_ledger, run_token
+        from coordinator_core.ops.dispatch_emit import hand_edit_record, own_edit_journal, requirements_ledger, run_token
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
         from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 
@@ -187,6 +186,11 @@ class Run:
         ).decode().split()
         prints = dict(zip(listed, shas))
         (rdir / "write_prints.json").write_text(json.dumps(prints), encoding="utf-8")
+        for rel in listed:
+            own_edit_journal.append(rdir, rel, "write", "", (repo / rel).read_text(encoding="utf-8"))
+        for rel in paths:
+            if not (repo / rel).exists():
+                hand_edit_record.record_deletion(rdir, rel)
         self.script = f"run-{run_id}.mjs"
         chunks = tuple(ChunkCommit(id=f"C{i}", title=f"t{i}", paths=(p,)) for i, p in enumerate(paths, 1))
         _write(repo, self.script, ("// emitted\n" + render_marker(CommitRequest(chunks=chunks)) + "\n").encode("utf-8"))
@@ -341,7 +345,7 @@ def replay(work: Path, in_process: bool) -> dict:
 def main(argv: list | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     in_process = "--in-process" in args
-    work = mkdtemp_in("catalog-entry-replay-", tempfile.gettempdir())
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="catalog-entry-replay-")
     # Outside invoke mode the settings home moves into `work`; the context restores the environment.
     scope = fixture_settings_home(work) if in_process else mock.patch.dict(os.environ, {})
     try:
@@ -352,7 +356,7 @@ def main(argv: list | None = None) -> int:
             os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
             result = replay(work, in_process)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        rmtree_or_raise(work, label="catalog-entry-replay")
     print(json.dumps(result, default=str))
     return 0 if result["ok"] else 1
 

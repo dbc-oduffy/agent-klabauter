@@ -1,5 +1,5 @@
 """Pins that every declared SUBJECT-class site from the 2026-08-30 foreign-repo-identity
-disposition probe (`state/audits/2026-08-30-foreign-repo-identity-disposition-probe.md`) still
+disposition probe (`state/audits/2026-08/2026-08-30-foreign-repo-identity-disposition-probe.md`) still
 renders its foreign-repo token in source.
 
 Why source text, not an import-and-call: several of these sites live in scripts with
@@ -57,7 +57,7 @@ def _load_falsifier_module():
     """Import the falsifier by file path -- its filename is not a valid module
     name (dots, hyphens), so it cannot be imported normally."""
     path = _REPO_ROOT / "docs" / "plans" / (
-        "2026-08-30-the-engine-stops-naming-its-own-repo.falsifier.py"
+        "2026-08/2026-08-30-the-engine-stops-naming-its-own-repo.falsifier.py"
     )
     spec = importlib.util.spec_from_file_location("_engine_stops_naming_falsifier", path)
     assert spec is not None and spec.loader is not None
@@ -103,7 +103,7 @@ def test_subject_class_site_still_renders_its_foreign_token(rel_path: str, marke
 
 
 def test_probe_document_exists_and_records_the_split():
-    probe = _read("state/audits/2026-08-30-foreign-repo-identity-disposition-probe.md")
+    probe = _read("state/audits/2026-08/2026-08-30-foreign-repo-identity-disposition-probe.md")
     for expected in ("15 KEEP", "12 NOT-REACHABLE", "UNCLASSIFIABLE"):
         assert expected in probe, f"disposition probe missing expected tally text: {expected!r}"
 

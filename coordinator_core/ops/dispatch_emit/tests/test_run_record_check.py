@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_record_check
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.state_commit_policy import CROSS_BOX_RECORD_FILES
 
 RUN = "warp-demo-20260101T000000-abc123"
@@ -19,7 +20,7 @@ SIZING = "state/sizings/2026-01/demo.yaml"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

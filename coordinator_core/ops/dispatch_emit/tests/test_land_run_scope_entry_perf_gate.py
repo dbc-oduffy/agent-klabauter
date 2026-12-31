@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.land_run_scope_entry_profile import SCOPE_ENTRY_BAR_MS
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_deadline, land_run
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -20,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_creationflags())
     monkeypatch.setattr("coordinator_core.lifecycle.main_worktree_root", lambda repo_root: tmp_path)
     return tmp_path
 
