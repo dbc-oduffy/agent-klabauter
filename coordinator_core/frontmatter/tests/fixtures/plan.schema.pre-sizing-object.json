@@ -255,7 +255,7 @@
     },
     "status_override_by": {
       "type": "string",
-      "description": "The session that overrode the completeness verdict when stamping `status: implemented`. OPTIONAL — one of the three-field override stamp (by/reason/at), written ONLY by `plan-status-transition stamp-implemented --override-reason`. Negative-spec: this stamp records an override of the SPINE/AC completeness verdict only; it never relaxes the live-foreign-holder refusal, which still runs unchanged. Supersedes the unschema'd hand-edit route (`status_stamped_by: EM-manual`, `status_stamped_by_hand`) that improvised two different field spellings across two repos because the engine offered no sanctioned path when it declined. Spec backlink: agent-klabauter:cross-repo/archive/2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-without-reading-the-ac-table.md"
+      "description": "The session that overrode the completeness verdict when stamping `status: implemented`. OPTIONAL — one of the three-field override stamp (by/reason/at), written ONLY by `plan-status-transition stamp-implemented --override-reason`. Negative-spec: this stamp records an override of the SPINE/AC completeness verdict only; it never relaxes the live-foreign-holder refusal, which still runs unchanged. Supersedes the unschema'd hand-edit route (`status_stamped_by: EM-manual`, `status_stamped_by_hand`) that improvised two different field spellings across two repos because the engine offered no sanctioned path when it declined. Spec backlink: agent-klabauter:cross-repo/archive/2026-08-10-project-rag-em-close-out-stamps-implemented-without-reading-the-ac-table.md"
     },
     "status_override_reason": {
       "type": "string",

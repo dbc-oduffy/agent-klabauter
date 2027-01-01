@@ -16,7 +16,7 @@ from coordinator_core.ops.dispatch_emit.ask_plan_blitz import AskPlanBlitzRefuse
 from coordinator_core.ops.dispatch_emit.tests._shared_expand import merge_adjacent_literals
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_rag_prefetch import _STUB_KW
 
-ADDON_AGENT = "example-retrieval-repo-ue-addon:ue-research-belt"
+ADDON_AGENT = "project-rag-ue-addon:ue-research-belt"
 CLAUSE_MARK = "source=unreal"
 REPO = "REPO"
 

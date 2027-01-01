@@ -63,6 +63,7 @@ from coordinator_core.agent_pipe.mistral import MistralAdapter
 from coordinator_core.agent_pipe.model_tiers import (
     AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, FALLBACK_TIER, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS,
     MUSE_EFFORTS, TIER_NUMBERS, ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, agent_tiers, effort_for_role, resolve,
+    served_mistral_model,
 )
 from coordinator_core.ops.workflow_fire import budget_ledger
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, carry_fire_token
@@ -1760,7 +1761,7 @@ _RELAY_EXE_ALLOW = "Bash(coordinator-invoke.exe:*)"
 # label "Execute" is display only; Execute(...) and PowerShell(...) are not rule names, measured). The
 # allows are redundant under bypassPermissions; the mode is what pre-approves a call.
 _SHELL_ALLOW = ("Bash",)
-_EXAMPLE_RETRIEVAL_REPO_ALLOW = "MCPTool(project-rag__*)"
+_PROJECT_RAG_ALLOW = "MCPTool(project-rag__*)"
 # Trap: grok's headless allow gate never matches a command led by the `&` call operator (measured: every
 # `--allow Bash...` rule still answers "permission required"), so grok is told the bare form; settings-home
 # bin is on its PATH (_grok_child_path), which resolves sizing-assemble and coordinator-invoke by name.
@@ -2018,7 +2019,7 @@ def _mistral_effort(options: dict, model: str) -> str:
     if effort is not None:
         if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
             raise AgentFailed("effort must be a non-empty native thinking level name")
-        if not model.startswith("zai-glm-"):
+        if not model.startswith(("zai-glm-", "mistral-5-")):
             return effort
         mapped = _ZAI_EFFORT_ALIASES.get(effort, effort)
         if mapped in ZAI_GLM_REASONING_LEVELS:
@@ -2075,7 +2076,7 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
                 if agent_type == _SIZING_SCOUT_AGENT_TYPE:
                     allows = ("Bash",)
                 else:
-                    allows = (*_SHELL_ALLOW, _EXAMPLE_RETRIEVAL_REPO_ALLOW)
+                    allows = (*_SHELL_ALLOW, _PROJECT_RAG_ALLOW)
             output_format = "streaming-json" if agent_type == "coordinator:sizing-scout" else "json"
             argv = [*resolve_grok(), "--prompt-file", str(artifact_dir / "prompt.txt"),
                     "--output-format", output_format, "--permission-mode", permission_mode,
@@ -2297,6 +2298,8 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
         receipt['run_id'] = run_id
     _join_startup_model(receipt)
     resolved_tier, resolved_model = _resolved_stamp(backend, options)
+    if backend == "mistral" and requested_model:
+        resolved_model = requested_model
     observed = receipt.get("model")
     receipt.update(
         resolved_tier=resolved_tier, resolved_model=resolved_model,
@@ -2631,7 +2634,7 @@ def run_agent(
     a success-shaped value that a Workflow could mistake for completed work.
 
     ``mcp_isolation`` (a validated ``run_mcp_isolation`` spec) replaces the user's MCP set for this
-    spawn with only the private example-retrieval-repo url on claude and codex; a family backend raises AgentFailed.
+    spawn with only the private project-rag url on claude and codex; a family backend raises AgentFailed.
 
     ``content_root`` is the fire's pinned plugin content root; a codex worker projects it as ``plugin_root``
     (None keeps the judged ladder).
@@ -2945,7 +2948,7 @@ def run_agent(
     elif backend in _FAMILY_BACKENDS:
         family_model = {"agy": _agy_model, "grok": _grok_model,
                         "muse": lambda o: _mapped_model("muse", o),
-                        "mistral": lambda o: _mapped_model("mistral", o)}[backend](options)
+                        "mistral": lambda o: served_mistral_model(_mapped_model("mistral", o))}[backend](options)
         family_tier = _resolve_launch("mistral", options)[0] if backend == "mistral" else None
         if backend == "mistral":
             family_effort = _mistral_effort(options, family_model)
@@ -2989,7 +2992,7 @@ def run_agent(
                 env,
                 repo_root=repo_root,
                 profile=agy_profile,
-                omit_mcp=withheld or agy_omits_mcp(agy_profile, has_example_retrieval_repo=(repo_root / ".project-rag").exists()),
+                omit_mcp=withheld or agy_omits_mcp(agy_profile, has_project_rag=(repo_root / ".project-rag").exists()),
             )
             if agy_home_ctx.status != "shaped" or (withheld and not agy_home_ctx.omitted_mcp):
                 reason = safe_shape_reason(agy_home_ctx.reason)
@@ -3039,7 +3042,7 @@ def run_agent(
         if backend == "agy" and not agy_home_ready:
             reason = "home shape unavailable"
             if withheld:
-                raise AgentFailed(f"this repo withholds example-retrieval-repo from workers; agy kept its MCP config: {reason}") from None
+                raise AgentFailed(f"this repo withholds project-rag from workers; agy kept its MCP config: {reason}") from None
             raise AgentFailed(f"agy worker HOME isolation skipped: {reason}") from None
         raise AgentFailed(f"{backend} spawn failed: {exc}") from exc
     finally:

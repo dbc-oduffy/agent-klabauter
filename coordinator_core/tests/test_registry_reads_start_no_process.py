@@ -92,10 +92,10 @@ def _roster(home: Path) -> types.SimpleNamespace:
 
 @pytest.mark.parametrize("script", ["publish-repo-bundle-at-ceremony", "scip-rebuild-at-ceremony"])
 def test_ceremony_script_reads_the_key(script, box, no_process, monkeypatch):
-    box.put(example_retrieval_repo__bin__project_rag_cli="/some/cli")
+    box.put(project_rag__bin__project_rag_cli="/some/cli")
     tool = _load(f"bin/{script}.py", script.replace("-", "_"), monkeypatch)
     assert tool._resolve_registry_key("project_rag.bin.project_rag_cli") == ("/some/cli", None)
-    value, reason = tool._resolve_registry_key("example_retrieval_repo.bin.absent")
+    value, reason = tool._resolve_registry_key("project_rag.bin.absent")
     assert value is None and "not found in registry" in reason
 
 

@@ -1085,9 +1085,9 @@ def test_chain_start_throw_abandons_the_minted_child_run():
 
 def test_rag_first_line_reaches_the_stage_head_and_row_prompt_only_when_served(monkeypatch):
     marker = "RAG-FIRST-LINE-SENTINEL"
-    monkeypatch.setattr(ask_compose._emit, "_example_retrieval_repo_brief_line", lambda root: marker)
+    monkeypatch.setattr(ask_compose._emit, "_project_rag_brief_line", lambda root: marker)
     assert marker in _compose()
-    monkeypatch.setattr(ask_compose._emit, "_example_retrieval_repo_brief_line", lambda root: None)
+    monkeypatch.setattr(ask_compose._emit, "_project_rag_brief_line", lambda root: None)
     assert marker not in _compose()
 
 
@@ -1363,7 +1363,7 @@ def test_the_composed_script_gates_sizing_plan_build_and_review_in_order():
     [
         "{ halted: " + repr(HALT_PROJECT_RAG_UNUSED) + ", agents: [{ agent_id: 'a1', agent_type: 'coordinator:sizing-scout', label: 'size', rag_calls: 0 }] }",
         "{ halted: " + repr(HALT_PROJECT_RAG_CADENCE) + ", agents: [{ agent_id: 'a2', agent_type: 'coordinator:code-reviewer', label: 'cr', rag_calls: 1 }] }",
-        "{ halted: " + repr(HALT_PROJECT_RAG_NOT_SERVING) + ", layer: 'example-retrieval-repo', queries: [], agents: [] }",
+        "{ halted: " + repr(HALT_PROJECT_RAG_NOT_SERVING) + ", layer: 'project-rag', queries: [], agents: [] }",
         "{ halted: 'ue_corpus_gap', layer: 'ue-addon', queries: ['q'], agents: [] }",
     ],
 )

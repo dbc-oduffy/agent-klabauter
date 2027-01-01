@@ -180,7 +180,7 @@ def test_uproject_present_with_correct_trust_caveats(tmp_path: Path) -> None:
         "cache.md",
         "---\ngenerated_by: update-docs\ngenerated_at: 2026-07-13T09:41:49Z\n"
         "git_head_at_generation: ae65840f\n---\n\n"
-        "## Trust caveats\n- Unreal Engine project detected — verify via example-retrieval-repo.\n\n"
+        "## Trust caveats\n- Unreal Engine project detected — verify via project-rag.\n\n"
         "## Wiki\n- `docs/wiki/` — fine\n",
     )
     violations, _ = verify(str(cache), str(repo))

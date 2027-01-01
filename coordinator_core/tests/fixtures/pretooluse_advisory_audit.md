@@ -20,7 +20,7 @@ Both still count as replay failures.
 | hooks.enforce_agent_dispatch_mode:_handler | 154 | 1 | hooks/enforce_agent_dispatch_mode.py | none; one fire per dispatch, a steering nudge | keep |
 | hooks.nudge_workflow_authoring_trampoline:_handler | 201 | 1 | hooks/nudge_workflow_authoring_trampoline.py | none; already once per session by its own sentinel | keep |
 | write:nudge_windows_subprocess_popup | 820 | 2 | write_guards/nudge_windows_subprocess_popup.py | DR-077, DR-345; docs/plans/2026-06-19-windows-console-popup-coordinator-doctrine | gate |
-| hooks.preuse_search_dispatch:_chain | 141 | 1 | hooks/preuse_search_dispatch.py | none; already once per (session, agent, shape) by sentinel; DoE-requested adoption nudge (state/cross-repo/inbox/2026-09-25-coordinator-content-repo-em-example-retrieval-repo-adoption-hooks.md), a delete is the APM's call | keep |
+| hooks.preuse_search_dispatch:_chain | 141 | 1 | hooks/preuse_search_dispatch.py | none; already once per (session, agent, shape) by sentinel; DoE-requested adoption nudge (state/cross-repo/inbox/2026-09-25-coordinator-content-repo-em-project-rag-adoption-hooks.md), a delete is the APM's call | keep |
 | hooks.preuse_sendmessage_dispatch:_chain | 76 | 1 | hooks/preuse_sendmessage_dispatch.py | none; already once per agent | keep |
 
 The first measurement, the duplicate-message analysis and the list of skill legs outside the corpus remain in the original audit at `87b70944380`.

@@ -141,12 +141,12 @@ def test_tool_calls_peak_context_and_same_file_reads(tmp_path: Path) -> None:
     assert row["max_same_file_reads"] == 2
 
 
-def test_rag_calls_counts_only_example_retrieval_repo_tools(tmp_path: Path) -> None:
+def test_rag_calls_counts_only_project_rag_tools(tmp_path: Path) -> None:
     lines = [
         _tool_msg("m1", "r1", [_tu("t1", "mcp__project-rag__project_symbol"), _tu("t2", "Read", "/a")],
                   _u(1, 1, 0, 0)),
         _tool_msg("m2", "r2", [_tu("t3", "mcp__project-rag__project_referencers"),
-                               _tu("t4", "mcp__other__example_retrieval_repo__x")], _u(1, 1, 0, 0)),
+                               _tu("t4", "mcp__other__project-rag__x")], _u(1, 1, 0, 0)),
     ]
     (tmp_path / "agent-a.jsonl").write_text(
         "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")

@@ -803,7 +803,7 @@ class CallerFacingValidationError(ValueError):
     defeats a validator that already did the work of naming its own remediation — a caller
     reduced to ``-32603 Internal error: ValueError`` has to guess the legal enum values one
     at a time against the allow-list in the module's own source, exactly what happened here:
-    cross-repo/inbox/2026-08-15-example-retrieval-repo-em-wsc-review-trail-skips-silently.md.
+    cross-repo/inbox/2026-08-15-project-rag-em-wsc-review-trail-skips-silently.md.
 
     Subclasses ``ValueError`` (not a bare ``Exception``), so every existing
     ``pytest.raises(ValueError, ...)`` call site against a function that now raises this
@@ -1001,7 +1001,7 @@ except Exception:
 #
 # Historical spec backlink (why these three ops were widened in the first place):
 # state/improvement-queue/2026-07-13-ceremony-wsc-commit-reliably-times-out-o-62330efd3dd4.yaml
-# cross-repo/archive/2026-07-13-example-retrieval-repo-ue-addon-em-wsc-commit-30s-timeout-friction.md
+# cross-repo/archive/2026-07-13-project-rag-ue-addon-em-wsc-commit-30s-timeout-friction.md
 #
 # Kept as an empty table (not deleted outright) so `_timeout_for`, `--dump-op-timeouts`,
 # and the `OP_TIMEOUT_OVERRIDES` cross-repo parity re-export keep their existing shape —
@@ -2186,10 +2186,10 @@ def _is_host_hook_event(name: str, params: dict) -> bool:
 def undeclared_param_keys(name: str, params: dict) -> list:
     """Return the sorted *params* keys that op *name* does not accept.
 
-    Empty when accepted_params_schema(name) is None, or for a host hook event. Keys starting with ``_``
-    (envelope fields such as ``_origin_worktree``) are never reported.
+    Empty when accepted_params_schema(name) is None, or for a host hook event. A key starting with
+    ``_`` is held to the schema like any other: envelope fields belong on the message, not in *params*.
     """
-    sent = [k for k in params if isinstance(k, str) and not k.startswith("_")]
+    sent = [k for k in params if isinstance(k, str)]
     if not sent or _is_host_hook_event(name, params):
         return []
     schema = accepted_params_schema(name)

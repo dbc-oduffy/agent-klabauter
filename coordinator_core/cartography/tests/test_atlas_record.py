@@ -199,7 +199,7 @@ def test_rule2_operator_cli(real_atlas: RecordedAtlas) -> None:
 
 
 def test_rule3_install_substrate(real_atlas: RecordedAtlas) -> None:
-    assert recorded_system_for_path("scripts/setup.py", real_atlas) == "install-substrate"
+    assert recorded_system_for_path("scripts/tool.py", real_atlas) == "install-substrate"
 
 
 def test_rule10_package_table(real_atlas: RecordedAtlas) -> None:

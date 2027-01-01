@@ -315,8 +315,8 @@ def check_door_provenance(plugin_root: str, agent_klabauter_root: str) -> int:
         as healthy here while `cross-repo-memo` hung on every invocation
         (2026-09-01). Same remediation as `"mismatch"`.
       - `"mismatch"` -> 1, printing both hashes plus a runnable
-        remediation (`python scripts/setup.py`, never a slash command --
-        cold-path remediation must name a runnable script).
+        remediation (`agent-klabauter install`, never a slash command --
+        cold-path remediation must name a runnable command).
       - `"unrecorded"` -> 0, NOTE only. A sidecar written before
         `image_sha256` existed cannot be checked, and failing every box
         whose door predates this change would fail the fleet, not the
@@ -330,7 +330,7 @@ def check_door_provenance(plugin_root: str, agent_klabauter_root: str) -> int:
         unverifiable, and that unverifiability IS the defect this leg
         exists to catch.
       - `"no-door"` -> 0, NOTE only. The door install is advisory in
-        `scripts/setup.py`; its absence is a different leg's concern, not
+        `agent-klabauter install`; its absence is a different leg's concern, not
         this one's failure.
 
     It also fails when the live warm engine this checkout's breadcrumb names
@@ -365,7 +365,7 @@ def _report_engine_interpreter() -> int:
         return 0
     print(f"[door-provenance] FAIL: the warm engine (pid {pid}) is {why}", file=sys.stderr)
     print(
-        "[door-provenance] remediation: run `python scripts/setup.py`, then "
+        "[door-provenance] remediation: run `agent-klabauter install`, then "
         "`python coordinator/bin/warm-engine-stop.py`",
         file=sys.stderr,
     )
@@ -389,7 +389,7 @@ def _report_prebuilt_currency() -> int:
         "[door-provenance] remediation: in a agent-klabauter checkout on this box, run "
         "`python coordinator_core/warm/door/build.py <published-engine-root>`, "
         "commit door.exe and door.exe.provenance.json, publish, then "
-        "`python scripts/setup.py`",
+        "`agent-klabauter install`",
         file=sys.stderr,
     )
     return 1
@@ -408,7 +408,7 @@ def _report_installed_verdict(verdict: "door_install.ProvenanceVerdict") -> int:
     if verdict.status in ("mismatch", "stale"):
         print(f"[door-provenance] FAIL: {verdict.detail}", file=sys.stderr)
         print(
-            "[door-provenance] remediation: run `python scripts/setup.py` "
+            "[door-provenance] remediation: run `agent-klabauter install` "
             "to reinstall the door and its provenance sidecar together",
             file=sys.stderr,
         )
@@ -571,7 +571,7 @@ def check_door_route(plugin_root: str, agent_klabauter_root: str) -> int:
         file=sys.stderr,
     )
     print(
-        "[door-route] remediation: run `python scripts/setup.py` "
+        "[door-route] remediation: run `agent-klabauter install` "
         "to reinstall the door and every hardlinked forwarder name together",
         file=sys.stderr,
     )
@@ -606,7 +606,7 @@ def check_launch_chain_intact(plugin_root: str, agent_klabauter_root: str) -> in
     never reaches its exec line are the same defect to the person who cannot
     start a session, so they report identically and remediate identically.
 
-    ABSENT IS NOT THIS LEG'S FAILURE. `scripts/setup.py` installs the wrapper
+    ABSENT IS NOT THIS LEG'S FAILURE. The installer places the wrapper
     advisorily, and a settings-home that never had one is a different leg's
     concern -- the same posture `check_door_provenance` takes for "no-door".
     What this leg refuses is a launcher that EXISTS and cannot launch.

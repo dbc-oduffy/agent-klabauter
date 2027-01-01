@@ -15,7 +15,7 @@ Spec backlink:
         § Amendment 2026-07-21 (receiver-resolution + compose/draft/list move)
     Parity source: DoE coordinator/bin/cross-repo-memo.py _cmd_draft /
         _compose_outbox_frontmatter (~line 1900-2090); footgun #4 source:
-        cross-repo/inbox/2026-07-17-example-retrieval-repo-em-cross-repo-memo-cli-footguns.md
+        cross-repo/inbox/2026-07-17-project-rag-em-cross-repo-memo-cli-footguns.md
 
 Negative-spec:
   - Does NOT write into a receiver's cross-repo/inbox/ tree — memo.send
@@ -689,7 +689,7 @@ def _memo_draft(params: dict, repo_root=None) -> dict:
     Params (all wire-supplied via JSON-RPC params dict):
         dry_run (bool, required): preview (true) vs. act (false).
         topic   (str, required):  topic slug — [a-z0-9][a-z0-9-]* only.
-        to      (str, required):  receiver EM identity (e.g. "example-retrieval-repo-em").
+        to      (str, required):  receiver EM identity (e.g. "project-rag-em").
                                    NOT validated against the receiver registry by
                                    default — a draft may name an unresolved
                                    receiver; memo.send enforces resolution. See

@@ -2537,9 +2537,9 @@ def _memo_send(params: dict, repo_root=None) -> dict:
         # fully-delivered memo into a bare `-32603 Internal error:
         # IndexWriteLockBusy` at the JSON-RPC boundary, which reads as total
         # failure -- so the honest caller response is a retry, and the retry
-        # DOUBLE-DELIVERS. Example-retrieval-repo-em hit exactly this: receiver commit,
+        # DOUBLE-DELIVERS. project-rag-em hit exactly this: receiver commit,
         # ledger row and delivery all landed, and the op reported an internal
-        # error (memo `cross-repo/inbox/2026-09-01-example-retrieval-repo-em-ceremony-
+        # error (memo `cross-repo/inbox/2026-09-01-project-rag-em-ceremony-
         # engine-defects-second-repo-confirmation.md`).
         #
         # SUBCLASS HAZARD, for whoever adds the first raiser:

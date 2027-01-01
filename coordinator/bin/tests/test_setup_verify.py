@@ -443,7 +443,7 @@ def test_plugin_registered_pass_when_in_both(tmp_path: Path, capsys) -> None:
 def test_plugin_registered_fails_when_missing_from_installed_plugins(tmp_path: Path, capsys) -> None:
     installed = tmp_path / "installed_plugins.json"
     known = tmp_path / "known_marketplaces.json"
-    _write_installed_plugins(installed, ["some-other@example-retrieval-repo"])
+    _write_installed_plugins(installed, ["some-other@project-rag"])
     _write_known_marketplaces(known, ["project-rag"])
 
     ns = _mod.build_parser().parse_args([
@@ -457,7 +457,7 @@ def test_plugin_registered_fails_when_missing_from_installed_plugins(tmp_path: P
     err = capsys.readouterr().err
     assert rc == 1
     assert "FAIL" in err
-    assert "claude plugin marketplace add example-retrieval-repo" in err
+    assert "claude plugin marketplace add project-rag" in err
     assert "claude plugin install project-rag@project-rag" in err
 
 

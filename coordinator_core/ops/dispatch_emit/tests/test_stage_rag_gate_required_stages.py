@@ -1,4 +1,4 @@
-"""The composed default run aborts, with no terminal commit, on zero example-retrieval-repo calls at sizing, plan and review."""
+"""The composed default run aborts, with no terminal commit, on zero project-rag calls at sizing, plan and review."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.complete
 
 REQUIRED_STAGES = ("sizing", "plan", "review")
 _UNUSED = (
-    "{ verdict: 'rag_not_used', tier: 'rag', rag_calls: 0, per_worker: [], halted_by: { halted: 'example_retrieval_repo_unused', "
+    "{ verdict: 'rag_not_used', tier: 'rag', rag_calls: 0, per_worker: [], halted_by: { halted: 'project_rag_unused', "
     "agents: [{ agent_id: 'a1', agent_type: 'coordinator:scout', label: 'scout-A', rag_calls: 0 }] } }"
 )
 _USED = "{ verdict: 'ok', tier: 'rag', rag_calls: 3, per_worker: [] }"
@@ -65,9 +65,9 @@ def test_required_stage_gates_run_in_pipeline_order_before_the_next_stage(defaul
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
-def test_zero_example_retrieval_repo_calls_halt_the_run_at_the_stage(stage):
+def test_zero_project_rag_calls_halt_the_run_at_the_stage(stage):
     halted = _run_gate(stage, _UNUSED)
-    assert halted["halted"] == "example_retrieval_repo_unused"
+    assert halted["halted"] == "project_rag_unused"
     assert halted["reason"].startswith(f"{stage} stage:")
     assert stage in halted["next_action"]
     assert halted["agents"][0]["rag_calls"] == 0
@@ -75,7 +75,7 @@ def test_zero_example_retrieval_repo_calls_halt_the_run_at_the_stage(stage):
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
-def test_a_stage_whose_agents_called_example_retrieval_repo_does_not_halt(stage):
+def test_a_stage_whose_agents_called_project_rag_does_not_halt(stage):
     assert _run_gate(stage, _USED) is None
 
 

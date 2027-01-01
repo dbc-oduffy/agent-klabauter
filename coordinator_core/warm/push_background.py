@@ -146,7 +146,7 @@ def _head_file_stamp(root: Path) -> Optional[tuple]:
 
 def branch_block_reason(root: Path, branch: str) -> Optional[str]:
     """Report the policy decline and the branch owner's publication route."""
-    from coordinator_core.hooks.auto_push import branch_gate
+    from coordinator_core.git.push_policy import branch_gate
 
     allowed, reason = branch_gate(branch, str(root))
     if allowed:

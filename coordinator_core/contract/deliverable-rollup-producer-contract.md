@@ -111,7 +111,7 @@ see § 3 for semantic-honesty note).
   completion-entry prose and the `/workstream-complete` entry fold; owns the call site, the
   fail-open error handling, and the entry render. DoE's C1–C4 prose fold and this op are
   independent workstreams; only DoE's C5 render is gated on this contract freezing.
-- **example-retrieval-repo / example-cockpit-repo** — no consumer role for this op in slice-1. The rollup payload
+- **project-rag / example-cockpit-repo** — no consumer role for this op in slice-1. The rollup payload
   goes to DoE's entry prose, not a typed durable store. If a durable-store need surfaces later,
   that is a separate contract (see § "Out of scope").
 

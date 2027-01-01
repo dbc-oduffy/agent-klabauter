@@ -13,8 +13,8 @@ one of them. This op is the single seam both the producer (distill.scope) and
 the consumer (DoE's distill-harvest.workflow.js) can pin against, so neither
 side's next edit silently reopens the hand-adapter.
 
-Integrity counts (2026-08-06 example-retrieval-repo-em incident —
-cross-repo/inbox/2026-08-06-example-retrieval-repo-em-distill-workflow-inputfile-silent-
+Integrity counts (2026-08-06 project-rag-em incident —
+cross-repo/inbox/2026-08-06-project-rag-em-distill-workflow-inputfile-silent-
 truncation.md): an LLM relay silently returned 14 of 26 batches / 358 of 832
 files, and the run self-reported a clean 100% scan-success gate because the
 gate diffed the ALREADY-TRUNCATED table against itself. This op's emitted
@@ -44,7 +44,7 @@ against this op's batch_count/total_file_count fields; this op only makes the
 declared counts available to be checked against.
 
 Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C10
-Fold-in ask: cross-repo/inbox/2026-08-06-example-retrieval-repo-em-distill-workflow-
+Fold-in ask: cross-repo/inbox/2026-08-06-project-rag-em-distill-workflow-
 inputfile-silent-truncation.md
 """
 

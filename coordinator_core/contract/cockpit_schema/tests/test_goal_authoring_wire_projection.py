@@ -181,7 +181,7 @@ def test_two_distinct_repos_same_machine_produce_distinct_independently_valid_go
     repo_a = {
         **_base_authoring_artifact(),
         "goal_id": "2026-W29-repo-a-goal",
-        "repo": "dbc-oduffy/example-retrieval-repo",
+        "repo": "dbc-oduffy/project-rag",
         "declared_by_machine": "machine-b",
         "period": "week",
         "period_value": "2026-W29",
@@ -222,13 +222,13 @@ def test_emitted_machine_goal_same_repo_different_machine_is_distinct_declaratio
     from_machine_b = {
         **_base_authoring_artifact(),
         "goal_id": "2026-W29-shared-repo-goal-b",
-        "repo": "dbc-oduffy/example-retrieval-repo",
+        "repo": "dbc-oduffy/project-rag",
         "declared_by_machine": "machine-b",
     }
     from_machine_a = {
         **_base_authoring_artifact(),
         "goal_id": "2026-W29-shared-repo-goal-machine-a",
-        "repo": "dbc-oduffy/example-retrieval-repo",
+        "repo": "dbc-oduffy/project-rag",
         "declared_by_machine": "machine-a",
     }
 

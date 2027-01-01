@@ -178,7 +178,6 @@ _SANCTIONED_SITES: dict[tuple[str, str], str] = {
     **{
         (relpath, "mkdtemp"): "same sun_path byte budget as the warm-door gate above; not an engine clone"
         for relpath in (
-            "coordinator_core/benchmarks/tests/test_guard_held_pool_degraded_verdict.py",
             "coordinator_core/codex_status/tests/test_session_server.py",
             "coordinator_core/warm/door/tests/test_cold_leg_kill_telemetry.py",
             "coordinator_core/warm/door/tests/test_dead_engine_restart_spawn.py",
@@ -216,17 +215,6 @@ _SANCTIONED_SITES: dict[tuple[str, str], str] = {
     ),
     ("coordinator_core/ops/tests/test_deliverable_cascade_kinds.py", "mkdtemp"): (
         "repo-template scratch beside the fixture repo under pytest `tmp_path`; not an engine clone"
-    ),
-    ("coordinator_core/percolate/bench_shadow_discard.py", "mkdtemp"): (
-        "bench scratch under `coordinator_temp_root`, the managed temp root; not an engine clone"
-    ),
-    ("coordinator_core/benchmarks/submit_bug_blitz_door_outcomes.py", "mkdtemp"): (
-        "runtime base takes the shortest of `/tmp` and the temp dir for the AF_UNIX sun_path byte budget; "
-        "not an engine clone"
-    ),
-    ("coordinator_core/benchmarks/warm_handover_converge_bench.py", "mkdtemp"): (
-        "warm runtime base under `/tmp` for the AF_UNIX sun_path byte budget; the clone itself comes "
-        "from `mkdtemp_for_clone`"
     ),
     ("coordinator_core/git/tests/test_commit_sshsig_agent.py", "mkdtemp"): (
         "`/tmp` socket directory for the AF_UNIX sun_path byte budget; not an engine clone"
@@ -314,16 +302,10 @@ _SANCTIONED_COPY_SITES: dict[tuple[str, str], str] = {
     ("coordinator_core/benchmarks/ended_run_hunk_owner_replay.py", _COPYTREE): (
         "copies the engine-root shim into its `mkdtemp_for_clone` clone"
     ),
-    ("coordinator_core/benchmarks/fleet_memo_claim_replay.py", _GIT_CLONE): (
-        "clones its own bare remote inside a `mkdtemp_for_clone` directory"
-    ),
     ("coordinator_core/benchmarks/halted_stage_kept_paths_budget.py", _GIT_CLONE): (
         "sparse shared clone inside a `mkdtemp_for_clone` directory"
     ),
     ("coordinator_core/benchmarks/isolated_clone.py", _GIT_CLONE): "the sanctioned helper itself",
-    ("coordinator_core/benchmarks/percolate_publish_git_native_cost.py", _GIT_CLONE): (
-        "clones its fixture mirror under the `mkdtemp_for_clone` work directory"
-    ),
     ("coordinator_core/ops/dispatch_emit/tests/test_upstream_behind_self_merge.py", _GIT_CLONE): (
         "clones a fixture origin under pytest `tmp_path`, taken through the imported `world` fixture"
     ),
@@ -332,9 +314,6 @@ _SANCTIONED_COPY_SITES: dict[tuple[str, str], str] = {
     ),
     ("coordinator_core/tests/test_pickup_assemble_git_readmodel_parity.py", _GIT_WORKTREE): (
         "linked-worktree fixture of a fixture repo inside a `TemporaryDirectory` it removes"
-    ),
-    ("coordinator_core/benchmarks/land_gate_reach_profile.py", _COPYTREE): (
-        "copies `coordinator_core` into its fixture under the `mkdtemp_for_clone` work directory"
     ),
     ("coordinator_core/benchmarks/land_run_leg_budget_profile.py", _COPYTREE): (
         "owned by ask-20261223T200449-d72319; copies run records into its `record_fixture_repo` fixture"
@@ -345,18 +324,12 @@ _SANCTIONED_COPY_SITES: dict[tuple[str, str], str] = {
     ("coordinator_core/benchmarks/op_fixtures.py", _GIT_CLONE): (
         "bare origin of that fixture repo, inside the caller's destination"
     ),
-    ("coordinator_core/benchmarks/percolate_publish_git_native_cost.py", _COPYTREE): (
-        "copies a staged row into its fixture mirror under the `mkdtemp_for_clone` work directory"
-    ),
     ("coordinator_core/benchmarks/percolate_round_ab.py", _GIT_CLONE): (
         "disposable mirror clones in a `mkdtemp_for_clone` directory, or under the `--scratch-root` "
         "the person running it names"
     ),
     ("coordinator_core/benchmarks/publish_under_live_engine.py", _COPYTREE): (
         "copies the engine tree into its fixture under the `mkdtemp_for_clone` work directory"
-    ),
-    ("coordinator_core/benchmarks/swap_submit_caller.py", _COPYTREE): (
-        "links hook libraries into its `mkdtemp_for_clone` fixture root"
     ),
     ("coordinator_core/benchmarks/warm_pair_boot_process_time.py", _COPYTREE): (
         "builds an engine root under its `mkdtemp_for_clone` directory"
@@ -407,12 +380,6 @@ _SANCTIONED_COPY_SITES: dict[tuple[str, str], str] = {
     ),
     ("coordinator_core/testing/git_template.py", _COPYTREE): (
         "test-support: copies an empty repo template to the caller's destination"
-    ),
-    ("scripts/c6b39c_union_verify/isolated_retest.py", _COPYTREE): (
-        "hardlink copy into its `mkdtemp_for_clone` directory"
-    ),
-    ("scripts/cloud_setup.py", _GIT_CLONE): (
-        "cloud bootstrap clones the repos it installs; they are kept, not throwaway"
     ),
     ("scripts/measure_submit_path_cpu.py", _COPYTREE): (
         "copies ruling files into its fixture under the `mkdtemp_for_clone` work directory"
@@ -732,11 +699,8 @@ def test_the_2026_08_27_defect_would_be_caught() -> None:
 
 # Benchmarks whose fixture is a repo or an extracted tree.
 _THROWAWAY_FIXTURE_BENCHMARKS = (
-    "ask_gate_warm_process_time.py",
     "cold_operation_ask_gate_split.py",
-    "headless_fire_ask_gate_route.py",
     "test_leg_claim_index_budget.py",
-    "terminal_commit_ab.py",
 )
 
 

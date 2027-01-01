@@ -17,8 +17,8 @@ Not capped, with the writer and the reason:
 * `~/.claude/plugins/cache` -- the harness's plugin manager; it re-fetches on its own
   schedule and a partial delete breaks installed plugins.
 * `~/.claude/session-env`, `~/.claude/logs` -- Claude Code; live-session state/audit.
-* settings-home `example-retrieval-repo/` -- example-retrieval-repo's own index home; bounded by the
-  example-retrieval-repo repo, never written from agent-klabauter.
+* settings-home `project-rag/` -- project-rag's own index home; bounded by the
+  project-rag repo, never written from agent-klabauter.
 * settings-home `state/`, `machine-local/`, `group-em/` -- agent-klabauter engine state,
   per-box config and group-em records: authoritative, not derived.
 * settings-home `telemetry/`, `install/`, `secrets/`, `bin/`, `agent-klabauter/`,

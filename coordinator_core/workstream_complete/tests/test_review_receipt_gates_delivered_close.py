@@ -752,7 +752,7 @@ def test_date_only_stamped_at_does_not_crash_the_whole_brief(monkeypatch, tmp_pa
     """A hand-written receipt carrying a date-only `stamped_at` must degrade,
     never raise.
 
-    Reported 2026-08-31 by example-retrieval-repo-ue-addon-em with a reproduction.
+    Reported 2026-08-31 by project-rag-ue-addon-em with a reproduction.
     `_parse_review_receipt_timestamp` returned `fromisoformat` unmodified, so
     `2026-08-31` parsed SUCCESSFULLY into a naive datetime -- never reaching the
     `None` degrade path the docstring promises -- and the unconditional

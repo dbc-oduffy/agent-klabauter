@@ -285,7 +285,7 @@ def start_unimatrix(env: Mapping[str, str]) -> None:
     script = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "unimatrix-autolink.py"
     try:
         if script.is_file():
-            # Nothing else puts it there: cloud_setup.py does not run unimatrix-install.
+            # Nothing else puts it there: the cloud pre-boot does not run unimatrix-install.
             program.install(settings_home() / "unimatrix" / "bin")
             subprocess.Popen(  # popen-stderr-ok: fire-and-forget; it writes its own log
                 [sys.executable, str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

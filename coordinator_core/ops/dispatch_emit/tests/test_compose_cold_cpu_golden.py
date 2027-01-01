@@ -45,7 +45,7 @@ def _tracked_plugin(monkeypatch):
 # interpreter path by a token; before, the pin held only for one checkout folder and one python on PATH.
 #
 # Then 445373 -> 445039 (-334 bytes), each part measured by composing at that commit:
-#   the probe fixes example-retrieval-repo's health as healthy; the script embedded this box's health text  -182
+#   the probe fixes project-rag's health as healthy; the script embedded this box's health text  -182
 #   8f3a58281f9  two source comments in execute_review.py no longer shipped                      -264
 #   a3e7f4e8b40  a BLOCKED reply naming a denied test run is booked as owed                      +112
 #

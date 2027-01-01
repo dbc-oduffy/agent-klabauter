@@ -125,7 +125,7 @@ Wire params:
                                      Absent, the script is unchanged. Needs a
                                      non-empty list of non-empty strings.
     code_lookup (str | {mode, commit}, optional) — research and pipeline routes:
-                                     ``example_retrieval_repo_first`` or ``engine_corpus_only``
+                                     ``project_rag_first`` or ``engine_corpus_only``
                                      (``code_lookup.resolve``). The latter is reported
                                      under the reply and receipt key ``code_lookup``.
     revision_kinds (dict, optional) — research route with ``from_sizing``:
@@ -281,7 +281,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Collection, Any, Callable, Optional, Sequence
 
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.bounded_io import run_bounded
 from coordinator_core.cartography._guard import PathEscapeError
@@ -2175,7 +2175,7 @@ def _code_lookup_report(
     skipped = [
         {
             "provider": provider.get("plugin"), "slot": slot, "status": "skipped",
-            "reason": "engine_corpus_only: a research belt can reach this repo's code through example-retrieval-repo",
+            "reason": "engine_corpus_only: a research belt can reach this repo's code through project-rag",
         }
         for slot, attr in ((research_belts.SLOT_PRE_PLANNING, "pre"), (research_belts.SLOT_END_OF_RUN, "end"))
         for provider in getattr(belts, attr, ())
@@ -2194,9 +2194,9 @@ def _code_lookup_report(
         "prefetch": "skipped" if rag_prefetch.prefetch_applies(Path(root).as_posix()) else "not_applicable",
         "belts": skipped,
         "enforcement": {
-            "claude_code": "repo-reaching example-retrieval-repo calls are withheld by a PreToolUse hook",
-            "headless_claude": "repo-reaching example-retrieval-repo tools are withheld from the tool grant, and shell "
-                               "commands that start by running example-retrieval-repo are denied",
+            "claude_code": "repo-reaching project-rag calls are withheld by a PreToolUse hook",
+            "headless_claude": "repo-reaching project-rag tools are withheld from the tool grant, and shell "
+                               "commands that start by running project-rag are denied",
             "codex_and_other_backends": "prompt text only",
         },
     }
@@ -3250,7 +3250,7 @@ def _run_checks_memoized(script: str) -> list:
     return list(hit)
 
 
-#: PM 2026-12-01 (via example-retrieval-repo-cd): a fast but busy box misses 150ms; the bar is 250ms.
+#: PM 2026-12-01 (via project-rag-cd): a fast but busy box misses 150ms; the bar is 250ms.
 STAGED_WRITE_DEADLINE_MS = 250.0
 
 

@@ -217,7 +217,7 @@ class NonStringRowIdTests(unittest.TestCase):
     residue's `", ".join(...)` raised TypeError and took the WHOLE invocation down — a corpus
     holding one such row could not be converted at all, and the traceback named a join rather
     than the row. This is the tool a NOT-PREPPED verdict points its author at, so it has to
-    survive the corpus it exists to repair. Observed on example-retrieval-repo's 2026-07-19 vector-store
+    survive the corpus it exists to repair. Observed on project-rag's 2026-07-19 vector-store
     plan, whose spine numbers its rows 0-8 unquoted.
     """
 

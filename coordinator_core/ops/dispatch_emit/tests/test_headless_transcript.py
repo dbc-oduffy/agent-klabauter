@@ -224,7 +224,7 @@ def _claude_call(call_id, name="mcp__project-rag__project_symbol", *, error=Fals
 _CLAUDE_RESULT = {"type": "result", "subtype": "success", "is_error": False, "result": "Report"}
 
 
-def test_claude_stream_transcript_counts_example_retrieval_repo_calls(tmp_path):
+def test_claude_stream_transcript_counts_project_rag_calls(tmp_path):
     events = [{"type": "system", "subtype": "init"}, *_claude_call("t1"),
               *_claude_call("t2", error=True), *_claude_call("t3", "Read"),
               *_claude_call("t4", "Bash", command="grep -rn foo src"), _CLAUDE_RESULT]

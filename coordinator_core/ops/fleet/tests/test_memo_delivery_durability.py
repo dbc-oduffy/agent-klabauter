@@ -113,7 +113,7 @@ def _make_settings_home(tmp_path: Path, receiver_repos: Dict[str, Path], name: s
     return home
 
 
-def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em", body: str = "Body prose.\n") -> Path:
+def _write_draft(sender_repo: Path, topic: str, *, to: str = "project-rag-em", body: str = "Body prose.\n") -> Path:
     outbox = sender_repo / "state" / "memo-outbox"
     outbox.mkdir(parents=True, exist_ok=True)
     draft_path = outbox / f"{topic}.md"
@@ -137,7 +137,7 @@ def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-
     return draft_path
 
 
-def _deliver(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em", body: str = "Body prose.\n") -> dict:
+def _deliver(sender_repo: Path, topic: str, *, to: str = "project-rag-em", body: str = "Body prose.\n") -> dict:
     _write_draft(sender_repo, topic, to=to, body=body)
     result = _memo_send({"dry_run": False, "topic": topic}, repo_root=sender_repo)
     assert result["exit_code"] == 0, result

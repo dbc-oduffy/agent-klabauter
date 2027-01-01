@@ -76,7 +76,7 @@ def test_stale_sources_fail_with_setup_remediation(probe_mod, door):
     result = _run(probe_mod)
     assert result.status == "DEGRADED"
     assert "stale" in result.detail and "door_posix.c" in result.detail
-    assert "python3 scripts/setup.py" in result.remediation
+    assert "agent-klabauter install" in result.remediation
 
 
 @posix_only
@@ -87,7 +87,7 @@ def test_image_hash_mismatch_names_both_hashes(probe_mod, door):
     result = _run(probe_mod)
     assert result.status == "DEGRADED"
     assert "b" * 64 in result.detail and actual in result.detail
-    assert "python3 scripts/setup.py" in result.remediation
+    assert "agent-klabauter install" in result.remediation
 
 
 @posix_only
@@ -118,9 +118,9 @@ def test_orphan_scan_ignores_installer_sidecar(probe_mod, door, monkeypatch):
     ("verdict", "status", "required_remediation"),
     [
         ("ok", "PASS", None),
-        ("stale", "DEGRADED", "python3 scripts/setup.py"),
-        ("mismatch", "DEGRADED", "python3 scripts/setup.py"),
-        ("absent", "DEGRADED", "python3 scripts/setup.py"),
+        ("stale", "DEGRADED", "agent-klabauter install"),
+        ("mismatch", "DEGRADED", "agent-klabauter install"),
+        ("absent", "DEGRADED", "agent-klabauter install"),
         ("no-door", "INFO", None),
         ("unrecorded", "INFO", None),
         ("unverifiable", "INFO", None),

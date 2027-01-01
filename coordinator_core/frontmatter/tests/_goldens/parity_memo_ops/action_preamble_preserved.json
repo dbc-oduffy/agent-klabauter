@@ -1,4 +1,4 @@
 {
-  "content": "<!-- example_retrieval_repo_setup baton v2 -->\n<!-- generated: 2026-01-01 -->\n---\nkind: fyi\nstatus: actioned\ndecision: accepted\nrealized_by: docs/plans/test.md\npicked_up_at: '2026-01-02T10:00:00Z'\npicked_up_by: session-parity-memo-test\nfrom: sender-session\nsummary: A preamble memo for parity testing.\ncreated: 2026-06-01\n---\n",
+  "content": "<!-- project_rag_setup baton v2 -->\n<!-- generated: 2026-01-01 -->\n---\nkind: fyi\nstatus: actioned\ndecision: accepted\nrealized_by: docs/plans/test.md\npicked_up_at: '2026-01-02T10:00:00Z'\npicked_up_by: session-parity-memo-test\nfrom: sender-session\nsummary: A preamble memo for parity testing.\ncreated: 2026-06-01\n---\n",
   "rc": 0
 }

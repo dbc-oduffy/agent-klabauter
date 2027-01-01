@@ -8,8 +8,8 @@ tables — `[[mcp_servers]]` with `name`, `transport`, `url` — so the managed 
 and a foreign entry is any element of `mcp_servers` outside it with a managed `name`. It never
 writes hooks.toml (hook delivery is the SessionStart installer's) and never overwrites a foreign
 entry: when one exists the pair is reported present (both, same urls) or drift, and
-config.toml is left byte-identical. A block that still holds the retired example-retrieval-repo entry is rewritten in
-place; a foreign example-retrieval-repo entry stays, with a note.
+config.toml is left byte-identical. A block that still holds the retired project-rag entry is rewritten in
+place; a foreign project-rag entry stays, with a note.
 Everything outside a managed block is preserved byte for byte, so a repeat apply leaves all files
 byte-identical. The trust write only inserts entries (and a comma after a last entry that lacks
 one): a root already in `trusted` or `untrusted` is never added, nothing is dropped or reordered,
@@ -41,7 +41,7 @@ BLOCK_END = f"# <<< coordinator-managed mcp_servers {RETIRED_MCP_SERVER_NAME} <<
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = "8767"
 
-#: mcp status values (names mirror host_install_codex so setup.py consumes them alike).
+#: mcp status values (names mirror host_install_codex so a caller consumes them alike).
 MCP_WRITTEN = "written"
 MCP_CURRENT = "current"
 MCP_WOULD_WRITE = "would-write"

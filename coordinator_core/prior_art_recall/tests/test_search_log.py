@@ -100,7 +100,7 @@ def test_plan_anchor_must_be_rag_checked():
     assert any("pkg/mod.py" in e for e in validate_sidecar(render(log), PLAN))
 
 
-def test_anchor_check_must_use_example_retrieval_repo_tool():
+def test_anchor_check_must_use_project_rag_tool():
     log = make_log()
     log["code_anchors"]["checks"][0]["tool"] = "grep"
     assert any("project_* tool" in e for e in validate_sidecar(render(log), PLAN))
@@ -117,7 +117,7 @@ def test_rag_down_needs_reason():
     log = make_log()
     log["code_anchors"] = {"status": "unavailable"}
     assert any("named reason" in e for e in validate_sidecar(render(log), PLAN))
-    log["code_anchors"]["reason"] = "example-retrieval-repo ECONNREFUSED on staleness_check, retried once"
+    log["code_anchors"]["reason"] = "project-rag ECONNREFUSED on staleness_check, retried once"
     assert validate_sidecar(render(log), PLAN) == []
 
 

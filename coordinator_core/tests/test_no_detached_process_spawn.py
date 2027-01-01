@@ -148,7 +148,7 @@ def _code_references(path: Path) -> list[int]:
 #: descendant of its own, which is exactly the case where the subtree-console
 #: storm this guard exists to prevent cannot arise. The primitive's own
 #: docstring carries that hazard and names `spawn-hidden.py :: _NO_WINDOW` and
-#: `auto_push.py :: _windows_detached_flags` as sites that must never migrate
+#: `detached_spawn.py :: _windows_detached_flags` as sites that must never migrate
 #: onto it. Behaviour is pinned separately by
 #: `coordinator_core/tests/test_leaf_spawn_creationflags.py`.
 #:
@@ -234,12 +234,11 @@ def test_no_live_module_references_detached_process() -> None:
     "module_relpath",
     [
         "ops/workflow_fire/fire.py",
-        "hooks/auto_push.py",
         "ops/ceremony/detached_spawn.py",
     ],
 )
 def test_known_detached_spawn_sites_stay_windowless(module_relpath: str) -> None:
-    """The three sites that carried the defect are pinned by name.
+    """The sites that carried the defect are pinned by name.
 
     The sweep above would catch a regression here too, but naming them keeps the
     failure legible: these are the spawn paths whose SUBTREES flash, and a

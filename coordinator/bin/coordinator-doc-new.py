@@ -591,7 +591,7 @@ def _resolve_session_id() -> str:
     whoever spawned the server rather than the session whose request is being
     served. The stamp was therefore intermittently correct -- right whenever the
     frozen env happened to match the caller -- which is worse than constantly
-    wrong: five confirmed misattributions across agent-klabauter and example-retrieval-repo in
+    wrong: five confirmed misattributions across agent-klabauter and project-rag in
     a single day, three of which reached a peer as a false ownership claim.
     Audit: state/audits/2026-08-30-author-stamp-resolves-machine-wide.md.
 
@@ -1933,7 +1933,7 @@ def _resolve_same_title_sizing_deliverable_id(
     A handoff with no carry rung mints from its title slug; a sizing-object
     scaffolded for the same work under the same title minted from that same
     slug a moment earlier. The two ids then differ only in their random hex,
-    and nothing joins them (2026-09-24, example-retrieval-repo-ue-addon: sizing
+    and nothing joins them (2026-09-24, project-rag-ue-addon: sizing
     `...-407949`, handoff `...-f90bf8`). Same slug is the co-membership
     evidence; exactly one match is required — two or more is ambiguous, is
     named on stderr, and mints fresh. `--new-chain` skips this tier.
@@ -6971,7 +6971,7 @@ def _default_output_path(
         # is the RETIRED read-fallback only (`legacy_outbox_dir`) — this used
         # to scaffold into it directly, giving the fleet two outboxes for one
         # verb with no way for a sender to tell which was canonical (memo
-        # friction item 6, cross-repo/inbox/2026-09-28-example-retrieval-repo-em-memo-
+        # friction item 6, cross-repo/inbox/2026-09-28-project-rag-em-memo-
         # send-friction.md). `memo.send`/`memo.list`/`memo.reconcile` all
         # resolve/merge both dirs already (`resolve_outbox_draft_path`,
         # `merged_outbox_drafts`), so writing the canonical one here needs no
@@ -7213,7 +7213,7 @@ Examples:
       --out state/handoffs/2026-06-25-consumer-baton-migration.md
 
   # Local memo skeleton (fill body, then send via cross-repo-memo):
-  coordinator-doc-new --type memo --to example-retrieval-repo-em --topic rag-liveness-query \\
+  coordinator-doc-new --type memo --to project-rag-em --topic rag-liveness-query \\
       --title "Query liveness predicate contract" \\
       --out .coordinator-local/memo-outbox/rag-liveness-query.md
 
@@ -7328,7 +7328,7 @@ Spec backlink (workflow): pln-workflow-skeleton-stamper-maki-adab0d
         "--to",
         default=None,
         metavar="RECEIVER",
-        help="(memo) Receiver EM identity (e.g. Example-retrieval-repo-em). Required for --type memo.",
+        help="(memo) Receiver EM identity (e.g. project-rag-em). Required for --type memo.",
     )
     parser.add_argument(
         "--topic",
@@ -9165,7 +9165,7 @@ def main(argv: "list[str] | None" = None) -> int:
     # --summary/--gate-note/--gated-predicate are handoff-scoped, same posture
     # as --additional-predecessor above: refused fail-loud for every other
     # --type rather than silently dropped (cross-repo/inbox/
-    # 2026-08-18-example-retrieval-repo-em-doc-new-silently-drops-type-inapplicable-flags.md
+    # 2026-08-18-project-rag-em-doc-new-silently-drops-type-inapplicable-flags.md
     # offered warn-or-refuse; refuse matches the existing
     # --additional-predecessor precedent, so no third posture is invented).
     #
@@ -9248,7 +9248,7 @@ def main(argv: "list[str] | None" = None) -> int:
     # --deliverable-ids/--plan-ids are handoff-scoped plural carriers (C1),
     # same posture as --additional-predecessor/--summary above: refused
     # fail-loud for every other --type rather than silently dropped (same
-    # cross-repo/inbox/2026-08-18-example-retrieval-repo-em-doc-new-silently-drops-
+    # cross-repo/inbox/2026-08-18-project-rag-em-doc-new-silently-drops-
     # type-inapplicable-flags.md precedent).
     if (args.deliverable_ids or args.plan_ids or args.carried_items) and doc_type != "handoff":
         if args.deliverable_ids:

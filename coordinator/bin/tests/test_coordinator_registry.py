@@ -105,8 +105,8 @@ def test_central_canonical_id() -> None:
     assert reg._central_canonical_id() == "coordinator-content-repo-em"
 
 
-def test_repo_key_to_em_id_example_retrieval_repo() -> None:
-    assert reg.repo_key_to_em_id("repos.project_rag") == "example-retrieval-repo-em"
+def test_repo_key_to_em_id_project_rag() -> None:
+    assert reg.repo_key_to_em_id("repos.project_rag") == "project-rag-em"
 
 
 def test_repo_key_to_em_id_example_game_repo_alias() -> None:

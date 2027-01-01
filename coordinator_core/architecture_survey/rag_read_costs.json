@@ -3,12 +3,12 @@
   "rag_ref": "a893eaa321e4df9f8f1af3deacde5bc7fc4c919c",
   "transport": {
     "reachable": true,
-    "address_rule": "http://${PROJECT_RAG_HTTP_HOST:-127.0.0.1}:${PROJECT_RAG_HTTP_PORT:-8767}/mcp (example_retrieval_repo_mcp/http_config.py); env vars unset on this box, default answered",
+    "address_rule": "http://${PROJECT_RAG_HTTP_HOST:-127.0.0.1}:${PROJECT_RAG_HTTP_PORT:-8767}/mcp (project_rag_mcp/http_config.py); env vars unset on this box, default answered",
     "project_binding": {
       "rule": "cwd",
       "identity_door": "project_list_sources",
       "identity_field": "data.resolution.git_root",
-      "outside_registered_repo": "no refusal at the transport: project_list_sources answered ok with resolution.git_root = another repo (example-retrieval-repo's checkout) and not_indexed_reason = boot_fallback_ambiguous; project_doc_links answered verdict source_unspecified (data empty, hint lists addressable repos). The caller must therefore compare identity_field to its own repo root before trusting any other answer."
+      "outside_registered_repo": "no refusal at the transport: project_list_sources answered ok with resolution.git_root = another repo (project-rag's checkout) and not_indexed_reason = boot_fallback_ambiguous; project_doc_links answered verdict source_unspecified (data empty, hint lists addressable repos). The caller must therefore compare identity_field to its own repo root before trusting any other answer."
     },
     "auth": "none on loopback: no header or token sent beyond Content-Type: application/json and Accept: application/json, text/event-stream",
     "framing": "POST /mcp, JSON-RPC 2.0 tools/call, stateless (no session id); reply is text/event-stream with one 'data: {json}' line whose result.content[0].text is the tool envelope as a JSON string",

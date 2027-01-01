@@ -31,7 +31,8 @@ in the module docstring, install dispatch report, and run-report sidecar
 as requiring an explicit PM ruling to add a new sanctioned class (or amend
 an existing one) -- it is NOT silently treated as already covered.
 
-Cold path: this module runs only from the installer (``scripts/setup.py``)
+Cold path: this module runs from the settings-home cutover
+(``coordinator_core.install.settings_home_cutover``)
 and the uninstaller (``coordinator_core.install.uninstall_legs``), never on
 the commit/session-start hot path
 (``docs/reference/shell-out-carve-outs.md``'s hot-path classification).

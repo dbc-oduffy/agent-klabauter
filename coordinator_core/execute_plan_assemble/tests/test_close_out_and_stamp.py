@@ -5,7 +5,7 @@ coverage for `close_out_and_stamp.py`.
 Why this file exists: `close_out_and_stamp` had NO dedicated test file (grep
 confirmed none, and `execute_plan_assemble/tests/` did not exist at all) and
 was covered only transitively, through the shared `locate_fenced_block`
-locator seam. That gap was not academic -- example-retrieval-repo-em reported a real
+locator seam. That gap was not academic -- project-rag-em reported a real
 defect (commit `08cbf4bd`) where the locator's two missing hardening fixes
 made this op refuse on every plan still carrying `coordinator-doc-new`'s
 scaffolded template comment. The op's refusal drove EMs to hand-stamp
@@ -16,7 +16,7 @@ itself) is what this file pins down directly against the op.
 
 Spec backlinks:
   coordinator_core/execute_plan_assemble/close_out_and_stamp.py (module under test)
-  cross-repo/archive/2026-07-26-example-retrieval-repo-em-spine-locator-parity-gap.md (originating report)
+  cross-repo/archive/2026-07-26-project-rag-em-spine-locator-parity-gap.md (originating report)
   commit 08cbf4bd (the locator fix this op's refusal-on-template-comment regression is pinned against)
 
 Fixture reuse (negative-spec, see fixture_expectations.py's own docstring):

@@ -22,7 +22,7 @@ def _coerce_legacy_abandoned(fm: dict) -> tuple[str, Optional[str], Optional[str
     own live corpus was already migrated at C5+C8 (``e2cf1a08`` — zero ``abandoned`` records
     remain under this repo's ``state/handoffs/``, ``archive/handoffs/``, or
     ``state/handoffs/.archive/``), but this path is NOT legacy tolerance for rare stragglers —
-    consumer repos this section also ingests from (example-retrieval-repo, example-cockpit-repo) carry
+    consumer repos this section also ingests from (project-rag, example-cockpit-repo) carry
     un-migrated ``abandoned`` records as their normal corpus state (verified 2026-07-23), so this
     is a hot path there until the exit condition in ``sections/handoffs.py``'s module docstring
     is met.

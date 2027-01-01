@@ -504,7 +504,7 @@ class TestClassifyCommandPreTokenizedInput:
 
 
 class TestProjectRagRecommendation:
-    """Recommend example-retrieval-repo only where the local verdict file lists the repo; never a deny."""
+    """Recommend project-rag only where the local verdict file lists the repo; never a deny."""
 
     @staticmethod
     def _repo(tmp_path, monkeypatch, served, name: str = "servedrepo", reachable: bool = True, age_s: int = 0):
@@ -534,7 +534,7 @@ class TestProjectRagRecommendation:
         record = guard.check(payload, host_is_windows=False)
         return record, (envelope_of(record) if record is not None else None)
 
-    def test_served_whole_repo_grep_recommends_example_retrieval_repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_served_whole_repo_grep_recommends_project_rag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo = self._repo(tmp_path, monkeypatch, served=True)
         record, env = self._text("grep -r foo .", repo)
         assert record is not None and record.verdict_kind == "advisory"

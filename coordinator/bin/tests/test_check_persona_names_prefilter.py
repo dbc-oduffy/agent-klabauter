@@ -12,7 +12,7 @@ match objects for the real ones.
 
 AC3 ORACLE (pinned here)
 -------------------------
-1. A planted violation of each of the 15 `BANNED` patterns is still caught
+1. A planted violation of each of the `BANNED` patterns is still caught
    end-to-end through `findings_in` -- the prefilter gate never suppresses a
    real hit.
 2. Every derived prefilter matches at least everything its own full pattern
@@ -66,7 +66,6 @@ _VIOLATIONS: list[str] = [
     "opti" + "con",
     "holo" + "deck",
     "del" + "phi",
-    "project" + "-" + "rag",
     "o" + "duffy",
 ]
 

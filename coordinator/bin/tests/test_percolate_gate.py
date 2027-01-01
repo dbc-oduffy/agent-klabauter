@@ -669,13 +669,13 @@ def test_scan_secrets_clean(tmp_path):
 
 def test_scan_secrets_peer_repo_extension(tmp_path):
     target_file = tmp_path / "mentions.md"
-    target_file.write_text("cross-reference example-retrieval-repo here\n", encoding="utf-8")
+    target_file.write_text("cross-reference project-rag here\n", encoding="utf-8")
     file_list = tmp_path / "files.txt"
     file_list.write_text(str(target_file) + "\n", encoding="utf-8")
 
     registry = tmp_path / "repo-registry.md"
     registry.write_text(
-        "- shortname: example-retrieval-repo\n  path: /x/example-retrieval-repo\n"
+        "- shortname: project-rag\n  path: /x/project-rag\n"
         "- shortname: agent-klabauter\n  path: /x/agent-klabauter\n",
         encoding="utf-8",
     )
@@ -707,7 +707,7 @@ def test_scan_secrets_json_render_equals_default_and_counts(tmp_path):
     file_list = tmp_path / "files.txt"
     file_list.write_text(str(target_file) + "\n", encoding="utf-8")
     registry = tmp_path / "repo-registry.md"
-    registry.write_text("- shortname: example-retrieval-repo\n  path: /x/example-retrieval-repo\n", encoding="utf-8")
+    registry.write_text("- shortname: project-rag\n  path: /x/project-rag\n", encoding="utf-8")
     argv = ["--files", str(file_list), "--peer-repos-file", str(registry), "--target", "t"]
 
     rc_plain, plain = _run_cli(["scan-secrets", *argv])

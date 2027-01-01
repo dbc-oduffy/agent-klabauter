@@ -616,7 +616,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--cli",
         default=None,
-        help="explicit example-retrieval-repo CLI path (skips the registry read when given)",
+        help="explicit project-rag CLI path (skips the registry read when given)",
     )
     parser.add_argument(
         "--repo",

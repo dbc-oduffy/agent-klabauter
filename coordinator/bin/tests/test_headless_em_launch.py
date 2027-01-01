@@ -231,7 +231,7 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
         if family == "claude" else \
         [*CODEX_EM_EFFORT, *_add_dir()] if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
-        ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
+        ["--model", "mistral-5-0-flash", "--thinking", "high"] if family == "mistral" else \
         ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0",
          "--context-compaction-soft-threshold", "0.396827", "--context-compaction-hard-threshold", "1.0",
          "--reasoning-effort", "high",
@@ -1764,7 +1764,7 @@ def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, mon
     """An installed launcher (parents[2] holds no catalogue) pins model+thinking via the
     bin-local klabauter resolver ladder; only a genuinely rootless copy omits the flags."""
     engine_root = BIN.parents[1]
-    assert hel._mistral_launch_args([], {})[:2] == ["--model", "zai-glm-5-3"]
+    assert hel._mistral_launch_args([], {})[:2] == ["--model", "mistral-5-0-flash"]
     assert "--thinking" in hel._mistral_launch_args([], {})
     bin_dir = tmp_path / "settings" / "unimatrix" / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
@@ -1776,7 +1776,7 @@ def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, mon
     )
     monkeypatch.setattr(hel, "__file__", str(bin_dir / "headless-em-launch.py"))
     installed = hel._mistral_launch_args([], {})
-    assert installed[:2] == ["--model", "zai-glm-5-3"]
+    assert installed[:2] == ["--model", "mistral-5-0-flash"]
     assert "--thinking" in installed
     muse = hel._muse_launch_args([], {})
     assert muse[0] == "exec" and "--model" in muse and "--reasoning-effort" in muse

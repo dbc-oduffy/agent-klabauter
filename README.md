@@ -32,13 +32,12 @@ Two repositories make one system, with an optional third.
   query surface. It reads agent-klabauter's artifacts; agent-klabauter never writes into its store.
 
 The dependency runs both ways. The plugin's mutating operations fail without the engine, and the
-engine's installer stops without the plugin (an explicit override pair exists; see
-[`INSTALL.md`](INSTALL.md)).
+engine's installer leaves out what it takes from the plugin when that is missing, and says so.
 
 The split is deliberate. A harness config directory is a guarded surface, and executing code
 accumulating inside an agent's own instruction directory trips vendor safety guards. A separate,
-versioned Python package avoids that, and lets an engine change ship without a doctrine change and
-vice versa.
+versioned program avoids that, and lets an engine change ship without a doctrine change and vice
+versa.
 
 ---
 
@@ -76,23 +75,19 @@ record was already on disk.
 
 **4. Shell on the hot path is not portable.**
 Agent tooling is trained to reach for bash, which on Windows means a cold `bash.exe` per
-invocation on the commit path, or a silent no-op where no bash exists. Windows is first-class
-here: new automation is naked Python (3.11+), degrading command shapes are blocked, and the block
-names the Python alternative at the point of refusal. The residual shell-outs are a closed,
-enumerated list.
+invocation on the commit path, or a silent no-op where no bash exists. The engine is one native
+program for Linux, macOS and Windows, and it starts no shell of its own on that path.
 
 ---
 
 ## What it is
 
-A Python package, `coordinator_core`, exposing over 500 registered operations through a JSON-RPC
-2.0 op registry. Call one with `python3 -m coordinator_core.invoke <op> '<json>'`; nothing needs
-to be running first. Each op is held to a per-invocation time budget.
+One native program, `agent-klabauter`, with several hundred operations and commands:
+`agent-klabauter <op> '<json>'`, and `agent-klabauter --list` names them all. Nothing needs to be
+running first, and each operation has a time limit.
 
-An optional **warm engine** — a resident server started when a session begins and shut down after
-15 idle minutes by default — answers calls without a fresh interpreter start. It is opt-in at install (on by
-default for non-interactive installs), `COORDINATOR_WARM=0` turns it off, and with it off every
-call falls back to a cold call.
+A **server** of the engine starts with the first call of the installed program and answers calls faster. It goes a
+day after the last one; `COORDINATOR_WARM=0` keeps it from starting, and every call works without it.
 
 | Family | What it covers |
 |---|---|
@@ -103,7 +98,7 @@ call falls back to a cold call.
 | `sizing.*`, `plan.*`, `goal.*`, `roadmap.*` | Ask sizing, plan task-spines, goal records, initiative DAG assembly |
 | `review.*`, `ci.*` | Review gates, security/audit sweeps |
 | `cartography.*` | Structural symbol/edge mapping, fallback when no semantic index exists |
-| `percolate.*`, `release.*` | Publishing a working tree to a downstream repo; tags and releases |
+| `release.*` | Tags and releases |
 
 ---
 
@@ -125,23 +120,12 @@ An ask goes in and the engine sizes it, plans it, reviews the plan, executes it 
 delegates and reviews the result before it lands. That is a software factory built from
 artifacts and gates, not from one model's memory of the process.
 
-The factory is not tied to one vendor. These model families are compatible, each with a session
-driver under [`coordinator_core/agent_pipe/`](coordinator_core/agent_pipe/):
+The factory is not tied to one vendor. Six agent hosts work alike: **Claude Code**, the home of the
+plugin's doctrine, **Codex**, **Grok** (Grok Build), **Agy** (Antigravity), **Muse** and **Vibe**.
 
-- **Claude** (Claude Code), the home family of the plugin's doctrine.
-- **Codex** — [`coordinator_core/agent_pipe/codex.py`](coordinator_core/agent_pipe/codex.py).
-- **Grok** (Grok Build) — [`coordinator_core/agent_pipe/grok.py`](coordinator_core/agent_pipe/grok.py).
-- **Agy** (Antigravity) — [`coordinator_core/agent_pipe/agy.py`](coordinator_core/agent_pipe/agy.py).
-- **Muse** — [`coordinator_core/agent_pipe/muse.py`](coordinator_core/agent_pipe/muse.py).
-
-The families also talk to one another. A Claude session addresses a peer with SendMessage, and
-where the host supports cross-session messaging natively, that is the route. Where it does not,
-a thin shim carries the call: [`coordinator/bin/unimatrix-send.py`](coordinator/bin/unimatrix-send.py) gives a
-Codex, Agy, Muse or Grok session one command to message a peer by name, and the per-box thin
-server [`coordinator/bin/unimatrix-peer-router.py`](coordinator/bin/unimatrix-peer-router.py) routes the message
-to the session, stamping the sender and its box. Between machines, a forced-command relay
-([`coordinator/bin/unimatrix-relay.py`](coordinator/bin/unimatrix-relay.py)) moves the message over ssh and does
-nothing else. The setup and boundaries are in the cross-box sessions wiki page.
+They also talk to one another. A Claude session addresses a peer with SendMessage, and where the
+host supports messages between sessions natively, that is the route. Elsewhere the engine carries
+them, and between machines it moves them over ssh and does nothing else there.
 
 ---
 
@@ -155,22 +139,18 @@ A plain clone lands on `main`, and `INSTALL.md` and `AGENTS.md` install from it.
 
 ## Install
 
-**Prerequisite:** Python 3.11+, plus the counterpart,
-[agent-coordinator](https://github.com/dbc-oduffy/agent-coordinator) — the two install as one
-chain, and `INSTALL.md` gives the order. Run the installer in [`INSTALL.md`](INSTALL.md), not a
-plain `pip install`, which skips the dependency check and the registration step and leaves an
-engine that imports but is not set up.
+You need git, one of the six agent hosts, and the counterpart,
+[agent-coordinator](https://github.com/dbc-oduffy/agent-coordinator); no interpreter and no package manager. There are programs for
+Linux x64, macOS on Apple silicon and Windows x64.
 
-`coordinator_core` is not stdlib-only; its dependencies are declared in `pyproject.toml` and the
-installer resolves them. A plain `pip install .` is a library install for a downstream project that
-only needs `coordinator_core` importable.
+[`INSTALL.md`](INSTALL.md) has the steps. **Read there first what `install` changes on your machine:** among other things,
+it changes settings of git and of your shell, and what you type to an agent is saved in the repository.
 
 ---
 
 ## Status
 
-In production use across the originating fleet. The query and read layer is native Python; no code
-path needs a Node runtime to do its own work.
+In production use across the originating fleet.
 
 ---
 
@@ -188,8 +168,7 @@ a free written internal-use grant, issued on request.
 
 ## Reading further
 
-- [`docs/reference/`](docs/reference/) — boundary/data-plane shape, shell-out carve-outs, test tiers.
-- [`coordinator_core/DIRECTORY.md`](coordinator_core/DIRECTORY.md) — module-by-module map.
+- [`docs/reference/`](docs/reference/) — who owns which data, and how the parts fit together.
 - [`AGENTS.md`](AGENTS.md) — entry point for an AI agent asked to install this.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — how patches land, and how this repository is published.
 - [`NOTICE.md`](NOTICE.md), [`SECURITY.md`](SECURITY.md), [`PRIVACY.md`](PRIVACY.md),

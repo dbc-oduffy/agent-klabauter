@@ -291,7 +291,7 @@
           "type": "null"
         }
       ],
-      "description": "Optional advisory ETA for a downstream install-leg's provisioning step (e.g. indexing the operator's own project) \u2014 free-text estimate, not a gate. Seen on install-leg spinoff batons (e.g. archive/handoffs/install-example-retrieval-repo.md, archive/handoffs/install-example-retrieval-repo-ue-addon.md). Backfilled into the schema at C6 GAP3 (was previously undeclared but permissively valid \u2014 no additionalProperties: false on this schema)."
+      "description": "Optional advisory ETA for a downstream install-leg's provisioning step (e.g. indexing the operator's own project) \u2014 free-text estimate, not a gate. Seen on install-leg spinoff batons (e.g. archive/handoffs/install-project-rag.md, archive/handoffs/install-project-rag-ue-addon.md). Backfilled into the schema at C6 GAP3 (was previously undeclared but permissively valid \u2014 no additionalProperties: false on this schema)."
     },
     "handoff_id": {
       "type": "string",

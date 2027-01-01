@@ -474,7 +474,7 @@ outlives its tree is how a directory-wide exclusion rots into a blanket
 permission for whatever gets dropped at that path later.
 
 FILE-based prefix exclusions (`_file_exempt_prefixes()`, 2026-08-03,
-Example-retrieval-repo thread): `<root>/state/posix-exec-exempt-prefixes.json` is the
+project-rag thread): `<root>/state/posix-exec-exempt-prefixes.json` is the
 FILE-based sibling of the in-code `EXEMPT_PREFIXES` dict above, granting the
 exact same admission test without a change to this module. `EXEMPT_PREFIXES`
 suits a small set of grants this module's maintainer curates one at a time
@@ -705,7 +705,7 @@ _FORBIDDEN_PATH_CHARS = re.compile(r'[:*?"<>|]')
 #
 # A call whose mode argument is NOT a string literal (`open(p, mode)`,
 # `open(p, mode=m)`) is not classified as binary or text at all and never
-# produces a finding (2026-08-03 narrowing, example-retrieval-repo thread) -- the
+# produces a finding (2026-08-03 narrowing, project-rag thread) -- the
 # prior behaviour treated an unresolved mode as "not binary", false-firing
 # on a caller genuinely passing a binary mode through a variable. See
 # `_open_call_mode`'s docstring for the sentinel shape.

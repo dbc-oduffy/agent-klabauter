@@ -1,4 +1,4 @@
-"""hooks.guard_engine_corpus_only: a marked worker loses repo-reaching example-retrieval-repo; everyone else is untouched."""
+"""hooks.guard_engine_corpus_only: a marked worker loses repo-reaching project-rag; everyone else is untouched."""
 
 from __future__ import annotations
 
@@ -39,20 +39,20 @@ def _decision(envelope: dict) -> str:
     REPO_CALL,
     ("mcp__project_rag__project_file", {"path": "a.cpp"}),
     ("Bash", {"command": COLLECTOR}),
-    ("Bash", {"command": "example-retrieval-repo query x"}),
+    ("Bash", {"command": "project-rag query x"}),
     ("Bash", {"command": "cd /tmp && timeout 60 /opt/bin/project-rag-cli search x"}),
-    ("Bash", {"command": "PYTHONUTF8=1 python3 -m example_retrieval_repo.cli search x"}),
-    ("Bash", {"command": "bash -lc 'example-retrieval-repo status'"}),
-    ("Bash", {"command": "timeout -s KILL 60 example-retrieval-repo query x"}),
-    ("Bash", {"command": "sudo -u bob example-retrieval-repo query x"}),
-    ("Bash", {"command": 'x="$(example-retrieval-repo query x)"'}),
-    ("Bash", {"command": 'x="`example-retrieval-repo query x`"'}),
-    ("Bash", {"command": "eval 'example-retrieval-repo q'"}),
-    ("Bash", {"command": "bash -ec 'example-retrieval-repo q'"}),
-    ("Bash", {"command": "find . -exec example-retrieval-repo q \\;"}),
-    ("Bash", {"command": "stdbuf -oL example-retrieval-repo q"}),
-    ("Bash", {"command": "uv run --with a example-retrieval-repo q"}),
-    ("PowerShell", {"command": '& "C:\\tools\\example-retrieval-repo.exe" query x'}),
+    ("Bash", {"command": "PYTHONUTF8=1 python3 -m project_rag.cli search x"}),
+    ("Bash", {"command": "bash -lc 'project-rag status'"}),
+    ("Bash", {"command": "timeout -s KILL 60 project-rag query x"}),
+    ("Bash", {"command": "sudo -u bob project-rag query x"}),
+    ("Bash", {"command": 'x="$(project-rag query x)"'}),
+    ("Bash", {"command": 'x="`project-rag query x`"'}),
+    ("Bash", {"command": "eval 'project-rag q'"}),
+    ("Bash", {"command": "bash -ec 'project-rag q'"}),
+    ("Bash", {"command": "find . -exec project-rag q \\;"}),
+    ("Bash", {"command": "stdbuf -oL project-rag q"}),
+    ("Bash", {"command": "uv run --with a project-rag q"}),
+    ("PowerShell", {"command": '& "C:\\tools\\project-rag.exe" query x'}),
 ])
 def test_marked_worker_is_denied_after_the_guard_level_clamp(tmp_path, tool, tool_input):
     out = g._handler(_payload(tmp_path, tool, tool_input))
@@ -64,10 +64,10 @@ def test_marked_worker_is_denied_after_the_guard_level_clamp(tmp_path, tool, too
 @pytest.mark.parametrize("tool,tool_input", [
     ("mcp__project-rag__project_semantic_search", {"query": "q", "source": "unreal"}),
     ("mcp__project-rag__project_engine_examples", {"symbol": "A"}),
-    ("Bash", {"command": f"git grep -n example-retrieval-repo {SHA} -- src"}),
-    ("Bash", {"command": f"git show {SHA}:example_retrieval_repo/a.py"}),
-    ("Bash", {"command": f"git log --grep 'python -m example_retrieval_repo' {SHA}"}),
-    ("Bash", {"command": "ls example-retrieval-repo"}),
+    ("Bash", {"command": f"git grep -n project-rag {SHA} -- src"}),
+    ("Bash", {"command": f"git show {SHA}:project_rag/a.py"}),
+    ("Bash", {"command": f"git log --grep 'python -m project_rag' {SHA}"}),
+    ("Bash", {"command": "ls project-rag"}),
     ("Read", {"file_path": "a"}),
 ])
 def test_marked_worker_keeps_engine_calls_and_git_reads(tmp_path, tool, tool_input):
@@ -86,7 +86,7 @@ def test_unmarked_worker_and_main_session_are_untouched(tmp_path):
 
 def test_an_unmarked_worker_s_command_is_never_parsed(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "_command_reaches", lambda _c: pytest.fail("parsed"))
-    assert _decision(g._handler(_payload(tmp_path, "Bash", {"command": "example-retrieval-repo q"}, prompt="Do it."))) == ""
+    assert _decision(g._handler(_payload(tmp_path, "Bash", {"command": "project-rag q"}, prompt="Do it."))) == ""
     assert _decision(g._handler(_payload(tmp_path, "Bash", {"command": "ls " * 1000}))) == ""
 
 
@@ -99,7 +99,7 @@ def test_unreadable_prompt_follows_the_repo_setting(tmp_path, monkeypatch):
 
 def test_a_repo_that_opts_out_denies_every_subagent_rag_call_and_nothing_else(tmp_path):
     engine = ("mcp__project-rag__project_engine_examples", {"symbol": "A"})
-    shell = ("Bash", {"command": "example-retrieval-repo query x"})
+    shell = ("Bash", {"command": "project-rag query x"})
     (tmp_path / ".git").mkdir()
     (tmp_path / "sub").mkdir()
     settings = tmp_path / "coordinator.local.md"
@@ -111,7 +111,7 @@ def test_a_repo_that_opts_out_denies_every_subagent_rag_call_and_nothing_else(tm
             del payload["agent_id"]
             assert _decision(g._handler(payload)) == ""
     settings.write_text("---\nworkflow_project_rag: off\n---\n", encoding="utf-8")
-    for command in ("git status", "git grep example-retrieval-repo"):
+    for command in ("git status", "git grep project-rag"):
         assert _decision(g._handler(_payload(tmp_path, "Bash", {"command": command}, prompt="Do it."))) == ""
 
 

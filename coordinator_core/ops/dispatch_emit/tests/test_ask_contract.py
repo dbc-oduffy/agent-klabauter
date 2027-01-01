@@ -333,7 +333,7 @@ def test_research_clause_names_the_accepted_repo_target_forms() -> None:
 
 _TARGET_REFUSAL = (
     "sizing-assemble: --research-target repo=example-game-workbench-repo: not a registered research target; "
-    "pass a path or one of: research_example_retrieval_repo"
+    "pass a path or one of: research_project_rag"
 )
 
 

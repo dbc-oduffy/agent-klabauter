@@ -1,5 +1,5 @@
-"""PreToolUse guard: withholds repo-reaching example-retrieval-repo calls and commands from a worker whose prompt carries
-the engine-corpus-only mark, and every example-retrieval-repo call from any subagent in a repo that opts its workers out."""
+"""PreToolUse guard: withholds repo-reaching project-rag calls and commands from a worker whose prompt carries
+the engine-corpus-only mark, and every project-rag call from any subagent in a repo that opts its workers out."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ def _segment_reaches(tokens: list[str]) -> bool:
 
 
 def _command_reaches(command: str) -> bool:
-    """True when a shell command runs a example-retrieval-repo CLI or module; naming one as an argument does not count."""
+    """True when a shell command runs a project-rag CLI or module; naming one as an argument does not count."""
     text = command.replace("\\\n", " ").replace("\\", "/").replace("\n", " ; ").replace("`", " $( ")
     try:
         lexer = shlex.shlex(text, posix=True, punctuation_chars=True)

@@ -62,7 +62,7 @@ BASELINE = frozenset(
         "coordinator_core/ops/generate_exec_summary.py::exec-summary-artifact.md",
         "coordinator_core/ops/list_reverse_drift_cmds.py::machine-local-registry.md",
         "coordinator_core/ops/validate_install_contract.py::agent-install-contract.md",
-        "coordinator_core/ops/verify_coverage.py::example-retrieval-repo.md",
+        "coordinator_core/ops/verify_coverage.py::project-rag.md",
         "coordinator_core/ops/workweek_reverse_drift_gate.py::machine-local-registry.md",
         "coordinator_core/orientation/regenerate_cache.py::DIRECTORY_GUIDE.md",
         "coordinator_core/subagent_sandbox/provision_report.py::plan-coverage-checker.md",

@@ -1679,7 +1679,7 @@ def _seed_agy_real_home(tmp_path: Path, pretool_script: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("agent_type", "has_example_retrieval_repo", "expected_omit_mcp"),
+    ("agent_type", "has_project_rag", "expected_omit_mcp"),
     [
         ("coordinator:op-relay", True, True),
         ("coordinator:executor", False, True),
@@ -1690,7 +1690,7 @@ def test_agy_worker_home_end_to_end_layout_transcript_hooks_and_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     agent_type: str,
-    has_example_retrieval_repo: bool,
+    has_project_rag: bool,
     expected_omit_mcp: bool,
 ) -> None:
     from coordinator_core.codex_runner import agy_spawn_env
@@ -1721,7 +1721,7 @@ def test_agy_worker_home_end_to_end_layout_transcript_hooks_and_cleanup(
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    if has_example_retrieval_repo:
+    if has_project_rag:
         (repo / ".project-rag").mkdir()
 
     conv_id = "11111111-2222-4333-8444-555555555555"

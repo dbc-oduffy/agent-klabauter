@@ -198,10 +198,9 @@ readjudicated carries a `c2_citation` dict, the sole traceable link between this
 table's hand-curated `disposition` prose and a re-runnable measurement. It is
 NOT a re-adjudication of the row -- 17 of the 18 rows are gravestones, and a
 gravestone is never reinstated whatever a fresh figure says (module docstring
-above). It exists so a reader doubting a `disposition`'s number can re-run
-`coordinator_core.telemetry.op_adjudication.adjudicate` at the SAME `t_start`
-bounds and get the same figure back, rather than trusting a hand-copied number
-with no instrument behind it.
+above). It records the figure as `telemetry.op_adjudication.adjudicate` measured
+it, with its `t_start` bounds. That module was deleted on 2026-12-30, so the
+figures are a record and nothing re-runs them.
 
     {"route": <str|None>, "confidence": "EXACT"|"FLOOR"|"SPAWNS-UNKNOWN"|None,
      "n": <int>, "p95_ms": <float|None>, "window": "all_time",
@@ -210,7 +209,7 @@ with no instrument behind it.
      "outcome": "re-affirmed"|"reinstated"|"re-classified"}
 
 Selection rule: per op, the single `(route, confidence)` bucket from
-`op_adjudication.adjudicate`'s all-time arm carrying the largest `n` --
+`adjudicate`'s all-time arm carrying the largest `n` --
 not necessarily the bucket a conviction would rest on, since several of
 these rows have no `EXACT`/`FLOOR` bucket large enough to convict at all and
 citing the largest-n bucket regardless of confidence is more informative than
@@ -633,7 +632,7 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
         "note": "n=585, the best-evidenced row in this batch.",
         "disposition": (
             "SUPERSEDED 2026-09-02 -- agent-klabauter owns the v2 and is building it. "
-            "PM: 'let\'s do the work. we own it. Example-retrieval-repo can do other "
+            "PM: 'let\'s do the work. we own it. project-rag can do other "
             "stuff.' Sized M at state/sizings/2026-09-02-roadmap-serve-v2-"
             "and-the-identity-corpus.yaml; spike verdict viable at docs/"
             "research/spike-verdicts/2026-09-02-roadmap-serve-v2-read-shape.md."
@@ -641,8 +640,8 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
             "The 2026-08-27 ruling this replaces read: 'gravestone -- but the "
             "JOB survives; only agent-klabauter\'s ownership of it does not. Job was "
             "\'answer questions about the roadmap on demand\'. PM: \'can be "
-            "handled by example-retrieval-repo, they do lots of query stuff.\' ... This "
-            "routes to example-retrieval-repo as a cross-repo note, not a v2 owed here.' "
+            "handled by project-rag, they do lots of query stuff.\' ... This "
+            "routes to project-rag as a cross-repo note, not a v2 owed here.' "
             "It is kept here rather than deleted because it was correct on its "
             "own premises and a reader needs to see what changed. "
             "Four things did. Its cost premise is retired: it was made against "
@@ -652,8 +651,8 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
             "is example-cockpit-repo\'s build-store ingest, a build step, not an "
             "operator asking a question on demand. The corpus is agent-klabauter\'s own "
             "-- the read is over state/roadmap/, which CLAUDE.md makes this "
-            "repo\'s authoritative disk-truth and forbids example-retrieval-repo writing "
-            "into. And example-retrieval-repo does not index this repo at all, so routing "
+            "repo\'s authoritative disk-truth and forbids project-rag writing "
+            "into. And project-rag does not index this repo at all, so routing "
             "the job there asked them to build indexing rather than to host an "
             "existing capability."
         ),
@@ -847,9 +846,9 @@ SUSPENDED_OPS: Dict[str, Dict[str, object]] = {
         ),
         "disposition": (
             "gravestone -- job was 'build a static import and call graph over a "
-            "file list'. Not needed: the atlas path that runs without example-retrieval-repo "
+            "file list'. Not needed: the atlas path that runs without project-rag "
             "never called the op, and DR-398 places whole-corpus call graphs with "
-            "example-retrieval-repo. Over the DR-344 bar. See docs/plans/2026-12/2026-12-22-"
+            "project-rag. Over the DR-344 bar. See docs/plans/2026-12/2026-12-22-"
             "hnd-cartography-over-bar-deletions-9e7940.md."
         ),
         "spinoff": None,

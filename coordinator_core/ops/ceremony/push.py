@@ -101,61 +101,14 @@ PUSH_MODE_NEVER = "never"
 #: "deferred"/"none", where the hook is the only publisher there is.
 _PUSH_MODES_SUPPRESSING_POST_COMMIT_HOOK = frozenset({PUSH_MODE_SYNC, PUSH_MODE_NEVER})
 
-from coordinator_core.hooks.auto_push import branch_gate, classify_error, resolve_branch
+from coordinator_core.git.push_policy import branch_gate, classify_error, resolve_branch
 
-#: Retry-worthy `auto_push.classify_error()` classifications for THIS
-#: pipeline's specific recovery shape (fetch + worktree-safe merge +
-#: re-push) -- deliberately NOT the same set `auto_push.run_push_with_retry`
-#: treats as retryable (`_RETRYABLE_CLASSES = {"ref-lock", "network",
-#: "gh-transient"}`), because that retry is a bare re-send with backoff,
-#: never a rebase. Only "non-fast-forward" is REBASE-recoverable: it means a
-#: concurrent commit already landed upstream, and rebasing this session's
-#: own commit range onto the fetched ref is the correct fix. "ref-lock" is
-#: REMOTE ref contention, not a local lock -- a fetch+rebase cycle does
-#: nothing for it, so `push_with_retry`'s ref-lock arm below (its own
-#: comment carries the deferral rationale) routes it to a cadence deferral
-#: instead and it never enters this retry set. "gh-transient" is a
-#: server-side 5xx/disconnect -- also not a divergence, so rebasing is not
-#: the fix (a bare retry with backoff would be, which this pipeline does
-#: not implement here -- the PM ruled for deferral over retry on
-#: 2026-08-30). Every
-#: other classification (gh-push-protection, gh-size-limit, gh-lfs-quota,
-#: auth, gh-server-reject, network, spawn-error, unknown, empty-stderr) names a failure
-#: no rebase addresses, so none of them belong in THIS set -- which is a
-#: narrower question than whether `auto_push` re-sends them; it does re-send
-#: several. See `classify_error`'s docstring in
-#: `coordinator_core.hooks.auto_push` for the
-#: ordered ladder this reuses verbatim, rather than a duplicated/patched
-#: marker tuple (2026-08-07 fix: the old substring-based
-#: `_PUSH_REJECT_MARKERS`, including a bare "rejected", over-matched a
-#: GH013 push-protection refusal -- `remote: error: GH013 ... push
-#: declined` is always accompanied by `! [remote rejected]` and `failed to
-#: push some refs` -- driving three full fetch+rebase+re-push cycles for
-#: something no rebase can ever fix).
-#:
-#: Import-direction note: `auto_push` lives under `coordinator_core.hooks`,
-#: this module under `coordinator_core.ops.ceremony` -- checked for a cycle
-#: back into `ops.ceremony` (none: no `hooks/*.py` module imports
-#: `ops.ceremony` anything) before taking this dependency. The one real cost
-#: is that importing `coordinator_core.hooks.auto_push` also runs
-#: `coordinator_core.hooks/__init__.py` (Python always executes a parent
-#: package's `__init__` before a submodule), which registers the `hooks.*`
-#: ops as a side effect of that import. That side effect is idempotent,
-#: additive (registers ops into a dict, no I/O, no mutation of shared state),
-#: and already paid by any
-#: process that imports `coordinator_core.hooks` for any other reason -- not
-#: a new hazard this import introduces, just a real (small) cost worth
-#: naming rather than a hard blocker; a shared module hosting only the
-#: classification ladder (never importing `ops.ceremony`) would avoid even
-#: that, but splitting `auto_push` for this one function is out of this
-#: fix's two-file scope.
-#:
-#: `branch_gate`/`resolve_branch` (push-leg branch-policy fix, 2026-08-08)
-#: ride the same import and the same rationale above: same module, same
-#: acyclic direction, same already-paid `hooks/__init__.py` side effect.
-#: `push_with_retry()` below consults `branch_gate` as a read-only oracle --
-#: it does not extend it (see that function's own docstring for the
-#: `work/*`-only policy this module now enforces on its own push leg).
+#: The `classify_error()` classes a fetch + merge + re-push can recover from:
+#: only a concurrent commit that already landed upstream. No other class
+#: (push protection, size limit, LFS quota, auth, server reject, ref-lock,
+#: transient, spawn or timeout failure) is fixed by rebasing, so none belongs
+#: in this set. `push_with_retry()` consults `branch_gate` as a read-only
+#: oracle and does not extend it.
 _PUSH_RETRY_CLASSES = frozenset({"non-fast-forward"})
 _PUSH_MAX_RETRIES = 3
 
@@ -464,7 +417,7 @@ class PushOutcome:
             takes N as measured. The cadence-sweep feed had no attempt count
             to give and passed a literal `1`, so three months of
             `cadence-sweep/... after 1` rows asserted a one-attempt ladder
-            that does not exist -- example-retrieval-repo-em read exactly that and
+            that does not exist -- project-rag-em read exactly that and
             inferred an asymmetric ladder from it (memo 2026-08-30, § Problem
             1). `None` is the explicit "this path never counted legs" sentinel
             under the same rule as `pushed_count`, and `log_failure` renders
@@ -691,22 +644,12 @@ def _is_push_reject(reason: str, err_class: Optional[str] = None) -> bool:
     return err_class in _PUSH_RETRY_CLASSES
 
 
-#: Sub-classifies a `gh-push-protection` rejection (C2, docs/plans/2026-08-27-
-#: the-merge-gate-gets-a-remote-authority-layer.md § C2). `auto_push.
-#: classify_error()` deliberately folds a GH013 RULE-VIOLATION refusal (the
-#: coverage-gate ruleset this plan adds) and a GH013 SECRET-SCANNING refusal
-#: into the SAME "gh-push-protection" class -- correct for that module's own
-#: purpose (both are equally non-rebase-recoverable), but wrong for THIS
-#: pipeline's recovery: a secret-scanning refusal must never be re-pushed
-#: (the secret is still in the commit), while a rule-violation refusal is
-#: exactly the case C1's status-poster exists to recover -- posting a fresh
-#: coverage-gate status and re-pushing the SAME, already-uploaded objects.
-#: Matched on the same phrasing GitHub's own secret-scanning refusal uses
-#: ("push cannot contain secrets", "Secret detected", "Push Protection");
-#: anything classified `gh-push-protection` that does NOT match this is
-#: treated as the rule-violation sub-class, since those are the only two
-#: refusals `_PAT_GH_PUSH_PROTECTION` (auto_push.py) matches in the first
-#: place.
+#: Sub-classifies a `gh-push-protection` rejection, a class that holds both a
+#: GH013 secret-scanning refusal and a GH013 rule violation. A secret-scanning
+#: refusal must never be re-pushed (the secret is still in the commit); a rule
+#: violation is recoverable by posting a fresh coverage-gate status and
+#: re-pushing. Anything in the class that does not match this is the
+#: rule-violation sub-class.
 _PAT_SECRET_SCANNING_REJECT = re.compile(
     r"(push cannot contain secrets|Secret detected|Push Protection)"
 )

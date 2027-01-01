@@ -3,6 +3,8 @@
 > Bootstrap measurement pass (AC6) that sets the honest per-op budgets in `budget-manifest.json`
 > from real distributions. This is the evidence-of-record for the wave-1 COMPUTE_ONLY budget slate.
 > Spec: `docs/plans/2026-07-10-qsub-01-latency-benchmark-harness.md`.
+>
+> Some of the scripts named below were deleted on 2026-12-30. Their figures are kept as measured.
 
 ## Run identity
 
@@ -129,7 +131,7 @@ sorts sets/frozensets to lists, `repr()`s bytes) with regression coverage in
 sat-01's AC3 (see `state/roadmap/sovereign-tracker-2026-07-17/MEASUREMENT-2026-07-28-ac3-read-events-requantified.md`)
 measured `tracker_store.read_events`'s cold-start cost only. `tracker_projection.render_status`
 (the fold C5's compaction snapshot claims to bound) sits on top of that read and had never been
-measured. `coordinator_core/benchmarks/measure_render_status.py` (`run_c10_measurement`, N=10,
+measured. `measure_render_status.py`, a script deleted on 2026-12-30 (`run_c10_measurement`, N=10,
 warmup=2 — two independent runs shown below, taken minutes apart on a live, ~50-70-concurrent-
 session machine, not an idle baseline) produces the AC16/AC17 numbers.
 
@@ -168,10 +170,7 @@ pulls in), not the fold loop. This is a real, reportable observation about
 `coordinator_core/tracker_projection.py`'s import cost — flagged here, not fixed here (out of
 scope for C10 per its brief).
 
-Reproduce the import-isolation split: `python -c "from coordinator_core.benchmarks.
-measure_render_status import run_import_isolation_measurement; import json;
-print(json.dumps(run_import_isolation_measurement(), indent=2, default=str))"` (also folded into
-`python -m coordinator_core.benchmarks.measure_render_status`'s output as `import_isolation`).
+The script that split out the import isolation was deleted on 2026-12-30.
 
 **AC17 — compacted delta is near-zero, as predicted, not a tuning failure.** `compaction_delta_ms:
 -8.4` (run 1) / `-8.9` (run 2) — compacted measured marginally FASTER in both runs, but
@@ -185,7 +184,7 @@ measurement's timescale and was never claimed to be a latency lever by C5 correc
 should look at the import chain, not compaction, if `tracker.render_status`-shaped latency ever
 needs to move.
 
-Reproduce: `python -m coordinator_core.benchmarks.measure_render_status`.
+The script that made these figures was deleted on 2026-12-30.
 
 ## Reproduce
 

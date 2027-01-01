@@ -260,7 +260,7 @@ def test_cc_arm_delivers_onto_the_cc_receivers_tip(tmp_path: Path, monkeypatch: 
     _cut_remote_only(cc_repo)
     main_before = _git(cc_repo, "rev-parse", "main")
     state_before = _checkout_state(cc_repo)
-    _write_draft_with_cc(sender, "t-f", to="example-retrieval-repo-em", cc="example-cockpit-repo-em")
+    _write_draft_with_cc(sender, "t-f", to="project-rag-em", cc="example-cockpit-repo-em")
 
     result = _memo_send({"dry_run": False, "topic": "t-f"}, repo_root=sender)
 

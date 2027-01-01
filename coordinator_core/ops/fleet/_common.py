@@ -216,10 +216,8 @@ _SESSION_ID_ENV_KEYS: tuple = (
 #   config file on Windows (home of credential helpers) — see the
 #   config-file-location-risk paragraph below for the honest framing of
 #   what this key actually accepts.
-# - MSYSTEM, OS: coordinator_core/hooks/auto_push.py's _is_windows_bash()
-#   reads these to select the PowerShell-SSH push branch under a
-#   agent-klabauter-initiated commit; without them that branch is never selected on
-#   Windows.
+# - MSYSTEM, OS: shell and platform identity, so a child can tell Git Bash on
+#   Windows (`install/shell_rc_guard.py` reads MSYSTEM).
 #
 # COMSPEC was here and is NOT: it
 # names the interpreter Windows uses for shell=True/os.system()/ShellExecute
@@ -696,11 +694,6 @@ def _message_with_hookless_trailers(
 # `git commit`, a scheduled sync sweep, or another ceremony's own push step),
 # never by itself. See each function's own docstring for the same note at
 # its call site.
-#
-# `auto_push.py` itself is untouched — it is in a DIFFERENT plan's scope
-# (`pln-the-commit-op-stops-asking-git-f5a8a9`, landed `f9a44e039`) and is
-# actively edited by a concurrent session; only the call from this module is
-# removed, never the callee.
 
 
 # ---------------------------------------------------------------------------

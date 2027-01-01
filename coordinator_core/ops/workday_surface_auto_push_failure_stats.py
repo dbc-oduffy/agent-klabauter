@@ -13,7 +13,7 @@ Settlement B8 (docs/plans/2026-07-22-wave-3-design-settlements-15-design-bear.md
 line's own bracketed UTC timestamp parsed via `strptime` — no GNU/BSD date
 fork anywhere.
 
-Log-line shape (writer: coordinator_core/hooks/auto_push.py `_log_failure`):
+Log-line shape (writer: coordinator_core/git/push_policy.py `log_failure`):
 
     [YYYY-MM-DDTHH:MM:SSZ] PUSH FAILED on <branch> (<route>/<class> after N) :: ...
 
@@ -36,7 +36,7 @@ The double-invocation test asserts two back-to-back calls return identical
 results and leave the log untouched.
 
 Keying: the log path is `resolve_git_common_dir(repo_root) / "push-failures.log"`,
-matching the `auto_push.py` writer's own keying (`resolve_git_common_dir(repo_root)`,
+matching the `git/push_policy.py` writer's own keying (`resolve_git_common_dir(repo_root)`,
 2026-08-01) byte-for-byte — reader and writer resolve the same file by
 construction, in every topology (plain clone, linked worktree,
 `--separate-git-dir`, submodule), since both apply the identical resolver to
@@ -73,7 +73,7 @@ from pathlib import Path
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ipc import register_op
 
-# Matches the auto_push.py writer's bracketed-UTC-stamp line prefix:
+# Matches the git/push_policy.py writer's bracketed-UTC-stamp line prefix:
 # strftime("%Y-%m-%dT%H:%M:%SZ") inside literal square brackets.
 _TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z\]")
 

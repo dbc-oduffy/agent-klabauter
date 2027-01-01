@@ -516,7 +516,7 @@ class TestDottedFieldPaths:
     EVERYTHING, with no error either way. /workweek-complete Step 11's MANDATORY
     LoE high-water check is specified entirely in dotted fields, so it reported a
     plausible "zero entries" on every run in every repo. Reported by
-    example-retrieval-repo-ue-addon-em against a 27-entry corpus whose true answer was 2.
+    project-rag-ue-addon-em against a 27-entry corpus whose true answer was 2.
 
     Every assertion below fails on the pre-fix code — the equality cases by
     returning False, the ``!=`` cases by returning True, and the ``in`` case by
@@ -1000,7 +1000,7 @@ class TestLegacyProseQueueSignal:
             # followed by a lower-case segment ("priming") — same exclusion
             # mechanism as above (not ALL-CAPS throughout), NOT "no digit":
             # C3 plainly contains one. Real fleet false-positive candidate
-            # (example-retrieval-repo bug-backlog.md summary section).
+            # (project-rag bug-backlog.md summary section).
             "- **C3-priming:** 14/15 already-fixed, 1 file-removed.",
             "- **C1-core:** stale TODOs cited are now rationale comments.",
             "  - Same family — a flaky order-dependence issue, RESOLVED 2026-06-01.",

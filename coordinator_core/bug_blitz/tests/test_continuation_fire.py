@@ -287,3 +287,42 @@ def test_the_child_stamp_is_never_the_parent_or_an_existing_run_dir(tmp_path):
     hook = Hook(tmp_path)
     child = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)["child_stamp"]
     assert child not in (PARENT, now)
+
+
+def _owner_verdict(monkeypatch, live: bool, basis: str) -> list:
+    from coordinator_core.ops.dispatch_emit import handoff_start
+    from coordinator_core.session import liveness
+
+    told: list = []
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda *a, **k: (live, basis))
+    monkeypatch.setattr(handoff_start, "notify", lambda root, run_id, owner, key, text: told.append((owner, text)) or True)
+    return told
+
+
+@pytest.mark.parametrize("live,basis", [(True, "process"), (False, "recency-window"), (False, "recency-window-mtime")])
+def test_an_owner_that_may_be_there_is_told_once_and_nothing_starts(tmp_path, monkeypatch, live, basis):
+    run_dir = _park(tmp_path, _record())
+    _live_token(monkeypatch, live=False)
+    told = _owner_verdict(monkeypatch, live, basis)
+    hook = Hook(tmp_path)
+    first = cf.mint_and_fire(tmp_path, _record(), evaluate=hook.evaluate, start=hook.start)
+    assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start) == {"fired": 0, "failed": 0, "held": 0}
+    assert first["status"] == "theirs" and hook.started == [] and len(hook.evaluated) == 1
+    ((owner, text),) = told
+    assert owner == "sess-c" and cf.read_marker(run_dir)["script_path"] in text
+    assert cf.owed(run_dir) is True
+
+    _owner_verdict(monkeypatch, False, "process")
+    assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start)["fired"] == 1
+    assert hook.started[0]["run_id"] == first["child_stamp"]
+
+
+def test_a_child_its_owner_took_up_is_not_started_once_that_owner_is_gone(tmp_path, monkeypatch):
+    run_dir = _park(tmp_path, _record())
+    _owner_verdict(monkeypatch, True, "process")
+    hook = Hook(tmp_path)
+    child = cf.mint_and_fire(tmp_path, _record(), evaluate=hook.evaluate, start=hook.start)["child_stamp"]
+    monkeypatch.setattr(run_token, "_present", lambda root, run_id, **kind: run_id == child and bool(kind.get("spent")))
+    _owner_verdict(monkeypatch, False, "process")
+    assert cf.mint_and_fire(tmp_path, _record(), evaluate=hook.evaluate, start=hook.start)["status"] == "already"
+    assert hook.started == [] and cf.owed(run_dir) is False

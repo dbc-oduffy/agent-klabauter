@@ -84,7 +84,7 @@ def _write_draft(sender_repo: pathlib.Path, topic: str, *, to: str) -> pathlib.P
     draft_path.write_text(
         "---\n"
         'title: "A test memo"\n'
-        'from: "example-retrieval-repo-em"\n'
+        'from: "project-rag-em"\n'
         f'to: "{to}"\n'
         "created: 2026-09-23\n"
         "status: draft\n"

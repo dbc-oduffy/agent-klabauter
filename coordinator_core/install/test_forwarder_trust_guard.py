@@ -368,8 +368,7 @@ def test_forwarder_missing_target_exits_127_without_traceback(tmp_path: Path):
     standing rule in CLAUDE.md § Runtime conventions ("Cold-path remediation
     names a runnable script, never a slash command", guarded by
     coordinator/tests/test_cold_path_remediation_is_runnable.py). The message
-    was corrected to name `scripts/setup.py`; this assertion had not moved with
-    it and was pinning the retired half.
+    names `agent-klabauter install`; this assertion follows it.
     """
     forwarder = _write_forwarder(tmp_path)
     ml_dir = tmp_path / "machine-local"
@@ -397,7 +396,7 @@ def test_forwarder_missing_target_exits_127_without_traceback(tmp_path: Path):
     )
     assert "Traceback" not in result.stderr
     assert "is missing" in result.stderr
-    assert "scripts/setup.py" in result.stderr, result.stderr
+    assert "agent-klabauter install" in result.stderr, result.stderr
     assert "coordinator:install" not in result.stderr, (
         "cold-path remediation must not name a slash command: " + result.stderr
     )

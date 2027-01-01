@@ -2445,7 +2445,7 @@ class TestMemoSendDeclaresOutboxWrites:
         outbox.mkdir(parents=True, exist_ok=True)
         (outbox / "declare-touch-test.md").write_text(
             "---\n"
-            "to: example-retrieval-repo-em\n"
+            "to: project-rag-em\n"
             "from: agent-klabauter-em\n"
             "title: Test Memo\n"
             "kind: fyi\n"

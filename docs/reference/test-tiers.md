@@ -76,7 +76,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/tests/test_no_new_spawning_tests.py` | 49.2 | complete |
 | `coordinator/tests/test_publish_identity_gate_ephemeral_degrade.py` | 46.0 | complete |
 | `coordinator_core/tests/test_no_unsanctioned_shell_spawn.py` | 44.7 | complete |
-| `coordinator_core/benchmarks/tests/test_terminal_commit_ab.py` | 42.9 | complete |
 | `coordinator_core/tests/test_no_unbatched_per_item_git_spawn.py` | 34.7 | complete |
 | `coordinator_core/bash_guards/tests/test_guard_message_register_lint.py` | 34.6 | complete |
 | `coordinator_core/tests/test_no_bare_hot_path_spawn.py` | 31.8 | complete |
@@ -178,7 +177,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/ops/tests/test_registration_annotations_resolve.py` | 6.6 | complete |
 | `coordinator_core/group_em/tests/test_gem_home_sync.py` | 6.6 | complete |
 | `coordinator_core/ops/tests/test_seam_baton_mint.py` | 6.6 | complete |
-| `coordinator_core/benchmarks/tests/test_terminal_sizing_drain_budget.py` | 6.5 | complete |
 | `coordinator_core/warm/tests/test_front_door.py` | 6.5 | complete |
 | `coordinator_core/roadmap/tests/test_probe_store_dir_stats.py` | 6.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_hunk_stage.py` | 6.4 | complete |
@@ -319,9 +317,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/ops/dispatch_emit/tests/test_checkpoint_commit_and_push.py` | 3.1 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_own_hunk_stage.py` | 3.1 | complete |
 | `coordinator_core/tests/test_op_path_reads_bounded_ratchet.py` | 3.1 | complete |
-| `scripts/tests/test_cloud_setup_orchestration.py` | 3.1 | complete |
 | `coordinator_core/bash_guards/tests/test_destructive_core_powershell_oracle.py` | 3.1 | complete |
-| `scripts/test_setup_receipt_route.py` | 3.0 | complete |
 | `coordinator/bin/test_bin_clis_bootstrap_lib.py` | 3.0 | complete |
 | `coordinator_core/session/tests/test_output_tree_sharded_e2e.py` | 3.0 | complete |
 | `coordinator_core/hooks/tests/test_submit_engine_ask_resume_record.py` | 3.0 | complete |
@@ -358,13 +354,11 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/warm/tests/test_dispatch_ack.py` | 2.8 | complete |
 | `coordinator_core/session/tests/test_claim_index.py` | 2.7 | complete |
 | `coordinator_core/roadmap/tests/test_blitz_stage.py` | 2.7 | complete |
-| `scripts/tests/test_migrate_root_sizings_to_shard.py` | 2.7 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_op.py` | 2.7 | complete |
 | `coordinator_core/warm/tests/test_pool_death_diagnosis.py` | 2.7 | complete |
 | `coordinator_core/tests/test_no_hand_built_legacy_share_root.py` | 2.7 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_land_credited_leg_budget.py` | 2.7 | complete |
 | `coordinator/bin/tests/test_unimatrix_peer_router_durable.py` | 2.7 | complete |
-| `scripts/test_setup.py` | 2.7 | complete |
 | `coordinator/bin/lib/tests/test_assemble_help_contract.py` | 2.7 | complete |
 | `coordinator_core/landing_audit/tests/test_foreign_hunks.py` | 2.7 | complete |
 | `coordinator_core/benchmarks/tests/test_measure_cli.py` | 2.7 | complete |
@@ -595,7 +589,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/distill/tests/test_log_normalize.py` | 1.5 | complete |
 | `coordinator_core/ops/tests/test_foreign_symbols.py` | 1.5 | complete |
 | `coordinator_core/install/test_install_one_overwrite_policy.py` | 1.5 | complete |
-| `scripts/test_cloud_setup.py` | 1.5 | complete |
 | `coordinator_core/session/tests/test_receiver_state.py` | 1.5 | complete |
 | `coordinator_core/ops/test_verify_schema_registry_sync.py` | 1.5 | complete |
 | `coordinator_core/group_em/tests/test_suite_grant.py` | 1.5 | complete |
@@ -622,7 +615,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/hooks/tests/test_postuse_context_pressure.py` | 1.4 | complete |
 | `coordinator_core/hooks/tests/test_submit_engine_ask_one_door.py` | 1.4 | complete |
 | `coordinator/tests/test_arrival_triage_plan_candidates.py` | 1.4 | complete |
-| `coordinator_core/benchmarks/tests/test_engine_stall_repro.py` | 1.4 | complete |
 | `coordinator_core/write_guards/tests/test_nudge_private_git_fact_resolver.py` | 1.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_sizing_xs_mint.py` | 1.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_resume_repair_delta_carries_review_verdicts.py` | 1.4 | complete |
@@ -701,8 +693,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/bin/tests/test_run_outcome_audit.py` | 0.8 | complete |
 | `coordinator/bin/tests/test_cc_invoke_mutating_caller_gate.py` | 0.8 | complete |
 | `coordinator/tests/test_percolate_store_basename_rename_coverage.py` | 0.8 | complete |
-| `scripts/tests/test_setup_rag_fleet_registration.py` | 0.7 | complete |
-| `scripts/tests/test_setup_engine_floor_decide.py` | 0.7 | complete |
 | `coordinator/tests/test_percolate_deferred.py` | 0.7 | complete |
 | `coordinator/bin/tests/test_scoped_pytest_launcher.py` | 0.7 | complete |
 | `coordinator/bin/tests/test_unimatrix_payload_paths_resolve.py` | 0.7 | complete |
@@ -724,8 +714,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/tests/test_publish_dry_refire_gate_refuses_push.py` | 0.5 | complete |
 | `coordinator/bin/tests/test_survey_consume_gate_rag_predicate.py` | 0.5 | complete |
 | `scripts/dispatch_emit_split/test_measure.py` | 0.5 | complete |
-| `scripts/tests/test_cloud_setup_path_resilience.py` | 0.4 | complete |
-| `scripts/tests/test_cloud_setup_repo_bundle.py` | 0.4 | complete |
 | `bin/tests/test_agent_klabauter_doctor_c14_probes.py` | 0.4 | complete |
 | `coordinator/bin/tests/test_coordinator_doc_new_decision_id_mint.py` | 0.4 | complete |
 | `coordinator/tests/test_percolate_phase4_audit.py` | 0.4 | complete |
@@ -759,7 +747,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `bin/tests/test_agent_klabauter_doctor_new_probes.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_publish_allowlist_sibling_shellouts.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_census_recheck.py` | 0.3 | complete |
-| `scripts/tests/test_measure_setup_steps.py` | 0.3 | complete |
 | `coordinator/tests/test_arrival_survey_consume_gate.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_coordinator_publish_runs_clone_driver.py` | 0.3 | complete |
 | `coordinator/tests/test_disk_budget_projects.py` | 0.3 | complete |
@@ -784,7 +771,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/tests/test_arrival_export_catering_resolution.py` | 0.2 | complete |
 | `coordinator/tests/test_arrival_validate_code_comparison_record_checker.py` | 0.2 | complete |
 | `coordinator/tests/test_percolate_ignore.py` | 0.2 | complete |
-| `scripts/tests/test_setup_install_contract.py` | 0.2 | complete |
 | `coordinator/tests/test_arrival_host_gpu_probe.py` | 0.2 | complete |
 | `coordinator/tests/test_disk_budget_cache.py` | 0.2 | complete |
 | `bin/tests/test_agent_klabauter_doctor_schema_drift_probe.py` | 0.2 | complete |
@@ -817,7 +803,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/bin/tests/test_unimatrix_doctrine_seed.py` | 0.2 | complete |
 | `coordinator/bin/tests/test_lesson_add.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_workweek_complete_close.py` | 0.1 | complete |
-| `scripts/tests/test_cloud_setup_cloud_preboot.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_coordinator_doc_new_plural_carry.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_wait_for_count.py` | 0.1 | complete |
 | `coordinator/tests/test_publish_row_content_strip_declared.py` | 0.1 | complete |
@@ -833,7 +818,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/bin/tests/test_workday_complete_step1_validate.py` | 0.1 | complete |
 | `coordinator/lib/percolate/tests/test_removal_live_source_refusal.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_workday_complete_step1_validate_test_red.py` | 0.1 | complete |
-| `coordinator/tests/test_setup_non_tty_is_non_interactive.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_frontmatter_scan.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_handoff_archive_transition.py` | 0.1 | complete |
 | `coordinator/tests/test_queue_triage_cli.py` | 0.1 | complete |

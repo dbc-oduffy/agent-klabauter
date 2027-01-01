@@ -19,7 +19,7 @@ DIRTY = 400
 CLEAN = 400
 BUDGET_S = 0.050
 # Ceiling for the 800-file fixture, not the 74k-entry real index: it guards against a regression to
-# heavy per-file work, and the real-index figure comes from benchmarks/review_undeclared_edits_scan.py.
+# heavy per-file work.
 REVIEW_BUDGET_S = 0.200
 
 

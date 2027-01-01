@@ -67,7 +67,7 @@ _INPUT_KEYS = set(_SCHEMA["properties"]["inputs"]["properties"])
 _FLAG_KEYS = {"allowed", "default"}
 _LIST_KINDS = ("strings", "roster")
 # A stage model is a tier name or a family model id; the launcher resolves it per
-# family (PM ruling 2026-12-02: every mistral slot routes to the current zai-glm), so
+# family (for mistral the v5 models, DR-663), so
 # resolved ids like zai-glm-5-3 or mistral-large-4 are as valid as tier names. The
 # haiku/sonnet/opus-only tuple burned a live research emit (Example-Game-Repo fire 8756b5fb,
 # ask-20261202T234659-dce8ad: PipelineEmitRefused because the pipeline's stages

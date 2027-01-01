@@ -64,7 +64,7 @@ def append_site(home: Optional[Path] = None) -> None:
             sys.path.append(site)
 
 
-REMEDY = "python3 scripts/setup.py"
+REMEDY = "agent-klabauter install"
 _VERSIONED_BASENAME = re.compile(r"^python(\d+)\.(\d+)(?:\.exe)?$", re.IGNORECASE)
 
 

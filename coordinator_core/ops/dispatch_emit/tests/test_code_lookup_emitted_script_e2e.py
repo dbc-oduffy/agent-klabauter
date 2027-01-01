@@ -26,7 +26,7 @@ from coordinator_core.session import record_homes
 _ENGINE = "engine_corpus_only"
 _KEY = "repos.fixture"
 _FORBIDDEN = (
-    "Code lookup: example-retrieval-repo first", "Cadence: ", "example-retrieval-repo repo key", _KEY, "PROJECT-RAG-FIRST",
+    "Code lookup: project-rag first", "Cadence: ", "project-rag repo key", _KEY, "PROJECT-RAG-FIRST",
     "rag-prefetch", "zed:probe", "pre-planning-research", "end-of-run-research",
 )
 _COLLECTOR = "python -m project_rag_ue_addon.research_belts collect --calls calls.json --out envelopes.json"
@@ -151,7 +151,7 @@ def test_without_the_setting_the_same_fixture_is_rag_first_and_belted(ue, tmp_pa
     reply = _emit(root, rel)
     script = Path(reply["path"]).read_text(encoding="utf-8")
 
-    for text in ("Code lookup: example-retrieval-repo first", "Cadence: ", _KEY, "rag-prefetch", "zed:probe",
+    for text in ("Code lookup: project-rag first", "Cadence: ", _KEY, "rag-prefetch", "zed:probe",
                  "pre-planning-research", "end-of-run-research"):
         assert text in script, text
     assert "code_lookup" not in reply
@@ -188,7 +188,7 @@ def test_engine_corpus_only_from_emit_to_worker_to_re_emit(ue, tmp_path, source)
     worker = marked[0]
     for tool, tool_input in (
         ("Bash", {"command": _COLLECTOR}),
-        ("Bash", {"command": "example-retrieval-repo --help"}),
+        ("Bash", {"command": "project-rag --help"}),
         ("Bash", {"command": "project-rag-cli search x"}),
         ("mcp__project-rag__project_semantic_search", {"query": "q", "source": "project"}),
     ):

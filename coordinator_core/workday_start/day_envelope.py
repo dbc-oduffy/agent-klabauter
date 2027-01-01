@@ -101,14 +101,14 @@ def _addon_health(repo_root: Path) -> Result:
     return directives, []
 
 
-# rag-staleness (REQ-W8): is example-retrieval-repo state older than 24h on an author box? One stat.
+# rag-staleness (REQ-W8): is project-RAG state older than 24h on an author box? One stat.
 def _rag_staleness(repo_root: Path) -> Result:
     if not _author_profile():
         return [], []
     try:
         age_s = time.time() - (repo_root / REPOMAP_RELPATH).stat().st_mtime
     except OSError:
-        detail = f"{REPOMAP_RELPATH.as_posix()} is missing; example-retrieval-repo state is unknown"
+        detail = f"{REPOMAP_RELPATH.as_posix()} is missing; project-RAG state is unknown"
     else:
         if age_s <= REPOMAP_MAX_AGE_S:
             return [], []

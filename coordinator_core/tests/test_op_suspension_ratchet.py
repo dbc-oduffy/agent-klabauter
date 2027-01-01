@@ -165,7 +165,7 @@ _RATIFIED_SUSPENSIONS = frozenset({
 })
 
 
-#: The 18 rows C3 re-read against `op_adjudication.adjudicate`, 2026-08-30
+#: The 18 rows C3 re-read against the adjudication query, 2026-08-30
 #: (plan `2026-08-29-a-zero-is-under-one-tick-not-unmeasured.md`). Fixed by
 #: that chunk's own dispatch brief, not derived from the live roster: a row
 #: added to SUSPENDED_OPS after C3 landed owes its own citation on its own
@@ -212,7 +212,7 @@ def test_c3_cited_ops_are_still_on_the_roster():
 def test_every_c3_cited_entry_carries_a_c2_citation():
     """Prime exit criterion (plan `2026-08-29-a-zero-is-under-one-tick-not-
     unmeasured.md`): every one of the 18 entries cites a figure produced by
-    `op_adjudication`'s query, recorded with the op, the route, the explicit
+    the adjudication query, recorded with the op, the route, the explicit
     `t_start` bounds of its window, and its EXACT/FLOOR/SPAWNS-UNKNOWN
     confidence label with n -- never a bare number with no instrument behind
     it. This guard checks the SHAPE of that citation, not its numeric value
@@ -224,8 +224,8 @@ def test_every_c3_cited_entry_carries_a_c2_citation():
         citation = record.get("c2_citation")
         assert isinstance(citation, dict), (
             f"{op}: no c2_citation -- every C3-readjudicated row must cite a "
-            f"figure produced by op_adjudication.adjudicate, not a hand-derived "
-            f"number nobody can rerun"
+            f"figure the adjudication query produced, not a hand-derived "
+            f"number"
         )
         assert "route" in citation, f"{op}: c2_citation missing route"
         assert "n" in citation and isinstance(citation["n"], int), (
@@ -237,7 +237,7 @@ def test_every_c3_cited_entry_carries_a_c2_citation():
         )
         assert citation.get("verdict") in _C2_VERDICTS, (
             f"{op}: c2_citation verdict {citation.get('verdict')!r} is not a "
-            f"recognised op_adjudication verdict"
+            f"recognised adjudication verdict"
         )
         assert "t_start_min" in citation and "t_start_max" in citation, (
             f"{op}: c2_citation missing its window's t_start bounds"

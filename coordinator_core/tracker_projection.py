@@ -122,7 +122,7 @@ def fold_membership(*, repo_root: Path) -> dict[str, set[str]]:
     which is exactly latest-wins semantics for a two-state (present/absent)
     edge. Cites, does not copy, the deterministic-ordering prior art in
     `coordinator_core/ops/render_project_tracker.py` (fold on a pinned
-    order, never wall-clock) and example-retrieval-repo's `current_claim_status`
+    order, never wall-clock) and project-rag's `current_claim_status`
     latest-wins pattern.
 
     `item_created` events seed every reachable item with an empty set —

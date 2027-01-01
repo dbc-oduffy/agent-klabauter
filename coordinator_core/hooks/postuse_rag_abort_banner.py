@@ -31,7 +31,7 @@ from coordinator_core.rag_servers import (
 )
 
 # Writes only machine-local files outside the repo: <settings home>/state/rag-call-ledger.jsonl,
-# <settings home>/state/corpus-first-ledger.jsonl and <claude home>/example-retrieval-repo-banner-timeouts.json.
+# <settings home>/state/corpus-first-ledger.jsonl and <claude home>/project-rag-banner-timeouts.json.
 GENERATES: list = []
 GENERATES_EXTERNAL = True
 
@@ -86,7 +86,7 @@ MISS_ADVISORY = (
 )
 
 _TIMEOUT_TTL_SECONDS = 600
-_TIMEOUT_STATE_FILE = "example-retrieval-repo-banner-timeouts.json"
+_TIMEOUT_STATE_FILE = "project-rag-banner-timeouts.json"
 
 _LEDGER_REL = ("state", "rag-call-ledger.jsonl")
 _CORPUS_LEDGER_REL = ("state", "corpus-first-ledger.jsonl")

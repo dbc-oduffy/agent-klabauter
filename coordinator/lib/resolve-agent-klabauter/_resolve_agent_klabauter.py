@@ -998,7 +998,7 @@ def resolve_agent_klabauter_root_with_class() -> Tuple[Optional[str], str]:
     cannot develop the engine while running a different copy of it, which is
     a structural fact about THIS session's root vs. the ONE resolved agent-klabauter
     root, not a per-repo exemption. Consequence, deliberate: a session in
-    any OTHER repo (coordinator-content-repo, example-retrieval-repo, ...) now diverts to the
+    any OTHER repo (coordinator-content-repo, project-rag, ...) now diverts to the
     published engine where it may not have before, even if that repo
     happens to be listed under ``engine.working_repos.*`` (that key remains
     a pure LOCATOR for other callers — see ``setup_chain_walker.py`` — it is
@@ -1349,7 +1349,7 @@ def _published_name_map_key(src_basename: str) -> str:
 
     The map cannot be keyed by the source basename itself: a source basename is
     precisely what the mirror's identity scrub removes
-    (`probe-cwd-example-retrieval-repo-relevance.py` spells a scrub-list codename), so a
+    (`probe-cwd-project-rag-relevance.py` spells a scrub-list codename), so a
     literal-keyed map ships those codenames into the public mirror and the
     `no-residual-pattern` leak check fail-closes the publish route over it.
     Digest keys keep the binding while publishing no codename.
@@ -1388,7 +1388,7 @@ def resolve_target_path(bin_dir: str, target: str) -> str:
 
     The mapping cannot be inferred. Three of the four live renames look like a
     `agent-klabauter` -> `agent-klabauter` token rewrite, but
-    `probe-cwd-example-retrieval-repo-relevance.py` ships as
+    `probe-cwd-project-rag-relevance.py` ships as
     `probe-cwd-example-retrieval-repo-relevance.py`, which is derivable from
     nothing. One counter-example makes inference wrong for the whole set
     rather than incomplete on one member, so the map is SHIPPED by the process
@@ -1630,13 +1630,13 @@ def exec_cli(target: str, argv: Optional[List[str]] = None) -> None:
             sys.stderr.write(
                 f"ERROR: coordinator helper '{stem}' was retired — this "
                 "forwarder outlived it and does nothing. Remove it with "
-                f"python3 {agent_klabauter_root}/scripts/setup.py\n"
+                "`agent-klabauter install`\n"
             )
         else:
             sys.stderr.write(
                 f"ERROR: coordinator helper '{target_path}' is missing under "
                 f"the {resolution_class} root ('{agent_klabauter_root}') — run "
-                f"python3 {agent_klabauter_root}/scripts/setup.py to repair the plugin tree\n"
+                "`agent-klabauter install` to repair the plugin tree\n"
             )
         sys.exit(127)
 
@@ -1653,7 +1653,7 @@ def exec_cli(target: str, argv: Optional[List[str]] = None) -> None:
     except OSError as exc:
         sys.stderr.write(
             f"ERROR: coordinator helper '{target_path}' is missing or not "
-            f"executable ({exc.strerror}) — run python3 "
-            f"{agent_klabauter_root}/scripts/setup.py to repair the plugin tree\n"
+            f"executable ({exc.strerror}) — run "
+            "`agent-klabauter install` to repair the plugin tree\n"
         )
         sys.exit(127)

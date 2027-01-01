@@ -744,8 +744,8 @@ def test_index_window_peer_stage_inside_pathspec_between_snapshot_and_cas_refuse
 # (`--no-optional-locks status --porcelain=v2 -z --no-renames -- <paths>`)
 # and one `interpret-trailers` stamp. The remaining spawns and process time
 # with the default `suppress_post_commit_auto_push=False` (the real
-# `push_mode='deferred'` production default) are `hooks/auto_push.py`'s own
-# post-commit replay check -- routed through `auto_push.py::_run_git`,
+# `push_mode='deferred'` production default) were the auto-push
+# post-commit replay check's own --
 # OUTSIDE the `git_native._git` seam, exactly the uncounted bypass surface
 # this module's sibling `budget-manifest.json` entries (`pending_drain_
 # superseded`, `deferred_diverged_detach`) already name, not a new one.

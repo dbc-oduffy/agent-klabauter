@@ -1,7 +1,7 @@
-"""Centralised example-retrieval-repo prefetch: the block every stage brief carries and the per-run rag-vs-grep receipt.
+"""Centralised project-rag prefetch: the block every stage brief carries and the per-run rag-vs-grep receipt.
 
 Tier, gated roles and the per-agent halt are `rag_use`'s; this module only consumes them so the per-agent
-digest verdict and the per-agent halt agree. Fleet-wide gates (`ue_corpus_gap`, `example_retrieval_repo_not_serving`) are
+digest verdict and the per-agent halt agree. Fleet-wide gates (`ue_corpus_gap`, `project_rag_not_serving`) are
 the halt's alone: the receipt scores each agent on attempts and cadence with `rag_empty` zeroed. A verdict is
 reported here, never enforced.
 """
@@ -26,7 +26,7 @@ _SENTENCE_END = re.compile(r"[.!?](?=\s)|\n")
 
 
 def prefetch_applies(repo_root: Any) -> bool:
-    """True when example-retrieval-repo serves `repo_root` (the `emit._example_retrieval_repo_brief_line` predicate); never raises."""
+    """True when project-rag serves `repo_root` (the `emit._project_rag_brief_line` predicate); never raises."""
     if repo_root is None:
         return False
     try:

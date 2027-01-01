@@ -125,7 +125,7 @@ QUESTION_TARGETS_KEY: Final = "question_targets"
 QUESTION_TARGET_NEED_KEY: Final = "need"
 TARGET_NEEDS: Final = ("optional", "required")
 UE_SKIP_REMEDY: Final = (
-    "declare a pre-planning provider in example-retrieval-repo-ue-addon, or resubmit the UE part "
+    "declare a pre-planning provider in project-rag-ue-addon, or resubmit the UE part "
     "separately (sizing-assemble --amend-research <sizing>)"
 )
 PROBE_SKIP_REMEDY: Final = (

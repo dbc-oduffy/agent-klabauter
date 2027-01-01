@@ -7,10 +7,10 @@
     "verdict": null
   },
   {
-    "detail": "bin/agent-klabauter-revendor-schema.py declares MUTATES_APPEND = ['coordinator_core/frontmatter/tests/test_schema_validate.py'] (append-only ledger or surgical edit) (no staleness contract)",
+    "detail": "bin/agent-klabauter-revendor-schema.py declares MUTATES_APPEND = ['crates/agent-klabauter-publish/data/schema-pins.txt'] (append-only ledger or surgical edit) (no staleness contract)",
     "generator": "bin/agent-klabauter-revendor-schema.py",
     "mutates": [
-      "coordinator_core/frontmatter/tests/test_schema_validate.py"
+      "crates/agent-klabauter-publish/data/schema-pins.txt"
     ],
     "pairs": [],
     "verdict": "MUTATES_DECLARED"
@@ -559,6 +559,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/git/push_policy.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/git/push_policy.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/goals/reassess_krs.py declares MUTATES = ['state/goals/*.yaml'] (corpus mutator, no staleness contract)",
     "generator": "coordinator_core/goals/reassess_krs.py",
     "mutates": [
@@ -669,13 +676,6 @@
   {
     "detail": "coordinator_core/hooks/agent_postuse_dispatch.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/hooks/agent_postuse_dispatch.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/hooks/auto_push.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/hooks/auto_push.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
@@ -1476,13 +1476,6 @@
   {
     "detail": "coordinator_core/ops/memo_fate_partition.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/memo_fate_partition.py",
-    "mutates": [],
-    "pairs": [],
-    "verdict": null
-  },
-  {
-    "detail": "coordinator_core/ops/name_personas.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "coordinator_core/ops/name_personas.py",
     "mutates": [],
     "pairs": [],
     "verdict": null

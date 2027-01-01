@@ -213,7 +213,7 @@ def _registry_dir() -> str:
              (<home> being CLAUDE_HOME when set, else the user home)
 
     Spec backlink: docs/plans/2026-07-06-durable-substrate-to-settings-home.md § C2a
-                   example-retrieval-repo/docs/wiki/cross-machine-path-resolution-contract.md
+                   project-rag/docs/wiki/cross-machine-path-resolution-contract.md
                    § The 4-Rung Resolution Ladder
     """
     override = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
@@ -342,7 +342,7 @@ def _load_search_roots(reg_dir: str) -> dict[str, list[str]]:
     Returns {} if the file is absent — caller treats absence as no roots configured.
     Uses _load_toml which exits OPERATIONAL on malformed TOML (no silent degradation).
 
-    Spec backlink: example-retrieval-repo/docs/wiki/cross-machine-path-resolution-contract.md
+    Spec backlink: project-rag/docs/wiki/cross-machine-path-resolution-contract.md
                    § The 4-Rung Resolution Ladder
     """
     path = os.path.join(reg_dir, "search-roots.toml")
@@ -451,7 +451,7 @@ def _autodiscover_repo(slug: str, reg_dir: str) -> str | None:
                                      for that slug still fails loud instead of
                                      silently missing.
 
-    Spec backlink: example-retrieval-repo/docs/wiki/cross-machine-path-resolution-contract.md
+    Spec backlink: project-rag/docs/wiki/cross-machine-path-resolution-contract.md
                    § The 4-Rung Resolution Ladder
     """
     roots_by_platform = _load_search_roots(reg_dir)
@@ -601,7 +601,7 @@ def _load_path_exceptions(reg_dir: str) -> dict:
     Structure: {sys.platform: {slug: path_str}}. Returns {} if the file is absent.
     Exits OPERATIONAL (via _load_toml) on malformed TOML — no silent degradation.
 
-    Spec backlink: example-retrieval-repo/docs/wiki/cross-machine-path-resolution-contract.md
+    Spec backlink: project-rag/docs/wiki/cross-machine-path-resolution-contract.md
                    § Exceptions-Table Format  (rung 3 of the 4-rung ladder)
     """
     path = os.path.join(reg_dir, "path-exceptions.toml")
@@ -2008,7 +2008,7 @@ def cmd_dir(args: argparse.Namespace) -> int:
     """Implement: machine-local dir — print absolute path to machine-local directory.
 
     Returns <settings-home>/machine-local as an absolute path. This is the
-    sanctioned dir-resolution primitive for concern-file readers (e.g. Example-retrieval-repo)
+    sanctioned dir-resolution primitive for concern-file readers (e.g. project-rag)
     to bind to, replacing any direct or hardcoded reads of ~/.claude/machine-local/.
 
     Always resolves through the settings-home seam (_settings_home()), which
@@ -2864,7 +2864,7 @@ def _emit_concern_scalar(key: str, value: object) -> str:
     the addon concern-file serializer's ``_emit_scalar_line`` so a co-writer's
     non-string scalar round-trips type-intact instead of being coerced to a
     quoted string. The load-bearing case is the DR-CONTRACT-001 contract-witness
-    integer ``unreal.emit_shape_version = 1`` stamped by example-retrieval-repo-ue-addon:
+    integer ``unreal.emit_shape_version = 1`` stamped by project-rag-ue-addon:
     coercing it to ``'1'`` is a value-shape (type) change DR-CONTRACT-001
     classifies as a breaking cross-repo ABI change requiring a paired memo, so a
     --concern read-merge of an addon-seeded file MUST NOT mangle it. Fails loud on

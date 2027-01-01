@@ -3334,12 +3334,12 @@ def _release_own_path_claims(
     # THE PRIOR REASONING, recorded so this is legible as an OVERRULE rather
     # than an oversight (and because this deliverable has twice lost a lesson
     # by leaving it only in prose that got rewritten). This function's own
-    # docstring and `hooks/auto_push.py`'s `--no-claim-release` note both said
+    # docstring and the auto-push hook's `--no-claim-release` note both said
     # the clean check "is what stops a release racing an unstaged edit", and
     # both said not to relax it. The sharper form of that worry -- do not
     # release while THIS session has an uncommitted edit at the path -- is
     # coherent, but the only behaviour ever actually observed was the opposite
-    # failure: auto_push.py records a path git was still renormalizing line
+    # failure: a path git was still renormalizing line
     # endings for reading dirty and WRONGLY RETAINING, self-corrected seconds
     # later. The hazard was theoretical; the false retain was measured. And the
     # window it guarded is sub-second, inside our own session, on a path the

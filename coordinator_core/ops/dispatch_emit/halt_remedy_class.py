@@ -135,9 +135,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "orphan_pending": (MECHANICAL, "adopt-orphan-pending-run"),
     # A pack read still stalled after its one bounded retry: the storage stall is transient, a refire resumes.
     PACK_READ_STALL_HALT_KIND: (MECHANICAL, "refire-after-pack-read-stall"),
-    # DECISION: a refire alone re-halts; the answer is outside the engine (restore example-retrieval-repo, back the citations).
+    # DECISION: a refire alone re-halts; the answer is outside the engine (restore project-rag, back the citations).
     "rag_corpus_down": (DECISION, None),
-    # Legacy read-only rows: unused/under-cadence example-retrieval-repo is the rag_not_used flag and no longer halts;
+    # Legacy read-only rows: unused/under-cadence project-rag is the rag_not_used flag and no longer halts;
     # old halted.json files still carry these kinds.
     "project_rag_unused": (DECISION, None),
     "project_rag_cadence": (MECHANICAL, "emit-reruns-only-halted-agent-labels"),

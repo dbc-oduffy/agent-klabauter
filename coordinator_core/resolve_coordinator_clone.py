@@ -100,7 +100,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from coordinator_core._content_root_primitive import content_root_for as _content_root_for
+from coordinator_core.data_root import content_root_for as _content_root_for
 from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.content_root import read_content_root as _read_content_root
 from coordinator_core.install.plugin_root_trust import _is_cache_root, judge_plugin_root, registry_install_root

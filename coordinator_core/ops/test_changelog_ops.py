@@ -115,7 +115,7 @@ def test_main_positive_backfills_gap(tmp_path: Path, monkeypatch, capsys) -> Non
     )
 
     monkeypatch.chdir(repo)
-    # 2026-08-11 fix (cross-repo/inbox/2026-08-11-example-retrieval-repo-em-backfill-
+    # 2026-08-11 fix (cross-repo/inbox/2026-08-11-project-rag-em-backfill-
     # changelog-cli-three-defects.md item 2): main() now resolves host via
     # compute_machine() — same machine slug the rest of the daily ceremony
     # uses — which honours COORDINATOR_MACHINE as its own first-priority
@@ -154,7 +154,7 @@ def test_main_ignores_repo_root_positional(tmp_path: Path, monkeypatch, capsys) 
 
 
 def test_main_help_does_not_run_backfill(tmp_path: Path, monkeypatch, capsys) -> None:
-    """Item 1 (cross-repo/inbox/2026-08-11-example-retrieval-repo-em-backfill-changelog-
+    """Item 1 (cross-repo/inbox/2026-08-11-project-rag-em-backfill-changelog-
     cli-three-defects.md): -h/--help must print usage and exit 0 WITHOUT
     running the backfill, even when a real gap is present."""
     repo = _init_repo(tmp_path)
@@ -544,7 +544,7 @@ class TestBackfilledLineRender:
 # ---------------------------------------------------------------------------
 # _plans_touched — real frontmatter status, not a hardcoded literal
 #
-# Regression cover for the example-retrieval-repo-em memo 2026-07-20: the predecessor bash
+# Regression cover for the project-rag-em memo 2026-07-20: the predecessor bash
 # hardcoded "(status: in-progress)" and the literal survived the bash->Python
 # port untouched, so every plan in every daily block read as in-progress.
 # ---------------------------------------------------------------------------

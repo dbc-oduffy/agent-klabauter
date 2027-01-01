@@ -370,12 +370,12 @@
    "cpu_pct": 0.0
   },
   {
-   "kind": "python3.exe example-retrieval-repo-nudge.py",
+   "kind": "python3.exe project-rag-nudge.py",
    "count": 3,
    "cpu_pct": 0.0
   },
   {
-   "kind": "python3.exe example_retrieval_repo_call_log.py",
+   "kind": "python3.exe project_rag_call_log.py",
    "count": 3,
    "cpu_pct": 0.0
   },
@@ -717,8 +717,8 @@
   "node.exe",
   "git.exe merge-base",
   "git.exe merge",
-  "python3.exe example-retrieval-repo-nudge.py",
-  "python3.exe example_retrieval_repo_call_log.py",
+  "python3.exe project-rag-nudge.py",
+  "python3.exe project_rag_call_log.py",
   "python3.exe ue_research_first_stop_guard.py",
   "python3.exe project_rag_abort_banner.py",
   "git.exe ls-remote",
@@ -1345,7 +1345,7 @@
     "cpu_pct": 0.0
    },
    {
-    "kind": "python3.exe example_retrieval_repo_call_log.py",
+    "kind": "python3.exe project_rag_call_log.py",
     "count": 1,
     "cpu_pct": 0.0
    },
@@ -1602,7 +1602,7 @@
    "python3.exe ue_corpus_band_guard.py",
    "node.exe other_reader.py",
    "python3.exe venv_guard.py",
-   "python3.exe example_retrieval_repo_call_log.py",
+   "python3.exe project_rag_call_log.py",
    "git.exe worktree",
    "git.exe pack-refs",
    "git.exe send-pack",

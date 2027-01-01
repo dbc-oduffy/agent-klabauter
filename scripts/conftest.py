@@ -1,10 +1,8 @@
 """Tests under `scripts/` never start a real install on the box they run on.
 
-`cloud_setup.py` and its workers find the box's own checkouts and start installers
-and history fetches against them, and the hook forwarder on its fixed port. A test that reaches one of
-those spawns un-stubbed installs into live data, restarts the box's shared retrieval daemon or leaves a
-forwarder behind, so the spawn is refused here and the test that asked for it fails, whether or not the
-code under test swallowed the refusal.
+A test that reaches one of the commands below, un-stubbed, installs into live data, restarts the box's
+shared retrieval daemon or leaves a hook forwarder behind, so the spawn is refused here and the test that
+asked for it fails, whether or not the code under test swallowed the refusal.
 """
 
 from __future__ import annotations
@@ -15,8 +13,6 @@ import subprocess
 import pytest
 
 REFUSED_SPAWNS = (
-    "rag_ue_retrieval_install",
-    "rag_work_target_index",
     "agent-consumer-install",
     "ops.corpus.download",
     "engine_domain_status",

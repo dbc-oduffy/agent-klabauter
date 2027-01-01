@@ -101,11 +101,6 @@ _EXEMPT_PRODUCERS = {
         "measure; same shape as `benchmarks/op_fixtures.py`, not a "
         "production commit path."
     ),
-    "benchmarks/land_gate_reach_profile.py": (
-        "benchmark fixture builder -- commits into a throwaway clone so the "
-        "land-gate reach profile has a history to measure; not a production "
-        "commit path."
-    ),
     "benchmarks/land_run_run_count_scaling.py": (
         "benchmark fixture builder -- commits a foreign change into a "
         "throwaway fixture repo for the later-commits landing case; not a "
@@ -131,24 +126,10 @@ _EXEMPT_PRODUCERS = {
         "disposable fixture repo for the `dispatch.land_run` leg profile; not "
         "a production commit path."
     ),
-    "benchmarks/terminal_sizing_drain_budget.py": (
-        "benchmark fixture builder -- seeds a throwaway corpus repo for the "
-        "terminal-sizing drain budget; not a production commit path."
-    ),
-    "benchmarks/run_landing_spike.py": (
-        "benchmark fixture builder (`build_fixture` seed commit) -- seeds a "
-        "disposable temp repo so the run-landing spike has a history to land "
-        "into; not a production commit path."
-    ),
     "benchmarks/land_blobs_bar_profile.py": (
         "benchmark fixture builder (`add_live_sibling_runs`) -- commits sibling "
         "runs into a managed temp fixture repo for the declared-blob landing "
         "bar profile; not a production commit path."
-    ),
-    "benchmarks/landing_render_spike.py": (
-        "benchmark fixture builder (`build_fixture` seed commit) -- seeds a "
-        "tmp repo the landing render spike lands into; not a production "
-        "commit path."
     ),
     "gem_inbox_apply.py": (
         "`apply_manifest` lands one scoped `git commit -- <pathspec>` of a "

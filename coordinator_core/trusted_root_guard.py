@@ -621,7 +621,7 @@ def coordinator_trusted_root_guard(
         diagnostics = _diagnose_untrusted(root, env)
         print(
             f"ERROR: {site} '{root}' outside trusted prefix — refusing to source; "
-            "re-run python3 <agent-klabauter>/scripts/setup.py -- an anchor below "
+            "run `agent-klabauter install` -- an anchor below "
             "resolving EMPTY is the defect, and COORDINATOR_PLUGIN_ROOT_TRUSTED=1 "
             "masks it rather than fixing it\n"
             f"{diagnostics}",

@@ -247,14 +247,14 @@ def _crit(procs, path, ticks=1, notice_fn=None):
     return lines, calls
 
 
-def test_noticed_example_retrieval_repo_ensure_tree_is_paused_at_critical(tmp_path):
+def test_noticed_project_rag_ensure_tree_is_paused_at_critical(tmp_path):
     path = _channel(tmp_path, '{"phase":"START","pids":[70],"note":"declared_peak_mb=6144"}')
     lines, calls = _crit(RAG_TREE, path)
     assert lines[0].startswith("GOVERNOR PAUSED pid=70")
     assert calls[0] == ((70, 71), True)
 
 
-def test_unnoticed_example_retrieval_repo_server_is_never_paused(tmp_path):
+def test_unnoticed_project_rag_server_is_never_paused(tmp_path):
     path = _channel(tmp_path, '{"phase":"START","pids":[70]}')
     lines, calls = _crit([RAG_TREE[2]], path)
     assert lines == [] and calls == []
@@ -1629,8 +1629,8 @@ def test_first_sample_has_no_growth_baseline(_default_proc_thresholds):
 
 def test_protected_tree_stays_exempt_even_over_ceiling(_default_proc_thresholds):
     n = gov.PROC_CEILING
-    table = [P(7, 1, 30, 50, "python.exe /x/example_retrieval_repo/server.py", "python.exe")]
-    table += [P(20000 + i, 7, 5, 5, "python.exe /x/example_retrieval_repo/w.py", "python.exe") for i in range(n)]
+    table = [P(7, 1, 30, 50, "python.exe /x/project_rag/server.py", "python.exe")]
+    table += [P(20000 + i, 7, 5, 5, "python.exe /x/project_rag/w.py", "python.exe") for i in range(n)]
     lines, calls = _proc_run([table])
     assert lines == [] and calls == []
 

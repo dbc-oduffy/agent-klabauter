@@ -56,10 +56,9 @@ READ_ONLY_GETTEMPDIR = frozenset(
         ("coordinator_core/temp_layout.py", "legacy_top_level_path"),
         # prune_claude_temp: names the harness root it scans; creates nothing.
         ("coordinator_core/ops/prune_claude_temp.py", "claude_temp_root"),
-        # scratchpad_sweep / pytest_basetemp_sweep / cloud_setup: locate trees to reap.
+        # scratchpad_sweep / pytest_basetemp_sweep: locate trees to reap.
         ("coordinator_core/ops/scratchpad_sweep.py", "sweep_scratchpads"),
         ("coordinator_core/ops/fleet/pytest_basetemp_sweep.py", "_candidates"),
-        ("scripts/cloud_setup.py", "reap_stale_pytest_trees"),
         # fs_containment: resolves the managed root a test may write under.
         ("coordinator_core/testing/fs_containment.py", "_coordinator_temp"),
         # Path classifiers: compare a path against the temp root, write nothing.
@@ -180,7 +179,6 @@ OUTSIDE_SCRATCH_ROOT_WRITERS = frozenset(
         ("coordinator_core/benchmarks/cruft_growth_probe.py", "run_child"),
         ("coordinator_core/benchmarks/distill_run_cost.py", "run_scope"),
         ("coordinator_core/benchmarks/emit_worker_e2e.py", "measure"),
-        ("coordinator_core/benchmarks/falsifier_close_timing.py", "measure_close_variant"),
         ("coordinator_core/benchmarks/halted_stage_kept_paths_budget.py", "measure"),
         ("coordinator_core/benchmarks/hook_run_direct_exec_census.py", "run"),
         ("coordinator_core/benchmarks/land_legs_pre_integrity_profile.py", "main"),
@@ -190,7 +188,6 @@ OUTSIDE_SCRATCH_ROOT_WRITERS = frozenset(
         ("coordinator_core/benchmarks/land_swap_hook_window.py", "run_publish_round"),
         ("coordinator_core/benchmarks/preuse_dispatch_phase_cost.py", "_build_fixture"),
         ("coordinator_core/benchmarks/publish_cross_process_reuse_probe.py", "run_child"),
-        ("coordinator_core/benchmarks/research_closed_replay.py", "_research_run"),
         ("coordinator_core/benchmarks/sizingless_research_resume_replay.py", "_as_multi"),
         ("coordinator_core/benchmarks/sizingless_research_resume_replay.py", "rerun_refused"),
         ("coordinator_core/benchmarks/submit_engine_ask_process_budget.py", "seed_sizing_refire"),

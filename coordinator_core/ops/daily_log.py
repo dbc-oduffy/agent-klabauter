@@ -1,7 +1,7 @@
 """``changelog.daily_log``: the day's completed plans, ranked by sizing, with no model call.
 
 COMPUTE_ONLY. Window defaults to the 24h ending now; ``since``/``until`` (ISO-8601 or epoch
-seconds) override it. Rows come from ``daily_log_source.plans_completed_result`` (example-retrieval-repo view,
+seconds) override it. Rows come from ``daily_log_source.plans_completed_result`` (project-rag view,
 filesystem-scan fallback marked ``degraded``); this module only ranks and renders. It imports no agent, dispatch or model module.
 """
 from __future__ import annotations

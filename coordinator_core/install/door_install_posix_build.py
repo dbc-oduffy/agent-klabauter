@@ -24,7 +24,7 @@ calling the same function and catching its `SystemExit` on a miss, so
 "can build" and "did build" always agree.
 
 WHY THE ADVISORY NAMES A SCRIPT, NEVER A SLASH COMMAND. This module can run
-from `scripts/setup.py`, the coldest surface in the repo -- no Claude Code
+from an install step, the coldest surface in the repo -- no Claude Code
 session exists yet, so a slash command names a remedy the operator cannot
 invoke (CLAUDE.md § Runtime conventions,
 `coordinator/tests/test_cold_path_remediation_is_runnable.py`). The advisory

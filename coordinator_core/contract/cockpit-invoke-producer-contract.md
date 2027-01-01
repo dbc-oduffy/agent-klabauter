@@ -94,7 +94,7 @@ All three are **MUTATING** ops. They follow a two-call confirm→act flow:
 
 **Boundary invariant:** `dry_run:true` is the mutation op's own act-scoped preview — it is
 NOT a general-purpose query surface. Cockpit's steady-state `/fleet` state display comes from
-**example-retrieval-repo's typed query surface**, not from polling agent-klabauter's `dry_run`. Agent-klabauter does NOT
+**project-rag's typed query surface**, not from polling agent-klabauter's `dry_run`. Agent-klabauter does NOT
 own the cockpit-facing query surface (capability-vs-custody boundary;
 `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`, successor to
 `docs/decisions/2026-07-03-tri-plane-ownership-boundary.md`; `CLAUDE.md § Project Overview`).
@@ -114,9 +114,9 @@ fleet ops and may be added additively without a wire re-bump (§ 6).
 
 ### 1.1 Transport & envelope
 
-The `fleet.*` ops use the **identical transport as Channel B** (coordinator → example-retrieval-repo).
+The `fleet.*` ops use the **identical transport as Channel B** (coordinator → project-rag).
 This section is the authoritative Channel-A pin; the Channel-B frozen contract
-(`coordinator_core/contract/example-retrieval-repo-producer-contract.md § 1.1`) carries the same
+(`coordinator_core/contract/project-rag-producer-contract.md § 1.1`) carries the same
 shape — do NOT invent a second transport.
 
 - **Transport:** Unix-domain socket (POSIX-primary), NDJSON framing — one JSON-RPC 2.0
@@ -677,13 +677,13 @@ of this contract**:
   downstream of the frozen spec.
 - **The single-writer queue** (pcore-05/DR-208 machinery) — separate workstream.
 - **Channel-B §1.1 socket-algorithm amendment** — the global-multiplex socket algorithm is
-  ACTIONED for Channel A in this contract (§1.1 above). Channel B (example-retrieval-repo producer
-  contract, `coordinator_core/contract/example-retrieval-repo-producer-contract.md`) still carries its
+  ACTIONED for Channel A in this contract (§1.1 above). Channel B (project-rag producer
+  contract, `coordinator_core/contract/project-rag-producer-contract.md`) still carries its
   own per-repo hash pin and is a **SEPARATE reconciliation** — do NOT assume Channel B is
   updated by this amendment.
 - **A JSON Schema sibling** (`fleet-invoke-envelope.schema.json`) — not authored in this pass;
   a natural follow-on once the implementation slice lands.
-- **cockpit's `/fleet` state display** — comes from example-retrieval-repo's typed query surface;
+- **cockpit's `/fleet` state display** — comes from project-rag's typed query surface;
   `dry_run:true` is NOT a polling mechanism for that display.
 
 ---

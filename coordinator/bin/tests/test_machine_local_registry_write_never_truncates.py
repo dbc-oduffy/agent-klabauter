@@ -74,7 +74,7 @@ def test_truncated_content_is_refused_and_original_bytes_survive(reg, capsys):
     assert path.read_bytes() == before
     assert _leftovers(reg) == []
     err = capsys.readouterr().err
-    assert "example_retrieval_repo.serve_root" in err
+    assert "project_rag.serve_root" in err
 
 
 def test_content_that_is_not_toml_is_refused(reg):
@@ -138,16 +138,16 @@ def test_declared_removal_is_exempt_but_other_losses_still_refused(reg):
     path = reg / "registry.local.toml"
     text = path.read_text(encoding="utf-8")
     only_band_gone = text.replace("band = 'ue'\n", "")
-    assert mod._write_registry_file(str(path), only_band_gone, False, removes=("example_retrieval_repo.band",)) == 0
+    assert mod._write_registry_file(str(path), only_band_gone, False, removes=("project_rag.band",)) == 0
     assert "band" not in tomllib.loads(path.read_text(encoding="utf-8"))["project_rag"]
     before = path.read_bytes()
     both_gone = only_band_gone.replace("serve_root = '/srv/rag'\n", "")
-    assert mod._write_registry_file(str(path), both_gone, False, removes=("example_retrieval_repo.band",)) != 0
+    assert mod._write_registry_file(str(path), both_gone, False, removes=("project_rag.band",)) != 0
     assert path.read_bytes() == before
 
 
 def test_unset_through_the_cli_removes_only_the_named_key(reg):
-    proc = _run(reg, "unset", "example_retrieval_repo.band")
+    proc = _run(reg, "unset", "project_rag.band")
     assert proc.returncode == 0, proc.stderr
     data = tomllib.loads((reg / "registry.local.toml").read_text(encoding="utf-8"))
     assert "band" not in data["project_rag"]
@@ -299,6 +299,6 @@ def test_replace_dropping_a_key_is_refused_unless_removed(reg, tmp_path):
     assert proc.returncode == 1
     assert target.read_bytes() == before
     proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", _sha(target),
-                "--remove", "example_retrieval_repo.band")
+                "--remove", "project_rag.band")
     assert proc.returncode == 0, proc.stderr
     assert "band" not in tomllib.loads(target.read_text(encoding="utf-8"))["project_rag"]

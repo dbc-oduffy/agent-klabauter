@@ -315,7 +315,7 @@ def _dir_has_day_file(directory: str, day: str) -> bool:
 # `## {date} — {host} (synthesized backfill)`. A content marker, not a
 # filename convention, on purpose — a rename or archive-sweep of the file
 # does not silently strip it (2026-08-11 fix, see
-# cross-repo/inbox/2026-08-11-example-retrieval-repo-em-backfill-changelog-cli-three-
+# cross-repo/inbox/2026-08-11-project-rag-em-backfill-changelog-cli-three-
 # defects.md item 3).
 _SYNTHESIZED_BACKFILL_MARKER = "(synthesized backfill)"
 
@@ -360,7 +360,7 @@ def _has_changelog_block(root: str, state_root: Optional[str], day: str) -> bool
     ceremony skipped, no human-curated narrative") is NOT positive evidence of
     coverage — its own heading says a human never wrote it. Existence alone
     used to satisfy this predicate (2026-08-11 fix, see cross-repo/inbox/
-    2026-08-11-example-retrieval-repo-em-backfill-changelog-cli-three-defects.md item 3);
+    2026-08-11-project-rag-em-backfill-changelog-cli-three-defects.md item 3);
     that let the synthesized stub permanently occupy the slot the curated
     block was meant to fill, with nothing reporting the substitution. A
     matched synthesized stub is logged to stderr (loud, not silent) and the

@@ -124,7 +124,7 @@ def _conftest_reach(root: Path, conftests: Set[str], tracked: Collection[str]) -
     without this the scoped export omits the target and the test leg collects 0 tests. A bare name
     matches every module whose last dotted part is that name; over-including only widens the export. A
     conftest's sibling module whose name the conftest quotes rides too: a conftest loads it by file path
-    (`spec_from_file_location`, example-retrieval-repo tests/drive_root_write_guard.py) or bare after inserting its dir."""
+    (`spec_from_file_location`, project-rag tests/drive_root_write_guard.py) or bare after inserting its dir."""
     modules = test_reach._module_map(tracked)
     by_last: dict = {}
     helpers: Set[str] = set()

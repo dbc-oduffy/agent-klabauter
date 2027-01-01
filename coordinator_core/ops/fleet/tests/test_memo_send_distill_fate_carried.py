@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _write_draft(
     sender_repo: Path, topic: str, *,
-    to: str = "example-retrieval-repo-em", title: str = "A ratified memo",
+    to: str = "project-rag-em", title: str = "A ratified memo",
     summary: str = "a one-line summary", kind: str = "fyi",
     sent_by: str = "d218a65c-2c5b-472e-879c-ae9ed1747030",
     body: str = "Body prose.\n",

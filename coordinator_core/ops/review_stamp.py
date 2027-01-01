@@ -455,7 +455,7 @@ def _resolve_terminal_commit(
     `Inline-Review: applies <stem>` trailer whose integration sidecar's
     frontmatter `plan_id` equals this plan's. One git spawn.
 
-    Repair-path fallback (example-retrieval-repo cc6525cf0, plan pln-mcp-index-start-
+    Repair-path fallback (project-rag cc6525cf0, plan pln-mcp-index-start-
     takes-a-verb-a-1fb99b): a commit already landed by the pre-fix engine
     carries a sidecar with NO `plan_id` at all (the bug this fallback
     exists to route around, § module docstring `mint`). When `plan_path` is
@@ -508,7 +508,7 @@ def _resolve_terminal_commit(
             stem = m.group(1)
             if receipt_share_dir_exists and repair_candidate_sha is None:
                 # Repair-only, weakest fallback: a trailer whose stem names no
-                # readable sidecar at all (the example-retrieval-repo cc6525cf0 shape,
+                # readable sidecar at all (the project-rag cc6525cf0 shape,
                 # literally `applies None`). Newest-first walk, so the FIRST
                 # such commit seen is the newest one -- accepted only when the
                 # plan's own emit-receipt session has a real subagent-share

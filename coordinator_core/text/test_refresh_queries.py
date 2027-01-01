@@ -144,7 +144,7 @@ def test_default_walk_leaves_scratch_fixture_tree_byte_identical(tmp_path):
     fixture.mkdir(parents=True)
     body = (
         "# Index\n\n<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
-        "stale\n<!-- END query -->\n"
+        "\n<!-- END query -->\n"
     )
     stub = fixture / "STUB-INDEX.md"
     stub.write_text(body, encoding="utf-8")
@@ -264,7 +264,7 @@ def test_process_file_simple_callout_replaced_and_idempotent(tmp_path):
         tmp_path / "doc1.md",
         "# Doc1\n\n"
         "<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
-        "placeholder old content\n"
+        "\n"
         "<!-- END query -->\n\n"
         "Some text.\n",
     )
@@ -360,13 +360,14 @@ def test_process_file_duplicate_identical_markers_only_first_refreshed(tmp_path)
     doc = _write(
         tmp_path / "doc5.md",
         "# Doc5\n\n"
-        "<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
+        "<!-- BEGIN query: handoff where=status=open -->\n"
         "old1\n"
         "<!-- END query -->\n\n"
-        "<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
+        "<!-- BEGIN query: handoff where=status=open -->\n"
         "old2\n"
         "<!-- END query -->\n",
     )
+    _write_handoff(tmp_path, "live.md", status="open")
     result = process_file(str(doc), str(tmp_path), check_mode=False)
     assert result == {"changed": True, "changedCount": 1, "errorCount": 0}
     updated = doc.read_text(encoding="utf-8")
@@ -382,7 +383,7 @@ def test_main_full_walk_write_mode_matches_oracle(tmp_path, capsys):
     _write(
         tmp_path / "doc1.md",
         "# Doc1\n\n<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
-        "placeholder old content\n<!-- END query -->\n\nSome text.\n",
+        "\n<!-- END query -->\n\nSome text.\n",
     )
     _write(
         tmp_path / "doc4.md",
@@ -391,7 +392,7 @@ def test_main_full_walk_write_mode_matches_oracle(tmp_path, capsys):
     _write(
         tmp_path / "sub" / "nested.md",
         "# Nested\n\n<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
-        "placeholder old content\n<!-- END query -->\n",
+        "\n<!-- END query -->\n",
     )
     _write(
         tmp_path / "node_modules" / "should-be-ignored.md",
@@ -425,7 +426,7 @@ def test_marker_free_cache_skips_unchanged_files_but_sees_an_added_callout(tmp_p
 
     doc.write_text(
         "# Doc\n\n<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
-        "placeholder old content\n<!-- END query -->\n",
+        "\n<!-- END query -->\n",
         encoding="utf-8",
     )
     assert main(["--root", str(tmp_path), "--check"]) == 1
@@ -437,7 +438,7 @@ def test_main_check_mode_reports_and_exits_1_without_writing(tmp_path, capsys):
     doc = _write(
         tmp_path / "doc1.md",
         "# Doc1\n\n<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
-        "placeholder old content\n<!-- END query -->\n",
+        "\n<!-- END query -->\n",
     )
     original = doc.read_text(encoding="utf-8")
 
@@ -558,7 +559,7 @@ def test_live_and_archived_batons_for_same_roadmap_both_render_correctly(tmp_pat
     ]
 
 
-def test_terminal_archived_row_is_not_rendered_but_live_and_unfinished_archived_are(tmp_path):
+def test_live_and_every_archived_state_are_rendered(tmp_path):
     _write_handoff(tmp_path, "live-baton.md", roadmap_id="rm-t", deployment_state="in_flight", sprint=3)
     _write_archived_handoff(
         tmp_path, "2026-07", "shipped-baton.md", roadmap_id="rm-t", deployment_state="shipped", sprint=1,
@@ -570,14 +571,13 @@ def test_terminal_archived_row_is_not_rendered_but_live_and_unfinished_archived_
         _base_query_opts(where="roadmap_id=rm-t", sort="sprint"), str(tmp_path), str(tmp_path)
     )
     assert expansion.split("\n") == [
+        "- [Test Handoff](archive/handoffs/2026-07/shipped-baton.md) — shipped",
         "- [Test Handoff](archive/handoffs/2026-07/open-baton.md) — in_flight",
         "- [Test Handoff](state/handoffs/live-baton.md) — in_flight",
     ]
 
 
-def test_main_leaves_a_callout_a_newer_commit_trimmed_of_a_terminal_archived_row_byte_identical(
-    tmp_path, capsys
-):
+def test_main_restores_a_terminal_archived_row_to_a_callout_trimmed_of_it(tmp_path, capsys):
     _write_handoff(tmp_path, "live-baton.md", roadmap_id="rm-main", deployment_state="in_flight", sprint=2)
     _write_archived_handoff(
         tmp_path, "2026-07", "shipped-baton.md", roadmap_id="rm-main", deployment_state="shipped", sprint=1,
@@ -589,10 +589,13 @@ def test_main_leaves_a_callout_a_newer_commit_trimmed_of_a_terminal_archived_row
         "<!-- END query -->\n",
     )
     before = index.read_bytes()
-    assert _rq_mod.main(["--root", str(tmp_path), "--check"]) == 0
-    assert "All query callouts are up to date." in capsys.readouterr().out
-    _rq_mod.main(["--root", str(tmp_path)])
+    assert _rq_mod.main(["--root", str(tmp_path), "--check"]) == 1
+    assert "[would change] STUB-INDEX.md" in capsys.readouterr().out
     assert index.read_bytes() == before
+    assert _rq_mod.main(["--root", str(tmp_path)]) == 0
+    assert "- [Test Handoff](archive/handoffs/2026-07/shipped-baton.md) — shipped\n" in index.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_dangling_stub_id_in_neither_live_nor_archive_degrades_to_omission(tmp_path):
@@ -624,7 +627,7 @@ def test_handoff_query_without_roadmap_id_stays_live_only(tmp_path):
 def test_process_file_write_self_claims_the_written_path(tmp_path, monkeypatch):
     doc = _write(
         tmp_path / "doc1.md",
-        "<!-- BEGIN query: handoff -->\nold\n<!-- END query -->\n",
+        "<!-- BEGIN query: handoff -->\n\n<!-- END query -->\n",
     )
     claimed: list[str] = []
     monkeypatch.setattr(_rq_mod.claims, "self_claim", lambda path, **_kw: claimed.append(path) or True)
@@ -638,7 +641,7 @@ def test_process_file_write_self_claims_the_written_path(tmp_path, monkeypatch):
 def test_process_file_check_mode_never_self_claims(tmp_path, monkeypatch):
     doc = _write(
         tmp_path / "doc1.md",
-        "<!-- BEGIN query: handoff -->\nold\n<!-- END query -->\n",
+        "<!-- BEGIN query: handoff -->\n\n<!-- END query -->\n",
     )
     claimed: list[str] = []
     monkeypatch.setattr(_rq_mod.claims, "self_claim", lambda path, **_kw: claimed.append(path) or True)
@@ -649,14 +652,14 @@ def test_process_file_check_mode_never_self_claims(tmp_path, monkeypatch):
     assert claimed == []  # ...but writes nothing, so nothing is claimed.
     # Confirm --check really wrote nothing to disk.
     assert doc.read_text(encoding="utf-8") == (
-        "<!-- BEGIN query: handoff -->\nold\n<!-- END query -->\n"
+        "<!-- BEGIN query: handoff -->\n\n<!-- END query -->\n"
     )
 
 
 def test_process_file_self_claim_failure_does_not_break_write_or_result(tmp_path, monkeypatch):
     doc = _write(
         tmp_path / "doc1.md",
-        "<!-- BEGIN query: handoff -->\nold\n<!-- END query -->\n",
+        "<!-- BEGIN query: handoff -->\n\n<!-- END query -->\n",
     )
 
     def _boom(path, **_kw):
@@ -677,7 +680,7 @@ def test_process_file_self_claim_failure_does_not_break_write_or_result(tmp_path
 def test_main_self_claim_failure_leaves_exit_status_unchanged(tmp_path, monkeypatch):
     _write(
         tmp_path / "doc1.md",
-        "<!-- BEGIN query: handoff -->\nold\n<!-- END query -->\n",
+        "<!-- BEGIN query: handoff -->\n\n<!-- END query -->\n",
     )
 
     def _boom(path, **_kw):
@@ -700,10 +703,11 @@ def test_walk_md_falls_back_to_scan_when_not_a_git_worktree(tmp_path):
 def test_main_transport_failure_reports_the_files_already_rewritten(tmp_path, monkeypatch, capsys):
     good = _write(
         tmp_path / "a-good.md",
-        "# A\n\n<!-- BEGIN query: handoff where=roadmap_id=nonexistent-marker-xyz -->\n"
+        "# A\n\n<!-- BEGIN query: handoff where=status=open -->\n"
         "old\n<!-- END query -->\n",
     )
     _write(tmp_path / "b-boom.md", "# B\n\n<!-- BEGIN query: handoff -->\nold\n<!-- END query -->\n")
+    _write_handoff(tmp_path, "live.md", status="open")
     real = _rq_mod._run_query_records_native
 
     def _selective(opts, root, *a, **kw):
@@ -719,3 +723,66 @@ def test_main_transport_failure_reports_the_files_already_rewritten(tmp_path, mo
     assert "1 file(s) rewritten before the failure" in err
     assert "a-good.md" in err
     assert "old" not in good.read_text(encoding="utf-8").split("-->")[1]
+
+
+# ---------------------------------------------------------------------------
+# A block with rows is never filled with none; a roadmap list is not cut by
+# the default limit.
+# ---------------------------------------------------------------------------
+
+
+def _block(query: str, rows: str) -> str:
+    return f"<!-- BEGIN query: {query} -->\n{rows}<!-- END query -->\n"
+
+
+@pytest.mark.parametrize(
+    "fmt,rows",
+    [("markdown-list", "- old row\n"), ("json", '[{"path": "old"}]\n'), ("paths", "old.md\n")],
+)
+def test_block_with_rows_that_now_finds_nothing_is_kept_and_named(tmp_path, capsys, fmt, rows):
+    _write_handoff(tmp_path, "live.md", status="open")
+    kept = _block(f"handoff where=status=none format={fmt}", rows)
+    doc = _write(tmp_path / "doc.md", kept + _block("handoff where=status=open", "stale\n"))
+    other = _write(tmp_path / "other.md", _block("handoff where=status=open", ""))
+
+    for extra in (["--check"], []):
+        assert main(["--root", str(tmp_path), *extra]) == 1
+        err = capsys.readouterr().err
+        assert f"doc.md: the handoff query `handoff where=status=none format={fmt}` now finds nothing" in err
+
+    text = doc.read_text(encoding="utf-8")
+    assert text.startswith(kept)
+    assert "live.md" in text[len(kept):]
+    assert "live.md" in other.read_text(encoding="utf-8")
+
+
+def test_fence_in_kept_rows_does_not_hide_the_next_block(tmp_path):
+    _write_handoff(tmp_path, "live.md", status="open")
+    kept = _block("handoff where=status=none", "```\n")
+    doc = _write(tmp_path / "doc.md", kept + _block("handoff where=status=open", ""))
+
+    assert main(["--root", str(tmp_path)]) == 1
+    assert "live.md" in doc.read_text(encoding="utf-8")
+
+
+def test_empty_block_that_stays_empty_is_no_fault(tmp_path):
+    _write(tmp_path / "doc.md", _block("handoff where=status=none", "") + _block("handoff where=status=none format=json", "[]\n"))
+    assert main(["--root", str(tmp_path), "--check"]) == 0
+
+
+@pytest.mark.parametrize("limit,shown", [("", 51), (" limit=2", 2)])
+def test_only_a_said_limit_cuts_a_roadmap_list(tmp_path, limit, shown):
+    for n in range(51):
+        _write_archived_handoff(tmp_path, "2026-12", f"{n:02}.md", roadmap_id="r1", deployment_state="shipped")
+    doc = _write(tmp_path / "doc.md", _block(f"handoff where=roadmap_id=r1{limit}", ""))
+
+    assert main(["--root", str(tmp_path)]) == 0
+    assert doc.read_text(encoding="utf-8").count("](archive/handoffs/") == shown
+
+
+def test_two_equal_markers_that_find_nothing_both_keep_their_rows(tmp_path):
+    body = _block("handoff where=status=none", "- old row\n") * 2
+    doc = _write(tmp_path / "doc.md", body)
+
+    assert main(["--root", str(tmp_path)]) == 1
+    assert doc.read_text(encoding="utf-8") == body

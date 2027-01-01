@@ -1,4 +1,4 @@
-"""The read-only example-retrieval-repo lookup tools every engine-launched claude session may call."""
+"""The read-only project-rag lookup tools every engine-launched claude session may call."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
     )
 )
 
-#: The same grant on the servers example-retrieval-repo is split into.
+#: The same grant on the servers project-rag is split into.
 CLAUDE_WORKER_SPLIT_TOOLS: tuple[str, ...] = (
     *(f"mcp__{THIS_REPO}__{name}" for name in (
         "search", "symbol", "relations", "outline", "read", "doc_check", "status")),

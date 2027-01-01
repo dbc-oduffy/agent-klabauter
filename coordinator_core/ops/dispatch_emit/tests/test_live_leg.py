@@ -8,7 +8,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON, LiveLeg, classify_live_leg
 
-BODY = "Restart the example-retrieval-repo serve on this tree. Then measure recall with `python bin/measure.py --live`."
+BODY = "Restart the project-rag serve on this tree. Then measure recall with `python bin/measure.py --live`."
 
 
 def _row(**over):

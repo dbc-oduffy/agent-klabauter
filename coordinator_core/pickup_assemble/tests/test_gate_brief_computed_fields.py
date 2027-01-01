@@ -74,7 +74,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def test_gate_notes_only_with_no_sibling_named_is_human_pm(repo, tmp_path, registry):
-    registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
+    registry(agent_klabauter=repo, project_rag=tmp_path / "rag")
     _seed(repo, 'gate_notes: "Balance is low. Needs a PM top-up."\n')
 
     obj = _brief(repo)
@@ -106,7 +106,7 @@ def test_gate_dependency_only_gate_keeps_unresolved(repo, registry):
 
 
 def test_gate_notes_naming_a_registered_sibling_is_external(repo, tmp_path, registry):
-    registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
+    registry(agent_klabauter=repo, project_rag=tmp_path / "rag")
     _seed(repo, 'gate_notes: "Waiting for project-rag to land the index fix."\n')
 
     clearer = _brief(repo)["gates"]["gate_check"]["clearer"]
@@ -180,8 +180,8 @@ def test_gate_notes_naming_own_repo_stem_is_not_external(repo, registry):
 
 
 def test_gate_notes_peer_ref_loses_to_a_registered_sibling(repo, tmp_path, registry):
-    registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
-    _seed(repo, 'gate_notes: "Waits on peer handoff and example-retrieval-repo."\n')
+    registry(agent_klabauter=repo, project_rag=tmp_path / "rag")
+    _seed(repo, 'gate_notes: "Waits on peer handoff and project-rag."\n')
 
     assert _brief(repo)["gates"]["gate_check"]["clearer"]["class"] == "external"
 
@@ -201,11 +201,11 @@ def test_human_leg_is_human_pm(repo, registry):
 
 
 def test_foreign_repo_leg_is_external(repo, tmp_path, registry):
-    registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
+    registry(agent_klabauter=repo, project_rag=tmp_path / "rag")
     _seed(
         repo,
         "gate_evidence:\n  covers_prose: false\n  legs:\n    - leg_id: f1\n      kind: commit-sha\n"
-        "      repo: example_retrieval_repo\n      ref: deadbeefdeadbeef\n",
+        "      repo: project_rag\n      ref: deadbeefdeadbeef\n",
     )
 
     clearer = _brief(repo)["gates"]["gate_check"]["clearer"]
@@ -246,11 +246,11 @@ def test_resolved_blocked_by_is_peer(repo, registry):
 def test_probe_command_is_carried_with_run_line_and_never_run(repo, tmp_path, registry):
     rag = tmp_path / "rag"
     rag.mkdir()
-    registry(agent_klabauter=repo, example_retrieval_repo=rag)
+    registry(agent_klabauter=repo, project_rag=rag)
     _seed(
         repo,
         "gate_evidence:\n  covers_prose: false\n  legs:\n    - leg_id: p1\n      kind: probe-command\n"
-        "      repo: example_retrieval_repo\n      ref: scratch/balance.py --json\n      note: prints the balance\n"
+        "      repo: project_rag\n      ref: scratch/balance.py --json\n      note: prints the balance\n"
         "    - leg_id: p2\n      kind: probe-op-key\n      repo: agent_klabauter\n      ref: fleet.record_history\n",
     )
 

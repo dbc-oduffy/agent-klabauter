@@ -56,7 +56,7 @@ UNREAL_IMAGES = re.compile(r"^(unreal|shadercompileworker|crashreportclient|live
 DEFENDER_IMAGES = {"msmpeng", "mpdefendercoreservice", "nissrv", "mpcmdrun"}
 DAEMON_RE = re.compile(
     r"coordinator_core\.warm\.(server|supervisor)|coordinator_core[./]warm[./](server|supervisor)|sidecar|unimatrix"
-    r"|example_retrieval_repo|relay|router|memory-governor|(^|[^a-z])mcp([^a-z]|$)|daemon", re.I)
+    r"|project_rag|relay|router|memory-governor|(^|[^a-z])mcp([^a-z]|$)|daemon", re.I)
 HOOK_RE = re.compile(
     r"coordinator hook seam|hook-dispatch\.py|_hook_boot\.py|grep-nudge|/hooks/scripts/|/\.claude/hooks/|(^|[/\s\"'])hook-run(\.|$|\s)"
     r"|unimatrix-agy-hook", re.I)

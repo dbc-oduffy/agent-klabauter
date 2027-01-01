@@ -224,7 +224,7 @@ def test_health_ok_mismatch_missing_yaml_absent_unknown_with_zero_spawn(tmp_path
     _stamped(tmp_path, "3.15")
     got = ei.health(py315, tmp_path)
     assert (got.status, got.stamp_minor, got.interp_minor) == ("ok", (3, 15), (3, 15))
-    assert got.remedy == "python3 scripts/setup.py"
+    assert got.remedy == "agent-klabauter install"
     assert ei.health(_interp(tmp_path, "python3.13"), tmp_path).status == "stamp-mismatch"
     assert ei.health(_interp(tmp_path, "python.exe"), tmp_path).status == "unknown"
 

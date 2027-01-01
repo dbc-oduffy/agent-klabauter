@@ -8,7 +8,7 @@ server). `install` checks the hash, starts the program once, and keeps it in `<s
 `door_try_native` in door.c and door_posix.c runs that copy for whatever is routed, and `run_instead` lets it
 take the place of the Python server. Without a good copy the Python engine answers, so an older release goes
 back to its own copy.
-A published engine has `routes.txt` and no program. `--programs DIR` (setup.py: `--native-programs DIR`) names a folder
+A published engine has `routes.txt` and no program. `--programs DIR` names a folder
 with `<system>/` as above to take it from, and is remembered in `<settings-home>/native/PROGRAMS` for later upgrades;
 an empty DIR forgets it. The hash in the engine's own `routes.txt` decides, so a program of another build is refused.
 `off` writes `<settings-home>/native/DISABLED`, which the door reads on every routed call, ends the server and

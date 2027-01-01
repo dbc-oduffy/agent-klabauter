@@ -90,7 +90,7 @@ def _make_claude_home(tmp_path: Path, receiver_repos: dict[str, Path]) -> Path:
     return claude_home
 
 
-def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em") -> Path:
+def _write_draft(sender_repo: Path, topic: str, *, to: str = "project-rag-em") -> Path:
     outbox = sender_repo / "state" / "memo-outbox"
     outbox.mkdir(parents=True, exist_ok=True)
     draft_path = outbox / f"{topic}.md"
@@ -161,7 +161,7 @@ def _write_memo(root: Path, name: str, status: str) -> Path:
     outbox.mkdir(parents=True, exist_ok=True)
     path = outbox / name
     path.write_text(
-        f'---\ntitle: "t"\nto: "example-retrieval-repo-em"\nstatus: {status}\n---\n\nbody\n',
+        f'---\ntitle: "t"\nto: "project-rag-em"\nstatus: {status}\n---\n\nbody\n',
         encoding="utf-8",
     )
     return path

@@ -42,7 +42,7 @@ _NON_TOOL_LEGS = frozenset(
         "sessionstart-dispatch",
         "assert-em-role",
         "session-start-group-em-autoenter",
-        "example-retrieval-repo-detect",
+        "project-rag-detect",
         "sessionstart-async-dispatch",
         "claude_external_registry",
         "hook-launch-select",
@@ -97,7 +97,7 @@ _PINNED_LEGS = _NON_TOOL_LEGS | frozenset(
         "postuse-split-readme-autosync",
         "postuse-declaration-gate",
         "postuse-agent-dispatch",
-        "example_retrieval_repo_abort_banner",
+        "project_rag_abort_banner",
     }
 )
 
@@ -157,7 +157,7 @@ def test_contract_dispositions_named_by_the_plan():
     assert ledger["em-presubmit-advisory"].native_op == "hooks.em_presubmit_advisory"
     assert ledger["guard-git-merge-dirty-tree"].native_op == "hooks.guard_git_merge_dirty_tree"
     assert ledger["guard-corpus-first"].native_op == "hooks.guard_corpus_first"
-    assert ledger["example_retrieval_repo_abort_banner"].native_op == "hooks.project_rag_abort_banner"
+    assert ledger["project_rag_abort_banner"].native_op == "hooks.project_rag_abort_banner"
     assert ledger["guard-msys-ps-wait"].platform == "win32"
     assert ledger["guard-codex-exec-windows-sandbox"].platform == "win32"
 

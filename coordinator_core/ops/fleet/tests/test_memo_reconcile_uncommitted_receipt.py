@@ -45,7 +45,7 @@ def _archive(root: Path, name: str) -> Path:
     sent.mkdir(parents=True, exist_ok=True)
     path = sent / name
     path.write_text(
-        '---\ntitle: "t"\nto: "example-retrieval-repo-em"\nstatus: sent\n---\n\nbody\n',
+        '---\ntitle: "t"\nto: "project-rag-em"\nstatus: sent\n---\n\nbody\n',
         encoding="utf-8",
     )
     return path

@@ -898,7 +898,7 @@ class UnverifiableEnricherRowError(ValueError):
     The enricher's tool policy allows Bash for exploration only and forbids
     builds and tests, so it refuses the verification, correctly; its wave
     then commits nothing DONE and the run halts on a row that was never
-    runnable as dispatched (example-retrieval-repo mise run wf_8dc1b0ed-32b, row D16).
+    runnable as dispatched (project-rag mise run wf_8dc1b0ed-32b, row D16).
 
     Routing the row to ``coordinator:executor`` instead is no fix. The
     derivation sent it to the enricher BECAUSE it writes under
@@ -1030,7 +1030,7 @@ _VERIFICATION_CLAUSE_RE = re.compile(r"verification\b[^:\n]*:(?P<clause>[^\n]*)"
 #: edit a plan, run mise-prep-gate.py until PREPPED, stamp it — are exactly
 #: that. A first cut keyed on `python`/`.py`/`prints` refused all twelve of
 #: them (measured 2026-09-11 across every mise-inventory spine in agent-klabauter,
-#: example-retrieval-repo and coordinator-content-repo) while the one true positive, D16, needs none
+#: project-rag and coordinator-content-repo) while the one true positive, D16, needs none
 #: of those words to be caught.
 _RUN_REQUIRED_RE = re.compile(
     r"\b(pytest|unittest|falsifier|(npm|cargo|go)\s+test|cargo\s+build)\b"
@@ -2924,10 +2924,10 @@ def _with_standing_rules(preamble: Optional[str], plan_text: Optional[str]) -> O
     return f"{preamble}\n\n{block}" if preamble else block
 
 
-def _example_retrieval_repo_first_line() -> str:
+def _project_rag_first_line() -> str:
     """DoE's project-rag-preamble step-1 select line, read from the plugin snippet at call
-    time; ``_EXAMPLE_RETRIEVAL_REPO_HINT`` when the snippet is unreadable. Never raises."""
-    from coordinator_core.bash_guards._rewrite_support import _EXAMPLE_RETRIEVAL_REPO_HINT
+    time; ``_PROJECT_RAG_HINT`` when the snippet is unreadable. Never raises."""
+    from coordinator_core.bash_guards._rewrite_support import _PROJECT_RAG_HINT
 
     try:
         from coordinator_core.subagent_sandbox.plugin_root import resolve_plugin_root
@@ -2940,14 +2940,14 @@ def _example_retrieval_repo_first_line() -> str:
                     return line[3:].strip()
     except Exception:  # noqa: BLE001 -- a brief line never turns a bug into an emit failure
         pass
-    return _EXAMPLE_RETRIEVAL_REPO_HINT
+    return _PROJECT_RAG_HINT
 
 
 _RAG = "project" + "-rag"
-_EXAMPLE_RETRIEVAL_REPO_LINE_MARK = f"Code lookup: {_RAG} first."
-# The example-retrieval-repo plugin's own nudge opens with this token; text carrying it already states example-retrieval-repo-first.
-_EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN = "PROJECT-RAG-FIRST"
-_EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE = (
+_PROJECT_RAG_LINE_MARK = f"Code lookup: {_RAG} first."
+# The project-rag plugin's own nudge opens with this token; text carrying it already states project-rag-first.
+_PROJECT_RAG_PLUGIN_TOKEN = "PROJECT-RAG-FIRST"
+_PROJECT_RAG_FALLBACK_RULE = (
     "If a code-index call fails, retry it once, then fall back to scoped grep and report the fallback. "
     "When no project-rag tool is exposed (ToolSearch finds none) or every call fails, work from Grep/Read, "
     "record rag_unavailable: {reason, tools_missing} in the frontmatter of the artifact you write, "
@@ -2955,8 +2955,8 @@ _EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE = (
 )
 
 
-def _example_retrieval_repo_brief_line(repo_root) -> Optional[str]:
-    """The example-retrieval-repo-first line with the retry-once-then-scoped-grep rule when example-retrieval-repo
+def _project_rag_brief_line(repo_root) -> Optional[str]:
+    """The project-rag-first line with the retry-once-then-scoped-grep rule when project-rag
     serves ``repo_root``; None otherwise. Never raises."""
     if repo_root is None:
         return None
@@ -2968,20 +2968,20 @@ def _example_retrieval_repo_brief_line(repo_root) -> Optional[str]:
         return None
     if not served:
         return None
-    line = f"{_EXAMPLE_RETRIEVAL_REPO_LINE_MARK} {_example_retrieval_repo_first_line()} {_EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE}"
+    line = f"{_PROJECT_RAG_LINE_MARK} {_project_rag_first_line()} {_PROJECT_RAG_FALLBACK_RULE}"
     from coordinator_core.ops.dispatch_emit.rag_use import ue_cadence_clause
 
     clause = ue_cadence_clause(repo_root)
     line = f"{line} {clause}" if clause else line
-    key_sentence = _example_retrieval_repo_repo_key_sentence(repo_root)
+    key_sentence = _project_rag_repo_key_sentence(repo_root)
     return f"{line} {key_sentence}" if key_sentence else line
 
 
-_EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK = "project-rag repo key for this run:"
+_PROJECT_RAG_REPO_KEY_MARK = "project-rag repo key for this run:"
 
 
-def _example_retrieval_repo_repo_key_sentence(repo_root) -> Optional[str]:
-    """The sentence naming the canonical example-retrieval-repo repo key for ``repo_root``; None when the
+def _project_rag_repo_key_sentence(repo_root) -> Optional[str]:
+    """The sentence naming the canonical project-rag repo key for ``repo_root``; None when the
     repo is unserved, unregistered or on any failure. Never raises."""
     if repo_root is None:
         return None
@@ -2993,29 +2993,29 @@ def _example_retrieval_repo_repo_key_sentence(repo_root) -> Optional[str]:
         return None
     if not key:
         return None
-    return f'{_EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK} pass repo="{key}" (never the directory name).'
+    return f'{_PROJECT_RAG_REPO_KEY_MARK} pass repo="{key}" (never the directory name).'
 
 
-def _carries_example_retrieval_repo_repo_key(text: Optional[str]) -> bool:
+def _carries_project_rag_repo_key(text: Optional[str]) -> bool:
     """True when ``text`` already carries the repo-key sentence."""
-    return bool(text) and _EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK in text
+    return bool(text) and _PROJECT_RAG_REPO_KEY_MARK in text
 
 
-def _carries_example_retrieval_repo_line(text: Optional[str]) -> bool:
-    """True when ``text`` already states example-retrieval-repo-first, as agent-klabauter's line or the plugin's nudge."""
-    return bool(text) and (_EXAMPLE_RETRIEVAL_REPO_LINE_MARK in text or _EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN in text)
+def _carries_project_rag_line(text: Optional[str]) -> bool:
+    """True when ``text`` already states project-rag-first, as agent-klabauter's line or the plugin's nudge."""
+    return bool(text) and (_PROJECT_RAG_LINE_MARK in text or _PROJECT_RAG_PLUGIN_TOKEN in text)
 
 
-def _with_example_retrieval_repo_line(preamble: Optional[str], repo_root) -> Optional[str]:
-    """``preamble`` with the example-retrieval-repo-first line appended when example-retrieval-repo serves
+def _with_project_rag_line(preamble: Optional[str], repo_root) -> Optional[str]:
+    """``preamble`` with the project-rag-first line appended when project-rag serves
     ``repo_root`` and the preamble does not already carry it; when it carries the line but
     not the repo-key sentence, only that sentence is appended; ``preamble`` unchanged otherwise."""
-    if _carries_example_retrieval_repo_line(preamble):
-        if _carries_example_retrieval_repo_repo_key(preamble):
+    if _carries_project_rag_line(preamble):
+        if _carries_project_rag_repo_key(preamble):
             return preamble
-        key_sentence = _example_retrieval_repo_repo_key_sentence(repo_root)
+        key_sentence = _project_rag_repo_key_sentence(repo_root)
         return f"{preamble}\n\n{key_sentence}" if key_sentence else preamble
-    line = _example_retrieval_repo_brief_line(repo_root)
+    line = _project_rag_brief_line(repo_root)
     if line is None:
         return preamble
     return f"{preamble}\n\n{line}" if preamble else line
@@ -11200,7 +11200,7 @@ def emit_script(
     plan_id = _plan_id(plan_text) if plan_text else None
     falsifier = _prime_exit_criterion_falsifier(plan_text) if plan_text else None
     preamble = _with_standing_rules(preamble, plan_text)
-    preamble = _with_example_retrieval_repo_line(preamble, repo_root)
+    preamble = _with_project_rag_line(preamble, repo_root)
     if repo_root is not None and not (preamble and CITATION_MARK in preamble):
         _ue_facts = ue_engine_facts_clause(str(repo_root))
         if _ue_facts:

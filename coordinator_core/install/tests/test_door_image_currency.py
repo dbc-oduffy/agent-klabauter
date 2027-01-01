@@ -16,7 +16,7 @@ reproduced the verdict exactly. The per-slot reference is now the installed
 door (`_reference_image_bytes`) and the door's own currency is its recorded
 source fingerprint (`_current_source_fingerprint`); both hold on every platform.
 
-WHAT WENT WRONG (2026-09-01). A full `scripts/setup.py` run exited 0 and
+WHAT WENT WRONG (2026-09-01). A full installer run exited 0 and
 printed `PASS [settings-home] bin/ forwarders: 384/384 verified` on a box
 where 373 of 374 installed `.exe` images were hardlinks to one orphaned
 inode carrying the pre-`bc604470c3` door build -- the build without the
@@ -408,65 +408,3 @@ def test_win32_image_behind_the_checkout_sources_is_still_stale(tmp_path, monkey
     assert verdict.status == "stale", verdict
 
 
-def _run_install_warm_door(monkeypatch, tmp_path, *, verdict_status, rebuild_exc=None):
-    """Drives `scripts/setup.py :: install_warm_door` with the door seams stubbed;
-    returns (install_door calls, stderr-visible ADVISORY lines via capsys by caller)."""
-    import importlib.util
-    import sys
-
-    import coordinator_core._settings_home as settings_home_mod
-    import coordinator_core.install.door_route_signal as route_mod
-    import coordinator_core.install.engine_root_for_install as eri
-    import coordinator_core.warm.election as election_mod
-    import coordinator_core.warm.skew as skew_mod
-
-    path = Path(__file__).resolve().parents[3] / "scripts" / "setup.py"
-    spec = importlib.util.spec_from_file_location("_setup_under_door_currency_test", path)
-    setup_mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = setup_mod
-    try:
-        spec.loader.exec_module(setup_mod)
-    finally:
-        sys.modules.pop(spec.name, None)
-
-    published = tmp_path / "published"
-    published.mkdir()
-    resolved = type("R", (), {"kind": "published", "root": published, "remediation": ""})()
-    monkeypatch.setattr(eri, "resolve_engine_root_for_install", lambda: resolved)
-    monkeypatch.setattr(settings_home_mod, "settings_home", lambda: tmp_path / "home")
-    monkeypatch.setattr(skew_mod, "compute_client_token", lambda _r: "deadbeef")
-    monkeypatch.setattr(election_mod, "socket_path", lambda *_a, **_k: tmp_path / "s.sock")
-    monkeypatch.setattr(door_install, "is_door_installed", lambda _b: True)
-    monkeypatch.setattr(door_install, "claim_bare_name", lambda _b: [])
-    monkeypatch.setattr(
-        door_install, "verify_installed_provenance",
-        lambda _b: door_install.ProvenanceVerdict(verdict_status, "door image is STALE"),
-    )
-    calls: list[bool] = []
-
-    def _install(_bin, _root, *, check_only=False):
-        calls.append(check_only)
-        if rebuild_exc is not None:
-            raise rebuild_exc
-
-    monkeypatch.setattr(door_install, "install_door", _install)
-    fake = type("Route", (), {"route": route_mod.WARM_SERVER, "entry": None, "detail": None})()
-    monkeypatch.setattr(route_mod, "read_door_route", lambda *_a, **_k: fake)
-    setup_mod.install_warm_door(tmp_path, tmp_path, setup_mod.Args())
-    return calls
-
-
-def test_install_warm_door_rebuilds_a_stale_installed_door(tmp_path, monkeypatch):
-    assert _run_install_warm_door(monkeypatch, tmp_path, verdict_status="stale") == [False]
-
-
-def test_install_warm_door_leaves_a_current_door_unbuilt(tmp_path, monkeypatch):
-    assert _run_install_warm_door(monkeypatch, tmp_path, verdict_status="ok") == []
-
-
-def test_install_warm_door_failed_stale_rebuild_is_an_advisory_not_a_crash(tmp_path, monkeypatch, capsys):
-    calls = _run_install_warm_door(
-        monkeypatch, tmp_path, verdict_status="stale", rebuild_exc=SystemExit(1)
-    )
-    assert calls == [False]
-    assert "stale door rebuild failed" in capsys.readouterr().err

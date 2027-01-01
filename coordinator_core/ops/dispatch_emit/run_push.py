@@ -43,7 +43,7 @@ def nudge_push(
         branch = branch or head_branch(worktree_root)
         if not branch:
             return _result("not_pushed", "detached or unresolvable HEAD")
-        from coordinator_core.hooks.auto_push import branch_gate
+        from coordinator_core.git.push_policy import branch_gate
 
         ok, _ = branch_gate(branch, str(worktree_root))
         if not ok:

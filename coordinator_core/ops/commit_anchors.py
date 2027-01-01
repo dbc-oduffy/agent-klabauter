@@ -28,7 +28,7 @@ Negative-spec — the key is `Deliverable-Id:`, NEVER `Deliverable:`. This op an
 SAME deliverable FK, and until 2026-07-28 they spelled it two different ways. git's
 `%(trailers:key=X)` filter is an EXACT key match, not a prefix match, so every consumer
 in the fleet — agent-klabauter's own `coverage.py` DAG attribution and `close_out_and_stamp`, and
-Example-retrieval-repo's `workstate_store` ingest — read `Deliverable-Id` and silently saw nothing
+project-rag's `workstate_store` ingest — read `Deliverable-Id` and silently saw nothing
 from this op's four `Deliverable:`-stamped commits. Sibling naming is the tell: id-valued
 keys carry the `-Id` suffix (`Plan-Id:`, `Session-Id:`); the bare `Plan:` is the path.
 

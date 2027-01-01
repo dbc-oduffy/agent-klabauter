@@ -144,7 +144,7 @@ def _cdr_repo_root_from_plugin_root_candidate(candidate: str) -> str:
 
     Single-sourced (state/debt-backlog/2026-08-08-three-divergent-copies-of-
     the-plugin-roo-8d584d3b90d3.yaml): delegates to coordinator_core.
-    _content_root_primitive.repo_root_from_plugin_root_candidate(), the same
+    data_root.repo_root_from_plugin_root_candidate(), the same
     engine helper coordinator_registry.py's wrapper delegates to. This
     copy's historical shape is reproduced via keyword args so behaviour is
     unchanged: drive_root_guard="normpath", basename_compare="casefold",
@@ -170,7 +170,7 @@ def _cdr_repo_root_from_plugin_root_candidate(candidate: str) -> str:
     import cc_invoke
 
     cc_invoke.ensure_engine_on_path(__file__)
-    from coordinator_core._content_root_primitive import repo_root_from_plugin_root_candidate
+    from coordinator_core.data_root import repo_root_from_plugin_root_candidate
 
     return repo_root_from_plugin_root_candidate(
         candidate,

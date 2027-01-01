@@ -2675,7 +2675,7 @@ _DEFAULT_HEADER_LINE = "BLOCKED: Bash outside allowlist."
 #: header, and TWO sessions across nineteen days went looking for the
 #: executor in `_helpers._CONFINED_FINDINGS_AGENTS` -- the one set that
 #: cannot contain it, because leg 3 never names a type anywhere. The report
-#: (`2026-08-20-example-retrieval-repo-em-executor-confined-under-the-reviewer-
+#: (`2026-08-20-project-rag-em-executor-confined-under-the-reviewer-
 #: allowlist.md`) was accurate the whole time and read as unreproducible.
 #:
 #: These REPLACE the header rather than adding a line, so the prose byte

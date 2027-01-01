@@ -83,7 +83,7 @@ restore step, never to standalone CLI-mode resolution — it retired with
 sourced mode, not silently dropped.
 
 Public contract surface: CLI entrypoint (this file) and env-var overrides
-are stable. Peer repos (example-retrieval-repo, example-retrieval-repo-ue-addon,
+are stable. Peer repos (project-rag, project-rag-ue-addon,
 Example-game-workbench-repo) bind here via an out-of-tree entry shim rather than
 each vendoring a cache-glob fallback.
 Spec backlink: coordinator-content-repo:pln-collapse-the-resolvers-into-on-f1120f § C2

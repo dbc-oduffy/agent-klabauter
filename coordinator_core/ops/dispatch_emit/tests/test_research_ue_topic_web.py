@@ -8,7 +8,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import research_emit as re_
 from coordinator_core.ops.dispatch_emit import ue_research_route as ue_route_module
 
-ROUTE = {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
+ROUTE = {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"}
 HAIR = (
     "Research fine-grained hair sub-type labelling from single photos, feeding hsvc-02 "
     "(example-game-workbench-repo, indexed into the ue-addon research band). Use the internet, OSS repos and NotebookLM."

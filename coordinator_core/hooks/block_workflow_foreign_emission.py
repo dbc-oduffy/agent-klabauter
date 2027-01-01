@@ -67,8 +67,8 @@ REMEDIATION STRING NAMES THE S1-SHIPPED LAUNCHER (per this row's own body):
 own `_emitter_invocation`/`_emitter_root_candidates` (a `CLAUDE_PLUGIN_ROOT`/
 pointer-probing `python3 <path>` prefix) is REPLACED with
 `_emitter_launcher_invocation`, which names
-`<settings-home>/bin/emit-dispatch-workflow` — the launcher
-`scripts/setup.py` writes for every warm-allowlisted entrypoint (this
+`<settings-home>/bin/emit-dispatch-workflow` — the command
+`agent-klabauter install` provides there (this
 package's own W4-C9 arrival record and S1-C9's "Register slice 1" row). No
 on-disk probing is needed: `coordinator_core._settings_home.settings_home()`
 resolves the same settings-home root the launcher itself lives under,

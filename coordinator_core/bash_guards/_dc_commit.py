@@ -1850,7 +1850,7 @@ def _bt_commit_has_amend_flag(seg_tokens: List[str]) -> bool:
     different pathspec state, and neither can assume the other's
     precondition:
 
-    - The amend-ownership gate (example-retrieval-repo-em cross-repo memo, 2026-08-15,
+    - The amend-ownership gate (project-rag-em cross-repo memo, 2026-08-15,
       Finding 2) calls this BEFORE the explicit-pathspec early return, so a
       `True` here may still carry `--only` or an explicit `-- <paths>` --
       pathspec scoping bounds which files change, not whose commit
@@ -1922,7 +1922,7 @@ def _bt_commit_sweeping_scope_operands(
     A message that says "names no scope" at `git commit -m x -- state/` is
     false about that command, and the operator who reads it concludes the
     parser failed rather than that their directory is the problem (two
-    independent field reports: example-retrieval-repo-em 2026-09-02, coordinator-content-repo-em
+    independent field reports: project-rag-em 2026-09-02, coordinator-content-repo-em
     2026-09-04). `--only` with no visible operand sweeps too and has no
     operand to name, so it yields an empty list and the caller falls back to
     naming the flag.
@@ -2411,7 +2411,7 @@ def check_git_commit_safe_commit_advise(
     advisory -- `_record_probe_fail_open`, and the bug row its docstring
     cites.
 
-    AMEND GATE (example-retrieval-repo-em cross-repo memo, 2026-08-15): a segment
+    AMEND GATE (project-rag-em cross-repo memo, 2026-08-15): a segment
     carrying `--amend` is checked for HEAD ownership FIRST, ahead of the
     explicit-pathspec early return above -- a scoped `--amend -- <paths>`
     bounds which files change but still overwrites whatever commit is at
@@ -2505,7 +2505,7 @@ def check_git_commit_safe_commit_advise(
         # (`git commit -h && git commit -m x`) still gets every predicate.
         if _bt_commit_is_noop_invocation(seg_tokens):
             continue
-        # Amend-ownership gate (example-retrieval-repo-em cross-repo memo, Finding 2):
+        # Amend-ownership gate (project-rag-em cross-repo memo, Finding 2):
         # evaluated BEFORE the explicit-pathspec early return below, so a
         # SCOPED amend (`--amend --only -- <paths>`) no longer exits this
         # check silently -- pathspec scoping bounds which FILES change, it
@@ -2618,7 +2618,7 @@ def check_git_commit_safe_commit_advise(
         # is a whole subtree, and both overwrite HEAD wholesale. The
         # remediation below must say the amend-specific thing rather than
         # the scoped-new-commit shape, which does not amend anything (DoE
-        # cross-repo memo, example-retrieval-repo-em, 2026-08-15, "amend has no safe
+        # cross-repo memo, project-rag-em, 2026-08-15, "amend has no safe
         # helper and the scope advisory reads generic", Findings 2-3). This
         # branches on TEXT ONLY -- the deny/advisory/allow decision above is
         # unchanged.
@@ -2658,7 +2658,7 @@ def check_git_commit_safe_commit_advise(
         # -- <paths>` -- character-for-character the command it just refused.
         # An operator reading "names no scope" at a command that names one
         # concludes the parser failed and starts permuting spellings, which
-        # is what both field reports describe (example-retrieval-repo-em 2026-09-02,
+        # is what both field reports describe (project-rag-em 2026-09-02,
         # coordinator-content-repo-em 2026-09-04; the second reproduced it by calling this
         # function directly, no dispatcher and no `cd` prefix, so the
         # offer-git-c short-circuit is not the cause and reordering the chain

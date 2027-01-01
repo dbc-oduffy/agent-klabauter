@@ -4,7 +4,7 @@ apply() reads and writes one config file: the delimited managed block in $CODEX_
 It never writes hooks.json (wiring is DoE's, and an edit would break
 Codex's hook-hash trust) and never touches a live foreign entry of either name: when one exists the
 pair is reported present (both, same urls) or drift, and config.toml is left byte-identical.
-A block that still holds the retired example-retrieval-repo entry is rewritten in place; a live foreign example-retrieval-repo entry
+A block that still holds the retired project-rag entry is rewritten in place; a live foreign project-rag entry
 stays, with a note. A url-less entry of any of the three names whose absolute launcher path is missing is dead: it is
 replaced by the managed block after the prior file is saved beside config.toml as config.toml.bak-<stamp>.
 Everything outside the managed block is preserved byte for byte.

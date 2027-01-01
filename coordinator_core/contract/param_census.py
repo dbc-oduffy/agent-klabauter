@@ -408,10 +408,7 @@ def _files(root: Path) -> Iterator[Path]:
 
 
 def scan_callers(roots: Iterable[Path], ops: set) -> dict[str, list[dict]]:
-    """Return op -> [{file, line, keys}] for literal request sites under *roots*.
-
-    Keys starting with an underscore are transport and are left out.
-    """
+    """Return op -> [{file, line, keys}] for literal request sites under *roots*."""
     found: dict[str, dict[tuple, set]] = {}
     for root in roots:
         root = Path(root).resolve()
@@ -424,9 +421,8 @@ def scan_callers(roots: Iterable[Path], ops: set) -> dict[str, list[dict]]:
                 continue
 
             def emit(op: str, line: int, keys: list, _file: str = path.as_posix()) -> None:
-                sent = {k for k in keys if not k.startswith("_")}
-                if op in ops and sent:
-                    found.setdefault(op, {}).setdefault((_file, line), set()).update(sent)
+                if op in ops and keys:
+                    found.setdefault(op, {}).setdefault((_file, line), set()).update(keys)
 
             if path.suffix != ".py":
                 _scan_text(text, 1, emit, methods=True)

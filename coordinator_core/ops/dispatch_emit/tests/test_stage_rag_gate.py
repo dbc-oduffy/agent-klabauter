@@ -1,4 +1,4 @@
-"""dispatch.stage_rag_gate: per-run, per-agent example-retrieval-repo use read from agent transcripts, armed by tier.
+"""dispatch.stage_rag_gate: per-run, per-agent project-rag use read from agent transcripts, armed by tier.
 
 A Codex caller absent from the Claude projects root has its gate evaluated. An unreadable transcript is `gate_evaluated: false`.
 """
@@ -568,7 +568,7 @@ def _write_rollout(env, monkeypatch, text, session_id=CODEX_SESSION):
 RAG_EXEC = "const r = await tools.mcp__project" + "_rag__project_symbol({symbol_name:'X'});"
 
 
-def test_codex_rollout_with_example_retrieval_repo_calls_is_ok_without_a_fire(env, monkeypatch):
+def test_codex_rollout_with_project_rag_calls_is_ok_without_a_fire(env, monkeypatch):
     _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=[RAG_EXEC + RAG_EXEC, "ls"],
                                               calls=["mcp__project-rag__project_file", "shell"]))
 
@@ -578,7 +578,7 @@ def test_codex_rollout_with_example_retrieval_repo_calls_is_ok_without_a_fire(en
     assert out["caller_store"] == "codex" and out["per_worker"][0]["agent_id"] == CODEX_SESSION
 
 
-def test_codex_rollout_with_zero_example_retrieval_repo_calls_is_rag_not_used(env, monkeypatch):
+def test_codex_rollout_with_zero_project_rag_calls_is_rag_not_used(env, monkeypatch):
     _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=["ls"], calls=["shell"]))
 
     out = env(session_id=CODEX_SESSION)

@@ -664,7 +664,7 @@ _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #: committing across the tree boundary: agent-klabauter's own sends land in the
 #: receiver's tree, never here, so the sender slug is by construction foreign
 #: (empirically: claude-central-em, coordinator-content-repo-em, example-cockpit-repo-em,
-#: example-retrieval-repo-em, example-market-data-repo-em, example-retrieval-repo-ue-addon-em,
+#: project-rag-em, example-market-data-repo-em, project-rag-ue-addon-em,
 #: example-game-repo-em, example-store-repo-em — never a agent-klabauter slug across all 602
 #: delivery commits in history).
 _FOREIGN_DELIVERY_SUBJECT_RE = re.compile(r"^cross-repo: deliver .+ memo from \S+$")

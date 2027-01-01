@@ -1369,7 +1369,7 @@ def _cf_ready_to_fire_no_unresolved_blocked_by(fm: dict) -> ErrorDict | None:
                 # (_cf_awaiting_gate_not_pickup_ready). Naming only this field's fix
                 # hands the author a record that refuses again on the next write for a
                 # rule that was not violated until they took this advice — reported by
-                # example-retrieval-repo as three edits for one semantic change. A remedy that
+                # project-rag as three edits for one semantic change. A remedy that
                 # implies further co-required changes states the whole resulting state.
                 gate_remedy = 'set deployment_state=awaiting_gate'
                 if fm.get('pickup_ready') is True:
@@ -1491,7 +1491,7 @@ _ROADMAP_BATON_KINDS = frozenset(kind_values_for_canonical('roadmap-baton'))
 #: `gate_eval`'s dangling-`blocked_by` treatment rather than inventing a mode.
 #: Do not re-add a presence gate here as a stand-in for it.
 #:
-#: WHAT IT UNBLOCKS, measured: example-retrieval-repo-ue-addon had 65 files failing
+#: WHAT IT UNBLOCKS, measured: project-rag-ue-addon had 65 files failing
 #: `lint-frontmatter --strict-refs`, every one of them on `roadmap_id`, blocking
 #: that repo's /workweek-complete; and its rqsi-01..rqsi-08 batons are every one
 #: `session-handoff` or `spinoff` carrying roadmap_id with no `wave`, so the
@@ -4780,7 +4780,7 @@ def _memo_cf_disposition_superseded_requires_companions(fm: dict) -> ErrorDict |
     retroactively invalidate the existing corpus — additive-only, same discipline
     as _memo_cf_kind_enum).
 
-    Spec: cross-repo/inbox/2026-08-12-example-retrieval-repo-em-git-index-lock-reaper.md —
+    Spec: cross-repo/inbox/2026-08-12-project-rag-em-git-index-lock-reaper.md —
     actioned with a `negotiate` disposition later reversed by PM ruling within the
     hour, with no prior mechanism to record the reversal without silently
     overwriting the original actioned_note.
@@ -6964,7 +6964,7 @@ def _fold_quoted_continuation(
     space, a blank line folds to a newline. Without this the restricted parser
     ends the value at the first newline and reads every following `word: text`
     line as a KEY — so a correct record reports phantom additional properties
-    (coordinator-content-repo-em memo, example-retrieval-repo-ue-addon F15) and every reader of the
+    (coordinator-content-repo-em memo, project-rag-ue-addon F15) and every reader of the
     value gets it truncated with its opening quote still attached.
 
     Negative-spec: a scalar left unterminated by the end of the block, or by a

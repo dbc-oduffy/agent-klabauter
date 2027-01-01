@@ -658,17 +658,6 @@ _ALLOWLIST: dict[str, str] = {
     # C12, DR-365: the `.ps1` leg it gated is deleted with it). Its
     # exemption entry is removed, not left stale, per
     # `test_allowlist_has_no_stale_entries` below.
-    "coordinator_install_entry.py": (
-        "EXEMPT: pure delegation. Its one flagged call spawns the installer "
-        "declared in `docs/install/agent-install-manifest.json` "
-        "(`standalone_setup_script`) and does nothing else — it resolves the "
-        "script, appends the contract's own flags plus operator passthrough, "
-        "and returns the child's exit code. Every write belongs to the "
-        "declared installer, which is where the WRITE_SURFACE clause belongs; "
-        "declaring the spawner's writes here would duplicate the child's "
-        "surface at a site that cannot know what the child writes, and would "
-        "go stale the moment the manifest repoints at a different installer."
-    ),
     "path_resolution_report.py": (
         "EXEMPT: read-only probes. Both flagged spawns are PATH-resolution "
         "and exec-proof checks — `command -v <name>` under a login shell, "

@@ -1,7 +1,7 @@
 """Renders the generated atlas tables (connectivity matrix, file-index block, fingerprints) from structure.json.
 
 Formatting only: no spawn, no rag call, no derivation. Output is a function of the structure,
-`today` and the example-retrieval-repo store's SCIP ids (one read-only query, via `anchors.symbols_in`);
+`today` and the project-rag store's SCIP ids (one read-only query, via `anchors.symbols_in`);
 keys are sorted and newlines are LF.
 """
 from __future__ import annotations
@@ -151,7 +151,7 @@ def _block_text(
 
 def _anchored(repo_root: Path | str, structure: dict[str, Any]) -> dict[str, Any]:
     """`structure` with each system's `symbols` filled from the files the file-index maps to it
-    (`{path, qualified_name, sym}`, SCIP ids example-retrieval-repo indexed); a system with none stays bare."""
+    (`{path, qualified_name, sym}`, SCIP ids project-rag indexed); a system with none stays bare."""
     need = structure["needs"]["file-index"]
     if not need["covered"] or not structure["systems"]:
         return structure

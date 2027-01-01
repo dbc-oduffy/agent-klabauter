@@ -52,7 +52,7 @@ not it"). The whole file set is re-derived by `_discover_guard_files()`
 on every run.
 
 SCAN ROOTS (2026-08-10 widening, cross-repo memo
-``2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-without-reading-
+``2026-08-10-project-rag-em-close-out-stamps-implemented-without-reading-
 the-ac-table.md`` item 2) -- this originally scanned ONLY `bash_guards/`,
 so a hand-written unlock/bypass instruction in `write_guards` (this
 package's sibling, also `CLASS`-carrying, also PreToolUse-hook-registered)

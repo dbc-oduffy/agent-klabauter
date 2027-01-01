@@ -1,6 +1,6 @@
 """Tree-walk census: one `git ls-files` bucketed by the atlas's census_buckets.
 
-The census-shaped producer the consume gate uses when example-retrieval-repo is present; `census_shape` pins the shape.
+The census-shaped producer the consume gate uses when project-rag is present; `census_shape` pins the shape.
 """
 from __future__ import annotations
 

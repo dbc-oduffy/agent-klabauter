@@ -191,7 +191,7 @@ _DISPATCHED = (
     "posix-invocation-detect",
     "preuse-workflow-args-inline",
     "project-orientation",
-    "example-retrieval-repo-detect",
+    "project-rag-detect",
     "receiver-state-sensor",
     "record-askuserquestion-answer",
     "repin-cloud-engine-root",

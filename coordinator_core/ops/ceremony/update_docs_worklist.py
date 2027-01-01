@@ -565,7 +565,7 @@ def _bound_output(out: dict) -> dict:
 
 
 def _anchor_worklist_symbols(root: Path, worklist: list[dict[str, Any]]) -> None:
-    """Emit `symbols` (`{path, qualified_name, sym}`, SCIP id example-retrieval-repo indexed) on each
+    """Emit `symbols` (`{path, qualified_name, sym}`, SCIP id project-rag indexed) on each
     `doc_drift_review` row for its changed source paths, and give any other row's bare symbol entry
     its `sym`; unresolved entries stay bare. Opens the store only when a row has paths or symbols."""
     from coordinator_core.symbol_knowledge import anchors

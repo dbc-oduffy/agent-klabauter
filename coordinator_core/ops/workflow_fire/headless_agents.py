@@ -61,8 +61,8 @@ def _claude_rag_grant(prompt: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """`(allowed, disallowed)` code-index grant for a claude worker given `prompt`.
 
     A marked prompt names every repo-reaching tool as disallowed: a permissive permission mode would
-    otherwise let an ungranted one through. It also disallows the shell commands that run example-retrieval-repo.
-    Its grant is empty on a box that serves only the servers example-retrieval-repo is split into.
+    otherwise let an ungranted one through. It also disallows the shell commands that run project-rag.
+    Its grant is empty on a box that serves only the servers project-rag is split into.
     """
     if code_lookup.marked_commit(prompt) is None:
         return served_tools((*CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS)), ()

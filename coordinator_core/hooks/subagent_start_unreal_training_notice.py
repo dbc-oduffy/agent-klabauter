@@ -48,7 +48,7 @@ def addon_path(filename: str) -> str:
 
 
 def notice(cwd: str) -> str:
-    """One pointer line: the addon file path when installed, else the example-retrieval-repo query; "" when the repo does not declare unreal-engine."""
+    """One pointer line: the addon file path when installed, else the project-rag query; "" when the repo does not declare unreal-engine."""
     from coordinator_core.ue_project_detection import declared_ue
 
     root = _repo_root(cwd)

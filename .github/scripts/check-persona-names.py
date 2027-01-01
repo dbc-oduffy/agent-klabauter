@@ -155,7 +155,6 @@ BANNED: list[tuple[str, re.Pattern[str]]] = [
     ("fleet codename", re.compile(_tok("opti", "con"), re.IGNORECASE)),
     ("fleet codename", re.compile(_tok("holo", "deck"), re.IGNORECASE)),
     ("fleet codename", re.compile(_tok("del", r"phi(?:pro)?"), re.IGNORECASE)),
-    ("fleet codename", re.compile(rf"{_LEAD}project[-_ ]rag(?![A-Za-z0-9])", re.IGNORECASE)),
     # trap: no pattern here bans the doctrine-repo name or bare `DoE`; the
     # sibling's own public mirror ships both. Do not add one without a new
     # ruling naming this file.
@@ -466,7 +465,8 @@ PROTECTED_LITERALS = (
     "project_rag_abort_banner.py",
     "snippets/project-rag-preamble.md",
     "hooks.project_rag_abort_banner",
-    "hooks.project_rag_detect",
+    '"hooks.project_rag_detect"',
+    "\nhooks.project_rag_detect",
     "project-rag-preamble",
     "project-rag-context-builder",
     'SOURCE_SETTING: &str = "repos.project_makima"',

@@ -1289,7 +1289,7 @@ def test_runtime_status_names_the_servers_when_entries_are_operator_owned(runtim
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     text = out.getvalue()
     assert "Codex runtime: this-repo and reference-library MCP drift" in text
-    assert "Codex runtime: this-repo and reference-library MCP entries are operator-owned and left as found; confirm they reach example-retrieval-repo" in text
+    assert "Codex runtime: this-repo and reference-library MCP entries are operator-owned and left as found; confirm they reach project-rag" in text
     assert "Codex runtime enrolled; this-repo and reference-library MCP entries unverified" in text
     config = _codex_toml_beside(hp).read_text(encoding="utf-8")
     assert foreign in config and "coordinator-managed mcp_servers.project-rag" not in config
@@ -6724,7 +6724,7 @@ def test_agy_enrollment_exits_7_unless_the_native_registration_is_effective(agy_
         assert "registration not effective" in out.getvalue()
 
 
-def test_agy_enrollment_completes_over_a_differing_example_retrieval_repo_entry(agy_box, monkeypatch):
+def test_agy_enrollment_completes_over_a_differing_project_rag_entry(agy_box, monkeypatch):
     root, seen = agy_box
     from coordinator_core.install import host_install_agy as hia
     monkeypatch.setattr(hia, "apply", lambda *a, **k: types.SimpleNamespace(
@@ -7089,7 +7089,7 @@ def test_install_names_the_stale_launcher_replace_command_exits_0_and_a_failed_r
     rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
     launcher_lines = [line for line in out.splitlines() if line.startswith(f"STALE: {stale['launcher']}:") and "replace with: " in line]
     assert rc == 0 and len(launcher_lines) == 1, out
-    assert "replace with: " in launcher_lines[0] and launcher_lines[0].endswith("setup.py --i-am-agent --warm on"), out
+    assert "replace with: " in launcher_lines[0] and launcher_lines[0].endswith("replace with: agent-klabauter install"), out
     assert f"REFUSE: {stale['launcher']}" not in out, out
 
     real, calls = ui.installed_freshness, []
@@ -7951,7 +7951,7 @@ def _codex_config(runtime_box_home, body):
     return cfg
 
 
-def test_codex_enrollment_replaces_dead_foreign_example_retrieval_repo_entry(runtime_box):
+def test_codex_enrollment_replaces_dead_foreign_project_rag_entry(runtime_box):
     root, _ = runtime_box
     dead = (root.parent / "nonexistent" / "old" / "project-rag-mcp").as_posix()
     cfg = _codex_config(root.parent, f'[mcp_servers."project-rag"]\ncommand = "{dead}"\nargs = []\ntool_timeout_sec = 120\n')
@@ -7963,14 +7963,14 @@ def test_codex_enrollment_replaces_dead_foreign_example_retrieval_repo_entry(run
     assert list(cfg.parent.glob("config.toml.bak-*"))
 
 
-def test_codex_enrollment_keeps_a_live_foreign_example_retrieval_repo_entry_and_reports_it(runtime_box):
+def test_codex_enrollment_keeps_a_live_foreign_project_rag_entry_and_reports_it(runtime_box):
     root, _ = runtime_box
     original = '[mcp_servers."project-rag"]\nurl = "http://elsewhere:1/mcp"\n'
     cfg = _codex_config(root.parent, original)
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     text = out.getvalue()
-    assert text.rstrip().endswith("Codex runtime ready") and "example-retrieval-repo entry left in place" in text
+    assert text.rstrip().endswith("Codex runtime ready") and "project-rag entry left in place" in text
     assert original in cfg.read_text() and "[mcp_servers.this-repo]" in cfg.read_text()
 
 

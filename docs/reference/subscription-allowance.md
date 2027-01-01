@@ -3,8 +3,9 @@
 `subscription-allowance` reads what is left of every model subscription on this box (Claude, Codex, Agy, Muse, Grok,
 Mistral Vibe) and logs it. The launchers use the log to start Codex or Grok under one of several logins.
 
-`scripts/setup.py` puts the program in `<settings home>/subscriptions/bin/` and has the OS run `sample` every
-20 minutes. The job starts no model turn and uses no allowance.
+`agent-klabauter install` provides `subscription-allowance`. No scheduled job of the OS asks: the resident server's
+clock runs `allowance.sample`, which asks a login only when somebody used it since its last answer and that
+answer is older than 20 minutes. Asking starts no model turn and uses no allowance.
 
 | Command | Does |
 |---|---|

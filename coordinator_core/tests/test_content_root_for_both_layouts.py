@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core._content_root_primitive import repo_root_from_plugin_root_candidate
-from coordinator_core.data_root import content_root_for
+from coordinator_core.data_root import content_root_for, repo_root_from_plugin_root_candidate
 
 
 def _private_tree(root: Path) -> Path:

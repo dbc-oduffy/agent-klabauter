@@ -1,10 +1,10 @@
-"""Disk-only detector and plan for registering the fleet's repos with example-retrieval-repo.
+"""Disk-only detector and plan for registering the fleet's repos with project-rag.
 
-Registration and indexing run through example-retrieval-repo's own CLI under its pinned
+Registration and indexing run through project-rag's own CLI under its pinned
 interpreter. The extractor install targets that interpreter and `coordinator.python`.
-This module only reads (machine-local keys, example-retrieval-repo's `projects.json`, a
+This module only reads (machine-local keys, project-rag's `projects.json`, a
 depth-capped extension census) and starts no process; it never writes rag's store.
-`detect_example_retrieval_repo()` returning None means the caller stays silent.
+`detect_project_rag()` returning None means the caller stays silent.
 """
 from __future__ import annotations
 
@@ -44,14 +44,14 @@ _NATIVE_LANGUAGES = {".py": "python"}
 
 @dataclass(frozen=True)
 class RagInstall:
-    """A usable example-retrieval-repo: its checkout root and pinned interpreter."""
+    """A usable project-rag: its checkout root and pinned interpreter."""
 
     root: Path
     interpreter: str
 
 
-def detect_example_retrieval_repo() -> RagInstall | None:
-    """The example-retrieval-repo on this box, or None when `repos.project_rag` is unset, its root
+def detect_project_rag() -> RagInstall | None:
+    """The project-rag on this box, or None when `repos.project_rag` is unset, its root
     is missing, or no pinned interpreter resolves."""
     try:
         from coordinator_core.install.provisioned_interpreter import resolve_provisioned_interpreter
@@ -59,9 +59,9 @@ def detect_example_retrieval_repo() -> RagInstall | None:
         resolved = resolve_provisioned_interpreter()
     except Exception:  # noqa: BLE001 -- detection never raises; absence is silent
         return None
-    if not resolved.path or not resolved.example_retrieval_repo_root:
+    if not resolved.path or not resolved.project_rag_root:
         return None
-    root = Path(resolved.example_retrieval_repo_root)
+    root = Path(resolved.project_rag_root)
     if not root.is_dir():
         return None
     return RagInstall(root=root, interpreter=resolved.path)
@@ -76,7 +76,7 @@ def _canon(path: str | Path) -> Path:
 
 def fleet_repo_roots() -> dict[str, Path]:
     """Slug -> root for every existing machine-local `repos.*` checkout, one entry per
-    distinct directory (first key wins), example-retrieval-repo's own repo included."""
+    distinct directory (first key wins), project-rag's own repo included."""
     try:
         from coordinator_core import machine_resolver
 
@@ -106,7 +106,7 @@ def _registry_path() -> Path:
 
 
 def registered_roots(rag: RagInstall) -> set[Path]:
-    """Roots in example-retrieval-repo's `projects.json` (`sources[].path`); missing or unreadable => empty."""
+    """Roots in project-rag's `projects.json` (`sources[].path`); missing or unreadable => empty."""
     try:
         data = json.loads(_registry_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -127,7 +127,7 @@ def unregistered_repos(rag: RagInstall) -> list[tuple[str, Path]]:
 
 def remedy_line(slug: str) -> str:
     """Runnable one-line defect report for an unregistered repo."""
-    return f"unregistered with example-retrieval-repo: {slug} — fix: python scripts/setup.py"
+    return f"unregistered with project-rag: {slug} — fix: agent-klabauter install"
 
 
 def fleet_languages(roots) -> set[str]:

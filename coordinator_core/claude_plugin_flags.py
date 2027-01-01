@@ -32,7 +32,7 @@ def registered_coordinator_dir() -> Optional[str]:
     """The coordinator folder of this box's registered checkout, private tree or published flat copy; None where
     none resolves. Starts no process and never raises."""
     try:
-        from coordinator_core._content_root_primitive import content_root_for
+        from coordinator_core.data_root import content_root_for
         from coordinator_core.content_root import read_content_root
 
         folder = content_root_for(read_content_root())

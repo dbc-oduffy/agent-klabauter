@@ -87,6 +87,21 @@ def test_the_clock_begins_at_ready_and_is_not_reset_by_duplicate_delivery(repo, 
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("verdict", [(True, "stable-pid"), (False, "recency-window"), (False, "recency-window-mtime")])
+def test_an_owner_that_may_be_there_is_told_once_and_nothing_starts(repo, ready, monkeypatch, verdict):
+    from coordinator_core.session import liveness
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: verdict)
+    _, folder = _paths(repo, ready)
+    origin = json.loads(_one(folder).read_bytes())["ready_at"]
+    calls, before = _fires(monkeypatch), _notes()
+    for later in (901, 1801, 7200):
+        _tick(monkeypatch, origin + later)
+    assert not calls and _one(folder)
+    told = _notes()[len(before):]
+    assert len(told) == 1 and ready in told[0]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows spells one drive two ways")
 def test_a_sweep_that_spells_the_drive_in_the_other_case_starts_the_run(repo, ready):
     before = _notes()

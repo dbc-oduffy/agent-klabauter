@@ -69,7 +69,7 @@ def test_served_with_root_uproject(tmp_path, addon):
     assert uef.ue_engine_facts_clause(str(_repo(tmp_path, uproject="Foo.uproject"))) == uef.CLAUSE
 
 
-def test_empty_without_example_retrieval_repo_index(tmp_path, addon):
+def test_empty_without_project_rag_index(tmp_path, addon):
     repo = _repo(tmp_path, index=False, uproject="Foo.uproject")
     assert uef.ue_engine_facts_clause(str(repo)) == ""
 

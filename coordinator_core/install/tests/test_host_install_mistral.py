@@ -201,21 +201,21 @@ def test_check_mode_writes_nothing(tmp_path: Path) -> None:
 def test_block_of_the_single_server_is_rewritten_in_place(tmp_path: Path) -> None:
     _file(tmp_path).parent.mkdir()
     _file(tmp_path).write_text(
-        '# mine\n# >>> coordinator-managed mcp_servers example-retrieval-repo >>>\n[[mcp_servers]]\nname = "project-rag"\n'
+        '# mine\n# >>> coordinator-managed mcp_servers project-rag >>>\n[[mcp_servers]]\nname = "project-rag"\n'
         'transport = "streamable-http"\nurl = "http://127.0.0.1:8767/mcp"\n'
-        "# <<< coordinator-managed mcp_servers example-retrieval-repo <<<\n[tail]\nk = 1\n")
+        "# <<< coordinator-managed mcp_servers project-rag <<<\n[tail]\nk = 1\n")
     assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
     text = _file(tmp_path).read_text()
     assert text == f"# mine\n{him.render_block(him.expected_url({}))}[tail]\nk = 1\n"
     assert _urls(tomllib.loads(text)) == {n: f"http://127.0.0.1:8767/mcp/{n}" for n in NAMES}
 
 
-def test_foreign_example_retrieval_repo_entry_stays_beside_the_new_block_with_a_note(tmp_path: Path) -> None:
+def test_foreign_project_rag_entry_stays_beside_the_new_block_with_a_note(tmp_path: Path) -> None:
     pre = '[[mcp_servers]]\nname = "project-rag"\nurl = "http://127.0.0.1:9999/mcp"\n'
     _file(tmp_path).parent.mkdir()
     _file(tmp_path).write_text(pre)
     r = him.apply(tmp_path, _env(tmp_path))
-    assert r.mcp == him.MCP_WRITTEN and any("example-retrieval-repo entry left in place" in n for n in r.notes)
+    assert r.mcp == him.MCP_WRITTEN and any("project-rag entry left in place" in n for n in r.notes)
     assert _file(tmp_path).read_text() == f"{pre}\n{him.render_block(him.expected_url({}))}"
 
 

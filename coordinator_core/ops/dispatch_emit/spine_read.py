@@ -1111,7 +1111,7 @@ class UnknownDispositionError(SpineReadError):
     an operator marking finished rows reaches for a plausible word (`done`,
     `complete`, `shipped`), the schema rejects it, but nothing on the emit
     path validates and the row dispatches anyway. Observed outcome
-    (example-retrieval-repo-ue-addon, 2026-08-20): a wave map covering already-executed
+    (project-rag-ue-addon, 2026-08-20): a wave map covering already-executed
     chunks -- a well-intentioned reconciliation landing in the same place as
     no reconciliation at all, and worse than a stale-but-honest `open`
     because its author believes it was handled.

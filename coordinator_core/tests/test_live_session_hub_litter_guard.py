@@ -285,3 +285,23 @@ def test_an_inherited_server_route_does_not_disable_the_queue_redirect(
     assert _output_root_override() is None
     cc_conftest._drop_inherited_execution_route()
     assert _output_root_override() == str(tmp_path)
+
+
+def test_the_litter_listing_reads_sessions_without_persisting_their_folder_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.session import host_session_registry as registry
+
+    hub = tmp_path / "hub"
+    (hub / "test-c8-litter").mkdir(parents=True)
+    home = tmp_path / "settings"
+    (home / "host-sessions" / "codex").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setattr(registry, "_FOLDER_STATE", {})
+
+    assert "test-c8-litter" in cc_conftest._preexisting_hub_litter_mtimes(str(hub))
+    assert not list(home.glob("cache/host-session-folder-state-*"))
+
+    registry._FOLDER_STATE.clear()
+    registry.snapshot()
+    assert (home / "cache" / "host-session-folder-state-codex.json").is_file()

@@ -61,7 +61,7 @@ def _pipeline_content_root() -> Path:
     Mirrors `dispatch_emit.op._pipeline_content_root` without importing `op`, which would put
     this module in the fleet-record reader closure.
     """
-    from coordinator_core._content_root_primitive import content_root_for
+    from coordinator_core.data_root import content_root_for
     from coordinator_core.content_root import read_content_root
     from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
 

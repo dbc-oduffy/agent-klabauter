@@ -25,10 +25,6 @@ _ADOPTION_CALLS = frozenset({"spawn_in_capped_job", "guarded_child_env"})
 
 # module (repo-relative posix) -> why an uncapped pytest spawn there is safe.
 EXEMPT: dict[str, str] = {
-    "coordinator_core/benchmarks/spawn_guard_overhead.py": (
-        "falsifier benchmark: launches inside its own Job Object (ActiveProcessLimit) with the "
-        "guard env resolved dynamically, so it cannot call the adoption helpers by name"
-    ),
     "coordinator_core/bash_guards/_test_run_admission.py": "builds the argv the guard compares; starts nothing",
     "coordinator_core/benchmarks/process_load_workload.py": "benchmark: one run of the fixed PYTEST_FILES list",
 }

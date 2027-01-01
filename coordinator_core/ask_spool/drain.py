@@ -4202,7 +4202,8 @@ def _handle_never_launched(
 ) -> None:
     """One in-window candidate: stamp a found warp run, else notice and refire (or close when it cannot be refired).
 
-    A run held by `run.hold`, or one a fire already executed (its run-stage can still read `minted`), is left alone."""
+    A run held by `run.hold`, or one a fire already executed (its run-stage can still read `minted`), is left alone.
+    While the Claude Code session that asked may still be there, it is told once to start the run; nothing is started."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, ask_warp_run, record_dir, stamp_run_stage_at
 
     rd = record_dir(root, run_id)
@@ -4249,6 +4250,16 @@ def _handle_never_launched(
         if _close_never_launched(root, run_id, reason, bound_sizing=True):
             counts["closed"] += 1
             _notify_never_launched(root, owner, run_id, age, "unrefirable")
+        return
+    if not proof and owner and handoff_watch._may_be_there(root, str(owner)):
+        from coordinator_core.ops.workflow_fire.native_route import minted_start_command
+
+        counts["never_launched"] += 1
+        if not state.get("told"):
+            text = (f"Run {run_id} waits for its session, and the engine does not start it while that session lives. "
+                    f"Start it with {minted_start_command(run_id)}.")
+            if handoff_start.notify(root, run_id, str(owner), "kept", text):
+                _write_json_file(rd / _NEVER_LAUNCHED_FILE, {**state, "told": now})
         return
     if float(state.get("fire_next_at") or 0.0) > now:
         counts["never_launched"] += 1

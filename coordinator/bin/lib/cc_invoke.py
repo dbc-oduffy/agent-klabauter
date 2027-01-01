@@ -1437,7 +1437,7 @@ def _announce_repinned_engine_twin(report: "ProvenanceReport") -> None:
         sys.stderr.write(
             f"engine split: coordinator_core bound from '{report.imported_file}', dispatch "
             f"root is '{report.engine_root}' -- evaluating on the bound copy; "
-            "re-run scripts/cloud_setup.py to repoint the interpreter's .pth at the engine link\n"
+            "re-run `agent-klabauter cloud-setup` to repoint the interpreter's .pth at the engine link\n"
         )
     except Exception:
         return

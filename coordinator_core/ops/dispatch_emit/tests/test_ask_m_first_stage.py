@@ -31,10 +31,10 @@ _ALLOWED_PRE_EXECUTE_HALTS = {"usage_limit", "refusal", "design-review", "parked
 # Failure halts of the scout, delivery, plan and build stages; none is a PM detent.
 _ALLOWED_PRE_EXECUTE_HALTS |= {
     "needs_context", "scout_no_shell_call", "exec_refused", "incomplete", "reviewer_unready",
-    "no_dispatchable_executor", "ledger-check", "stage_agent_refused", "example_retrieval_repo_not_serving", "ue_corpus_gap",
+    "no_dispatchable_executor", "ledger-check", "stage_agent_refused", "project_rag_not_serving", "ue_corpus_gap",
 }
 # Helpers whose halt kind comes from an op reply, so the script holds no literal for it.
-_RELAYED_HALT_KINDS = {"_ragGate": {"example_retrieval_repo_not_serving", "ue_corpus_gap"}}
+_RELAYED_HALT_KINDS = {"_ragGate": {"project_rag_not_serving", "ue_corpus_gap"}}
 _HALT_KIND = r"""halted: ['"]([\w-]+)['"]"""
 
 

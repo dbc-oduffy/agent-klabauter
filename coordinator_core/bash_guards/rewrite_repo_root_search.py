@@ -249,7 +249,7 @@ def check(payload: Dict[str, Any]) -> Any:
 
 
 def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any:
-    from coordinator_core.bash_guards._rewrite_support import _example_retrieval_repo_hint
+    from coordinator_core.bash_guards._rewrite_support import _project_rag_hint
     from coordinator_core.bash_guards.block_drive_root_new_dir_bash_write import _effective_cwd
     from coordinator_core.guard_messages.alternative_record import (
         AdaptableOffer,
@@ -280,7 +280,7 @@ def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any
         last = e
     if not (rewrote or advised):
         return None
-    rag_hint = _example_retrieval_repo_hint(payload) if payload.get("cwd") else ""
+    rag_hint = _project_rag_hint(payload) if payload.get("cwd") else ""
     if rag_hint:
         text = f"{rag_hint} Repo-root search walks untracked scratch and data trees."
         return AlternativeRecord(

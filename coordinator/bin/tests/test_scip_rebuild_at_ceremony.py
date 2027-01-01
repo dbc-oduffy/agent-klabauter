@@ -135,13 +135,13 @@ def test_stale_registry_pointer_falls_back_to_installed_cli(tool, monkeypatch, t
     assert str(stale) in result and str(installed) in result
 
 
-def test_registry_key_unresolved_skips_where_example_retrieval_repo_is_absent(tool, monkeypatch, tmp_path):
+def test_registry_key_unresolved_skips_where_project_rag_is_absent(tool, monkeypatch, tmp_path):
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (None, "registry key unset"))
     result = tool.run("merge-to-main", tmp_path)
     assert result == "scip-rebuild: skipped -- registry key unset"
 
 
-def test_registry_key_unresolved_is_a_defect_where_example_retrieval_repo_is_registered(tool, monkeypatch, tmp_path, capsys):
+def test_registry_key_unresolved_is_a_defect_where_project_rag_is_registered(tool, monkeypatch, tmp_path, capsys):
     registry = {"repos.project_rag": str(tmp_path)}
     monkeypatch.setattr(
         tool, "_resolve_registry_key", lambda key: (registry.get(key), None if key in registry else "unset")

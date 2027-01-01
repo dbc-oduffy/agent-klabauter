@@ -588,7 +588,7 @@ def build_fire_command(
     tool refuses a script outside its readable dirs. It is a grant, not a
     working directory; ``fire_workflow`` also spawns the child with
     ``cwd`` set to that same validated root. A repo there that sets
-    ``workflow_project_rag: off`` gets no example-retrieval-repo grant, and its
+    ``workflow_project_rag: off`` gets no project-rag grant, and its
     server is denied outright.
 
     ``-p`` is never omitted -- pinned by test, since that flag is the

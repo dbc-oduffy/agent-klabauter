@@ -1319,7 +1319,7 @@ def _tool_use(msg_id: str, name: str) -> str:
 
 @pytest.fixture
 def rag_env(tmp_path: Path, monkeypatch):
-    """A example-retrieval-repo-served repo plus a session whose Workflow workers' transcripts name `_RAG_RUN`; `add(n_calls)` adds one worker."""
+    """A project-rag-served repo plus a session whose Workflow workers' transcripts name `_RAG_RUN`; `add(n_calls)` adds one worker."""
     import json
 
     from coordinator_core.ops.dispatch_emit import rag_use
@@ -1383,7 +1383,7 @@ def test_tier_none_closes_and_commits_with_no_rag_use(repo, scratch, rag_env, mo
     assert "rag_use" not in out and "halted" not in out
 
 
-def test_close_with_a_worker_that_used_example_retrieval_repo_reports_ok_and_no_next_action(repo, scratch, rag_env):
+def test_close_with_a_worker_that_used_project_rag_reports_ok_and_no_next_action(repo, scratch, rag_env):
     rag_env(1)
     rag_env(2)
     out = _rag_close(repo, scratch)

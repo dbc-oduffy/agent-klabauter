@@ -846,7 +846,7 @@ def _shim_body(
         # copy of its text, so the test cannot drift from the rung it audits.
         f'[ "$SCRIPT" = "$_s0" ] || echo "[coordinator] NOTICE: {script_name} hook '
         'resolved via fallback $SCRIPT, not settings-home — install has drifted; '
-        'run scripts/setup.py" 1>&2\n'
+        'run agent-klabauter install" 1>&2\n'
         # Every rung above tests $SCRIPT with `[ -f ]` under git's MSYS `sh`,
         # which resolves a POSIX-absolute path like /c/Users/... happily. The
         # invoke line then hands that same string to a NATIVE python.exe, which
@@ -958,7 +958,7 @@ def _append_block(
         # `_have_py` so a total miss emits only the WARNING above, never both.
         f'_have_py "$_T" && [ "$_T" != "$_t0" ] && echo "[coordinator] NOTICE: '
         f'{script_name} hook resolved via fallback $_T, not settings-home — install '
-        'has drifted; run scripts/setup.py" 1>&2; '
+        'has drifted; run agent-klabauter install" 1>&2; '
         'case "$_T" in /?/*) _td="${_T#/}"; '
         '_T="${_td%%/*}:/${_td#*/}" ;; esac; '
         f'[ -n "$_PY" ] && _have_py "$_T" && {invoke_expr}; fi; }}'

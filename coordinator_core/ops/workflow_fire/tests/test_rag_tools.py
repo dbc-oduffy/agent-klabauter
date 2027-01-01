@@ -1,4 +1,4 @@
-"""Both engine launch routes grant the same example-retrieval-repo lookups, and no index control."""
+"""Both engine launch routes grant the same project-rag lookups, and no index control."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def test_an_opted_out_repo_gets_no_rag_tool_on_either_route_and_another_repo_doe
 @pytest.mark.parametrize("line,out", [
     ("workflow_project_rag: off", True), ('workflow_project_rag: "off"  # clean room', True),
     ("workflow_project_rag: flase", True), ("workflow_project_rag:", True),
-    ("  workflow_project_rag: off", True), ("workflow_project_rag : off", True), ("Workflow_ExampleRetrievalRepo: off", True),
+    ("  workflow_project_rag: off", True), ("workflow_project_rag : off", True), ("Workflow_Project_Rag: off", True),
     ('"workflow_project_rag": off', True), ("workflow_project_rag = off", True), ("workflow_project_rag", True), ("workflow_project_rag off", True), ("workflow_project_rag_x: off", False),
     ("workflow_project_rag: on", False), ("# workflow_project_rag: off", False), ("x_workflow_project_rag: off", False),
 ])
@@ -106,7 +106,7 @@ def test_a_subfolder_follows_its_checkout_and_no_further(tmp_path) -> None:
     assert repo_opts_out(inner) is False
 
 
-def test_a_repo_level_mcp_config_naming_example_retrieval_repo_refuses_codex_and_agy(tmp_path, monkeypatch) -> None:
+def test_a_repo_level_mcp_config_naming_project_rag_refuses_codex_and_agy(tmp_path, monkeypatch) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     (repo / ".codex").mkdir()
     config = repo / ".codex" / "config.toml"
@@ -150,7 +150,7 @@ def _codex_worker_config(tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyP
     return tomllib.loads((Path(env["CODEX_HOME"]) / "config.toml").read_text(encoding="utf-8"))
 
 
-def test_a_codex_worker_s_config_loses_only_example_retrieval_repo_in_an_opted_out_repo(tmp_path, monkeypatch) -> None:
+def test_a_codex_worker_s_config_loses_only_project_rag_in_an_opted_out_repo(tmp_path, monkeypatch) -> None:
     out, other = _settings(tmp_path / "out", "workflow_project_rag: off"), _settings(tmp_path / "other", "a: b")
     assert set(_codex_worker_config(tmp_path, other, monkeypatch, _CODEX_CONFIG)["mcp_servers"]) == {
         "project-rag", "context7"}
@@ -167,20 +167,20 @@ def test_opting_out_clears_a_codex_home_seeded_before_it(tmp_path, monkeypatch) 
 
 def test_a_codex_config_that_cannot_be_cleared_refuses_the_launch(tmp_path, monkeypatch) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
-    with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds example-retrieval-repo"):
-        _codex_worker_config(tmp_path, repo, monkeypatch, "[mcp_servers]\nexample_retrieval_repo.url = \"http://127.0.0.1:1/mcp\"\n")
+    with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds project-rag"):
+        _codex_worker_config(tmp_path, repo, monkeypatch, "[mcp_servers]\nproject-rag.url = \"http://127.0.0.1:1/mcp\"\n")
 
 
 @pytest.mark.parametrize("backend", ["grok", "muse"])
 def test_a_backend_that_cannot_be_held_to_it_is_refused(tmp_path, backend) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
-    with pytest.raises(workflow.AgentFailed, match="withholds example-retrieval-repo"):
+    with pytest.raises(workflow.AgentFailed, match="withholds project-rag"):
         workflow.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend=backend)
 
 
 def test_the_headless_route_refuses_muse_too(tmp_path) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
-    with pytest.raises(headless_agents.AgentFailed, match="withholds example-retrieval-repo"):
+    with pytest.raises(headless_agents.AgentFailed, match="withholds project-rag"):
         headless_agents.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend="muse")
 
 
@@ -261,7 +261,7 @@ def test_opting_out_clears_the_split_servers_from_a_codex_worker_s_config(tmp_pa
     assert len(_codex_worker_config(tmp_path, other, monkeypatch, config)["mcp_servers"]) == 5
     assert set(_codex_worker_config(tmp_path, out, monkeypatch, config)["mcp_servers"]) == {"context7"}
     for name in _SPLIT:
-        with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds example-retrieval-repo"):
+        with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds project-rag"):
             _codex_worker_config(tmp_path, out, monkeypatch, f'[mcp_servers]\n{name}.url = "http://127.0.0.1:1/mcp"\n')
 
 

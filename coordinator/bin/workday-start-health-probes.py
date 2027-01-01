@@ -99,7 +99,7 @@ Subcommands (argv[1] selects):
   working-repo-registration [--fix]
       Confirms `engine.working_repos.agent_klabauter` (the machine-local
       registry key) is registered and matches this repo's own root.
-      Written only at install time by `scripts/setup.py::register_agent_klabauter_root()`.
+      Written only at install time, by `agent-klabauter install`.
 
       2026-08-18 (C4): this key is a PURE LOCATOR on agent-klabauter's own plane —
       agent-klabauter's own resolver (`coordinator/lib/resolve-agent-klabauter/
@@ -121,13 +121,11 @@ Subcommands (argv[1] selects):
       as soon as the OSS-release workstream registers klabauter; this probe
       lands detection ahead of that.
 
-      Identity-gated (both the bare detector and `--fix`): reuses
-      `scripts/setup.py::resolve_repo_identity()` rather than reimplementing
-      its marker check. This CLI's own `coordinator/bin/` tree ships
+      Identity-gated (both the bare detector and `--fix`): see
+      `_resolve_repo_identity`. This CLI's own `coordinator/bin/` tree ships
       identically in a agent-klabauter clone (a published engine MIRROR,
-      never a working repo — see `scripts/setup.py::register_agent_klabauter_root`'s
-      docstring for why writing this key from that clone would invert the
-      working-repo discriminant), so running this subcommand from such a
+      never a working repo; writing this key from that clone would invert
+      the working-repo discriminant), so running this subcommand from such a
       clone must never report the key "missing" and instruct the operator
       to register that clone's root — that is the false-positive
       registration DoE's `.coordinator-dev-repo` guard exists to prevent,
@@ -170,7 +168,7 @@ Subcommands (argv[1] selects):
       Confirms `core.untrackedCache` (the one adopted git-perf setting --
       see `coordinator_core/install/git_perf_config.py`'s module docstring
       for the measurement bar that justifies it) is set on every registered
-      `worktree` repo, not merely the one repo `scripts/setup.py` happened to
+      `worktree` repo, not merely the one repo the installer happened to
       be invoked from. `apply_fleet()` has always been able to sweep the
       whole fleet; nothing ever called it after install, so every machine but
       the one that ran the installer carries the key nowhere -- the same
@@ -232,7 +230,7 @@ from __future__ import annotations
 
 INSTALL_CLASS = False  # re-installs git hooks and writes registry keys, never the engine; see door_install.declared_install_class
 
-import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -307,7 +305,6 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _WORKING_REPO_REGISTRY_KEY = "engine.working_repos.agent_klabauter"
-_SETUP_PY_PATH = os.path.join(_REPO_ROOT, "scripts", "setup.py")
 
 
 def _usage(prog: str) -> int:
@@ -323,30 +320,28 @@ def _usage(prog: str) -> int:
 
 
 def _resolve_repo_identity() -> str | None:
-    """Reuse `scripts/setup.py::resolve_repo_identity` rather than
-    reimplementing its marker check (module docstring's
-    "working-repo-registration" entry). Loaded on demand via
-    `importlib.util` — `scripts/setup.py` only runs its own `main()` under
-    an `if __name__ == "__main__":` guard, so importing it here executes no
-    install/registration side effects. Degrades to None on any import/call
-    failure, same "never raise" contract as the rest of this subcommand."""
+    """"engine-mirror" for a published clone, "engine-authoring" for the
+    engine's own working tree, None when neither positive marker is present.
+    Never raises.
+
+    Each answer rests on a marker that tree ships, never on the other tree's
+    absence; the published clone's marker wins. The values stay neutral
+    because the publish rewrites repository names."""
+    root = Path(_REPO_ROOT)
     try:
-        spec = importlib.util.spec_from_file_location(
-            "_agent_klabauter_setup_for_identity", _SETUP_PY_PATH
-        )
-        if spec is None or spec.loader is None:
-            return None
-        module = importlib.util.module_from_spec(spec)
-        # Deliberately not registered in sys.modules: this CLI is
-        # spawn-per-call and does one identity check per invocation, so
-        # there is no cache to win, and `scripts/setup.py` has no
-        # self-referential import that would need to find itself there.
-        # Revisit only if `setup.py` grows an import of its own module
-        # name during exec.
-        spec.loader.exec_module(module)
-        return module.resolve_repo_identity(Path(_REPO_ROOT))
-    except Exception:  # noqa: BLE001 — identity resolution must never raise/block
+        first_line = (root / "AGENTS.md").read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, ValueError, IndexError):
+        first_line = ""
+    if first_line.strip().startswith("# agent-" + "klabauter"):
+        return "engine-mirror"
+    try:
+        manifest = root / "docs" / "install" / "agent-install-manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
+    if isinstance(data, dict) and data.get("repo_id") == "agent-klabauter":
+        return "engine-authoring"
+    return None
 
 
 def _sibling(name: str) -> str:
@@ -582,9 +577,8 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
 
     Identity-gated first (`_resolve_repo_identity`): when this root does not
     resolve as the engine repo (e.g. a downstream clone, which ships
-    this same `coordinator/bin/` tree but must NEVER register this key —
-    see `scripts/setup.py::register_agent_klabauter_root`'s docstring), this
-    subcommand is a no-op. Bare form: silent pass (0), same as any other
+    this same `coordinator/bin/` tree but must NEVER register this key),
+    this subcommand is a no-op. Bare form: silent pass (0), same as any other
     not-applicable-here health probe. `--fix` form: refuses to write
     (fails closed) and reports the skip on stdout rather than acting.
 
@@ -622,7 +616,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
     identity = _resolve_repo_identity()
     expected = _REPO_ROOT
 
-    # setup.py's IDENTITY_AUTHORING; a repo-name literal here flips in the mirror.
+    # A repo-name literal here flips in the mirror.
     if identity != "engine-authoring":
         # foreign-identity: NOT-REACHABLE — basis: DELIBERATE INVOCATION, not true
         # unreachability. The session-start hot path calls only the bare (fix=False)
@@ -653,7 +647,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
                 "this repo will resolve the PUBLISHED engine, not its own live tree, once a "
                 "published engine is registered. Fix: workday-start-health-probes.py "
                 "working-repo-registration --fix  (or: machine-local set "
-                f"engine.working_repos.agent_klabauter {expected}  or re-run: python3 scripts/setup.py)",
+                f"engine.working_repos.agent_klabauter {expected}  or re-run: agent-klabauter install)",
                 file=sys.stderr,
             )
             return 1
@@ -664,7 +658,7 @@ def cmd_working_repo_registration(argv: list[str]) -> int:
                 "the PUBLISHED engine, not its own live tree, once a published engine is "
                 "registered. Fix: workday-start-health-probes.py working-repo-registration "
                 "--fix  (or: machine-local set "
-                f"engine.working_repos.agent_klabauter {expected}  or re-run: python3 scripts/setup.py)",
+                f"engine.working_repos.agent_klabauter {expected}  or re-run: agent-klabauter install)",
                 file=sys.stderr,
             )
             return 1
@@ -1008,8 +1002,8 @@ def cmd_git_perf_currency(argv: list[str]) -> int:
 
 
 def cmd_rag_registration(argv: list[str]) -> int:
-    """List fleet repos missing from example-retrieval-repo's registry, one defect line each.
-    Silent exit 0 when example-retrieval-repo is absent or every repo is registered; exit 1
+    """List fleet repos missing from project-rag's registry, one defect line each.
+    Silent exit 0 when project-rag is absent or every repo is registered; exit 1
     with the lines on stderr otherwise. Disk-only: no subprocess."""
     if argv:
         print(
@@ -1021,7 +1015,7 @@ def cmd_rag_registration(argv: list[str]) -> int:
     try:
         from coordinator_core.install import rag_fleet_registration as rfr
 
-        rag = rfr.detect_example_retrieval_repo()
+        rag = rfr.detect_project_rag()
         if rag is None:
             return 0
         missing = rfr.unregistered_repos(rag)

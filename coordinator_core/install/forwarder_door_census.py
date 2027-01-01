@@ -743,15 +743,14 @@ def bare_name_door_report() -> "list[str]":
     door on PATH ORDERING ALONE. A `pip install --user`, a venv activation, or
     an installer that prepends flips it with no error and no runtime signal; the
     only symptom is ~94ms of interpreter start plus engine import per call
-    against the door's ~2.34ms relay. `test_door_bare_name_ordering.py` pins the
-    installer's own `.ps1` sequencing; nothing pinned this.
+    against the door's ~2.34ms relay.
 
     NAMED GAP -- this function is a REPORT, not a GATE (2026-08-27). Nothing
     invokes it on a cadence that would catch a PATH-ordering flip before it
     ships silently to a user; it fires only on a manual `forwarder_door_census.main()`
     run. `coordinator_core`'s suite quarantines `Path.home()`, so a hermetic
     pytest gate cannot see this property -- but that only rules out a pytest
-    gate, not every gate. An install-time check in `scripts/setup.py` (fail the
+    gate, not every gate. An install-time check (fail the
     install when this function's BROKEN/BREAK-CLASS lines fire against the
     just-installed environment) or a `doctor`-style probe run on a cadence
     outside pytest's quarantine would close this; neither exists yet. Until one

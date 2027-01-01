@@ -172,7 +172,7 @@ def test_day_coverage_sweep_separates_foreign_authored_deliveries(repo: Path) ->
         repo,
         "cross-repo/inbox/2026-07-20-rag-other.md",
         "memo",
-        "cross-repo: deliver Other thing memo from example-retrieval-repo-em",
+        "cross-repo: deliver Other thing memo from project-rag-em",
         iso_date=iso,
         trailer="Session-Id: sess-injected-by-receiver-hook",
     )

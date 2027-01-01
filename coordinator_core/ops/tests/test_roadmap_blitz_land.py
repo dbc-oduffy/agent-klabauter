@@ -53,7 +53,7 @@ def test_shipped_in_reaches_land_wave(monkeypatch, repo):
 
     That is the recycling defect the skill names: the baton stays open, comes back as a
     candidate in every later wave, and the wave still reports the work as done. Observed on
-    example-retrieval-repo's wave 0, where three XS batons were refused with the SHA in the request.
+    project-rag's wave 0, where three XS batons were refused with the SHA in the request.
     """
     seen: dict = {}
     monkeypatch.setattr(mod, "land_wave", _capturing_land_wave(seen))

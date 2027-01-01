@@ -11,7 +11,7 @@ Origin: cross-repo/archive/2026-07-18-claude-central-em-fleet-capability-aggrega
 (the ask) and state/handoffs/2026-07-21_190702_fleet-capability-aggregation-op.md (the
 spinoff that gated the build on three DoE unblock artifacts, since cleared: both schemas
 published+frozen with fixtures, the memo formally sent+PM-relayed, and a real authored
-manifest exemplar at example-retrieval-repo's own state/capabilities/manifest.json).
+manifest exemplar at project-rag's own state/capabilities/manifest.json).
 
 Contract (DoE-authored, frozen — see the two vendored schemas in this package's
 ``schemas/`` subdirectory):

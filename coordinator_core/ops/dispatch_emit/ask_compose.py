@@ -1413,7 +1413,7 @@ def _stage_rag_gate_js(stage: str) -> str:
     """Call of the `_ragGate` helper (`_STAGE_RAG_GATE_DECL_JS`) over one stage, run once that stage's agents have settled and before the next dispatches.
 
     `dispatch.stage_rag_gate` judges every gated agent of the run so far; its `halted_by`
-    (example_retrieval_repo_not_serving|ue_corpus_gap; unused or under-cadence example-retrieval-repo is the verdict's flag, never a halt) becomes `_halted`
+    (project_rag_not_serving|ue_corpus_gap; unused or under-cadence project-rag is the verdict's flag, never a halt) becomes `_halted`
     with the reply's rag_use, run_id, sizing and a next_action carried. A verdict with no `halted_by`
     (ok, degraded, transcript_unreadable, not_applicable) never halts: unknown is not zero. The op is
     COMPUTE_ONLY and writes no record; a throw or a missing engineOp leaves `_ragUse` null.
@@ -1556,7 +1556,7 @@ def _route_clause(ue_route: Optional[dict]) -> str:
 
 
 def _project_health_push_js(repo_root: Any) -> str:
-    """JS line pushing example-retrieval-repo's non-ok health entry for `repo_root` onto `_ragDegraded`, or "" when healthy.
+    """JS line pushing project-rag's non-ok health entry for `repo_root` onto `_ragDegraded`, or "" when healthy.
 
     The verdict is read once at compose time; a reader failure composes a `health_unreadable` entry.
     """
@@ -1618,7 +1618,7 @@ def _docs_check_gate_js(
     no outage: it is pushed as a named `gap` and `branch`, no retry. A gate verdict `citation_unbacked`
     halts as `citation_unbacked` naming the unbacked citations; a gate verdict `degraded` is pushed
     onto `_ragDegraded`, which the run's return carries as `rag_degraded`; a checker verdict
-    `degraded` (example-retrieval-repo answered, some bands degraded) is pushed with its `degraded_bands` when
+    `degraded` (project-rag answered, some bands degraded) is pushed with its `degraded_bands` when
     the gate did not already record the leg as degraded. Declares `check_var` and `gate_var` in the
     caller's scope.
     """
@@ -9411,7 +9411,7 @@ def compose_ask_script(
     manifest_rel = f"{record_dir}/manifest.json"
     anchor = _ANCHOR_CLAUSE.format(root=repo_root)
     brief_prefix = f"{_emit._SHARED_PATH_MARKER_DELIM}{EM_BRIEF_VAR}{_emit._SHARED_PATH_MARKER_DELIM}" if em_brief else ""
-    _rag_line = _emit._example_retrieval_repo_brief_line(repo_root)
+    _rag_line = _emit._project_rag_brief_line(repo_root)
     prefetch = (
         not coordination_sized and sizing_declares_research_scope(repo_root, sizing_rel)
         and _rag_prefetch.prefetch_applies(repo_root)
@@ -12156,7 +12156,7 @@ def compose_ask_script(
         if _xs_paths and not any(_XS_SENSITIVE_PATH.search(str(p)) for p in _xs_paths):
             skill_weight_clause = ""
     row_prompt = _cat(
-        f"{brief_prefix}{_AGENT_DEFS_MARKER}{_emit._prompt_head(_emit._with_example_retrieval_repo_line(preamble, repo_root))}{rag_block_marker}{ue_block}\n\n{anchor}\n\n",
+        f"{brief_prefix}{_AGENT_DEFS_MARKER}{_emit._prompt_head(_emit._with_project_rag_line(preamble, repo_root))}{rag_block_marker}{ue_block}\n\n{anchor}\n\n",
         *(["js:_reviseChecklist(r)"] if _checklist_js else []),
         "Your brief is the file ",
         "js:r.brief_path",
@@ -12179,7 +12179,7 @@ def compose_ask_script(
     if xs_min or xs_two_form:
         # invariant: never `_stage_expr`; the XS launch text carries no staged-prompt pointer.
         xs_prompt = _xs_row_prompt_expr(
-            rag_preamble=_emit._with_example_retrieval_repo_line(None, repo_root),
+            rag_preamble=_emit._with_project_rag_line(None, repo_root),
             ledger_clause=_RELAYED_LEDGER_CLAUSE if relayed else _LEDGER_CLAUSE,
             skill_weight_clause=skill_weight_clause,
             ue_block=ue_block,

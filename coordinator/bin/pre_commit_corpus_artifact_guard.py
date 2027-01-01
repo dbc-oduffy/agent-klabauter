@@ -290,7 +290,7 @@ def _install_hook() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="pre_commit_corpus_artifact_guard.py",
-        description="Refuse a commit that stages a example-retrieval-repo corpus artifact or an oversized blob.",
+        description="Refuse a commit that stages a project-rag corpus artifact or an oversized blob.",
     )
     parser.add_argument(
         "--install-hook",
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if corpus_hits:
         print(
-            "A example-retrieval-repo corpus artifact is staged. Fleet ruling: a corpus artifact is\n"
+            "A project-rag corpus artifact is staged. Fleet ruling: a corpus artifact is\n"
             "NEVER committed, in any repo, in any form, git-LFS included. It is regenerable,\n"
             "so history on one is cost with no consumer.\n",
             file=out,

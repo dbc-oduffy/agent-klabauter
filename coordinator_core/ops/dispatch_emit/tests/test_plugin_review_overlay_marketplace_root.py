@@ -34,14 +34,14 @@ def _resolved() -> list[Path]:
 
 def test_marketplace_root_resolves_to_entry_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     root = _marketplace_root(tmp_path, [{"name": "other", "source": "./nope"}, {"name": "project-rag", "source": "./plugin"}])
-    _install(monkeypatch, tmp_path, "example-retrieval-repo@x", root)
+    _install(monkeypatch, tmp_path, "project-rag@x", root)
     assert _resolved() == [(root / "plugin").resolve()]
 
 
 def test_install_with_plugin_json_resolves_to_itself(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     root = _marketplace_root(tmp_path, [{"name": "project-rag", "source": "./plugin"}])
     (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "project-rag"}), encoding="utf-8")
-    _install(monkeypatch, tmp_path, "example-retrieval-repo@x", root)
+    _install(monkeypatch, tmp_path, "project-rag@x", root)
     assert _resolved() == [root.resolve()]
 
 
@@ -58,19 +58,19 @@ def test_unresolvable_marketplace_entry_keeps_install_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entries, make_source: bool
 ) -> None:
     root = _marketplace_root(tmp_path, entries, make_source)
-    _install(monkeypatch, tmp_path, "example-retrieval-repo@x", root)
+    _install(monkeypatch, tmp_path, "project-rag@x", root)
     assert _resolved() == [root.resolve()]
 
 
 def test_source_escaping_install_root_keeps_install_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / "outside").mkdir()
     root = _marketplace_root(tmp_path, [{"name": "project-rag", "source": "../outside"}])
-    _install(monkeypatch, tmp_path, "example-retrieval-repo@x", root)
+    _install(monkeypatch, tmp_path, "project-rag@x", root)
     assert _resolved() == [root.resolve()]
 
 
 def test_malformed_marketplace_json_raises_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     root = _marketplace_root(tmp_path, [])
     (root / ".claude-plugin" / "marketplace.json").write_text("{not json", encoding="utf-8")
-    _install(monkeypatch, tmp_path, "example-retrieval-repo@x", root)
+    _install(monkeypatch, tmp_path, "project-rag@x", root)
     assert _resolved() == [root.resolve()]

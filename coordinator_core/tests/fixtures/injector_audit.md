@@ -50,7 +50,7 @@ Cap: 300 B. Over-cap or record-pasting sites at this HEAD: 4 of 68 (plus `bin:gr
 | hooks.preuse_workflow_dispatch | 0 | 0/1 | ok | op not registered on this branch (LookupError); injects nothing |
 | hooks.preuse_write_dispatch | 135 | 4/4 | ok |  |
 | hooks.project_rag_abort_banner | 0 | 0/2 | ok | op not registered on this branch (LookupError); injects nothing |
-| hooks.example_retrieval_repo_detect | 0 | 0/3 | ok | op not registered on this branch (LookupError); injects nothing |
+| hooks.project_rag_detect | 0 | 0/3 | ok | op not registered on this branch (LookupError); injects nothing |
 | hooks.runtime_tripwire_em_check | 0 | 0/2 | ok | no fixture fire |
 | hooks.session_start_group_em_autoenter | 0 | 0/3 | ok | op not registered on this branch (LookupError); injects nothing |
 | hooks.session_start_thread_caps | 0 | 0/3 | ok | op not registered on this branch (LookupError); injects nothing |

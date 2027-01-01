@@ -37,7 +37,6 @@ _TESTS_OLD_INSTALL = "test of what an installation under the old name left"
 _TESTS_ABSENCE = "asserts that the old name does not occur"
 _ALIAS = "the old name still answers as an alias of the mirror"
 _MEANT: "dict[str, str]" = {
-    "README.md": "links the repository that has the old name",
     "coordinator/bin/_resolve_claude" + "_klabauter.py": _SHIM,
     "coordinator/bin/legacy-engine-noun-reference-manifest.md": "generated: quotes each line that names agent-klabauter",
     "coordinator/bin/tests/test_resolve_klabauter_both_names.py": _SHIM,
@@ -47,7 +46,6 @@ _MEANT: "dict[str, str]" = {
     "coordinator/lib/install/coordinator_install.py": _OLD_INSTALL,
     "coordinator/tests/test_bin_entrypoint_inertness.py": _SHIM,
     "coordinator/tests/test_coordinator_install.py": _TESTS_OLD_INSTALL,
-    "coordinator_core/install/tests/test_check_install_singularity_after_remove.py": _TESTS_ABSENCE,
     "coordinator_core/merge_assemble/__init__.py": _ALIAS,
     "coordinator_core/merge_assemble/tests/test_engine_name_aliases.py": _ALIAS,
     "coordinator_core/ops/check_registry_codename_leak.py": "a public name of the mirror, so no leak",
@@ -62,7 +60,6 @@ _MEANT: "dict[str, str]" = {
     "crates/agent-klabauter-knowledge/src/parts/merge_assemble/apply.rs": _ALIAS,
     "crates/agent-klabauter-publish/src/leaks/words.txt": "a public name of the mirror, so no leak",
     "docs/architecture/file-index.md": _SHIM,
-    "scripts/tests/test_cloud_install_names_live_mirrors.py": _TESTS_ABSENCE,
     "setup/publish-targets.portable": _SHIM,
 }
 

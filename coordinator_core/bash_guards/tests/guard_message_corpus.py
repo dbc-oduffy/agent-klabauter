@@ -865,8 +865,8 @@ def _heavy_tree_repo_root_setup(
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
-def _example_retrieval_repo_serving_setup(served: bool):
-    """A git repo at `scratch_dir` plus a example-retrieval-repo verdict file that lists (or omits) it."""
+def _project_rag_serving_setup(served: bool):
+    """A git repo at `scratch_dir` plus a project-rag verdict file that lists (or omits) it."""
 
     def setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
         import json
@@ -2383,21 +2383,21 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
     ),
     CorpusRow(
         "grep-via-bash-guard",
-        "grep-via-bash-guard-example-retrieval-repo-served-fire",
+        "grep-via-bash-guard-project-rag-served-fire",
         "grep -r foo .",
         True,
         _REWRITE,
         False,
-        setup=_example_retrieval_repo_serving_setup(True),
+        setup=_project_rag_serving_setup(True),
     ),
     CorpusRow(
         "grep-via-bash-guard",
-        "grep-via-bash-guard-example-retrieval-repo-unserved-control",
+        "grep-via-bash-guard-project-rag-unserved-control",
         "grep -r foo .",
         False,
         _REWRITE,
         False,
-        setup=_example_retrieval_repo_serving_setup(False),
+        setup=_project_rag_serving_setup(False),
     ),
     CorpusRow(
         "powershell-via-bash-guard",
@@ -3314,7 +3314,7 @@ from coordinator_core.hooks import nudge_foreground_agent_dispatch as _hook_nudg
 from coordinator_core.hooks import nudge_named_agent_report_delivery as _hook_nudge_named_agent_report_delivery
 from coordinator_core.hooks import nudge_unauthorized_handoff as _hook_nudge_unauthorized_handoff
 from coordinator_core.hooks import postuse_advisory_dispatch as _hook_postuse_advisory_dispatch
-from coordinator_core.hooks import example_retrieval_repo_detect as _hook_example_retrieval_repo_detect
+from coordinator_core.hooks import project_rag_detect as _hook_project_rag_detect
 from coordinator_core.hooks import submit_engine_ask as _hook_submit_engine_ask
 from coordinator_core.hooks import flag_em_poll_in_flight as _hook_flag_em_poll_in_flight
 from coordinator_core.hooks import guard_agent_route_admission as _hook_guard_agent_route_admission
@@ -3921,7 +3921,7 @@ def _fire_postuse_advisory_dispatch_control() -> Optional[Dict[str, Any]]:
     )
 
 
-# --- (12) example_retrieval_repo_detect -- real firing row: `detect_banner(cwd)` returns
+# --- (12) project_rag_detect -- real firing row: `detect_banner(cwd)` returns
 # the UNINITIALIZED banner string for a scratch dir carrying a `.project-rag/
 # manifest.json` marker with no `graph.db` beside it. The example-game-repo-dedupe
 # probe's OWN upward walk is stubbed out here (real `.example-game-repo`/`Saved/
@@ -4228,8 +4228,8 @@ def _fire_preuse_search_dispatch_control() -> Optional[Dict[str, Any]]:
     return _fire_preuse_search_dispatch_with("Bash")
 
 
-def _fire_example_retrieval_repo_detect() -> Optional[Dict[str, Any]]:
-    real_find_marker_upward = _hook_example_retrieval_repo_detect._find_marker_upward
+def _fire_project_rag_detect() -> Optional[Dict[str, Any]]:
+    real_find_marker_upward = _hook_project_rag_detect._find_marker_upward
 
     def _stub_find_marker_upward(start_dir: str, marker: str, max_levels: int = 6) -> Optional[str]:
         if marker in (".holodeck", os.path.join("Saved", "ExampleGameRepoProjectRag")):
@@ -4245,13 +4245,13 @@ def _fire_example_retrieval_repo_detect() -> Optional[Dict[str, Any]]:
         from coordinator_core.ops import rag_freshness
 
         with unittest.mock.patch.object(
-            _hook_example_retrieval_repo_detect, "_find_marker_upward", _stub_find_marker_upward
+            _hook_project_rag_detect, "_find_marker_upward", _stub_find_marker_upward
         ), unittest.mock.patch.object(
             rag_freshness, "default_spawn_fn", lambda argv, cwd: None
         ), unittest.mock.patch.object(
             rag_freshness, "default_verdict_spawn_fn", lambda argv, cwd: None
         ):
-            banner = _hook_example_retrieval_repo_detect.detect_banner(
+            banner = _hook_project_rag_detect.detect_banner(
                 str(scratch_dir), marker_root=scratch_dir / "markers"
             )
         if not banner:
@@ -4259,9 +4259,9 @@ def _fire_example_retrieval_repo_detect() -> Optional[Dict[str, Any]]:
         return {"hookSpecificOutput": {"additionalContext": banner}}
 
 
-def _fire_example_retrieval_repo_detect_control() -> Optional[Dict[str, Any]]:
+def _fire_project_rag_detect_control() -> Optional[Dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="guard-message-corpus-hooks-prd-ctrl-", dir=_neutral_scratch_parent()) as scratch:
-        banner = _hook_example_retrieval_repo_detect.detect_banner(scratch)
+        banner = _hook_project_rag_detect.detect_banner(scratch)
         if not banner:
             return None
         return {"hookSpecificOutput": {"additionalContext": banner}}
@@ -5808,7 +5808,7 @@ def _hooks_scratch() -> "tempfile.TemporaryDirectory":
     return tempfile.TemporaryDirectory(prefix="guard-message-corpus-gc-", dir=_neutral_scratch_parent())
 
 
-def _fire_guard_engine_corpus_only(marked: bool, command: str = "example-retrieval-repo search x") -> Optional[Dict[str, Any]]:
+def _fire_guard_engine_corpus_only(marked: bool, command: str = "project-rag search x") -> Optional[Dict[str, Any]]:
     from coordinator_core.hooks import guard_engine_corpus_only as hook
 
     with pytest.MonkeyPatch.context() as mp:
@@ -6231,8 +6231,8 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("guard_editor_python_direct", "control-non-editor-tool", False, _fire_guard_editor_python_direct_control),
     HookRow("preuse_search_dispatch", "fire-first-grep", True, _fire_preuse_search_dispatch),
     HookRow("preuse_search_dispatch", "control-non-search-tool", False, _fire_preuse_search_dispatch_control),
-    HookRow("example_retrieval_repo_detect", "fire-uninitialized", True, _fire_example_retrieval_repo_detect),
-    HookRow("example_retrieval_repo_detect", "control-no-marker", False, _fire_example_retrieval_repo_detect_control),
+    HookRow("project_rag_detect", "fire-uninitialized", True, _fire_project_rag_detect),
+    HookRow("project_rag_detect", "control-no-marker", False, _fire_project_rag_detect_control),
     HookRow(
         "subagent_arrival_check",
         "structured-result-control",
@@ -6638,7 +6638,7 @@ def fire_hook_row(row: HookRow) -> HookCapture:
 #       `agent_completion_log`, `context_pressure_precompact`,
 #       `coordinator_reminder`, `nudge_foreground_agent_dispatch`,
 #       `nudge_named_agent_report_delivery`, `nudge_unauthorized_handoff`,
-#       `postuse_advisory_dispatch`, `example_retrieval_repo_detect`,
+#       `postuse_advisory_dispatch`, `project_rag_detect`,
 #       `subagent_arrival_check`,
 #       `subagent_zero_tool_use`, `subagent_zero_tool_use_resolve`,
 #       `subagent_zero_tool_use_surface`, `suggest_sonnet_research`,

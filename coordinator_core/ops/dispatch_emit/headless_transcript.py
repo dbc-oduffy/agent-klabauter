@@ -627,10 +627,10 @@ def _vibe(events) -> dict:
             failure = _failure_kind(state.get("error")) if status != "completed" else None
             rag[key] = (call, arguments, failure)
         elif name.startswith("mcp_project_rag"):
-            raise _Unreadable("unverified Vibe example-retrieval-repo tool group")
+            raise _Unreadable("unverified Vibe project-rag tool group")
     if not rag:
         return {"final_text": final_text, "tool_evidence": tuple(evidence),
-                "reason": "Vibe example-retrieval-repo attribution is unverified"}
+                "reason": "Vibe project-rag attribution is unverified"}
     grep_calls = sum(
         _is_grep_call("Bash", _text(detail["input"].get("command")))
         for detail in (event["detail"] for event in attempts.values())

@@ -1143,7 +1143,7 @@ def _toml(path: Path) -> dict:
 
 
 def _search_bases() -> _Bases:
-    """Engine roots from `machine-local/unreal.local.toml`, band names from `example-retrieval-repo/band-file-literal/`; empty when unreadable."""
+    """Engine roots from `machine-local/unreal.local.toml`, band names from `project-rag/band-file-literal/`; empty when unreadable."""
     try:
         home = settings_home()
     except (OSError, ValueError, RuntimeError):
@@ -1752,7 +1752,7 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     ok|research_leg|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,
     findings, carried, skipped, message?, written?, answered_ids?, answers_dir?}``; ``skipped`` rows (`{plugin, cause: rag_degraded, message}`)
     name a provider whose found file carries `rag_degraded` (or, for a basis-owing provider, is empty) and whose owed basis is absent or invalid, or a json-only provider declaring `rag_degraded`: it is waived, a thin
-    `example-retrieval-repo index` row stands in (also written to the merged found file), and the reply stays ``ok``; a building run's gap replies ``research_leg`` with the
+    `project-rag index` row stands in (also written to the merged found file), and the reply stays ``ok``; a building run's gap replies ``research_leg`` with the
     commissions to answer, a grounding commission synthesized for each low decision none names, except a commission that
     names a reachable source (URL, existing path, corpus band, engine-source path) or cites one of the run's context paths or
     revise-note sources: it is ``carried`` (`{id, sources, via}`, also written to the basis as `## Commission sources`), and a

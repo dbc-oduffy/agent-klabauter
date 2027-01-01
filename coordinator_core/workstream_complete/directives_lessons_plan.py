@@ -321,7 +321,7 @@ def build_plan_claim_and_stamp_directives(governing_plan: Optional[GoverningPlan
     This closes a defence-in-depth gap surfaced by a live incident — a
     session-shape misdetection caused `plan-status-transition` to stamp a
     LIVE PEER's `approved` plan `implemented` and commit it (cross-repo
-    memo `2026-08-10-example-retrieval-repo-em-wsc-misdetection-wrote-to-a-live-peers-
+    memo `2026-08-10-project-rag-em-wsc-misdetection-wrote-to-a-live-peers-
     plan.md`) — because the stamp directive fired independent of whether
     the claim actually succeeded. `d-claim-plan-execution-lock` itself
     still carries `depends_on=None` — nothing gates the claim attempt

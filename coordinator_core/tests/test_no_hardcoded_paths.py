@@ -134,7 +134,7 @@ Negative-spec:
   - Does NOT flag in-repo-only `parents[n]` climbing with no sibling-repo
     token in the same construction (e.g. `Path(__file__).resolve().parents[2]`
     used alone to find the agent-klabauter repo root, or
-    `coordinator_core/ops/test_probe_cwd_example_retrieval_repo_relevance.py`'s own
+    `coordinator_core/ops/test_probe_cwd_project_rag_relevance.py`'s own
     `parents[2]` climb — a `test_*.py` file, so Tooth 2 DOES see it since the
     2026-07-25 amendment, but it carries no sibling-repo token in the same
     construction, so it stays unflagged on the merits, not on scope).

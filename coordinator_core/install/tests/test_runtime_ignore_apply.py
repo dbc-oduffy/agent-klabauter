@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.install import runtime_ignore_apply as mod
-from coordinator_core.testing import git_setup
+from coordinator_core.testing import git_setup, setup_test_guard
 from coordinator_core.install.runtime_ignore_apply import HEADER, apply_runtime_ignore
 from coordinator_core.ops.state_commit_policy import CROSS_BOX_RECORD_READERS
 from coordinator_core.testing.git_template import git_template_session, seed_commit  # noqa: F401
@@ -268,34 +269,21 @@ def test_index_write_error_raises_runtime_error_with_its_text(repo, template, mo
         apply_runtime_ignore(repo, template)
 
 
-def _setup_module():
-    import importlib.util
-    import sys
-
-    path = Path(__file__).resolve().parents[3] / "scripts" / "setup.py"
-    spec = importlib.util.spec_from_file_location("_setup_under_runtime_ignore_test", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_setup_apply_runtime_gitignore_keeps_run_records_and_untracks_scratch(repo, template, monkeypatch):
-    setup_mod = _setup_module()
-    monkeypatch.setattr(setup_mod, "resolve_repo_identity", lambda root: setup_mod.IDENTITY_AUTHORING)
-    monkeypatch.setattr(mod, "resolve_template_path", lambda: template)
-    records = ("state/warp/r1/run.json", "state/queue-grind/q1/evidence/e.md")
-    gone = ("state/watch.json", "state/warp/r1/prompts/p.md")
-    for rel in (*records, *gone):
-        _write(repo, rel)
-    _git(repo, "add", "-f", "-A")
-    _land(repo, "r1")
-    setup_mod.apply_runtime_gitignore(repo, None)
-    tracked = _tracked(repo)
-    assert set(records) <= tracked
-    assert not tracked & set(gone)
-    assert not (repo / ".git/index.lock").exists()
-    assert not (repo / ".git/index.lock.owner").exists()
+def test_checkout_stub_refuses_only_the_checkout_under_test(tmp_path, monkeypatch):
+    reached: list = []
+    monkeypatch.setattr(
+        mod, "apply_runtime_ignore", lambda root, *a, **k: reached.append(root) or mod.ApplyResult((), (), "reached")
+    )
+    request = SimpleNamespace(node=SimpleNamespace(path=__file__))
+    stub = setup_test_guard.checkout_runtime_untrack_stub(request, always=True)
+    next(stub)
+    try:
+        assert mod.apply_runtime_ignore(setup_test_guard.REPO_ROOT).skipped == "checkout under test"
+        assert reached == []
+        assert mod.apply_runtime_ignore(tmp_path).skipped == "reached"
+        assert reached == [tmp_path]
+    finally:
+        stub.close()
 
 
 def _lock_residue(repo: Path) -> list[str]:

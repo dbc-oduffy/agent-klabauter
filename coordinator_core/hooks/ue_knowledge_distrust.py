@@ -37,7 +37,7 @@ unreachable, not silently dropped.
 
 Called IN-PROCESS by the thin DoE SessionStart stub
 (coordinator/hooks/scripts/ue-knowledge-distrust.py), mirroring
-coordinator_reminder.render_reminder / example_retrieval_repo_detect.detect_banner's
+coordinator_reminder.render_reminder / project_rag_detect.detect_banner's
 direct-import shape -- no IPC round trip, no register_op().
 
 Spec backlink: C:/coordinator-content-repo/scratch/subagent-sandbox/bash-to-python-migration/W4a-sessionstart-recipe.md section 2.5
@@ -103,7 +103,7 @@ def _plugin_installed_for(records: object, cwd: str) -> bool:
 
 
 def rag_ue_addon_installed(cwd: str, config_dir: Optional[Path] = None) -> bool:
-    """True only when BOTH example-retrieval-repo and example-retrieval-repo-ue-addon are installed
+    """True only when BOTH project-rag and project-rag-ue-addon are installed
     for `cwd` per the harness's installed_plugins.json and neither is
     explicitly disabled in "<cwd>/.claude/settings.json". Fail-closed: any
     unreadable or malformed state reads as not installed."""

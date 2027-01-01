@@ -82,13 +82,13 @@ def _written(tmp_path: Path, grant=RAG) -> dict:
     return json.loads(cfg.servers_for(grant, out).read_text(encoding="utf-8"))["mcpServers"]
 
 
-def test_user_sourced_example_retrieval_repo_entry_is_stamped_without_aliasing_the_source(tmp_path):
+def test_user_sourced_project_rag_entry_is_stamped_without_aliasing_the_source(tmp_path):
     _user({"project-rag": ENTRY})
     assert _written(tmp_path)["project-rag"] == {**ENTRY, "timeout": 30000}
     assert "timeout" not in ENTRY
 
 
-def test_plugin_sourced_example_retrieval_repo_entry_is_stamped(tmp_path):
+def test_plugin_sourced_project_rag_entry_is_stamped(tmp_path):
     _plugin(tmp_path, {"mcpServers": {"project-rag": {"command": "plugin"}}})
     assert _written(tmp_path)["project-rag"] == {"command": "plugin", "timeout": 30000}
 
@@ -105,7 +105,7 @@ def test_an_out_of_range_or_non_int_timeout_is_replaced(tmp_path, bad):
     assert _written(tmp_path)["project-rag"]["timeout"] == 30000
 
 
-def test_fenced_entry_stamps_a_copy_of_example_retrieval_repo_and_leaves_others_alone():
+def test_fenced_entry_stamps_a_copy_of_project_rag_and_leaves_others_alone():
     source = dict(ENTRY)
     assert cfg.fenced_entry("project-rag", source) == STAMPED
     assert "timeout" not in source

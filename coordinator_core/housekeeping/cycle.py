@@ -87,6 +87,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
+from coordinator_core import machine_resolver
 from coordinator_core.housekeeping import archive_index as archive_index_mod
 from coordinator_core.housekeeping.archive_index import ArchiveIndex
 from coordinator_core.housekeeping.corpus import LIVE_CORPUS_KEYS, read_live_corpus
@@ -125,6 +126,9 @@ PathLike = Union[str, Path]
 #: there, and this module's own scope is which records to OFFER to
 #: `evaluate_gate_clear`, not gate-clear's own internal vocabulary).
 _AWAITING_GATE = "awaiting_gate"
+
+#: The machine setting without whose `yes` the cycle deletes no old file.
+_TIDY_KEY = "native.tidy"
 
 #: Extra frontmatter keys the cycle's one live read carries so the post-commit redrive needs no second read.
 _REDRIVE_KEYS: Tuple[str, ...] = ("deliverable_id", "shipped_in")
@@ -197,13 +201,15 @@ def _evaluate_gates(
     worktree_root: Path,
     dead_blockers: List[Dict[str, Any]],
     unresolvable: List[Dict[str, Any]],
+    held: List[Dict[str, Any]],
 ) -> List[Tuple[Path, Dict[str, Any]]]:
     """The gated records whose gate clears now, in corpus order. A gate clears
     only when every blocker resolves to a positively terminal record. An id
     that resolves to no record (a stub or roadmap id, a deliverable id, a peer
     name) is unknown, not dead: it stays gated and lands in `unresolvable`.
     `dead_blockers` takes only gates that can never clear (no blocker named,
-    or an id that matches several distinct records). Pure: no reads, no writes."""
+    or an id that matches several distinct records). A gate whose blockers are
+    over but that something else holds lands in `held`. Pure: no reads, no writes."""
     clearing: List[Tuple[Path, Dict[str, Any]]] = []
     for path, record in records.items():
         if record.get("deployment_state") != _AWAITING_GATE:
@@ -217,6 +223,8 @@ def _evaluate_gates(
                 "reason": reason,
             }
             (unresolvable if reason == "unresolved" else dead_blockers).append(finding)
+        if verdict.held_by:
+            held.append({"id": rel_id(path, worktree_root), "held_by": list(verdict.held_by)})
         if verdict.clears:
             clearing.append((path, record))
     return clearing
@@ -224,7 +232,7 @@ def _evaluate_gates(
 
 def plan_gate_releases(worktree_root: Path, common_dir: Path) -> Dict[str, Any]:
     """What the close pass would release, without writing: `would_release`
-    (repo-relative ids) and `dead_blockers`. The dry-run counterpart of the
+    (repo-relative ids), `gates_held` and `dead_blockers`. The dry-run counterpart of the
     close pass in `run`, sharing `_evaluate_gates` so the two cannot diverge."""
     archive_dir = worktree_root / "archive" / "handoffs"
     records = read_live_corpus(worktree_root / "state" / "handoffs").records
@@ -236,11 +244,13 @@ def plan_gate_releases(worktree_root: Path, common_dir: Path) -> Dict[str, Any]:
         archive_idx = ArchiveIndex(archive_dir=archive_dir)
     dead: List[Dict[str, Any]] = []
     unknown: List[Dict[str, Any]] = []
+    held: List[Dict[str, Any]] = []
     clearing = _evaluate_gates(
-        records, make_resolver(records, archive_idx), worktree_root, dead, unknown
+        records, make_resolver(records, archive_idx), worktree_root, dead, unknown, held
     )
     return {
         "would_release": sorted(rel_id(p, worktree_root) for p, _ in clearing),
+        "gates_held": sorted(held, key=lambda item: item["id"]),
         "dead_blockers": sorted(dead, key=lambda item: item["id"]),
         "unresolvable_blockers": sorted(unknown, key=lambda item: item["id"]),
     }
@@ -321,7 +331,10 @@ def run(
     changes `exit_code`), `scratch_swept` (`sweep_repo_scratch` result dict, or
     None) and `scratch_sweep_error` (str or None; non-fatal like the prune leg;
     schedule: every housekeeping cycle, one bounded batch of DEFAULT_BATCH
-    removals), `atlas_catchup` (`CatchUpResult` as a dict, or None) and
+    removals). Both deleting legs run only when `native.tidy` is `yes`; otherwise
+    `not_swept` (list of str, present only then) says why. `gates_held` (`{id,
+    held_by}`) lists gates whose blockers are over but that a note or hold keeps
+    shut. `atlas_catchup` (`CatchUpResult` as a dict, or None) and
     `atlas_catchup_error` (str or None; non-fatal, never changes `exit_code`), `cascade_redrive` (`redrive_terminal_divergences`
     result; a raising redrive lands in its `errors`, never fails the cycle),
     `landed_parked` (plans parked at landed past the day threshold), and
@@ -385,10 +398,11 @@ def run(
     close_errors: List[str] = []
     gate_dead_blockers: List[Dict[str, Any]] = []
     gate_unresolvable: List[Dict[str, Any]] = []
+    gates_held: List[Dict[str, Any]] = []
     clearing: List[Tuple[Path, Dict[str, Any]]] = []
     try:
         clearing = _evaluate_gates(
-            records, resolver, worktree_root, gate_dead_blockers, gate_unresolvable
+            records, resolver, worktree_root, gate_dead_blockers, gate_unresolvable, gates_held
         )
     except Exception as exc:  # noqa: BLE001 -- the sweep survives a close failure
         close_errors.append(f"{type(exc).__name__}: {exc}")
@@ -576,21 +590,23 @@ def run(
     emitted_pruned: List[str] = []
     emitted_retained_count = 0
     emitted_prune_error: Optional[str] = None
-    try:
-        with trigger_scope("housekeeping-cycle"):
-            prune_result = prune_emitted_output(worktree_root, common_dir, dry_run=False)
-        emitted_pruned = list(prune_result["pruned"])
-        emitted_retained_count = len(prune_result["retained"])
-    except Exception as exc:  # noqa: BLE001 -- the prune leg never fails the cycle
-        emitted_prune_error = f"{type(exc).__name__}: {exc}"
-
     scratch_swept: Optional[dict] = None
     scratch_sweep_error: Optional[str] = None
-    try:
-        with trigger_scope("housekeeping-cycle"):
-            scratch_swept = sweep_repo_scratch(worktree_root)
-    except Exception as exc:  # noqa: BLE001 -- the scratch sweep never fails the cycle
-        scratch_sweep_error = f"{type(exc).__name__}: {exc}"
+    left = _why_old_files_stay()
+    if left is None:
+        try:
+            with trigger_scope("housekeeping-cycle"):
+                prune_result = prune_emitted_output(worktree_root, common_dir, dry_run=False)
+            emitted_pruned = list(prune_result["pruned"])
+            emitted_retained_count = len(prune_result["retained"])
+        except Exception as exc:  # noqa: BLE001 -- the prune leg never fails the cycle
+            emitted_prune_error = f"{type(exc).__name__}: {exc}"
+
+        try:
+            with trigger_scope("housekeeping-cycle"):
+                scratch_swept = sweep_repo_scratch(worktree_root)
+        except Exception as exc:  # noqa: BLE001 -- the scratch sweep never fails the cycle
+            scratch_sweep_error = f"{type(exc).__name__}: {exc}"
 
     atlas_catchup: Optional[dict] = None
     atlas_catchup_error: Optional[str] = None
@@ -626,8 +642,9 @@ def run(
         else False
     )
 
-    return {
+    result = {
         "closed": closed,
+        "gates_held": sorted(gates_held, key=lambda item: item["id"]),
         "close_error": close_error,
         "conflicts": conflicts,
         "archived": archived,
@@ -658,6 +675,20 @@ def run(
             "gate_unresolvable_blockers": gate_unresolvable,
         },
     }
+    if left is not None:
+        result["not_swept"] = [left]
+    return result
+
+
+def _why_old_files_stay() -> Optional[str]:
+    """None when `native.tidy` says `yes`, else why nothing old is deleted. Not to know is a no."""
+    try:
+        said = machine_resolver.registry_get_strict(_TIDY_KEY)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable setting never allows a deletion
+        return f"{_TIDY_KEY} cannot be read ({exc}), so nothing old was deleted"
+    if said == "yes":
+        return None
+    return f"{_TIDY_KEY} is not yes, so nothing old was deleted; allow it with: machine-local set {_TIDY_KEY} yes"
 
 
 # ---------------------------------------------------------------------------

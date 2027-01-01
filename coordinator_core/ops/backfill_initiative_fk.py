@@ -4,7 +4,7 @@ coordinator_core.ops.backfill_initiative_fk
 Port of: backfill-initiative-fk.sh (DoE 432e3285, 2026-07-22). BIG_PORT wave,
 direct-import trampoline variant #1 — no `register_op`, no IPC; the DoE-side polyglot
 trampoline imports and calls `main()` in-process, exactly like
-coordinator_core.hooks.auto_push / coordinator_core.ops.handoff_gate_aging.
+coordinator_core.ops.handoff_gate_aging.
 
 Purpose: idempotent batch-attach tool. Reads (artifact-path, initiative-id) TSV pairs
 from a file or stdin and attaches the `initiative:` FK to each artifact's YAML

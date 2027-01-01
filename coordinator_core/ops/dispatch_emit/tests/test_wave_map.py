@@ -442,7 +442,7 @@ def test_held_out_row_never_stamps_disposition_or_mutates_input_rows():
 
 
 def test_declared_edge_outranks_opposing_derived_read_after_write(caplog):
-    # The reproducing case (example-retrieval-repo-em cross-repo memo, 2026-08-20):
+    # The reproducing case (project-rag-em cross-repo memo, 2026-08-20):
     # C11 is a spike that reads subsystem.py AT HEAD and writes only a
     # verdict doc; C12 implements the verdict into subsystem.py and gates
     # epistemic-premise on C11. Unioning the declared edge with the derived

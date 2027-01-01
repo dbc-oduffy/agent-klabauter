@@ -52,7 +52,7 @@ def test_a_resolved_pin_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_an_unpinned_repo_skips_an_engine_interpreter_without_pytest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # example-retrieval-repo run 8e2bc1: unpinned, the engine's Python312 had no pytest and the reverify leg ran zero tests.
+    # project-rag run 8e2bc1: unpinned, the engine's Python312 had no pytest and the reverify leg ran zero tests.
     _no_pin(monkeypatch, tmp_path, imports_pytest=lambda cmd: cmd == "C:/other/python.exe")
     monkeypatch.setattr(ip, "_fallback_candidates", lambda: [sys.executable, "C:/other/python.exe"])
     assert cov._gate_python(tmp_path) == "C:/other/python.exe"

@@ -13,7 +13,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
   surface: tests/test_cpp_symbol_lite_fallback.py
   writes: []
   reads_at_head:
-    - example_retrieval_repo_mcp/tools/symbol_references.py
+    - project_rag_mcp/tools/symbol_references.py
     - tests/test_cpp_symbol_lite_fallback.py
   queue_scope: project
   disposition: open
@@ -32,7 +32,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 
     Attribution fact to record FIRST, because it narrows the whole question and is one command:
     `git --no-optional-locks diff --stat 3e5b7e2858a854abb9483f22df7790aacc2b8bbf c933c156 --
-    example_retrieval_repo_mcp/tools/symbol_references.py tests/test_cpp_symbol_lite_fallback.py` is EMPTY —
+    project_rag_mcp/tools/symbol_references.py tests/test_cpp_symbol_lite_fallback.py` is EMPTY —
     the suspect module and the failing test file are byte-identical at the baseline commit and at
     HEAD. Only commit `d895bedf` (project_rag_core/dispatch_points.py plus the pluggy fixtures)
     separates the two trees' code. So the live-vs-baseline delta on this lane is exactly the
@@ -150,9 +150,9 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 - id: C2
   title: Clear symbol_references.py type findings, and fix the C++ lite-fallback lane if C1 measured a regression
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/symbol_references.py
+  surface: project_rag_mcp/tools/symbol_references.py
   writes:
-    - example_retrieval_repo_mcp/tools/symbol_references.py
+    - project_rag_mcp/tools/symbol_references.py
     - tests/test_cpp_symbol_lite_fallback.py
   depends_on:
     - chunk: C1
@@ -194,8 +194,8 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 - id: C3
   title: Clear live.py type findings — ModuleSpec/loader None-reachability, the PluginManager argument, and the two suspected-pre-existing rows
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/live.py
-  writes: [example_retrieval_repo_mcp/tools/live.py]
+  surface: project_rag_mcp/tools/live.py
+  writes: [project_rag_mcp/tools/live.py]
   depends_on:
     - chunk: C1
       gate_kind: epistemic-premise
@@ -255,8 +255,8 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 - id: C4
   title: Clear dispatch_trace.py type and lint debt — the producer import and the unused DISPATCH_PRODUCER_ID
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/dispatch_trace.py
-  writes: [example_retrieval_repo_mcp/tools/dispatch_trace.py]
+  surface: project_rag_mcp/tools/dispatch_trace.py
+  writes: [project_rag_mcp/tools/dispatch_trace.py]
   depends_on:
     - chunk: C1
       gate_kind: epistemic-premise
@@ -284,8 +284,8 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 - id: C5
   title: Guard registry.py's .producer-on-None routing_for site
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/registry.py
-  writes: [example_retrieval_repo_mcp/tools/registry.py]
+  surface: project_rag_mcp/tools/registry.py
+  writes: [project_rag_mcp/tools/registry.py]
   depends_on:
     - chunk: C1
       gate_kind: epistemic-premise
@@ -310,8 +310,8 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 - id: C6
   title: Record the out-of-module callers of producer_fingerprint.py's three in-module-unused helpers (none deletable) and clear the unused ctx
   change_kind: code-edit
-  surface: example_retrieval_repo_priming/producer_fingerprint.py
-  writes: [example_retrieval_repo_priming/producer_fingerprint.py]
+  surface: project_rag_priming/producer_fingerprint.py
+  writes: [project_rag_priming/producer_fingerprint.py]
   depends_on:
     - chunk: C1
       gate_kind: epistemic-premise
@@ -326,7 +326,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
 
     DO NOT DELETE ANY OF THE THREE. The repo-wide grep the Anti-scope demands has been run and is
     recorded as census row 5 and `AP-FINGERPRINT-HELPERS-ARE-WIRED-OUT-OF-MODULE-NOT-DEAD`: all
-    three are re-exported and called by `example_retrieval_repo_priming/producer_runner.py`, and eleven test
+    three are re-exported and called by `project_rag_priming/producer_runner.py`, and eleven test
     modules plus `tests/test_producer_fingerprint_band_sensitivity_tripwire.py` import or patch
     them. Pyright's "unused" here is an in-module fact, not a repo fact, so the correct disposition
     for each helper is "wired — caller named", and this row records that caller rather than
@@ -352,8 +352,8 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     - docs/wiki/DIRECTORY_GUIDE.md
     - docs/wiki/dispatch-point-inference/dispatch-point-inference.md
     - project_rag_core/dispatch_points.py
-    - example_retrieval_repo_priming/manifest.yaml
-    - example_retrieval_repo_priming/producers/dispatch_point_producer.py
+    - project_rag_priming/manifest.yaml
+    - project_rag_priming/producers/dispatch_point_producer.py
     - tests/acl/test_read_surface_completeness.py
     - tests/test_dispatch_point_end_to_end.py
     - tests/test_symbol_references_dispatch_impl.py
@@ -378,13 +378,13 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     `docs/wiki/dispatch-point-inference/` below is the directory porcelain prints; the declared
     path is the file it contains, as this row's `writes:` spells it:
       modified  — docs/wiki/DIRECTORY_GUIDE.md, project_rag_core/dispatch_points.py,
-                  example_retrieval_repo_mcp/tools/live.py, example_retrieval_repo_mcp/tools/registry.py,
-                  example_retrieval_repo_mcp/tools/symbol_references.py, example_retrieval_repo_priming/manifest.yaml,
-                  example_retrieval_repo_priming/producer_fingerprint.py,
+                  project_rag_mcp/tools/live.py, project_rag_mcp/tools/registry.py,
+                  project_rag_mcp/tools/symbol_references.py, project_rag_priming/manifest.yaml,
+                  project_rag_priming/producer_fingerprint.py,
                   tests/acl/test_read_surface_completeness.py
       untracked — DELIVERY.md, docs/wiki/dispatch-point-inference/,
-                  example_retrieval_repo_mcp/tools/dispatch_trace.py,
-                  example_retrieval_repo_priming/producers/dispatch_point_producer.py,
+                  project_rag_mcp/tools/dispatch_trace.py,
+                  project_rag_priming/producers/dispatch_point_producer.py,
                   tests/test_dispatch_point_end_to_end.py, tests/test_dispatch_point_producer.py,
                   tests/test_dispatch_point_routing.py, tests/test_dispatch_point_trace_lane.py,
                   tests/test_symbol_references_dispatch_impl.py
@@ -447,10 +447,10 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
       gate_kind: output-consumption-runtime
       note: whether the fallback lane was fixed or shown pre-existing changes what this note says
   consumes:
-    - example_retrieval_repo_mcp/tools/live.py
-    - example_retrieval_repo_mcp/tools/dispatch_trace.py
-    - example_retrieval_repo_mcp/tools/registry.py
-    - example_retrieval_repo_priming/producer_fingerprint.py
+    - project_rag_mcp/tools/live.py
+    - project_rag_mcp/tools/dispatch_trace.py
+    - project_rag_mcp/tools/registry.py
+    - project_rag_priming/producer_fingerprint.py
   queue_scope: project
   disposition: open
   traces_to_brief: "with DELIVERY.md corrected to what landed"
@@ -492,7 +492,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
       gate_kind: output-consumption-runtime
       note: C3 decides and makes the live.py lane change; this row pins the resulting behaviour
   consumes:
-    - example_retrieval_repo_mcp/tools/live.py
+    - project_rag_mcp/tools/live.py
   queue_scope: project
   disposition: open
   traces_to_brief: "verify the 9 C++ lite-fallback test failures are baseline-red or fix them"
@@ -523,7 +523,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     states, reused (not minted)") and
     `docs/wiki/multi-rag-platform-architecture/rag-graceful-degradation.md` (narrowest applicable
     verdict; `missing_index` is "Required index file or table is absent", which an empty dispatch
-    finding is not), plus `docs/wiki/example-retrieval-repo/example-retrieval-repo-structural-index.md:507` — "refuses
+    finding is not), plus `docs/wiki/project-rag/project-rag-structural-index.md:507` — "refuses
     truthfully — missing_index when the artifact is absent, not_found when ..." — which this
     revision's prior-art preflight asked be cited here by name. Assert on the verdict NAME, not on
     a hint substring.
@@ -558,7 +558,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     From the EM's restated Pyright list: tests/test_dispatch_point_routing.py lines
     29/35/43/50/74/75 read `.producer` on a `routing_for` result that can be None — the same shape
     as registry.py's finding, six times — and tests/test_dispatch_point_producer.py:11 reports an
-    unknown import symbol from `example_retrieval_repo_priming.producers.dispatch_point_producer`.
+    unknown import symbol from `project_rag_priming.producers.dispatch_point_producer`.
 
     The import finding is the SECOND import-closure site the landing refusal named: it resolves
     when the producer module is committed, which C7's union declaration achieves. CONFIRM that it

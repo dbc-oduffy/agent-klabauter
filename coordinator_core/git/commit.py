@@ -1570,7 +1570,7 @@ def write_due_marker(common_dir: Union[str, Path], sha: str) -> None:
 def mark_cold_commit(root: Union[str, Path], sha: str) -> None:
     """Cold-process commit seam: on a work branch, leave the due marker. No spawn, never raises."""
     try:
-        from coordinator_core.hooks.auto_push import branch_gate
+        from coordinator_core.git.push_policy import branch_gate
 
         branch = head_branch(root)
         if branch and branch_gate(branch, str(root))[0]:

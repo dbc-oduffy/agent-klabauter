@@ -23,7 +23,7 @@ pytestmark = pytest.mark.complete
 
 HOLDER = "S"
 OTHER = "T"
-RELEASE = "the example-retrieval-repo tool gap closes"
+RELEASE = "the project-rag tool gap closes"
 
 
 @pytest.fixture(autouse=True)

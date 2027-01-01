@@ -1911,9 +1911,13 @@ def _preexisting_hub_litter_mtimes(hub: str) -> "dict[str, int]":
     if not names:
         return {}
     try:
-        from coordinator_core.session import harness_registry
+        from coordinator_core.session import harness_registry, host_session_registry
 
-        registered = set(harness_registry.snapshot())
+        # trap: this runs inside the first test's setup, under the real settings home, and a
+        # snapshot persists its folder cache there unless the persist is held off.
+        with _pytest.MonkeyPatch.context() as mp:
+            mp.setattr(host_session_registry, "_persist_folder_state", lambda folder, state: None)
+            registered = set(harness_registry.snapshot())
     except Exception:
         registered = set()
     result: "dict[str, int]" = {}
@@ -1974,7 +1978,7 @@ def _no_appends_into_preexisting_hub_litter():
 # docs/plans/2026-09-12-stop-engine-memo-fixtures-reaching-a-liv.md
 # ---------------------------------------------------------------------------
 #
-# Eighteen synthetic fixture memos landed in example-retrieval-repo's REAL
+# Eighteen synthetic fixture memos landed in project-rag's REAL
 # `state/cross-repo/inbox/` on 2026-09-04, because the memo fixtures set only
 # `CLAUDE_HOME` while `COORDINATOR_SETTINGS_HOME` — consulted first by
 # `_settings_home.settings_home()` — stayed pointed at the real machine-local

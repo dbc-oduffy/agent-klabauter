@@ -106,7 +106,7 @@ def _write_draft(
     content = (
         "---\n"
         'title: "A test memo"\n'
-        'from: "example-retrieval-repo-em"\n'
+        'from: "project-rag-em"\n'
         f'to: "{to}"\n'
         f"{cc_line}"
         "created: 2026-09-23\n"
@@ -173,7 +173,7 @@ def test_cc_leg_refuses_mirror_regardless_of_registry_state(
     )
     monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
     draft_path = _write_draft(
-        sender_repo, "topic-cc-mirror", to="example-retrieval-repo-em", cc=cc_id,
+        sender_repo, "topic-cc-mirror", to="project-rag-em", cc=cc_id,
     )
 
     result = _memo_send({"dry_run": False, "topic": "topic-cc-mirror"}, repo_root=sender_repo)

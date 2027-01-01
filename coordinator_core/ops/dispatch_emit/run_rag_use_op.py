@@ -91,7 +91,7 @@ def _outage_asserted(line: str) -> bool:
 
 
 def _outage_reports(wf_dirs: list[Path], rows: list[dict]) -> list[str]:
-    """Lines of each worker's final report naming a example-retrieval-repo outage, as `<label>: <line>`."""
+    """Lines of each worker's final report naming a project-rag outage, as `<label>: <line>`."""
     found: list[str] = []
     for wf in wf_dirs:
         for row in rows:
@@ -347,7 +347,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     during the read or embeds another fire id is ``terminal_status_error``, with no ``terminal_status``); an
     unreadable run (no run id, session dir or workflow dir) is ``{error: "transcript_unreadable",
     reason}``, never zero counts. Tier none returns the receipt with no agents and never halts. An unused or
-    under-cadence example-retrieval-repo is a ``fail`` agent verdict in the receipt (the flag), never a ``halted_by``; a UE run
+    under-cadence project-rag is a ``fail`` agent verdict in the receipt (the flag), never a ``halted_by``; a UE run
     whose agents made zero UE-corpus calls, or left a research finding unmatched, is ``ue_retrieval.flag``, never a ``halted_by``. A
     transcript_unreadable reply is marked ``gate_evaluated: false``; a content verdict carries no ``gate_evaluated`` field.
 

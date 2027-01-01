@@ -88,7 +88,7 @@ _CEILING: Dict[str, str] = {
     "coordinator_core/ops/fleet/_memo_resolver.py": _PLAIN_OPEN,
     "coordinator_core/ops/fleet/capability_index.py": _PLAIN_OPEN,
     "coordinator_core/ops/fleet/consumer_corpus_preflight.py": _PLAIN_OPEN,
-    "coordinator_core/ops/probe_cwd_example_retrieval_repo_relevance.py": _PLAIN_OPEN,
+    "coordinator_core/ops/probe_cwd_project_rag_relevance.py": _PLAIN_OPEN,
     "coordinator_core/ops/register_coordinator_mirror.py": _PLAIN_OPEN,
     "coordinator_core/ops/session/fix_concrete_path_citations.py": _PLAIN_OPEN,
     "coordinator_core/ops/verify_ue_overrides.py": _PLAIN_OPEN,
@@ -107,7 +107,6 @@ _CEILING: Dict[str, str] = {
     "coordinator_core/warm/recovery_roots.py": _NAMES_ONLY,
     "coordinator_core/write_guards/guard_doctrine_surface_edits.py": _PLAIN_OPEN,
     "scripts/flip/hookcheck.py": _NAMES_ONLY,
-    "scripts/setup.py": _NAMES_ONLY,
 }
 
 

@@ -1,9 +1,8 @@
 """A shadowed door passes every check the path-resolution probe already ran.
 
-`test_door_bare_name_ordering.py` pins the ORDER that keeps the shadow from
-surviving an install. This module covers what that ordering cannot: a box that
-drifted afterwards. The strip (`door_install.claim_bare_name`) runs once, on the
-path that lands the door; nothing re-reads the directory later, so a hand-edit
+This module covers a box that drifted after an install. The strip
+(`door_install.claim_bare_name`) is a one-time act; nothing re-reads the
+directory later, so a hand-edit
 or a partial re-install can put `coordinator-invoke.ps1` back with no error and
 no exit code. Every existing signal stays green -- the name resolves, the
 exec-proof succeeds -- while every PowerShell caller silently pays an

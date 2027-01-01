@@ -44,7 +44,7 @@ _TRACKER = """# Tracker
 _LOCAL_MD = """---
 fast_test_cmd: pytest -q fast
 capability_pointers:
-  - "example-retrieval-repo query surface: use project_semantic_search"
+  - "project-rag query surface: use project_semantic_search"
   - "klabauter publishes the engine"
 ---
 """
@@ -224,7 +224,7 @@ _TAIL = """
 - `docs/architecture/systems/` — per-subsystem architecture pages: alpha, beta
 
 ## Capabilities
-- example-retrieval-repo query surface: use project_semantic_search
+- project-rag query surface: use project_semantic_search
 - klabauter publishes the engine
 
 ## Fast test

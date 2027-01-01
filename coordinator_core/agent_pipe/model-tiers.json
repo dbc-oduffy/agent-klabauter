@@ -9,7 +9,7 @@
       "codex": "gpt-6-luna",
       "grok": "grok-4.5",
       "agy": "gemini-helium",
-      "mistral": "zai-glm-5-3",
+      "mistral": "mistral-5-0-nano",
       "muse": "muse-wonder-1.0",
       "deepseek": "deepseek-flash"
     },
@@ -18,7 +18,7 @@
       "codex": "gpt-6.2-sol",
       "grok": "grok-4.7-build-fast",
       "agy": "gemini-helium",
-      "mistral": "zai-glm-5-3",
+      "mistral": "mistral-5-0-flash",
       "muse": "muse-wonder-1.0",
       "deepseek": "deepseek-flash"
     },
@@ -27,7 +27,7 @@
       "codex": "gpt-6.2-sol",
       "grok": "grok-4.7",
       "agy": "gemini-4-carbon",
-      "mistral": "zai-glm-5-3",
+      "mistral": "mistral-5-0-flash",
       "muse": "muse-wonder-1.0",
       "deepseek": "deepseek-v4-pro"
     },
@@ -65,7 +65,7 @@
     "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-sol fills the sonnet and opus routing slots (workhorse and frontier), gpt-6-luna fast; gpt-6.2-astra is priced at about twice Opus, routes no role and is selectable by explicit name only",
     "agy": "Catalog IDs verified 2026-12-23 on agy 1.6.3 (effort passed separately via --effort): gemini-4-carbon frontier (tier 3 / opus), gemini-helium (the slug has no 4) fast and workhorse (tiers 1-2 / haiku and sonnet); gemini-4-hydrogen and gemini-4-neon are selectable by explicit agyModel only (_EXPLICIT_STANDARD); https://antigravity.google/docs/cli/headless/",
     "grok": "grok models on this host 2026-11-23 (default grok-4.7; also grok-4.7-build-fast, grok-4.6, grok-4.5); https://docs.x.ai/developers/models/grok-4.7",
-    "mistral": "PM ruling 2026-12-02: every mistral slot is the current zai-glm (never -flash); the catalog at ~/.vibe/model_catalog_cache.json lists zai-glm-5-3 (aliases zai-glm-5, zai-glm-latest) and -flash variants, and resolve_mistral_model auto-upgrades to the newest non-flash zai-glm; https://docs.mistral.ai/models/mistral-large-4-0",
+    "mistral": "PM ruling 2026-12-30: move to the v5 models and presume a subscription; tiers 3 and 2 hold mistral-5-0-flash and tier 1 mistral-5-0-nano. The choice is an educated guess, not a measurement. A start by the agent-klabauter program takes the newest Flash that ~/.vibe/model_catalog_cache.json lists and the plan serves, or Nano with a warning where it serves none; the engine's Python workflow stages, named reviews and MistralAdapter take the table's model, or tier 1's where the list refuses that Flash; its Python launch scripts do not read the list",
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing; operational routing roles, not measured quality equivalence"
   }
 }

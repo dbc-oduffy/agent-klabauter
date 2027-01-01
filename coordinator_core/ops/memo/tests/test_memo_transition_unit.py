@@ -1268,7 +1268,7 @@ in_reply_to: "2026-07-28-agent-klabauter-em-sat-01-store-home-answer.md"
 # supersede-disposition (--supersede-note/--supersede-realized-by) — the
 # append-only correction path for a REVERSED verdict, distinct from
 # --correct-realization (evidence-only, unchanged decision). Fixes the
-# no-escape-hatch gap: cross-repo/inbox/2026-08-12-example-retrieval-repo-em-git-
+# no-escape-hatch gap: cross-repo/inbox/2026-08-12-project-rag-em-git-
 # index-lock-reaper.md was actioned with a `negotiate` disposition later
 # reversed by PM ruling, with the existing "cannot re-action" fail-loud
 # correctly refusing to silently overwrite it.

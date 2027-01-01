@@ -156,7 +156,7 @@ def test_resolve_baked_python_bin_surfaces_resolution_error(monkeypatch, capsys)
 # --- _resolve_baked_python_bin -- console-vs-windowless bake safety ---------
 #
 # Regression coverage for the pythonw.exe-baked-as-general-shim defect
-# (cross-repo/inbox/2026-07-28-example-retrieval-repo-ue-addon-em-install-substrate-
+# (cross-repo/inbox/2026-07-28-project-rag-ue-addon-em-install-substrate-
 # persistent-path-write-and-pythonw-shim.md § 2): pythonw.exe is
 # /SUBSYSTEM:WINDOWS -- a general-purpose python3.cmd shim baked with it gave
 # a caller with a live stdin pipe a null std handle, observed as a silent

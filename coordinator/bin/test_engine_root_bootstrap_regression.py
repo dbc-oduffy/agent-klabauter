@@ -909,7 +909,6 @@ _RESOLVER_FAMILY_BY_FILE = {
     "coordinator-ensure-prepare-commit-msg-hook.py": frozenset({"env_first"}),
     "coordinator-publish.py": frozenset({"env_first"}),
     "coordinator-resolve-validation-cmd.py": frozenset({"env_first"}),
-    "general-work-root.py": frozenset({"env_first"}),
     "lib/emit-lesson-summaries.py": frozenset({"env_first"}),
     "red-set-report.py": frozenset({"env_first"}),
     "setup-chain-walker.py": frozenset({"env_first"}),

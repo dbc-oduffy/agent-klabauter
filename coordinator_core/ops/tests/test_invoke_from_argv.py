@@ -403,7 +403,7 @@ def test_entrypoint_lock_is_uncontended_across_pool_workers() -> None:
 # (g) `params.entrypoint` set: the served CLI reads the CALLER's session
 #     identity out of `os.environ`, never the warm server owner's.
 #
-#     The defect (cross-repo/inbox/2026-08-30-example-retrieval-repo-em-prepare-commit-
+#     The defect (cross-repo/inbox/2026-08-30-project-rag-em-prepare-commit-
 #     msg-stamps-warm-engine-owner-session-id.md, reproduced in this repo
 #     2026-08-30): every `coordinator/bin/*.py` CLI resolves its session id by
 #     reading `SESSION_ENV_PRECEDENCE` out of `os.environ` — the

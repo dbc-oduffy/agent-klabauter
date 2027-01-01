@@ -1242,8 +1242,8 @@ class TestClaimPlan:
         # mkdir had already succeeded, and the for_execution branch returned
         # False over the top of it -- the claim then sat in
         # list-claims-by-session until an operator went looking
-        # (cross-repo/inbox/2026-08-20-example-retrieval-repo-em-ledger-derived-path-
-        # claim-narrowed.md, reported by example-retrieval-repo-em).
+        # (cross-repo/inbox/2026-08-20-project-rag-em-ledger-derived-path-
+        # claim-narrowed.md, reported by project-rag-em).
         repo = _make_repo(tmp_path)
         _set_me(monkeypatch)
         assert claims.claim_plan("ghost-exec-plan", cwd=str(repo), for_execution=True) is False

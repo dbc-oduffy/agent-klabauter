@@ -9,7 +9,7 @@ keeps ``doc oid -> extracted citations`` so only docs whose blob changed are rea
 cache.
 
 Negative-spec:
-  - Never writes into example-retrieval-repo's store and never runs SCIP: ``symbol_key`` is whatever the
+  - Never writes into project-rag's store and never runs SCIP: ``symbol_key`` is whatever the
     resolver (``anchors.resolve``, through project-rag symbol tools) returns, else null.
   - A path cited by a record counts only when it is a tracked file; a symbol only when it resolves
     to a named def/class/constant of a tracked ``.py`` file (``cartography.symbols.build_symbols``)

@@ -24,7 +24,7 @@ INDEX_GRAPH_DB = "root/graph.db"
 
 
 def index_graph_db(root: "str | Path") -> Optional[Path]:
-    """The repo's example-retrieval-repo ``graph.db`` under the settings home, or None when absent. The SCIP
+    """The repo's project-rag ``graph.db`` under the settings home, or None when absent. The SCIP
     symtab sits beside it."""
     from coordinator_core._settings_home import settings_home
 

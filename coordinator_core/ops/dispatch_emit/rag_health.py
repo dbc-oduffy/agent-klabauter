@@ -1,9 +1,9 @@
-"""Compose-time read of example-retrieval-repo's persisted per-repo health verdict.
+"""Compose-time read of project-rag's persisted per-repo health verdict.
 
-`repo_verdict(repo_root)` answers one question: does example-retrieval-repo's own record for THIS repo say
-semantic search is not ok? It reads `<settings home>/example-retrieval-repo/served-repos.json` (repo root ->
+`repo_verdict(repo_root)` answers one question: does project-rag's own record for THIS repo say
+semantic search is not ok? It reads `<settings home>/project-rag/served-repos.json` (repo root ->
 slug) and `corpus-state.json` (`repos.<slug>.corpus_health` lanes, plus the `semantic_search`
-verdict block when example-retrieval-repo persists it) and returns one entry dict, or None when healthy.
+verdict block when project-rag persists it) and returns one entry dict, or None when healthy.
 Two file reads, one stat, no subprocess, no network. Any failure is a `health_unreadable` entry
 and an unmapped repo or slug is `health_unknown_repo`: the reader never returns None for a case it
 could not judge. A stale `checked_at` is reported as `stale_since`, never a filter.
@@ -170,7 +170,7 @@ def _verdict_for(record: Dict[str, Any], rag_home: Path, slug: str) -> Optional[
 
 
 def repo_verdict(repo_root: Any, rag_home: Optional[Path] = None) -> Optional[Dict[str, Any]]:
-    """The repo's non-ok example-retrieval-repo health entry, or None when every lane is ok and fresh.
+    """The repo's non-ok project-rag health entry, or None when every lane is ok and fresh.
 
     Staleness is judged against the index marker's mtime, not the clock.
     """

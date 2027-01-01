@@ -14,7 +14,7 @@ Machine/ambient identity (C9): every record `run()` produces is stamped with
 `ambient_after`/`ambient_delta` trio (`ambient_sampler.take_sample()`, C2's
 in-process contract), sampled once per run -- not per op -- both OUTSIDE the
 timed measurement window. This is the single stamping site; callers
-(`__main__.py`, `baselines/refresh.py`) no longer post-process records to add
+(`__main__.py`) no longer post-process records to add
 these fields. `ambient_sampler.take_sample()` never raises -- a failed
 ambient read degrades that field to null, it never perturbs or aborts a
 measurement.

@@ -1,7 +1,7 @@
 """`set --concern` / `unset --concern` edit one key in place: every table and comment the
 concern file's co-writer owns (project-rag-cli's top-level scalars, [env], [provenance], [bin])
-stays byte-identical. The example-retrieval-repo serve reads only data["env"]; nesting [env] under
-[example_retrieval_repo.env] unset its band env and took every engine band down."""
+stays byte-identical. The project-rag serve reads only data["env"]; nesting [env] under
+[project_rag.env] unset its band env and took every engine band down."""
 
 from __future__ import annotations
 
@@ -28,13 +28,13 @@ bulk_output_root = "D:/bulk"
 
 [env]
 # Managed by `project-rag-cli wire`. Do not hand-edit [env]/[provenance].
-EXAMPLE_RETRIEVAL_REPO_STRUCTURAL_INDEX = "D:/idx/structural"
-EXAMPLE_RETRIEVAL_REPO_UE_ADDON_SERVED_VERSIONS = "5.8"
+PROJECT_RAG_STRUCTURAL_INDEX = "D:/idx/structural"
+PROJECT_RAG_UE_ADDON_SERVED_VERSIONS = "5.8"
 
 [provenance]
 # Per-key provenance for conflict diagnosis.
-EXAMPLE_RETRIEVAL_REPO_STRUCTURAL_INDEX = {source = "addon", at = "2026-10-30"}
-EXAMPLE_RETRIEVAL_REPO_UE_ADDON_SERVED_VERSIONS = {source = "addon", at = "2026-10-30"}
+PROJECT_RAG_STRUCTURAL_INDEX = {source = "addon", at = "2026-10-30"}
+PROJECT_RAG_UE_ADDON_SERVED_VERSIONS = {source = "addon", at = "2026-10-30"}
 
 [bin]
 project_rag_cli = "C:/bin/project-rag-cli.exe"
@@ -83,7 +83,7 @@ def test_set_concern_leaves_every_cowriter_table_byte_identical(tmp_path, newlin
     # [bin] was the last table; the appended key table follows it, so compare its lines.
     assert after["[bin]"].rstrip() == before["[bin]"].rstrip()
     parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-    assert parsed["env"]["EXAMPLE_RETRIEVAL_REPO_STRUCTURAL_INDEX"] == "D:/idx/structural"
+    assert parsed["env"]["PROJECT_RAG_STRUCTURAL_INDEX"] == "D:/idx/structural"
     assert "env" not in parsed["project_rag"]
     assert parsed["project_rag"]["python"] == "C:/py/python.exe"
     assert _run(tmp_path, "get", "project_rag.python").stdout.strip() == "C:/py/python.exe"
@@ -107,7 +107,7 @@ def test_set_concern_on_a_cowriter_top_level_key_edits_it_where_it_lives(tmp_pat
     path = _seed(tmp_path, "\n")
     before = _sections(path.read_bytes())
 
-    proc = _run(tmp_path, "set", "--concern", "project_rag", "example_retrieval_repo.bulk_output_root", "E:/bulk")
+    proc = _run(tmp_path, "set", "--concern", "project_rag", "project_rag.bulk_output_root", "E:/bulk")
 
     assert proc.returncode == 0, proc.stderr
     after = _sections(path.read_bytes())

@@ -1,6 +1,6 @@
 """A terminal_commit landing followed by a commit_v2 of other paths leaves the index at HEAD.
 
-Reproduces the example-retrieval-repo-d1 sequence: many landed paths (new files in new directories and
+Reproduces the project-rag-d1 sequence: many landed paths (new files in new directories and
 edits), then a commit_v2 of drift paths; `git diff --cached HEAD` must hold only what the user
 deliberately pre-staged.
 """

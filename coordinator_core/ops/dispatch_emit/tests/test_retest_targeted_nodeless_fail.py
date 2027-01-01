@@ -10,7 +10,7 @@ from coordinator_core.ops.dispatch_emit import landing_retest, retest_targeted
 def test_captured_log_error_line_is_not_a_node_id(tmp_path: Path) -> None:
     log = tmp_path / "x.log"
     log.write_text(
-        "ERROR example-retrieval-repo.embed:embed.py:10038 tc-30: embed failed {'a'::1}\n"
+        "ERROR project-rag.embed:embed.py:10038 tc-30: embed failed {'a'::1}\n"
         "FAILED tests/test_a.py::TestX::test_y - assert 0\n",
         encoding="utf-8",
     )

@@ -2719,7 +2719,7 @@ _INDEX_REFRESH_OPT_OUT_ENV = "COORDINATOR_INDEX_REFRESH_ON_COMMIT"
 
 
 def _queue_index_refresh(root: Path) -> None:
-    """Queue example-retrieval-repo's refresh for a stale index at run start; detached, never waits, never raises.
+    """Queue project-rag's refresh for a stale index at run start; detached, never waits, never raises.
 
     Off under pytest and `COORDINATOR_INDEX_REFRESH_ON_COMMIT=0`, as `terminal_commit._fire_index_refresh`.
     """

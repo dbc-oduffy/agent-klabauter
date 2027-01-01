@@ -44,7 +44,7 @@ def _posix_settings():
             ]
         },
         "extraKnownMarketplaces": {
-            "project-rag": {"source": {"source": "directory", "path": "/Users/alice/X/example-retrieval-repo"}}
+            "project-rag": {"source": {"source": "directory", "path": "/Users/alice/X/project-rag"}}
         },
     }
 

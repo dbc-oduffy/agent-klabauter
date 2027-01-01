@@ -17,7 +17,6 @@ pytestmark = pytest.mark.complete
 REPO = Path(__file__).resolve().parents[3]
 SCAN = (
     sorted((REPO / "coordinator_core" / "install").glob("*.py"))
-    + [REPO / "scripts" / "setup.py"]
     + sorted((REPO / "coordinator" / "bin").glob("*.py"))
     + sorted((REPO / "bin").glob("*.py"))
 )
@@ -43,20 +42,11 @@ BASE_INTERPRETER_OFFENDERS = {
 SANCTIONED = {
     ("coordinator_core/install/engine_interpreter.py", "ensure"): ("base_python", "--target"),
     ("coordinator_core/install/ensure_venv.py", "_install_deps"): ("str(venv_py)", None),
-    # Only reached with a repo-local `.venv` interpreter (`_venv_python` returned one).
-    ("coordinator_core/install/fleet_test_env.py", "_install_deps"): ("str(py)", None),
     ("coordinator_core/install/first_run.py", "_install_uv"): ("py", "--user"),
     ("coordinator_core/install/rag_fleet_registration.py", "extractor_install_argv"): (
         "target",
         None,
     ),
-}
-
-# Machine-first candidate interpreters: pinned by expression, but NOT proven non-Homebrew;
-# a candidate may be a Homebrew interpreter. Known exposure, tracked in the C4 report.
-CANDIDATE_SITES = {
-    ("scripts/setup.py", "provision_deps"): "candidate.path",
-    ("scripts/setup.py", "_install_test_deps"): "engine_py",
 }
 
 
@@ -84,7 +74,7 @@ def _sites():
 
 def test_every_pip_install_site_is_sanctioned():
     found = _sites()
-    allowed = set(SANCTIONED) | set(CANDIDATE_SITES) | set(BIN_VENV_SITES) | set(BASE_INTERPRETER_OFFENDERS)
+    allowed = set(SANCTIONED) | set(BIN_VENV_SITES) | set(BASE_INTERPRETER_OFFENDERS)
     assert set(found) == allowed, f"unsanctioned or vanished pip install sites: {set(found) ^ allowed}"
 
 
@@ -120,13 +110,6 @@ def test_sanctioned_sites_carry_their_interpreter_and_flag():
             if flag:
                 consts = [e.value for e in node.elts if isinstance(e, ast.Constant)]
                 assert flag in consts, f"{key} lost {flag}"
-
-
-def test_candidate_sites_pin_their_interpreter_expression():
-    found = _sites()
-    for key, interp in CANDIDATE_SITES.items():
-        for node in found[key]:
-            assert ast.unparse(node.elts[0]) == interp, key
 
 
 def test_no_site_hardcodes_a_homebrew_prefix():

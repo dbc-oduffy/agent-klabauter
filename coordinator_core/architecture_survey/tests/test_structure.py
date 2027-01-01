@@ -239,7 +239,7 @@ def test_one_map_call_covers_three_needs_under_atlas_names(tmp_path, atlas):
 
 
 def test_rows_that_say_file_path_read_the_same_as_the_older_names(tmp_path, atlas):
-    """example-retrieval-repo renamed `path` and `file` to `file_path`, and default replies no longer name their source."""
+    """project-rag renamed `path` and `file` to `file_path`, and default replies no longer name their source."""
     older, _ = _run(tmp_path, FakePost(tmp_path))
     post = FakePost(tmp_path)
     for row in post.maps[0]["data"]["files"]:

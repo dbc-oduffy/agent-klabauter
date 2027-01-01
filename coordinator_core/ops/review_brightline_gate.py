@@ -219,7 +219,7 @@ _TEST_DIR_RE = re.compile(r"(^|/)tests?/")
 # and analysis prose (scout_evidence, intent, audit findings), not
 # mechanical bookkeeping — see the memo backlink below for the full
 # before/after measurement on this repo.
-# Spec backlink: cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-partition-mandatory-does-not-halt.md
+# Spec backlink: cross-repo/inbox/2026-08-04-project-rag-em-brightline-partition-mandatory-does-not-halt.md
 #   § "Two smaller observations" — `chain_oracle` counts ceremony bookkeeping as reviewable LOC.
 #
 # The two memo schemas are matched by EXACT basename: both are pure output of

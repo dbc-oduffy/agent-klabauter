@@ -161,7 +161,7 @@ Negative-spec:
       only, so a wrong `PEER_NOTICE` sends the reader down a channel that
       structurally cannot deliver -- worse than the collapsed-reason defect
       this addition exists to close, because it reads as actionable
-      (`cross-repo/inbox/2026-08-15-example-retrieval-repo-em-peer-session-messaging-
+      (`cross-repo/inbox/2026-08-15-project-rag-em-peer-session-messaging-
       unavailable.md`'s EM Response).
     - `fallback_channel` is set ONLY for `NotReachableReason.
       MESSAGING_UNAVAILABLE` -- never for `NO_OWNER_ID`, `NO_LIVE_RECORD`,
@@ -240,7 +240,7 @@ class FallbackChannel:
     Populated ONLY alongside `NotReachableReason.MESSAGING_UNAVAILABLE` --
     the harness-wide arm, never a per-peer one (see `ResolveResult.
     fallback_channel`'s own docstring for why). Repo-conditional by
-    construction, per `cross-repo/inbox/2026-08-15-example-retrieval-repo-em-peer-
+    construction, per `cross-repo/inbox/2026-08-15-project-rag-em-peer-
     session-messaging-unavailable.md`'s EM Response: a flat pointer is
     wrong for roughly half its readers, since `peer_notice.send` delivery
     is same-working-tree only (`docs/reference/peer-notice-channel.md`
@@ -638,7 +638,7 @@ def resolve_addresses_bulk_with_availability(
     address) and box-wide messaging-unavailable (no peer on this box can
     have one) as two DIFFERENT facts -- `resolve_addresses_bulk` alone
     collapses both into `""`, which is exactly the defect named in
-    `cross-repo/inbox/2026-08-15-example-retrieval-repo-em-peer-messaging-gate-off-vs-
+    `cross-repo/inbox/2026-08-15-project-rag-em-peer-messaging-gate-off-vs-
     proven-round-trip.md` § "Smaller, concrete: the empty-string rendering":
     an empty `send_message_address` reads as "resolved to nothing" when the
     true fact is "the harness's cross-session inbox is unbound box-wide,

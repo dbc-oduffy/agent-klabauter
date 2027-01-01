@@ -1,4 +1,4 @@
-"""Code-lookup policy: which mode governs a run, what its workers are told, and which example-retrieval-repo calls are withheld."""
+"""Code-lookup policy: which mode governs a run, what its workers are told, and which project-rag calls are withheld."""
 
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ from coordinator_core.rag_servers import (
 
 _RAG = RAG_SERVER
 _RAG_MODULE = "project_rag"
-EXAMPLE_RETRIEVAL_REPO_FIRST = f"{_RAG_MODULE}_first"
+PROJECT_RAG_FIRST = f"{_RAG_MODULE}_first"
 ENGINE_CORPUS_ONLY = "engine_corpus_only"
-_MODES = (EXAMPLE_RETRIEVAL_REPO_FIRST, ENGINE_CORPUS_ONLY)
+_MODES = (PROJECT_RAG_FIRST, ENGINE_CORPUS_ONLY)
 
 CODE_LOOKUP_MARK = "Code lookup: engine corpus only."
 
@@ -32,7 +32,7 @@ _FULL_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 @dataclass(frozen=True)
 class CodeLookup:
-    """The resolved policy. `commit` is a full sha, or None for an unpinned `example_retrieval_repo_first`.
+    """The resolved policy. `commit` is a full sha, or None for an unpinned `project_rag_first`.
     `source` is "param", "repo" or "default"."""
 
     mode: str
@@ -108,10 +108,10 @@ def resolve(repo_root: Path | str, param: str | Mapping[str, Any] | None) -> Cod
         param_mode = _check_mode(param, "code_lookup param")
 
     repo_mode, repo_commit = _repo_setting(root)
-    if repo_mode == ENGINE_CORPUS_ONLY and param_mode == EXAMPLE_RETRIEVAL_REPO_FIRST:
+    if repo_mode == ENGINE_CORPUS_ONLY and param_mode == PROJECT_RAG_FIRST:
         raise ValueError(f"code_lookup: {_LOCAL_MD} sets {ENGINE_CORPUS_ONLY}; a run cannot loosen it")
 
-    mode = param_mode or repo_mode or EXAMPLE_RETRIEVAL_REPO_FIRST
+    mode = param_mode or repo_mode or PROJECT_RAG_FIRST
     source = "param" if param_mode else "repo" if repo_mode else "default"
 
     pinned = _full_sha(root, repo_commit, _LOCAL_MD) if repo_commit else None
@@ -144,7 +144,7 @@ def brief_line(policy: CodeLookup) -> str:
     )
 
 
-#: Permission deny rules for the shell commands that run example-retrieval-repo, for a worker launched with a tool grant.
+#: Permission deny rules for the shell commands that run project-rag, for a worker launched with a tool grant.
 #: They match the start of a command only.
 SHELL_DENY_RULES: tuple[str, ...] = tuple(
     f"{tool}({command})"
@@ -152,7 +152,7 @@ SHELL_DENY_RULES: tuple[str, ...] = tuple(
     for command in (f"{_RAG}:*", f"{_RAG}-cli:*", f"python -m {_RAG_MODULE}*", f"python3 -m {_RAG_MODULE}*")
 )
 
-#: Bare example-retrieval-repo tool names (no `mcp__<server>__` prefix) that are safe with any argument.
+#: Bare project-rag tool names (no `mcp__<server>__` prefix) that are safe with any argument.
 ENGINE_ONLY_TOOLS: tuple[str, ...] = (
     "project_engine_deprecations",
     "project_engine_document_symbols",
@@ -178,8 +178,8 @@ _SOURCE_SCOPED_TOOLS = frozenset({
     "project_band_search",
 })
 
-#: Every other bare tool name the example-retrieval-repo server and its UE addon register, plus the names of the servers it is
-#: split into: a server still registered as example-retrieval-repo that answers one reads this repo.
+#: Every other bare tool name the project-rag server and its UE addon register, plus the names of the servers it is
+#: split into: a server still registered as project-rag that answers one reads this repo.
 REPO_REACHING_TOOLS: tuple[str, ...] = tuple(sorted(_SOURCE_SCOPED_TOOLS)) + SPLIT_TOOLS + (
     "check_cook_compatibility",
     "check_cpp_structure_live",

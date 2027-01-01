@@ -166,18 +166,18 @@ def test_our_own_single_server_entry_is_removed(tmp_path: Path, retired: dict, b
     assert hia.apply(tmp_path, _env(tmp_path), check=True).mcp == hia.MCP_WOULD_WRITE
     assert cfg.read_bytes() == before
     r = hia.apply(tmp_path, _env(tmp_path))
-    assert r.mcp == hia.MCP_WRITTEN and any("example-retrieval-repo entry removed" in n for n in r.notes)
+    assert r.mcp == hia.MCP_WRITTEN and any("project-rag entry removed" in n for n in r.notes)
     assert json.loads(cfg.read_text())["mcpServers"] == {"ctx": {"command": "x"}, **OURS}
     assert hia.apply(tmp_path, _env(tmp_path)).mcp == hia.MCP_CURRENT
 
 
 @pytest.mark.parametrize("entry", [{"serverUrl": "http://127.0.0.1:9999/mcp"}, {"command": "/x/project-rag-mcp", "args": []}])
-def test_another_example_retrieval_repo_entry_stays_with_a_note(tmp_path: Path, entry: dict) -> None:
+def test_another_project_rag_entry_stays_with_a_note(tmp_path: Path, entry: dict) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"mcpServers": {"project-rag": entry}}))
     r = hia.apply(tmp_path, _env(tmp_path))
-    assert r.mcp == hia.MCP_WRITTEN and any("example-retrieval-repo entry left in place" in n for n in r.notes)
+    assert r.mcp == hia.MCP_WRITTEN and any("project-rag entry left in place" in n for n in r.notes)
     assert json.loads(cfg.read_text())["mcpServers"] == {"project-rag": entry, **OURS}
 
 

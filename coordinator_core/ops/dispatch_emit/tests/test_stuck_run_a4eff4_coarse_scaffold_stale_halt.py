@@ -274,7 +274,7 @@ def test_pre_stage_lines_a_same_session_run_recorded_are_explained(repo):
 @pytest.mark.spawns_process
 @pytest.mark.parametrize("peer_em, accepted", [("EM1", True), ("EM2", False)])
 def test_pre_stage_bytes_a_sibling_ask_of_the_same_em_withheld_are_explained(repo, peer_em, accepted):
-    """example-retrieval-repo b505b8 over 804267, 2026-12-17: sibling asks, distinct driver sessions, the older run released."""
+    """project-rag b505b8 over 804267, 2026-12-17: sibling asks, distinct driver sessions, the older run released."""
     root, git = repo
     pre = _body("own", extra="x = 1")
     tree = pre + b"y = 2\n"

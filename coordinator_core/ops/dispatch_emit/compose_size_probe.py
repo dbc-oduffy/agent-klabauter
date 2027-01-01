@@ -238,7 +238,7 @@ def _roadmap_assets(plugin_root: str | None) -> dict:
 
 @contextlib.contextmanager
 def fixed_rag_state() -> Iterator[None]:
-    """example-retrieval-repo reads as serving and healthy, whatever this box's server does.
+    """project-rag reads as serving and healthy, whatever this box's server does.
 
     trap: a compose reads that state live. Served text takes the script over the runner cap and through the spill pass, unserved
     text stays just under it, so the same input composes to two sizes and two sets of staged prompts."""

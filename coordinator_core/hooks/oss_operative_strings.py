@@ -300,7 +300,7 @@ WIRE_CONSTANT_SITES: tuple = (
     ),
     (
         "coordinator_core/codex_runner/workflow.py",
-        "_EXAMPLE_RETRIEVAL_REPO_ALLOW",
+        "_PROJECT_RAG_ALLOW",
         "project-rag",
     ),
     *(

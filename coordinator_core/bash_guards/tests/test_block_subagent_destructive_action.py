@@ -4145,7 +4145,7 @@ class TestLegacyPushForceScanIgnoresWrapperOwnFlags:
     the `git` token. Both directions asserted -- a deny-guard needs coverage
     on the inputs it must NOT fire on, which is the gap that let this ship.
 
-    Reported by example-retrieval-repo-em, `cross-repo/inbox/2026-09-01-example-retrieval-repo-em-
+    Reported by project-rag-em, `cross-repo/inbox/2026-09-01-project-rag-em-
     push-cadence-cap-below-noop-floor.md`; the reporter found it because it
     made measuring a push the one command they could not run.
     """
@@ -4761,7 +4761,7 @@ def test_windows_spaced_git_path_is_still_normalised_to_one_token() -> None:
 
 _COMMIT_V2_ROUTE = (
     '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke" '
-    "ceremony.commit_v2 --repo E:/example-retrieval-repo "
+    "ceremony.commit_v2 --repo E:/project-rag "
     '\'{"paths":["a.py"],"skip_missing":true,"gone_tracked_as_deleted":true,"message":"wave 1"}\''
 )
 

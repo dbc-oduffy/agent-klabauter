@@ -1,14 +1,12 @@
-"""Stdlib-only derivation of the hook-plane verdict shared by both installers.
+"""Stdlib-only derivation of the hook-plane verdict.
 
-`scripts/cloud_setup.py` loads this file by path on an interpreter that has no
-`coordinator_core` installed, and `scripts/setup.py` imports it as a package
-module. It therefore imports the standard library only and does no I/O at import
+It imports the standard library only and does no I/O at import
 time. `tomllib` is imported inside `read_registry` so a pre-3.11 interpreter still
 imports the module, and the missing `tomllib` is reported as an unreadable
 registry rather than as an absent value.
 
-Every function is a read of disk with zero spawns and no writes; each
-installer lands the verdict through its own rule-surface writer.
+Every function is a read of disk with zero spawns and no writes; a caller
+lands the verdict through its own rule-surface writer.
 """
 
 from __future__ import annotations

@@ -40,7 +40,7 @@ from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDec
 TRUSTED_FILE = "trusted_folders.toml"
 LOCK_FILE = "trusted_folders.toml.lock"
 
-#: mcp status values (field name mirrors host_install_agy.AgyApply so setup.py consumes both alike).
+#: mcp status values (field name mirrors host_install_agy.AgyApply so a caller consumes both alike).
 MCP_WRITTEN = "written"
 MCP_CURRENT = "current"
 MCP_WOULD_WRITE = "would-write"

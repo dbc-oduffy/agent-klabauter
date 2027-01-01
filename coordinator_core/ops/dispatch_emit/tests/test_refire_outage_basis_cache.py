@@ -1,4 +1,4 @@
-"""An outage-basis pre-planning cache is re-run once the example-retrieval-repo lane is healthy."""
+"""An outage-basis pre-planning cache is re-run once the project-rag lane is healthy."""
 
 from __future__ import annotations
 

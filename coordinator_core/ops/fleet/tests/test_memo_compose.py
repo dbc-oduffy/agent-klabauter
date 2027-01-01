@@ -73,7 +73,7 @@ def _draft_first(tmp_path, topic: str = "some-topic", **overrides) -> Path:
     params = {
         "dry_run": False,
         "topic": topic,
-        "to": "example-retrieval-repo-em",
+        "to": "project-rag-em",
         "title": "A draft memo",
         # `kind` is required by memo.draft (it matches memo.send's own gate);
         # a params dict without it never reaches the behaviour under test.
@@ -238,7 +238,7 @@ class TestActRewritesDraft:
         assert read_fm_field(split.fm_text, "summary") == '"Actual prose summary sentence."'
         # preserved fields survive the rewrite
         assert read_fm_field(split.fm_text, "title") == '"A draft memo"'
-        assert read_fm_field(split.fm_text, "to") == '"example-retrieval-repo-em"'
+        assert read_fm_field(split.fm_text, "to") == '"project-rag-em"'
         assert read_fm_field(split.fm_text, "kind") == '"ask"'
         assert "Actual prose summary sentence. More body." in split.body_with_leading_newline
 
@@ -262,19 +262,19 @@ class TestActRewritesDraft:
 
     def test_body_naming_owner_by_display_name_only_warns(self, tmp_path: Path) -> None:
         sender = _draft_first(tmp_path)
-        body = "example-retrieval-repo-26 is building the _index.md generator.\n"
+        body = "project-rag-26 is building the _index.md generator.\n"
         result = _run(_memo_compose(
             {"dry_run": False, "topic": "some-topic", "body": body},
             repo_root=sender / ".git",
         ))
         assert result["exit_code"] == 0
         advisory = result["acted"][0]["display_name_advisory"]
-        assert advisory is not None and "example-retrieval-repo-26" in advisory
+        assert advisory is not None and "project-rag-26" in advisory
 
     def test_body_display_name_with_session_id_does_not_warn(self, tmp_path: Path) -> None:
         sender = _draft_first(tmp_path)
         body = (
-            "example-retrieval-repo-26 (session 9e9a9d74-eea9-4d5b-a812-b70179ba5cf7) is "
+            "project-rag-26 (session 9e9a9d74-eea9-4d5b-a812-b70179ba5cf7) is "
             "building the _index.md generator.\n"
         )
         result = _run(_memo_compose(

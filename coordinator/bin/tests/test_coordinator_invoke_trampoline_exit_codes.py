@@ -45,8 +45,8 @@ def test_resolution_failure_exits_2_and_names_a_runnable_fix(monkeypatch, capsys
 
     assert rc == 2
     err = capsys.readouterr().err
-    assert "scripts/cloud_setup.py" in err
-    assert "scripts/setup.py" in err
+    assert "agent-klabauter cloud-setup" in err
+    assert "agent-klabauter install" in err
     assert "/coordinator:" not in err, "cold-path remediation must never name a slash command"
     assert "coordinator-invoke did not run" in err and "was not found" in err
     assert "every rung missed" not in err

@@ -1,7 +1,7 @@
 """The review ops are common_dir-scoped, so the dispatcher hands their handlers
 `<worktree>/.git`. Every plan path they join must land under the worktree, never
 under `.git` (reported via coordinator-content-repo-95: record_superseding_review joined the
-plan under C:/example-retrieval-repo/.git)."""
+plan under C:/project-rag/.git)."""
 
 from __future__ import annotations
 

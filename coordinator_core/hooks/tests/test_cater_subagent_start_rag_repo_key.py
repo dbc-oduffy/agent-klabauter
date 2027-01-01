@@ -1,4 +1,4 @@
-"""The SubagentStart example-retrieval-repo leg delivers the repo-key sentence once, even when the rag-first line is already carried."""
+"""The SubagentStart project-rag leg delivers the repo-key sentence once, even when the rag-first line is already carried."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def _payload(session: str = "s-key") -> dict:
 
 
 def _leg(tmp_path: Path, prompt: str = "", already: str = "", session: str = "s-key") -> str:
-    return mod._compose_example_retrieval_repo_leg(_payload(session), str(tmp_path), already)
+    return mod._compose_project_rag_leg(_payload(session), str(tmp_path), already)
 
 
 def test_spawn_prompt_without_the_line_gets_the_line_with_the_key(tmp_path, monkeypatch):
@@ -38,7 +38,7 @@ def test_spawn_prompt_without_the_line_gets_the_line_with_the_key(tmp_path, monk
 
 
 def test_plugin_token_prompt_still_receives_the_key_sentence_exactly_once(tmp_path, monkeypatch):
-    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nPROJECT-RAG-FIRST: example-retrieval-repo is running here")
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nPROJECT-RAG-FIRST: project-rag is running here")
     first = _leg(tmp_path)
     assert first.strip() == _SENTENCE
     assert _LINE_MARK not in first

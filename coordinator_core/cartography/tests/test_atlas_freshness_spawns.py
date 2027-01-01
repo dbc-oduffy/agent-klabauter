@@ -81,7 +81,7 @@ def _counted_repo(root: Path) -> str:
         "coordinator_core/cartography/tests/test_a.py",
         "coordinator_core/cartography/readme.md",
         "coordinator_core/ops/dispatch_emit/x.py",
-        "scripts/setup.py",
+        "scripts/tool.py",
         "drive_root_write_guard.py",
         "unmapped/y.py",
     ):

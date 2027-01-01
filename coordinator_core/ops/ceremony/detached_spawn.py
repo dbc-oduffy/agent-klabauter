@@ -1,8 +1,8 @@
 """
 coordinator_core.ops.ceremony.detached_spawn — one shared detached-CLI-spawn helper.
 
-Purpose: `coordinator_core.hooks.auto_push.spawn_detached_push` proved the platform-correct
-respawn-Popen shape (POSIX ``start_new_session=True`` / Windows detached creation flags,
+Purpose: the platform-correct respawn-Popen shape (POSIX ``start_new_session=True`` /
+Windows detached creation flags,
 ``stdin=stdout=stderr=DEVNULL``, respawn by resolved absolute path, never ``-m``) for spawning
 a detached housekeeping child that must outlive its parent without blocking it or holding open
 its parent's pipes. C17's other chunks (C2/C5/C14) each need that exact same discipline for a
@@ -10,11 +10,10 @@ different target script; this module factors it into ONE call so the Windows-vs-
 selection, stdio redirection, and interpreter-resolution fallback are get-right-once, not
 hand-copied per call site and independently drift-prone.
 
-GAP CLOSED 2026-08-21 (state/handoffs/2026-08-21_103635_reaching-the-warm-engine.md): the
-precedent above carries TWO more properties this module had not copied -- `script_path`
-resolved against a fixed anchor rather than the calling process's own `os.getcwd()` (auto_push
-uses `__file__`, itself immune to caller cwd; this module now uses `repo_root`, its own
-explicit parameter, for the same reason), and the child's `PYTHONPATH` carrying that anchor's
+GAP CLOSED 2026-08-21 (state/handoffs/2026-08-21_103635_reaching-the-warm-engine.md):
+`script_path` is
+resolved against a fixed anchor rather than the calling process's own `os.getcwd()` (this
+module uses `repo_root`, its own explicit parameter), and the child's `PYTHONPATH` carrying that anchor's
 directory so `import coordinator_core` inside the child resolves the INTENDED tree rather than
 whatever this box's ambient editable install happens to be pinned to. Missing either one
 produced a detached child that either could not find its own script or booted against the
@@ -32,7 +31,7 @@ against this contract):
 
 - Path: ``<repo_root>/state/housekeeping-failures.log`` — one shared, append-only log for
   every `spawn_detached` call site across the repo (NOT split per-caller), mirroring the
-  single shared `.git/push-failures.log` precedent in `auto_push.py`.
+  single shared `.git/push-failures.log` precedent in `git/push_policy.py`.
 - Format: ONE record per line, UTF-8, newline-terminated, fields in this exact order,
   space-separated, no field itself containing a raw newline (multi-line detail is escaped to
   literal ``\\n`` before being written):
@@ -44,8 +43,6 @@ against this contract):
   contract is "never raise", full stop, even when its own forensics can't be recorded.
 
 Negative-spec:
-  - Does NOT convert any existing call site (`auto_push.spawn_detached_push` stays exactly
-    as it is in this chunk) — helper + test only, per C17a's remit.
   - Does NOT retry a failed spawn — a failed spawn is recorded once and dropped; retry policy
     (if any) is the caller's concern, not this helper's.
   - Does NOT choose the child's own housekeeping-outcome log path or format — this module
@@ -77,7 +74,7 @@ the read/clear half of the surfacing mechanism:
   once rather than repeating forever. `patch_pinboard_only` did not honour this until
   2026-07-28 (a third write path that delivered content without ever clearing — see that
   module's docstring, Defect 1 in
-  cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md); all
+  cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md); all
   three write paths now do.
 """
 
@@ -133,8 +130,7 @@ def housekeeping_failures_archive_path(repo_root: str) -> Path:
 
 def _resolve_python_exe() -> str | None:
     """Resolve the interpreter to respawn with: `sys.executable` first, falling back to
-    `python3`/`python` on PATH. Mirrors `auto_push._resolve_python_exe`'s fallback order so
-    the two proven-precedent and new shared helper never silently diverge on this policy.
+    `python3`/`python` on PATH.
     """
     return sys.executable or shutil.which("python3") or shutil.which("python")
 
@@ -199,7 +195,7 @@ def _warm_python() -> str | None:
 def _windows_detached_flags() -> int:
     """Compose the Windows-only detached-process creation flags.
 
-    Mirrors `auto_push._windows_detached_flags` verbatim: CREATE_NEW_PROCESS_GROUP |
+    CREATE_NEW_PROCESS_GROUP |
     CREATE_NO_WINDOW, each looked up via `getattr` so the module
     still imports cleanly on POSIX (where these constants don't exist on `subprocess`).
 
@@ -286,15 +282,8 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None, engine_root: "st
     the engine) for its non-`coordinator_core` modules, and remains the child's cwd/argument.
     The `PathFinder`-before-editable-finder reasoning below holds for the engine root.
 
-    Mirrors `auto_push._respawn_env`'s `_agent_klabauter_package_root()` injection -- the SAME
-    defect class, the SAME proven fix. That precedent's own docstring names it exactly:
-    "Both respawn call sites launch the child by resolved ABSOLUTE SCRIPT PATH, never
-    `-m` ... Running the script directly puts only `<pkg>/hooks/` on `sys.path[0]`, so
-    `coordinator_core` itself isn't importable regardless of cwd" -- fixed there by
-    prepending the package's own containing directory to `PYTHONPATH`, not by switching
-    to `-m`. This module's own prior form respawned by absolute script path but never
-    carried this half of the precedent, which is exactly the gap this function closes:
-    without it, `import coordinator_core` inside the child resolves via whichever
+    The child is launched by resolved ABSOLUTE SCRIPT PATH, never `-m`, so only the
+    script's own directory is on `sys.path[0]`: without the prepended root, `import coordinator_core` inside the child resolves via whichever
     finder in `sys.meta_path` answers first once `sys.path[0]` (the SCRIPT's own
     directory, not `repo_root`) comes up empty -- on this box, this box's editable
     install's own finder, unconditionally pointing at wherever `pip install -e` last
@@ -434,7 +423,7 @@ def spawn_detached(
 ) -> bool:
     """Spawn `script_path` as a detached child process, fully disowned from the parent's
     stdio, on both POSIX and Windows -- the shared shape C17's other chunks (C2/C5/C14)
-    reuse instead of hand-copying `auto_push.spawn_detached_push`'s Popen block.
+    reuse instead of hand-copying a Popen block.
 
     `record_owner`, when set, spawns through `engine_children.spawn_recorded` so the child (and, on Windows,
     its job's descendants) is recorded under that owner's ledger and reaped by `reap_owner(record_owner)`.

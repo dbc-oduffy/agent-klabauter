@@ -1,4 +1,4 @@
-"""coordinator_core.install.setup_check -- the verification behind `scripts/setup.py --check`.
+"""coordinator_core.install.setup_check -- verification of an installed box.
 
 Every item is a live read of the box (settings-home, registry, settings.json); none
 consults a self-reported manifest. One `CheckItem` per verified fact; `exit_code`
@@ -105,7 +105,7 @@ def check_forwarders(settings_home_path: Path, agent_klabauter_root: Path) -> Ch
     if report.door_image_stale:
         problems.append(f"{len(report.door_image_stale)} stale door image(s)")
     if problems:
-        return CheckItem("forwarders", False, "; ".join(problems) + " -- re-run scripts/setup.py")
+        return CheckItem("forwarders", False, "; ".join(problems) + " -- run `agent-klabauter install`")
     return CheckItem("forwarders", True, f"{report.forwarder_present}/{report.forwarder_expected} current at {settings_home_path}")
 
 
@@ -114,7 +114,7 @@ def check_door(settings_home_path: Path) -> CheckItem:
 
     bin_dst = settings_home_path / "bin"
     if not door_install.is_door_installed(bin_dst):
-        return CheckItem("door", False, f"door or its engine-root sidecar missing in {bin_dst} -- re-run scripts/setup.py")
+        return CheckItem("door", False, f"door or its engine-root sidecar missing in {bin_dst} -- run `agent-klabauter install`")
     verdict = door_install.verify_installed_provenance(bin_dst)
     if verdict.status != "ok":
         return CheckItem("door", False, f"provenance {verdict.status}: {verdict.detail}")
@@ -225,7 +225,7 @@ def check_heavy_admission(registry_get: "Callable[[str], Optional[str]]") -> Che
         if not ok:
             bad.append(key)
     if bad:
-        return CheckItem("heavy_admission", False, f"{len(bad)} key(s) unseeded, e.g. {bad[0]} -- re-run scripts/setup.py")
+        return CheckItem("heavy_admission", False, f"{len(bad)} key(s) unseeded, e.g. {bad[0]} -- run `agent-klabauter install`")
     return CheckItem("heavy_admission", True, "every heavy_admission.* key seeded")
 
 
@@ -244,14 +244,14 @@ def check_statusline(claude_dir: Path) -> CheckItem:
         # both at run time, so verify the same two facts here.
         if not (claude_dir / _STATUS_LINE_LAUNCHER).is_file():
             return CheckItem("statusline", False,
-                             f"statusLine launcher {claude_dir / _STATUS_LINE_LAUNCHER} is missing -- re-run scripts/setup.py")
+                             f"statusLine launcher {claude_dir / _STATUS_LINE_LAUNCHER} is missing -- run `agent-klabauter install`")
         if not any(shutil.which(name) for name in ("python", "python3")):
             return CheckItem("statusline", False, f"statusLine command needs python or python3 on PATH: {command}")
         return CheckItem("statusline", True, command)
     if ("coordinator" in normalized and "/bin/statusline.py" in normalized
             and ".coordinator-plugin-root" not in normalized):
         return CheckItem("statusline", False,
-                         "statusLine runs a pinned coordinator copy, not the live plugin -- re-run scripts/setup.py")
+                         "statusLine runs a pinned coordinator copy, not the live plugin -- run `agent-klabauter install`")
     head = command_head(command)
     if head is None or not _resolves(head):
         return CheckItem("statusline", False, f"statusLine command does not resolve: {command}")
@@ -376,7 +376,7 @@ def check_python3(
         return CheckItem("python3", True, "not applicable off Windows")
     found = which("python3")
     if found is None:
-        return CheckItem("python3", False, "python3 does not resolve on PATH -- re-run scripts/setup.py")
+        return CheckItem("python3", False, "python3 does not resolve on PATH -- run `agent-klabauter install`")
     return CheckItem("python3", True, found)
 
 
@@ -397,8 +397,7 @@ def check_native_engine(agent_klabauter_root: Path, settings_home_path: Path) ->
         why = "not installed"
     except (native_engine.NativeEngineError, OSError) as exc:
         why = str(exc)
-    return CheckItem(name, False, f"Rust program for {system}: {why}; Python answers -- re-run scripts/setup.py "
-                                  "(--native-programs DIR names a folder with the programs)")
+    return CheckItem(name, False, f"Rust program for {system}: {why}; Python answers -- run `agent-klabauter install`")
 
 
 def run_checks(

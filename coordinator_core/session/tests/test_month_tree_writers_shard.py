@@ -85,8 +85,6 @@ _PINS: dict[str, tuple[int, str]] = {
     "coordinator_core/workstream_complete/directives_commit_tail.py::active_handoff_relpath": (1, _BOTH_FORMS),
     "coordinator/bin/workday-start-inbox-blitz-assemble.py::taken": (1, _BOTH_FORMS),
     "scripts/measure_submit_path_cpu.py::put_sizing": (1, _PROBE),
-    "scripts/migrate_root_sizings_to_shard.py::<module>": (1, "REDIRECTS.md path"),
-    "scripts/migrate_root_sizings_to_shard.py::migrate": (1, _PROBE),
     "coordinator_core/dag.py::_successor_edge_reversal": (1, _BOTH_FORMS),
     "coordinator_core/updatedocs/plan_prune.py::compute_plan_prune_candidates": (1, _LISTED),
     "coordinator/bin/coordinator-subsession.py::_build_fidelity_report": (1, _LISTED),

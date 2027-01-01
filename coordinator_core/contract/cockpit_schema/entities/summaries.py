@@ -541,10 +541,10 @@ class BacklogItemSummary(BaseModel):
     from_repo: str = Field(
         description=(
             "Coordinator queue-scope origin label — the YAML-authored "
-            "from_repo: authoring-EM identity (e.g. 'claude-central-em', "
-            "'example-cockpit-repo-em'). This is NOT a repository identity. "
+            "from_repo: authoring-EM identity (e.g. 'central-em', "
+            "'sample-repo-em'). This is NOT a repository identity. "
             "Free-text and unvalidated; known to drift (e.g. '.claude', "
-            "bare 'agent-klabauter', underscore variants). Do NOT use it as "
+            "bare 'sample-repo', underscore variants). Do NOT use it as "
             "a join key, BucketId, or ACL anchor — use `repo` "
             "(owner-qualified '<owner>/<repo>') for the canonical "
             "cross-entity join."

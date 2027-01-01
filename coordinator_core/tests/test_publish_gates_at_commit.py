@@ -37,7 +37,6 @@ _FILENAME_BASELINE = frozenset(
         "coordinator/bin/tests/test_machine_local_content_root_key_pair.py",
         "coordinator/tests/test_content_root_durable_resolution.py",
         "coordinator/tests/test_regen_cockpit_schema_content_root.py",
-        "coordinator_core/_content_root_primitive.py",
         "coordinator_core/content_root.py",
         "coordinator_core/ops/content_root_resolve.py",
         "coordinator_core/ops/dispatch_emit/tests/fixtures/example_game_repo_route_table.json",
@@ -93,7 +92,7 @@ def test_fixture_filename_with_codename_is_flagged():
 def test_fixture_hyphen_form_and_kept_slug_sides():
     env = {"COORDINATOR_CODENAME_REGISTRY_KEYS": "repos.zorb_glatt repos.project_rag"}
     assert codename_filename_hits(["a/zorb-glatt.md"], env) == ["a/zorb-glatt.md"]
-    assert codename_filename_hits(["a/example_retrieval_repo_notes.py"], env) == []
+    assert codename_filename_hits(["a/project_rag_notes.py"], env) == []
 
 
 def test_tracked_surface_filenames_add_no_new_codename_hit():

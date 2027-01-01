@@ -1,22 +1,18 @@
-"""The scheduled subscription-allowance job: its files, its setup step and its removal."""
+"""The scheduled subscription-allowance job: its files and its removal."""
 
 from __future__ import annotations
 
-import inspect
 import os
 import plistlib
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.install import allowance_scheduler as als
-from coordinator_core.install import install_root_scope, pruner_scheduler, uninstall_legs
+from coordinator_core.install import pruner_scheduler, uninstall_legs
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "scripts"))
-import setup as setup_mod  # noqa: E402
 
 
 @pytest.fixture
@@ -114,21 +110,6 @@ def test_nothing_is_registered_when_it_must_not_or_cannot_be(box, capsys, why):
     assert als.register_allowance_job(REPO) is False
     assert "[ADVISORY]" in capsys.readouterr().out
     assert asked == [] and list(home.iterdir()) == []
-
-
-def test_setup_runs_the_step_for_the_registered_clone_only(monkeypatch, tmp_path, capsys):
-    calls = []
-    monkeypatch.setattr(als, "register_allowance_job", lambda root: calls.append(root) or True)
-    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: None)
-    monkeypatch.setattr(install_root_scope, "unregistered_clone_reason", lambda root: None)
-    monkeypatch.setattr(setup_mod, "_note_change", lambda *a, **k: None)
-    setup_mod.install_allowance_job(tmp_path, REPO)
-    assert calls == [tmp_path]
-    monkeypatch.setattr(install_root_scope, "unregistered_clone_reason", lambda root: "not the registered clone")
-    setup_mod.install_allowance_job(tmp_path, REPO)
-    assert calls == [tmp_path]
-    assert "subscription-allowance job not registered" in capsys.readouterr().out
-    assert "\n        install_allowance_job(" in inspect.getsource(setup_mod.main)
 
 
 def test_the_uninstaller_removes_the_job():

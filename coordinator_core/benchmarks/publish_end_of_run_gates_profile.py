@@ -14,7 +14,7 @@ Legs per gate:
          injected `substitute` rule; both literal gates must return False
 
 A gate that returns False on an unmodified tree makes its timings inadmissible (the work stopped early).
-Round-log timings (`[timing]` lines) are `publish_phase_cpu.parse_log`'s; this module adds the in-process leg.
+Round-log timings (`[timing]` lines) are not read here; this module adds the in-process leg.
 
     python coordinator_core/benchmarks/publish_end_of_run_gates_profile.py
     python coordinator_core/benchmarks/publish_end_of_run_gates_profile.py --gates argv_parity --json

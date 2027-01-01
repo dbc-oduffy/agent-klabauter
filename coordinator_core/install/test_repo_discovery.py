@@ -73,11 +73,11 @@ def _clone(root: Path, dirname: str, url: str | None) -> Path:
 @pytest.mark.parametrize(
     "url",
     [
-        "https://github.com/dbc-oduffy/example-retrieval-repo.git",
-        "https://github.com/dbc-oduffy/example-retrieval-repo",
-        "git@github.com:dbc-oduffy/example-retrieval-repo.git",
-        "ssh://git@github.com/dbc-oduffy/example-retrieval-repo.git",
-        "https://github.com/dbc-oduffy/example-retrieval-repo.git/",
+        "https://github.com/dbc-oduffy/project-rag.git",
+        "https://github.com/dbc-oduffy/project-rag",
+        "git@github.com:dbc-oduffy/project-rag.git",
+        "ssh://git@github.com/dbc-oduffy/project-rag.git",
+        "https://github.com/dbc-oduffy/project-rag.git/",
     ],
 )
 def test_remote_repo_name_forms(tmp_path, url):
@@ -93,7 +93,7 @@ def test_remote_repo_name_none_cases(tmp_path):
 
 
 def test_discover_by_remote_not_dirname(tmp_path):
-    rag = _clone(tmp_path, "rag-checkout", "https://github.com/dbc-oduffy/example-retrieval-repo.git")
+    rag = _clone(tmp_path, "rag-checkout", "https://github.com/dbc-oduffy/project-rag.git")
     gw = _clone(tmp_path, "_general-work", "git@github.com:dbc-oduffy/general-work.git")
     _clone(tmp_path, "other", "https://github.com/x/unrelated.git")
     wanted = rd.wanted_for_keys(["repos.project_rag", "repos.general_work", "repos.missing"])
@@ -118,10 +118,10 @@ def test_worktree_file_skipped(tmp_path):
 
 
 def test_ambiguous_registers_neither(tmp_path):
-    _clone(tmp_path, "one", "https://github.com/a/example-retrieval-repo.git")
+    _clone(tmp_path, "one", "https://github.com/a/project-rag.git")
     root2 = tmp_path / "sub"
     root2.mkdir()
-    _clone(root2, "two", "https://github.com/b/example-retrieval-repo.git")
+    _clone(root2, "two", "https://github.com/b/project-rag.git")
     wanted = {"repos.project_rag": "project_rag"}
     found, amb = rd.find_clones([tmp_path, root2], wanted)
     assert found == {} and amb == ["repos.project_rag"]
@@ -129,7 +129,7 @@ def test_ambiguous_registers_neither(tmp_path):
 
 
 def test_same_clone_via_duplicate_roots_not_ambiguous(tmp_path):
-    clone = _clone(tmp_path, "one", "https://github.com/a/example-retrieval-repo.git")
+    clone = _clone(tmp_path, "one", "https://github.com/a/project-rag.git")
     found, amb = rd.find_clones([tmp_path, tmp_path], {"repos.project_rag": "project_rag"})
     assert found == {"repos.project_rag": clone} and amb == []
 
@@ -137,7 +137,7 @@ def test_same_clone_via_duplicate_roots_not_ambiguous(tmp_path):
 def test_immediate_children_only(tmp_path):
     nested = tmp_path / "deep"
     nested.mkdir()
-    _clone(nested, "rag", "https://github.com/a/example-retrieval-repo.git")
+    _clone(nested, "rag", "https://github.com/a/project-rag.git")
     assert rd.discover_clones([tmp_path], {"repos.project_rag": "project_rag"}) == {}
 
 
@@ -149,8 +149,8 @@ def test_declared_repo_keys_shared_layer_only(tmp_path, monkeypatch):
     from coordinator_core import _settings_home
 
     (tmp_path / "registry.toml").write_text(
-        '[repos]\nexample_retrieval_repo = ""\ngeneral_work = ""\n\n'
-        '[regeneratability]\nexample_retrieval_repo = "x"\n\n[coordinator]\ngeneral_work_root = ""\n',
+        '[repos]\nproject_rag = ""\ngeneral_work = ""\n\n'
+        '[regeneratability]\nproject_rag = "x"\n\n[coordinator]\ngeneral_work_root = ""\n',
         encoding="utf-8",
     )
     (tmp_path / "registry.local.toml").write_text('[repos]\nlocal_only = "/p"\n', encoding="utf-8")

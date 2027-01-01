@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from coordinator_core.hooks import auto_push
+from coordinator_core.git import push_policy
 from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
@@ -49,7 +49,7 @@ def _log(root):
 
 
 def _feed(root, first_err=_NO_CRED_ERR) -> None:
-    auto_push.log_failure(
+    push_policy.log_failure(
         str(root), "work/foo", "cadence-sweep", "sweep-failed", 1, first_err, ""
     )
 

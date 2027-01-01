@@ -148,7 +148,7 @@ def test_canonical_present_emits_feed_with_valid_provenance(tmp_path):
     # observed_at, i.e. "would pass rag's provenance.py validation"). Reimplement rag's
     # own Z-normalization + aware-datetime check here so this test fails if the
     # aware-datetime property regresses, not just the literal string shape.
-    # Mirrors example-retrieval-repo:core/workstate_store/provenance.py's Z-normalization.
+    # Mirrors project-rag:core/workstate_store/provenance.py's Z-normalization.
     observed_at = prov["observed_at"]
     parsed_dt = (
         datetime.fromisoformat(observed_at[:-1] + "+00:00")

@@ -2968,7 +2968,7 @@ class TestRealOwnershipScopeWiring:
 
 
 # --- In-repo ABSOLUTE pathspec elements: the ownership leg's path-FORM gap ---
-# Cross-repo memo, example-retrieval-repo-ue-addon-em, 2026-08-20: `assert_paths_in_
+# Cross-repo memo, project-rag-ue-addon-em, 2026-08-20: `assert_paths_in_
 # session_scope`'s `safe_paths` holds ordinary REPO-RELATIVE dirty paths and
 # tests membership by literal string equality, so an absolute element could
 # never match however legitimately the session owned that file -- and the

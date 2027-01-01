@@ -1,7 +1,7 @@
-"""Plans completed in a half-open window: one adapter, example-retrieval-repo view first, filesystem scan fallback.
+"""Plans completed in a half-open window: one adapter, project-rag view first, filesystem scan fallback.
 
 ``plans_completed(repo, since, until)`` returns ``[{plan, summary_line, sha, sizing}]`` for plans
-marked complete in ``[since, until)``. The preferred source is example-retrieval-repo's read-only
+marked complete in ``[since, until)``. The preferred source is project-rag's read-only
 ``plans_completed`` sqlite view (doc_files read contract), deleted plans and completing sha
 included. When the store or view is absent the fallback is one ``os.scandir`` pass over docs/plans
 month dirs in the window, reading frontmatter only (terminal ``status:`` plus a
@@ -48,7 +48,7 @@ def _epoch(moment: "datetime.datetime | int | float") -> int:
 
 
 def view_db_path(repo: "Path | str", settings_home: "Path | str | None" = None) -> Optional[Path]:
-    """The example-retrieval-repo doc_files store for ``repo`` under the settings home, or None when absent."""
+    """The project-rag doc_files store for ``repo`` under the settings home, or None when absent."""
     if settings_home is None:
         from coordinator_core._settings_home import settings_home as _home
 

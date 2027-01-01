@@ -1,6 +1,6 @@
 """The SubagentStart code-search duty, as the coordinator plugin's `push_text(include_nudge=False)` words it.
 
-Its text must stay byte-equal to the plugin's `hooks/scripts/_example_retrieval_repo_guard.py`.
+Its text must stay byte-equal to the plugin's `hooks/scripts/_project_rag_guard.py`.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def _agent_file_cannot_reach_code_intel(agent_type: str, plugin_root: Path) -> b
         return False
 
 
-# The plugin's rule: `example_retrieval_repo_detect` also demands an index file and does not stop at the git root or home.
+# The plugin's rule: `project_rag_detect` also demands an index file and does not stop at the git root or home.
 def _rag_present(cwd: str) -> bool:
     if not cwd:
         return False

@@ -7,7 +7,7 @@ Port source: coordinator/scripts/lib/manifest_reader.sh [coordinator-content-rep
 (bash lib is SOURCED by coordinator/scripts/lib/dep_check.sh — it stays in
 place; this module is a parallel Python-native implementation for
 Python-side consumers, NOT a trampoline over the bash file.
-Example-retrieval-repo-ue-addon vendors THIS module (not the bash) since its
+project-rag-ue-addon vendors THIS module (not the bash) since its
 2026-07-28 de-bash re-vendor — see that repo's
 project_rag_ue_addon_scripts/lib/coordinator_prereq/VENDOR.md, which pins
 a SHA of this file; changing this module's Step Zero contract obligates a

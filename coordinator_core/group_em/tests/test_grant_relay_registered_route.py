@@ -97,7 +97,7 @@ def test_member_host_forms_resolve_to_the_box_id_key(tmp_path: Path, monkeypatch
     assert suite_grant._member_host_key(form, tmp_path) == "mac-mini:d68d0a27"
 
 
-@pytest.mark.parametrize("form", ["mac-mini:d68d0a27", "example-retrieval-repo-fe", "stranger.local:d68d0a27"])
+@pytest.mark.parametrize("form", ["mac-mini:d68d0a27", "project-rag-fe", "stranger.local:d68d0a27"])
 def test_other_forms_are_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form) -> None:
     _wire(monkeypatch, [ALIAS])
     assert suite_grant._member_host_key(form, tmp_path) == form
@@ -113,6 +113,6 @@ def test_a_row_already_on_a_registered_alias_is_not_re_resolved(tmp_path: Path, 
 
 
 def test_a_bare_unregistered_name_is_refused_naming_the_accepted_forms(env) -> None:
-    reason = suite_grant.issue_suite_grant("example-retrieval-repo-fe", "ruling", directory=env["dir"], now=NOW).reason
+    reason = suite_grant.issue_suite_grant("project-rag-fe", "ruling", directory=env["dir"], now=NOW).reason
     assert reason.startswith(f"{suite_grant.GRANTEE_UNRESOLVED}:")
     assert "<box_id>:<session_id>" in reason and "<member_host>:<session_id>" in reason

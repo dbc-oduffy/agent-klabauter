@@ -173,7 +173,7 @@ class TestRegistrationQuad:
 
 
 def test_a_zero_recorded_before_the_final_call_flushed_is_recounted(tmp_path):
-    # example-retrieval-repo 2026-11-15: SubagentStop counted a StructuredOutput-only agent's
+    # project-rag 2026-11-15: SubagentStop counted a StructuredOutput-only agent's
     # transcript before its one tool_use line landed; the stored 0 was a false no-op.
     from coordinator_core.hooks import subagent_zero_tool_use_resolve as resolve
     from coordinator_core.hooks import subagent_zero_tool_use_surface as surface

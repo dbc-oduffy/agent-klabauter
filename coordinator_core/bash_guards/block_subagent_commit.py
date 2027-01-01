@@ -6008,7 +6008,7 @@ def _repo_relativize_pathspec(
     form the ownership leg can actually test, leaving relative elements
     byte-identical. Returns ``(rewritten_paths, saw_out_of_repo_absolute)``.
 
-    Why this exists (cross-repo memo, example-retrieval-repo-ue-addon-em, 2026-08-20):
+    Why this exists (cross-repo memo, project-rag-ue-addon-em, 2026-08-20):
     `assert_paths_in_session_scope`'s `safe_paths` is built from ordinary
     REPO-RELATIVE dirty paths (`git diff --name-only` / `git ls-files
     --others`) and membership is literal string equality, so an ABSOLUTE

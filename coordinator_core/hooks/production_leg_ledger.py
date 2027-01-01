@@ -288,7 +288,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "generator, which the engine does not carry.",
     ),
     "postuse-declaration-gate": _op("hooks.postuse_declaration_gate"),
-    "example_retrieval_repo_abort_banner": _op("hooks.project_rag_abort_banner"),
+    "project_rag_abort_banner": _op("hooks.project_rag_abort_banner"),
     "postuse-stop-family-dispatch": _op("hooks.postuse_stop_family_dispatch"),
     "postuse-agent-dispatch": _op("hooks.agent_postuse_dispatch"),
     # --- PostToolUseFailure ---
@@ -298,7 +298,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "sessionstart-dispatch": _op("hooks.sessionstart_dispatch"),
     "assert-em-role": _op("hooks.assert_em_role"),
     "session-start-group-em-autoenter": _op("hooks.session_start_group_em_autoenter"),
-    "example-retrieval-repo-detect": _op("hooks.project_rag_detect"),
+    "project-rag-detect": _op("hooks.project_rag_detect"),
     "sessionstart-async-dispatch": _op("hooks.sessionstart_async_dispatch"),
     "session-start-thread-caps": _op("hooks.session_start_thread_caps"),
     "session-start-codex-windowsapps-heal": _op("hooks.session_start_codex_windowsapps_heal"),

@@ -159,7 +159,7 @@ class TestMismatch:
 
         result = _run(
             _memo_check_addressee(
-                {"dry_run": True, "to": "example-retrieval-repo-em"}, repo_root=common_dir
+                {"dry_run": True, "to": "project-rag-em"}, repo_root=common_dir
             )
         )
 
@@ -185,7 +185,7 @@ class TestMismatch:
 
         result = _run(
             _memo_check_addressee(
-                {"to": "example-retrieval-repo-em"}, repo_root=_git_common_dir(self_repo)
+                {"to": "project-rag-em"}, repo_root=_git_common_dir(self_repo)
             )
         )
 

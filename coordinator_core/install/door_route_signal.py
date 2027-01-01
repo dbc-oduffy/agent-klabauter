@@ -4,7 +4,7 @@ signal, read from telemetry rather than invented in-band.
 
 Purpose: `README-posix.md` names the only discriminator an install step could
 previously assert on as an EXTERNAL timing comparison (`time ./door ping`
-against the cold entrypoint) -- not something `scripts/setup.py` can check
+against the cold entrypoint) -- not something an install step can check
 programmatically. The real discriminator already exists one layer down:
 `coordinator_core.telemetry.op_latency` stamps every dispatched op's sink row
 with a `route` field (`IN_PROCESS` / `WARM_SERVER` / `HTTP_SERVER`), and

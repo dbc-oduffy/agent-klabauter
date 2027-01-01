@@ -27,7 +27,7 @@ Invariants enforced:
                         together, not agents alone. This docstring previously
                         said "AGENT_ORPHANED", which does not match any code
                         path -- corrected 2026-08-06 per cross-repo memo
-                        2026-08-06-example-retrieval-repo-em-verify-coverage-false-positive-orphans.md.
+                        2026-08-06-project-rag-em-verify-coverage-false-positive-orphans.md.
     COMMAND_ORPHANED -- every `/<plugin>:<command>` reference resolves to a real
                         <plugin>/commands/<command>.md. (Bare `/command`, with no
                         plugin-qualified prefix, is NOT actually extracted by
@@ -600,10 +600,10 @@ REF_ALLOWLIST: Set[str] = {
     "coordinator:reviewer",
     "schema-migration-auditor",
     "coordinator:hook-doctor",
-    # Real artifact (example-retrieval-repo:project-rag-context-builder exists), but the
+    # Real artifact (project-rag:project-rag-context-builder exists), but the
     # bare-name occurrence flagged here is inside prose DOCUMENTING a failure
     # mode ("subagent_type: project-rag-context-builder errors with `Agent
-    # type not found`" -- docs/wiki/example-retrieval-repo.md), not a dispatch site.
+    # type not found`" -- docs/wiki/project-rag.md), not a dispatch site.
     # Qualifying it there would falsify the quoted error text. Allowlisted
     # rather than teaching the sweep to recognize an inline-code-span-in-prose
     # context (broader parser change, not worth it for one project-local ref).
@@ -666,7 +666,7 @@ def main(argv: List[str]) -> int:
     # period-correct references (agent-klabauter, 2026-08-06).
     #
     # recovered/ is the same class a third time, asked for BY NAME rather than
-    # found by a halt: example-retrieval-repo-em (cross-repo/archive/2026-08-16-example-retrieval-repo-
+    # found by a halt: project-rag-em (cross-repo/archive/2026-08-16-project-rag-
     # em-ceremony-cli-defects-found-running-workweek-complete.md, section 2)
     # carries a verbatim port under docs/recovered/ banner-marked "Historical
     # record -- paths and tool names are example-game-repo-era and may be stale", and it

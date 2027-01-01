@@ -107,23 +107,11 @@ DECLARE_ORIGIN_NAME = "declare_benchmark_origin"
 # never an allowlist entry. See test_non_spawning_main_allowlist_entries_carry_no_spawn_shape
 # below for the anti-drift check that keeps this list honest.
 NON_SPAWNING_MAIN_ALLOWLIST: dict[str, str] = {
-    "commit_v2_paired_verdict.py": "reads op-latency ledger rows; spawns nothing",
-    "claim_lookup_spike.py": "read-only claim-lookup spike; issues no invoke traffic",
     "register_stall_report_budget.py": "calls requirement_register.stall_report in-process; spawns nothing and issues no invoke traffic.",
-    "distill_launcher_size.py": "calls the distill.launch_args handler in-process and measures file sizes; spawns nothing.",
-    "_import_probe.py": "fresh-interpreter import-cost probe; measures a sys.modules delta around __import__() in-process, never spawns invoke traffic itself.",
-    "_read_events_probe.py": "one-shot spawn target that calls tracker_store.read_events() directly; a plain library call, not invoke traffic, and spawns nothing of its own.",
-    "_render_status_probe.py": "one-shot spawn target that calls tracker_projection.render_status() directly; a plain library call, not invoke traffic, and spawns nothing of its own.",
     "ambient_sampler.py": "ambient-load snapshotter; gathers process/CPU/RAM via in-process psutil calls only (module docstring: 'Windows is first-class... never by shelling out'), never subprocess.run/Popen.",
-    "listener_availability.py": "HTTP-only listener-health sampler; module docstring's own negative-spec is 'never ensure_listener, never the C door, never POST /hook' -- GET /health only, no subprocess of its own.",
     "shim_prototype_dispatcher.py": "throwaway C7 prototype's second hop; imports and calls plan_assemble.main(argv) in-process, spawns nothing itself (it IS what a forwarder spawns, not a spawner).",
     "shim_prototype_inprocess.py": "throwaway C7 prototype; runs its target via runpy.run_path in-process (mirrors exec_cli's Windows leg), spawns no child process at all.",
-    "blitz_start_context.py": "parses workflow transcript files in-process; spawns nothing and issues no invoke traffic.",
     "ceremony_token_census.py": "parses a session transcript in-process; spawns nothing and issues no invoke traffic.",
-    "em_request_count.py": "parses a session transcript and run-stage record in-process; spawns nothing and issues no invoke traffic.",
-    "xs_run_agent_census.py": "reads a run's transcript tree in-process; spawns nothing and issues no invoke traffic.",
-    "per_agent_injection_bytes.py": "reads worker artifact dirs and transcripts in-process; spawns nothing and issues no invoke traffic.",
-    "pack_read_p95.py": "reads packed git objects in-process, read-only; spawns nothing and issues no invoke traffic.",
     "temp_coordinator_root_census.py": "scans temp root directories and probes pid liveness in-process; spawns nothing and issues no invoke traffic.",
 }
 
@@ -134,8 +122,6 @@ LIBRARY_SPAWN_HELPERS = frozenset(
     {
         "bash_dispatch_probe.py",
         "floor.py",
-        "hook_entry_cost.py",
-        "import_budget.py",
         "leaf_spawn_migration_verify.py",
         "op_fixtures.py",
         "process_time.py",

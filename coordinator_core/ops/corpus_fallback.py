@@ -1,7 +1,7 @@
-"""Refuse an instruction to fall back from the example-retrieval-repo corpus to engine-source reads.
+"""Refuse an instruction to fall back from the project-rag corpus to engine-source reads.
 
 Rule CORPUS-UNREACHABLE-STOPS-NEVER-FALLS-BACK: an unreachable corpus means stop and report
-(BLOCKED, memo example-retrieval-repo-em), never read engine source instead. Enforced at `workflow.revise`
+(BLOCKED, memo project-rag-em), never read engine source instead. Enforced at `workflow.revise`
 and the ask-brief composer (`ask_brief.load_em_brief`); this module is the single predicate.
 """
 
@@ -45,5 +45,5 @@ def fallback_refusal(text: Optional[str]) -> Optional[str]:
         return None
     return (
         f"{RULE}: corpus outage plus an instruction to read engine source; "
-        "stop, report BLOCKED, memo example-retrieval-repo-em."
+        "stop, report BLOCKED, memo project-rag-em."
     )

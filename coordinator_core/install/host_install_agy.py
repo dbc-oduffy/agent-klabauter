@@ -5,7 +5,7 @@ HostPlan.config_path. It never writes agy's hooks.json (wiring is DoE's). Other 
 (values and order; whitespace is re-serialised). An existing entry of either name is never overwritten:
 equal to ours, or project-rag's own `project-rag-mcp --server <name>` stdio launcher, it is current, otherwise
 drift, and nothing is written. The one exception is an entry holding only our address under `url`, a key agy does not read: it moves to `serverUrl`.
-Our own retired example-retrieval-repo entry is removed; any other example-retrieval-repo entry stays, with a note. A config that is unreadable or not a JSON object, or
+Our own retired project-rag entry is removed; any other project-rag entry stays, with a note. A config that is unreadable or not a JSON object, or
 whose mcpServers is not an object, is reported malformed and left byte-identical.
 """
 from __future__ import annotations
@@ -392,7 +392,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
     clauses=(
         StaticClause(
             entries=(
-                WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/mcp_config.json", reason="_apply_mcp: merges the managed example-retrieval-repo mcpServers entry into the agy MCP config"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/mcp_config.json", reason="_apply_mcp: merges the managed project-rag mcpServers entry into the agy MCP config"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/plugins/coordinator", reason="register_plugin: agy's own `plugin install` copies the staged tree here"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/config/plugins.json", reason="register_plugin: drops only our legacy path entry once the native registration is verified"),
             ),

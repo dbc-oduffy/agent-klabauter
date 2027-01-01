@@ -389,10 +389,7 @@ def dialect_parser_unavailable_log_path() -> Path:
 
 #: Windows-only: suppress the console-window flash a subprocess spawn would
 #: otherwise cause when this module is invoked from a non-interactive
-#: install/doctor path. `getattr(..., 0)` makes this a no-op on POSIX,
-#: matching `scripts/setup.py`'s own `_NO_CONSOLE` precedent (not imported
-#: from there -- that module is the installer's own entry point, not a
-#: dependency this package should carry).
+#: install/doctor path. `getattr(..., 0)` makes this a no-op on POSIX.
 _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 

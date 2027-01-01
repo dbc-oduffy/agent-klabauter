@@ -45,7 +45,7 @@ _FIXTURE_TARGET_NAME = "fixture-cli"
 #: That is agent-klabauter's cold-path rule (CLAUDE.md § Runtime conventions); the
 #: mechanical guard for it, `coordinator/tests/test_cold_path_remediation_is_runnable.py`,
 #: enumerates its subjects in `COLD_PATH_MODULES` — and `_resolve_agent_klabauter.py`
-_REMEDIATION_TEXT = "scripts/setup.py to repair the plugin tree"
+_REMEDIATION_TEXT = "`agent-klabauter install` to repair the plugin tree"
 
 
 class _OSNameProxy:

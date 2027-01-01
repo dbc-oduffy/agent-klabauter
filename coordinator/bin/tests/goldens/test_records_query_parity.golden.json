@@ -128,7 +128,7 @@
     },
     "cross_repo_memo_json_status_open": {
       "returncode": 0,
-      "stdout": "[\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-ask.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"agent-klabauter\",\n      \"to\": \"example-retrieval-repo\",\n      \"status\": \"open\",\n      \"kind\": \"ask\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  },\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-fyi.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"agent-klabauter\",\n      \"to\": \"example-retrieval-repo\",\n      \"status\": \"open\",\n      \"kind\": \"fyi\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  }\n]\n",
+      "stdout": "[\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-ask.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"agent-klabauter\",\n      \"to\": \"project-rag\",\n      \"status\": \"open\",\n      \"kind\": \"ask\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  },\n  {\n    \"path\": \"cross-repo/inbox/2026-07-01-memo-open-fyi.md\",\n    \"frontmatter\": {\n      \"title\": \"A cross-repo memo\",\n      \"from\": \"agent-klabauter\",\n      \"to\": \"project-rag\",\n      \"status\": \"open\",\n      \"kind\": \"fyi\",\n      \"created\": \"2026-07-01\",\n      \"liveness\": \"LIVE\"\n    }\n  }\n]\n",
       "stderr": "",
       "args": {
         "type": "cross-repo-memo",

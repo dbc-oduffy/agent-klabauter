@@ -89,8 +89,8 @@ a pointer earns its place in THIS section when a newborn agent would not
 otherwise know the thing exists — discoverability, not usefulness. This is a
 narrower test than route-vs-answer above: plenty of routing-shaped facts fail
 it because the agent trips over them anyway (a tracked file, a directory
-listing); the concrete first case is example-retrieval-repo query tools in a repo where
-Example-retrieval-repo is available but nothing else in a cold session mentions it.
+listing); the concrete first case is project-rag query tools in a repo where
+project-rag is available but nothing else in a cold session mentions it.
 
 Recency-sample ruling (2026-08-14, per
 cross-repo/inbox/2026-08-14-coordinator-content-repo-em-cache-recency-samples-are-not-pointers.md):
@@ -148,7 +148,7 @@ all honouring the identical contract: the CLI trampoline and the RPC handler bel
 `patch_pinboard_only` itself (fixed 2026-07-28 — see that function's own docstring; it is a
 third write path that re-derives and embeds Housekeeping content and had silently never called
 `clear_failures_log`, so every record it delivered repeated at every subsequent regen forever —
-cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md Defect 1).
+cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md Defect 1).
 The ``--pinboard-only`` fast path (C18) DOES re-derive this ONE section (fixed 2026-07-23, see
 negative-spec below) — every other section still stays byte-identical, zero re-derive, exactly
 as C18 shipped it. Housekeeping is the sole named exception because DoE adopted
@@ -614,7 +614,7 @@ def emit_capability_pointers(repo_root: Path) -> List[str]:
     Admission test (memo-stated, discoverability not usefulness -- see module
     docstring's ``## Capabilities`` paragraph): a pointer earns its place here
     only when a newborn agent would not otherwise know the thing exists. The
-    concrete first case is example-retrieval-repo's query surface in a repo where it is
+    concrete first case is project-rag's query surface in a repo where it is
     available but nothing else in a cold session boot mentions it.
 
     Elastic, not protected (`_CACHE_ELASTIC_SECTIONS`): a pointer trimmed by
@@ -889,7 +889,7 @@ def emit_recent_commits(repo_root: Path, facts: Optional[_GitFacts] = None) -> L
 # ---------------------------------------------------------------------------
 
 # `trampoline` is not a push route -- it is the CLI trampoline dying before
-# `auto_push.main()` ever runs (engine root unresolved, or
+# the push ever runs (engine root unresolved, or
 # `coordinator_core` unimportable). Admitted here so that class reaches a
 # reader at all; kept lexically distinct from the two real routes so no one
 # reads it as a remote rejecting a push.
@@ -950,10 +950,9 @@ _ACTION_MAP = {
 # Recency bound for attributing a push-failures.log entry to the CURRENT
 # unpushed count (Defect 2, 2026-08-20 dispatch): a bare "last matching line"
 # scrape has no time check, so a failure from weeks ago was being presented
-# next to today's count as if it explained it. Bound chosen longer than one
-# full hold-plus-stale cycle in auto_push.py (_HOLD_WINDOW_SECONDS 300 +
-# _STALE_GRACE_SECONDS 60 = 360s) so a failure still inside an active
-# retry/hold cycle stays attributed, short enough that a failure carried over
+# next to today's count as if it explained it. Bound chosen longer than
+# 360s so a failure still inside an active
+# retry cycle stays attributed, short enough that a failure carried over
 # from an earlier session does not read as causing a fresh count.
 _FAILURE_RECENCY_SECONDS = 900
 
@@ -1003,7 +1002,7 @@ def emit_auto_push_health(repo_root: Path, facts: Optional[_GitFacts] = None) ->
         cadence` publishes through `push_outstanding`, which compares HEAD to
         an upstream ref that does not exist, so the whole branch is outstanding
         and unreported.
-      * NON-`work/*` BRANCH -- `hooks.auto_push.branch_gate` publishes `work/*`
+      * NON-`work/*` BRANCH -- `git.push_policy.branch_gate` publishes `work/*`
         only, deliberately (this function does NOT relitigate that policy). But
         a repo sitting on `main` therefore accumulates commits no automation
         will ever take, and said so nowhere.
@@ -1054,13 +1053,7 @@ def emit_auto_push_health(repo_root: Path, facts: Optional[_GitFacts] = None) ->
             f"Push it: git push origin {branch}"
         )
 
-    # Defect 1 (2026-08-20 dispatch), migrated 2026-08-30 (overengineering-
-    # reviewer finding 2): this used to distinguish "auto-push is
-    # deliberately holding a push" from "auto-push is lagging" by reading
-    # auto_push.py's pending-record file. That record's sole writer
-    # (`_hold_window`) was gravestoned by C8, so nothing writes it any more
-    # and the read always came back empty -- the distinction is gone with
-    # the write side. Report from the live signal instead: push-failures.log.
+    # Report from the live signal: push-failures.log.
     lastclass = ""
     logf = resolve_git_common_dir(repo_root) / "push-failures.log"
     if logf.is_file() and logf.stat().st_size > 0:
@@ -1083,7 +1076,7 @@ def emit_auto_push_health(repo_root: Path, facts: Optional[_GitFacts] = None) ->
 # Housekeeping surfacing (C17b, 2026-07-23) -- see module docstring
 #
 # Dedup + per-record cap (fixed 2026-07-28 -- see
-# cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+# cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
 # Defect 2): the original renderer showed the log's last N raw lines verbatim, no
 # dedup, no per-record cap -- a single flapping item (same script, same error class,
 # repeating every regen) rendered as N ~900-byte raw lines, ~18 KB into every session
@@ -1296,7 +1289,7 @@ _TRUST_CAVEAT_TMPL = (
     "\n## Trust caveats\n"
     "- Unreal Engine project detected (`{uproject}`) — do NOT trust your training data "
     "on UE5 APIs, classes, or Blueprint semantics. Verify every claim via "
-    "example-retrieval-repo tools or dispatch `game-dev:staff-game-dev` (the Game Dev Reviewer). This "
+    "project-rag tools or dispatch `game-dev:staff-game-dev` (the Game Dev Reviewer). This "
     "applies to your delegates — restate it in every UE dispatch brief.\n"
 )
 
@@ -1684,7 +1677,7 @@ CACHE_BUDGET_BYTES = 8 * 1024
 """Hard ceiling on orientation_cache.md's total byte size, enforced inside
 _enforce_cache_budget (called from the single byte-write chokepoint,
 _atomic_replace). A healthy cache observed locally runs ~2.5 KB; the flooded
-cache that prompted this cap (example-retrieval-repo, 2026-07-28, one Housekeeping
+cache that prompted this cap (project-rag, 2026-07-28, one Housekeeping
 record repeating raw and undeduped every regen) was 27.4 KB. 8 KB leaves a
 healthy cache >3x headroom while cutting a pathological one by ~70%. Nothing
 else hardcodes this number -- retune here.
@@ -2111,7 +2104,7 @@ def patch_pinboard_only(
     call sites (CLI trampoline, RPC handler) both perform, so every record this
     path re-derived and embedded via ``_emit_housekeeping`` was delivered and then
     delivered again at every subsequent regen forever, see
-    ``cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md``
+    ``cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md``
     Defect 1): when this call actually re-derived non-empty housekeeping content
     AND actually wrote (``check`` is False), it clears the failures log itself
     afterward -- the same "clear only after a successful, non-check write that has

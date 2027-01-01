@@ -1,6 +1,6 @@
 """A recovery (resume/refire) composition hands workers only exports the engine builds.
 
-Witness: example-retrieval-repo run 59c7c7 / recovery 33fa0e. The resumed script told the test runner to pass
+Witness: project-rag run 59c7c7 / recovery 33fa0e. The resumed script told the test runner to pass
 `--base-export <your run-base export>` to landing_export, a directory nothing in the run supplies, so the
 leg ended review_blocked. `halt_resume_build.build` composes through `compose_ask_script` with the run's
 `run_base_sha`, the same path as a fresh run: the run-base re-run is `baseline_export --sha`, which the

@@ -17,6 +17,10 @@ LIVE_CORPUS_KEYS: Tuple[str, ...] = (
     "blocked_by",
     "claimed_by",
     "consumed_by",
+    "gate_notes",
+    "blocking_notes",
+    "plan_blitz_hold_reason",
+    "plan_blitz_hold_cleared_by",
 )
 
 #: Leg budget for this step, asserted independently per the plan's budget

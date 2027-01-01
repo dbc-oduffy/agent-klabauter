@@ -147,13 +147,12 @@ Spine in `context.py`/`validate.py`; per-entity porters under `sections/`.
 
 `ops/emit/sections/` — one porter module per cockpit entity family (envelope key noted):
 `backlogs` (backlogs), `branch` (branches), `coordinator_roots` (coordinator_roots),
-`cross_repo_memos` (cross_repo_memos), `decision_guides` (decision_guides),
-`exec_summary` (exec_summaries),
+`cross_repo_memos` (cross_repo_memos),
 `goals` (goals_current), `handoffs` (handoffs), `health` (health),
 `initiatives` (initiatives), `lessons` (lessons), `plans` (plans),
 `review_trail` (review_trail), `roadmap_dag` (roadmap_dag_nodes/edges),
 `roadmaps` (roadmaps), `rollups` (completion_rollups), `routine_signals` (routine_signals,
-6 fixed records), `session_hierarchy` (session_hierarchies), `trackers` (trackers).
+6 fixed records), `trackers` (trackers).
 `_shared.py` holds constants/helpers used across ≥2 porters.
 
 `competitor_summaries` / `intelligence_signals` (cockpit-contract v2.16.0) have NO porter —
@@ -218,9 +217,8 @@ live — imported directly by `ceremony.session_instructions`) survives as
 | `render.py` | Renders the generated atlas tables (matrix, file index, fingerprints) from `structure.json` |
 | `mechanical_report.py` | Atlas mechanical-layer report: `pages_changed` only for genuine drift (dead path, added/removed system file, changed matrix cell) |
 | `file_index_regen.py` | Recounts `file-index.md` and each page's `files:`/`lines:` from the block's recorded counts plus git's diff to HEAD; `--check` reports staleness, `--rebaseline` recounts all |
-| `provenance_gaps.py` | Phase 11a read set (`pages_changed`) and commit dates with no daily summary |
 | `refresh_cost.py` | Estimate of one atlas refresh's agent dispatches and tokens per phase |
-| `census_shape.py`, `contract.py`, `completeness.py`, `attestation.py`, `health_ledger.py`, `receipt.py`, `commit.py` | Run contract and validation, finish-tail completeness, `last_attested` restore, health-ledger stamp, receipt, scoped commit |
+| `census_shape.py`, `contract.py`, `attestation.py`, `receipt.py`, `commit.py` | Run contract and validation, `last_attested` restore, receipt, scoped commit |
 
 ### `ops/introspect/` — read-only, cross-signal "is this shipped?" primitives
 Answers questions about live repo state; never mutates. Distinct from `ops/emit/`

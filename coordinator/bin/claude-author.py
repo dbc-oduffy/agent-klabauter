@@ -457,7 +457,7 @@ def _resolve_stamped_engine_root() -> str | None:
     header is consumed by `coordinator_core.warm.front_door_routing ::
     resolve_route`, which passes the identity through `warm.engine_root ::
     resolve_engine_root` and keeps it only if `is_engine_root` holds. A consumer
-    clone (coordinator-content-repo, example-retrieval-repo, ...) carries no `_engine_stamp` and can never
+    clone (coordinator-content-repo, project-rag, ...) carries no `_engine_stamp` and can never
     satisfy that, so the previously-exported value routed every fire to
     `root_unstamped`. The contract question -- engine clone or consumer clone,
     with no consumer->engine hop in between -- was raised by coordinator-content-repo-em on
@@ -629,13 +629,13 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
         # docstring, same constraint, same reason).
         if ml_argv == [ml_bin] and not (os.path.isfile(ml_bin) and _ml_bin_invocable(ml_bin)):
             sys.stderr.write(f"claude-author: machine-local not found at {ml_bin} and not on PATH\n")
-            sys.stderr.write("  Remediation: python3 <engine-clone>/scripts/setup.py\n")
+            sys.stderr.write("  Remediation: agent-klabauter install\n")
             return None
     else:
         found = shutil.which("machine-local")
         if not found:
             sys.stderr.write("claude-author: machine-local not found on PATH\n")
-            sys.stderr.write("  Remediation: python3 <engine-clone>/scripts/setup.py\n")
+            sys.stderr.write("  Remediation: agent-klabauter install\n")
             return None
         ml_bin = found
         ml_argv = _machine_local_argv(ml_bin)
@@ -738,7 +738,7 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
     # emitted after the fallback rung has also been exhausted.
     if ml_get_failed:
         sys.stderr.write("claude-author: machine-local get repos.content_root failed\n")
-        sys.stderr.write("  Remediation: set REPO_CONTENT_ROOT=<path>, or python3 <engine-clone>/scripts/setup.py\n")
+        sys.stderr.write("  Remediation: set REPO_CONTENT_ROOT=<path>, or agent-klabauter install\n")
     else:
         sys.stderr.write(
             "claude-author: repos.content_root and plugin.mirrors.agent-coordinator.live_path "
@@ -1176,7 +1176,7 @@ def main(argv: list[str]) -> int:
             sys.stderr.write(f'  Remediation: git -C "{doe_clone}" pull   (clone predates the coordinator/ cutover)\n')
         else:
             sys.stderr.write(
-                "  Remediation: re-run python3 <engine-clone>/scripts/setup.py, or confirm "
+                "  Remediation: re-run agent-klabauter install, or confirm "
                 f'"{doe_clone}" is a coordinator-claude clone -- either a nested dev-clone '
                 "(payload under coordinator/) or a flat OSS/marketplace clone (payload at the "
                 "clone root)\n"

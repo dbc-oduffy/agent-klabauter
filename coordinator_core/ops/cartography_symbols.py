@@ -5,7 +5,7 @@ Purpose: RPC wrapper merging two producers into the one `{"files": [...]}`
 envelope: `.py` files go through the existing, unchanged
 coordinator_core.cartography.symbols.build_symbols AST path; every other
 file is routed through coordinator_core.ops.foreign_symbols.build_foreign_symbols
-(example-retrieval-repo's `symbol_extract` tree-sitter adapter), and an extension that
+(project-rag's `symbol_extract` tree-sitter adapter), and an extension that
 adapter's own `languages` resolution cannot name is recorded in-band as
 unsupported rather than silently dropped. Scope "none" / COMPUTE_ONLY,
 mirrors ops/ping.py's registration pattern.
@@ -72,7 +72,7 @@ Reply fields:
     keys at all, so it can never be confused with a successful-but-empty
     extraction. The reply additionally carries a top-level
     `"coverage_note"` string naming why non-Python symbol coverage was not
-    attempted and the remedy (the `example-retrieval-repo-symbol-extract` extra,
+    attempted and the remedy (the `project-rag-symbol-extract` extra,
     import name `symbol_extract`). The `.py` path is entirely unaffected —
     Python files in the same request still extract normally.
 
@@ -255,7 +255,7 @@ def write_symbols_artifact(target_root: Path, run_id: str, artifact: Dict[str, A
 #
 # `dependency_absent` is deliberately EXCLUDED from this set (chunk C4a — PM
 # ruling 2026-08-08: "fails gracefully if the user doesn't have access to
-# example-retrieval-repo"). `symbol_extract` ships from a private repo; a user without
+# project-rag"). `symbol_extract` ships from a private repo; a user without
 # access must be able to install and use agent-klabauter without hitting an
 # exception. This state is handled separately below: it degrades to a
 # distinct, unmistakably-"not attempted" in-band marker per requested file,
@@ -264,9 +264,9 @@ def write_symbols_artifact(target_root: Path, run_id: str, artifact: Dict[str, A
 _LOUD_COVERAGE_STATES = frozenset({"missing_grammar", "partial_coverage"})
 
 _SYMBOL_EXTRACT_REMEDY = (
-    "to enable non-Python symbol extraction, cd into the example-retrieval-repo checkout's "
+    "to enable non-Python symbol extraction, cd into the project-rag checkout's "
     "packaging/symbol-extract and run: python3 -m pip install '.[tree-sitter]' "
-    "(distribution example-retrieval-repo-symbol-extract; requires read access to example-retrieval-repo; "
+    "(distribution project-rag-symbol-extract; requires read access to project-rag; "
     "verify with: python3 -c 'import symbol_extract')"
 )
 

@@ -72,7 +72,7 @@ def _write_memo(root: Path, name: str, status: str | None) -> Path:
         path.write_text("just a body fragment, no frontmatter\n", encoding="utf-8")
     else:
         path.write_text(
-            f'---\ntitle: "t"\nto: "example-retrieval-repo-em"\nstatus: {status}\n---\n\nbody\n',
+            f'---\ntitle: "t"\nto: "project-rag-em"\nstatus: {status}\n---\n\nbody\n',
             encoding="utf-8",
         )
     return path
@@ -85,7 +85,7 @@ def _write_new_root_memo(root: Path, name: str, status: str | None) -> Path:
         path.write_text("just a body fragment, no frontmatter\n", encoding="utf-8")
     else:
         path.write_text(
-            f'---\ntitle: "t"\nto: "example-retrieval-repo-em"\nstatus: {status}\n---\n\nbody\n',
+            f'---\ntitle: "t"\nto: "project-rag-em"\nstatus: {status}\n---\n\nbody\n',
             encoding="utf-8",
         )
     return path
@@ -164,7 +164,7 @@ class TestSweep:
 class TestDeliveryWithoutASenderReceipt:
     """The other direction down the same channel: not an entry still sitting
     in the outbox after delivery, but a delivery this repo has no committed
-    record of. Example-retrieval-repo-em, 2026-09-11."""
+    record of. project-rag-em, 2026-09-11."""
 
     def test_a_draft_with_an_archive_is_a_stale_duplicate_not_work(self, worktree) -> None:
         """memo_send's unlink degrades to a warning, so a send can archive a

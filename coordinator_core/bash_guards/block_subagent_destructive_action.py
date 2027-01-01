@@ -1749,7 +1749,7 @@ def _seg_forcing_form_scan_text(seg: str) -> str:
     `time` takes `-f FORMAT`. The push is a plain no-argument push. Same
     defect as CHECK 2's in `dispatch_checks` (see `_seg_forcing_form_scan_
     text` there and `TestCheck2WrapperOwnFlagsAreNotGitsFlags`); reported
-    together by example-retrieval-repo-em in `cross-repo/inbox/2026-09-01-example-retrieval-repo-
+    together by project-rag-em in `cross-repo/inbox/2026-09-01-project-rag-
     em-push-cadence-cap-below-noop-floor.md`.
 
     Deliberately NOT imported from `dispatch_checks` -- these two modules

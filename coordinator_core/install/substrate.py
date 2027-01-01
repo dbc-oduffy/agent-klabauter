@@ -210,13 +210,11 @@ _MACHINE_MUTATION_DISABLE_ENV = "COORDINATOR_DISABLE_MACHINE_MUTATION"
 #: outside the install's own territory, and a `COORDINATOR_DISABLE_MACHINE_MUTATION=1`
 #: install still builds its settings home. Pinned exactly by
 #: `test_machine_mutation_carve_out_declared` -- a settings-home writer absent
-#: here and ungated fails, as does an entry that now gates. Bare entries are
-#: install-module stems; `scripts/setup.py::<function>` entries name the
-#: installer's own settings-home write sites, checked per function.
+#: here and ungated fails, as does an entry that now gates. Entries are
+#: install-module stems.
 SETTINGS_HOME_WRITER_CARVE_OUT = (
     "dep_check",
     "door_uninstall",
-    "engine_floor_decide",
     "engine_interpreter",
     "ensure_venv",
     "first_run",
@@ -228,13 +226,6 @@ SETTINGS_HOME_WRITER_CARVE_OUT = (
     "settings_home_report",
     "uninstall_legs",
     "pruner_runner",
-    "scripts/setup.py::write_klabauter_root_pointer",
-    "scripts/setup.py::_record_homebrew_removal",
-    "scripts/setup.py::ensure_percolate_identity",
-    "scripts/setup.py::install_write_hook_plane_verdict",
-    "scripts/setup.py::write_rag_state_dir_pointer",
-    "scripts/setup.py::write_rule_surface",
-    "scripts/setup.py::repair_status_lines",
 )
 
 CARVE_OUT_INSTALL_PLANE = "install-plane"
@@ -315,10 +306,6 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
         CARVE_OUT_INSTALL_PLANE,
         "regenerates agent-klabauter's own warm_entrypoint_allowlist.json inside its own tree",
     ),
-    "settings_env.py": (
-        CARVE_OUT_INSTALL_PLANE,
-        "spawns the plugin's settings-env checker, which rewrites the install's own settings.json env block",
-    ),
     "uninstall_legs.py": (
         CARVE_OUT_INSTALL_PLANE,
         "removes the install's own settings-home territory; its machine-state legs (rc blocks, cmd AutoRun) delegate to gated callees",
@@ -348,10 +335,6 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
         CARVE_OUT_NOT_A_WRITE,
         "read-only execution-policy probe (`Get-ExecutionPolicy` under -NoProfile), captured; reports, never sets a policy",
     ),
-    "fleet_test_env.py": (
-        CARVE_OUT_INSTALL_PLANE,
-        "pip-installs each registered fleet repo's own declared dev/test deps into that repo's own .venv, then pytest --collect-only",
-    ),
     "door_serving_census.py": (CARVE_OUT_NOT_A_WRITE, "read-only door probe spawn"),
     "manifest_reader.py": (CARVE_OUT_NOT_A_WRITE, "read-only interpreter probes and a manifest read"),
     "path_resolution_report.py": (CARVE_OUT_NOT_A_WRITE, "read-only PATH resolution probes"),
@@ -367,13 +350,9 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
         CARVE_OUT_NOT_A_WRITE,
         "writes are confined to a throwaway sandbox dir; live files are only read and backed up into it",
     ),
-    "engine_floor_decide.py": (
-        CARVE_OUT_INSTALL_PLANE,
-        "runs the plugin's engine-floor-decide.py, which stores one ancestry verdict in <settings_home>/engine-floor-ancestry.json; no other write",
-    ),
     "rag_fleet_registration.py": (
         CARVE_OUT_CALLER_GATED,
-        "its only write is the runner lock in the caller's work_dir; setup.py's register_fleet_with_example_retrieval_repo gates",
+        "its only write is the runner lock in the caller's work_dir; the caller gates",
     ),
     "pruner_runner.py": (
         CARVE_OUT_INSTALL_PLANE,

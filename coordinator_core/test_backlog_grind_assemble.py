@@ -2057,7 +2057,7 @@ class TestMisePhase6ReviewScaleVerdict:
     def test_doc_only_mise_run_is_not_forced_into_a_mandatory_partition(
         self, monkeypatch, tmp_path
     ):
-        """2026-08-20, cross-repo/inbox/2026-08-20-example-retrieval-repo-em-review-gate-
+        """2026-08-20, cross-repo/inbox/2026-08-20-project-rag-em-review-gate-
         doc-only-em-discretion.md, second site. This reader used to pass
         `gross_loc` in as `code_loc`, so a mise run whose whole range was
         markdown measured thousands of lines of "code" and tripped row 4 into
@@ -2820,7 +2820,7 @@ def _baton_count_of(record: Path) -> Optional[int]:
 # ---------------------------------------------------------------------------
 # (p) baton_count derivation (`_derive_baton_count`) -- 2026-08-04 sizing
 # (`state/sizings/2026-08-04-mise-run-record-should-carry-baton-count.yaml`),
-# source memo `cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-
+# source memo `cross-repo/inbox/2026-08-04-project-rag-em-brightline-
 # partition-mandatory-does-not-halt.md`. Derives from the record's OWN item
 # table content -- no new authored frontmatter field -- and fails closed to
 # `None`, never a default of `1`.

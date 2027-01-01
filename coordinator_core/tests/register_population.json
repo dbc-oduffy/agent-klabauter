@@ -3357,6 +3357,14 @@
       "_VERDICT_TABLE"
     ],
     [
+      "coordinator_core/bash_guards/tests/test_scratch_clone_failures_spawns.py",
+      "_LOSES_NOTHING"
+    ],
+    [
+      "coordinator_core/bash_guards/tests/test_scratch_clone_failures_spawns.py",
+      "_LOSES_WORK"
+    ],
+    [
       "coordinator_core/bash_guards/tests/test_side_effect_guard_precedes_rewrites.py",
       "_KNOWN_REWRITING_GUARD_NAMES"
     ],
@@ -3705,10 +3713,6 @@
       "_UNSCOPED_PENDING"
     ],
     [
-      "coordinator_core/benchmarks/tests/test_claim_lookup_spike.py",
-      "PATHS"
-    ],
-    [
       "coordinator_core/benchmarks/tests/test_clone_per_run_route_is_sanctioned.py",
       "GRID_COMMAND"
     ],
@@ -3785,60 +3789,16 @@
       "_RESIDENT_DOOR_PROBE"
     ],
     [
-      "coordinator_core/benchmarks/tests/test_engine_stall_repro.py",
-      "_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_fingerprint_leg_live_pin.py",
-      "KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_fresh_clone_halted_index_emit_budget.py",
-      "KEYS"
-    ],
-    [
       "coordinator_core/benchmarks/tests/test_gate_v2_sweep_scaling.py",
       "BASE_DIGESTS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_guard_held_pool_degraded_verdict.py",
-      "_JUDGED_REPLY"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_guard_held_pool_degraded_verdict.py",
-      "_NOT_RUN_REPLY"
     ],
     [
       "coordinator_core/benchmarks/tests/test_halted_withheld_index_500_run_budget.py",
       "FRESH_STAMP"
     ],
     [
-      "coordinator_core/benchmarks/tests/test_headless_fire_ask_gate_route.py",
-      "ASK"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_headless_fire_ask_gate_route_spawns.py",
-      "ASK"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_hook_lane_full_pool.py",
-      "_GOOD_CALLER"
-    ],
-    [
       "coordinator_core/benchmarks/tests/test_hook_run_direct_exec_census.py",
       "LOADER"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_host_session_late_response_bench.py",
-      "SHAPE_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_hot_path_fs_probe.py",
-      "_CONTRACT_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_import_budget.py",
-      "_ENTRYPOINTS"
     ],
     [
       "coordinator_core/benchmarks/tests/test_integration.py",
@@ -3851,14 +3811,6 @@
     [
       "coordinator_core/benchmarks/tests/test_land_integrity_leg_profile.py",
       "ROW_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_land_reach_share_probe.py",
-      "FAN_LEAVES"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_land_reach_share_probe.py",
-      "FAN_ROOTS"
     ],
     [
       "coordinator_core/benchmarks/tests/test_land_run_halted_shape_budget.py",
@@ -3925,14 +3877,6 @@
       "_THROWAWAY_FIXTURE_BENCHMARKS"
     ],
     [
-      "coordinator_core/benchmarks/tests/test_payload_parity_cost.py",
-      "_CALLER"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_payload_parity_cost_spawns.py",
-      "_CALLER"
-    ],
-    [
       "coordinator_core/benchmarks/tests/test_process_load.py",
       "_ATTRIBUTING"
     ],
@@ -3969,14 +3913,6 @@
       "_SOURCE"
     ],
     [
-      "coordinator_core/benchmarks/tests/test_publish_phase_cpu.py",
-      "ROWS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_publish_phase_cpu.py",
-      "SWEEP_LINE"
-    ],
-    [
       "coordinator_core/benchmarks/tests/test_publish_under_live_engine.py",
       "_IND"
     ],
@@ -3995,22 +3931,6 @@
     [
       "coordinator_core/benchmarks/tests/test_reach_claims_process_budget.py",
       "_CLAIMS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_release_claims_bulk_bench.py",
-      "ROW_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_review_tripwires_scan_profile.py",
-      "FILES"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_service_cost_probe.py",
-      "_BUDGET"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_service_cost_probe.py",
-      "_NAMES"
     ],
     [
       "coordinator_core/benchmarks/tests/test_spawn_count_budget_ratchet.py",
@@ -4045,48 +3965,8 @@
       "_RUNS"
     ],
     [
-      "coordinator_core/benchmarks/tests/test_statusline_spawn_census.py",
-      "_CLAUDE"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_swap_continuous_caller.py",
-      "_FAIL_OPEN"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_swap_continuous_caller.py",
-      "_OK"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_swap_continuous_caller.py",
-      "_SKEW"
-    ],
-    [
       "coordinator_core/benchmarks/tests/test_terminal_commit_real_session_phases.py",
       "_PRE_COMMIT_LEGS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_update_docs_ops_budget.py",
-      "DOOR_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_update_docs_ops_budget.py",
-      "OP_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_update_docs_ops_budget_spawns.py",
-      "DOOR_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_update_docs_ops_budget_spawns.py",
-      "OP_KEYS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_watch_storm_probe.py",
-      "_FIELDS"
-    ],
-    [
-      "coordinator_core/benchmarks/tests/test_watch_storm_probe.py",
-      "_OK"
     ],
     [
       "coordinator_core/benchmarks/tests/test_workweek_complete_brief_full_path_calls.py",
@@ -5693,6 +5573,10 @@
       "_PORTABLE_TWO_ROWS"
     ],
     [
+      "coordinator_core/git/tests/test_push_policy.py",
+      "CLASSIFY_CASES"
+    ],
+    [
       "coordinator_core/git/tests/test_ref_cas_retry.py",
       "_NOWIN"
     ],
@@ -6109,10 +5993,6 @@
       "_KNOWN_STALE_MONOLITH_TABLE_KEYS"
     ],
     [
-      "coordinator_core/hooks/test_auto_push.py",
-      "CLASSIFY_CASES"
-    ],
-    [
       "coordinator_core/hooks/test_event_dispatch.py",
       "_REGISTERED_EVENTS"
     ],
@@ -6131,10 +6011,6 @@
     [
       "coordinator_core/hooks/tests/test_arrival_w4_c7.py",
       "_OP_MODULES"
-    ],
-    [
-      "coordinator_core/hooks/tests/test_auto_push_namespace_absence.py",
-      "_GRAVESTONED_NAMES"
     ],
     [
       "coordinator_core/hooks/tests/test_auto_push_no_credential_remote.py",
@@ -6569,7 +6445,7 @@
       "FAILED"
     ],
     [
-      "coordinator_core/hooks/tests/test_example_retrieval_repo_detect_message_text.py",
+      "coordinator_core/hooks/tests/test_project_rag_detect_message_text.py",
       "_FORBIDDEN_SUBSTRINGS"
     ],
     [
@@ -7221,10 +7097,6 @@
       "GATED"
     ],
     [
-      "coordinator_core/install/test_coordinator_install_entry.py",
-      "_REAL_DEFAULT_ENROL_HOSTS"
-    ],
-    [
       "coordinator_core/install/test_ensure_venv.py",
       "_NON_THIRD_PARTY_HOOK_IMPORTS"
     ],
@@ -7397,10 +7269,6 @@
       "_IDENTITY_PROBE"
     ],
     [
-      "coordinator_core/install/tests/test_fleet_test_env.py",
-      "PLATFORMS"
-    ],
-    [
       "coordinator_core/install/tests/test_forwarder_foreign_body_converges.py",
       "_FOREIGN_BODY"
     ],
@@ -7533,20 +7401,12 @@
       "_RESOLVERS"
     ],
     [
-      "coordinator_core/install/tests/test_machine_mutation_carve_out_declared.py",
-      "_SETUP_WRITES_OUTSIDE_MACHINE_STATE"
-    ],
-    [
       "coordinator_core/install/tests/test_no_homebrew_prefix_pip_install.py",
       "BASE_INTERPRETER_OFFENDERS"
     ],
     [
       "coordinator_core/install/tests/test_no_homebrew_prefix_pip_install.py",
       "BIN_VENV_SITES"
-    ],
-    [
-      "coordinator_core/install/tests/test_no_homebrew_prefix_pip_install.py",
-      "CANDIDATE_SITES"
     ],
     [
       "coordinator_core/install/tests/test_no_homebrew_prefix_pip_install.py",
@@ -7607,14 +7467,6 @@
     [
       "coordinator_core/install/tests/test_sandbox_check_message_text.py",
       "_REPORTER_METHODS"
-    ],
-    [
-      "coordinator_core/install/tests/test_sandboxed_install_leaves_machine_global_state.py",
-      "_ROOT_VARS"
-    ],
-    [
-      "coordinator_core/install/tests/test_settings_env.py",
-      "_FAKE_CHECKER"
     ],
     [
       "coordinator_core/install/tests/test_settings_home_cutover.py",
@@ -10773,22 +10625,6 @@
       "_ROW_PROMPTS"
     ],
     [
-      "coordinator_core/ops/dispatch_emit/tests/test_eviction_callers.py",
-      "AFTER"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_eviction_callers.py",
-      "REMOVED"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_eviction_callers_spawns.py",
-      "AFTER"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_eviction_callers_spawns.py",
-      "REMOVED"
-    ],
-    [
       "coordinator_core/ops/dispatch_emit/tests/test_eviction_foreign.py",
       "EDIT_A"
     ],
@@ -11103,10 +10939,6 @@
     [
       "coordinator_core/ops/dispatch_emit/tests/test_grind_covered_flip_terminal.py",
       "_ROUTING"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_grind_covered_replay.py",
-      "_LESSONS"
     ],
     [
       "coordinator_core/ops/dispatch_emit/tests/test_grind_drain_record_by_file.py",
@@ -13037,10 +12869,6 @@
       "_OWED"
     ],
     [
-      "coordinator_core/ops/dispatch_emit/tests/test_ledger_prerule.py",
-      "ITEMS"
-    ],
-    [
       "coordinator_core/ops/dispatch_emit/tests/test_ledger_recovery_remnant.py",
       "_HELD"
     ],
@@ -13259,18 +13087,6 @@
     [
       "coordinator_core/ops/dispatch_emit/tests/test_live_run_index_stall.py",
       "WRITES"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_live_tree_run.py",
-      "ENV"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_live_tree_run.py",
-      "PYTEST"
-    ],
-    [
-      "coordinator_core/ops/dispatch_emit/tests/test_live_tree_run_spawns.py",
-      "ENV"
     ],
     [
       "coordinator_core/ops/dispatch_emit/tests/test_live_write_guard.py",
@@ -16901,10 +16717,6 @@
       "_REVIEWED"
     ],
     [
-      "coordinator_core/ops/dispatch_emit/tests/test_withheld_patch.py",
-      "PATHS"
-    ],
-    [
       "coordinator_core/ops/dispatch_emit/tests/test_withheld_row_owner.py",
       "_GATE"
     ],
@@ -17045,10 +16857,6 @@
       "_NUMBER_WORDS"
     ],
     [
-      "coordinator_core/ops/docgen/tests/test_type_enum.py",
-      "_SYNTHETIC_MANIFEST"
-    ],
-    [
       "coordinator_core/ops/emit/tests/test_ac_priority_spinoff_wall.py",
       "NON_EDGE_FIELDS"
     ],
@@ -17082,10 +16890,6 @@
     ],
     [
       "coordinator_core/ops/emit/tests/test_emit_parity.py",
-      "_EXEC_SUMMARY_LIVE_KEYS"
-    ],
-    [
-      "coordinator_core/ops/emit/tests/test_emit_parity.py",
       "_HANDOFF_POST_GOLDEN_KEYS"
     ],
     [
@@ -17111,6 +16915,10 @@
     [
       "coordinator_core/ops/emit/tests/test_emit_parity.py",
       "_NO_GOLDEN_ORACLE_SECTIONS"
+    ],
+    [
+      "coordinator_core/ops/emit/tests/test_emit_parity.py",
+      "_RETIRED_ARRAYS"
     ],
     [
       "coordinator_core/ops/emit/tests/test_emit_parity.py",
@@ -18481,7 +18289,7 @@
       "_ENV_CMD"
     ],
     [
-      "coordinator_core/ops/tests/test_doctor_example_retrieval_repo_mcp_timeout.py",
+      "coordinator_core/ops/tests/test_doctor_project_rag_mcp_timeout.py",
       "ENTRY"
     ],
     [
@@ -19633,14 +19441,6 @@
       "TEST_FILES"
     ],
     [
-      "coordinator_core/ops/tests/test_review_prep_peer_scale_budget.py",
-      "LARGE"
-    ],
-    [
-      "coordinator_core/ops/tests/test_review_prep_peer_scale_budget.py",
-      "SMALL"
-    ],
-    [
       "coordinator_core/ops/tests/test_review_prep_recorded_own_hunks_beside_peer_journal.py",
       "CALL"
     ],
@@ -20477,10 +20277,6 @@
       "_SPLIT"
     ],
     [
-      "coordinator_core/ops/workflow_fire/tests/test_receipt_owner_scan.py",
-      "BASE"
-    ],
-    [
       "coordinator_core/ops/workflow_fire/tests/test_restricted_caller_owner.py",
       "TERMINAL_FIELDS"
     ],
@@ -21033,14 +20829,6 @@
       "_SOURCE_SUFFIXES"
     ],
     [
-      "coordinator_core/percolate/tests/test_published_setup_identity_dispatch.py",
-      "_COLLAPSE_SIGNED_OFF"
-    ],
-    [
-      "coordinator_core/percolate/tests/test_published_setup_identity_dispatch.py",
-      "_REPO_NAME_TOKENS"
-    ],
-    [
       "coordinator_core/percolate/tests/test_published_surface_private_names.py",
       "_RENAMED_MODULES"
     ],
@@ -21527,10 +21315,6 @@
     [
       "coordinator_core/roadmap/tests/test_plan_gate.py",
       "_BLOCK_SCALAR_FORMS"
-    ],
-    [
-      "coordinator_core/roadmap/tests/test_pm_gate_signal.py",
-      "_VENDORED_FRAGMENT_PATH"
     ],
     [
       "coordinator_core/roadmap/tests/test_post_stamp_clause.py",
@@ -23029,10 +22813,6 @@
       "_FOREIGN"
     ],
     [
-      "coordinator_core/tests/test_fs_live_use.py",
-      "_HOLDER"
-    ],
-    [
       "coordinator_core/tests/test_git_ancestry_batch.py",
       "_ENV"
     ],
@@ -23910,6 +23690,10 @@
     ],
     [
       "coordinator_core/tests/test_no_unbatched_per_item_git_spawn.py",
+      "_CHOOSER_SRC"
+    ],
+    [
+      "coordinator_core/tests/test_no_unbatched_per_item_git_spawn.py",
       "_CHUNKING_HELPER_NAMES"
     ],
     [
@@ -24578,10 +24362,6 @@
     ],
     [
       "coordinator_core/tests/test_retrieval_names_survive_publish.py",
-      "_PROSE"
-    ],
-    [
-      "coordinator_core/tests/test_retrieval_names_survive_publish.py",
       "_SCRIPTS"
     ],
     [
@@ -24997,6 +24777,10 @@
       "_TOLD"
     ],
     [
+      "coordinator_core/warm/door/tests/test_dead_engine_irreversible_is_denied.py",
+      "_UNREADABLE"
+    ],
+    [
       "coordinator_core/warm/door/tests/test_dead_engine_non_hook_twin_parity.py",
       "_QUOTE"
     ],
@@ -25127,6 +24911,10 @@
     [
       "coordinator_core/warm/door/tests/test_hook_mode_bug_blitz_submit_named_cause.py",
       "_INDETERMINATE"
+    ],
+    [
+      "coordinator_core/warm/door/tests/test_hook_mode_bug_blitz_submit_named_cause.py",
+      "_OTHER_WORKFLOW"
     ],
     [
       "coordinator_core/warm/door/tests/test_hook_mode_bug_blitz_submit_named_cause.py",
@@ -26397,10 +26185,6 @@
       "TRAMPOLINE"
     ],
     [
-      "coordinator_core/workweek_complete/release/tests/test_changelog_rule.py",
-      "OK_ROWS"
-    ],
-    [
       "coordinator_core/workweek_complete/test_apply_commit_tail.py",
       "_REPORT_PATH_LISTS"
     ],
@@ -26605,7 +26389,7 @@
       "_NO_CONSOLE"
     ]
   ],
-  "candidate_ids_sha256": "964061b8aaa9bec7e69b305a8158dd08bbbccc609de89ea8b8503e4fd0262dc4",
+  "candidate_ids_sha256": "00be6ac8f63aad3bb0b39c486cdaff63c263cbe6fd8502361afe42f4e1dd06dd",
   "candidate_roots": [
     "coordinator/tests",
     "coordinator_core"

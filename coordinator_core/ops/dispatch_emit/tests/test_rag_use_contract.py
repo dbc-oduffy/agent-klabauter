@@ -1,4 +1,4 @@
-"""Contract tests for the example-retrieval-repo usage/probe adapter."""
+"""Contract tests for the project-rag usage/probe adapter."""
 
 import json
 
@@ -135,17 +135,17 @@ def test_verdict_not_applicable_off_ue_or_without_rag():
 
 
 def test_rag_installed_delegates_and_never_raises(tmp_path, monkeypatch):
-    from coordinator_core.hooks import example_retrieval_repo_detect
+    from coordinator_core.hooks import project_rag_detect
 
-    monkeypatch.setattr(example_retrieval_repo_detect, "find_example_retrieval_repo_dir", lambda d: "/x")
+    monkeypatch.setattr(project_rag_detect, "find_project_rag_dir", lambda d: "/x")
     assert rag_use.rag_installed(tmp_path) is True
-    monkeypatch.setattr(example_retrieval_repo_detect, "find_example_retrieval_repo_dir", lambda d: None)
+    monkeypatch.setattr(project_rag_detect, "find_project_rag_dir", lambda d: None)
     assert rag_use.rag_installed(tmp_path) is False
 
     def boom(d):
         raise OSError("x")
 
-    monkeypatch.setattr(example_retrieval_repo_detect, "find_example_retrieval_repo_dir", boom)
+    monkeypatch.setattr(project_rag_detect, "find_project_rag_dir", boom)
     assert rag_use.rag_installed(tmp_path) is False
 
 
@@ -218,7 +218,7 @@ def test_halt_constants_pinned_and_classed():
     assert rag_use.RAG_NOT_USED == "rag_not_used"
 
 
-def test_tier_none_when_example_retrieval_repo_absent(tmp_path):
+def test_tier_none_when_project_rag_absent(tmp_path):
     assert _tier(tmp_path) == "none"
     assert _tier(tmp_path, mcp=["context7", "lsp"]) == "none"
 
@@ -227,7 +227,7 @@ def test_tier_rag_when_installed_by_mcp_settings_dir_or_plugin(tmp_path):
     assert _tier(tmp_path, mcp=["project-rag"]) == "rag"
     assert _tier(tmp_path, mcp=["this-repo"]) == _tier(tmp_path, mcp=["reference-library"]) == "rag"
     assert _tier(tmp_path, settings_dir=True) == "rag"
-    plug = tmp_path / "example-retrieval-repo-plugin"
+    plug = tmp_path / "project-rag-plugin"
     (plug / ".claude-plugin").mkdir(parents=True)
     (plug / ".claude-plugin" / "plugin.json").write_text('{"name": "project-rag"}', encoding="utf-8")
     assert _tier(tmp_path, plugins=[plug]) == "rag"
@@ -440,10 +440,10 @@ def test_ue_verdict_one_call_per_agent_passes_and_non_ue_never_fails():
 
 def test_ue_verdict_priority_friction_then_outage_and_missing_is_no_halt():
     rows = [_urow("a", 0)]
-    both = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[{"r": 1}, {"r": 2}], outage_reports=["example-retrieval-repo down"])
+    both = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[{"r": 1}, {"r": 2}], outage_reports=["project-rag down"])
     assert both["halted"] == "ue_retrieval_check_failed" and both["friction_count"] == 2
-    out = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=["example-retrieval-repo down"])
-    assert out["halted"] == "project_rag_outage_reported" and out["reports"] == ["example-retrieval-repo down"]
+    out = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=["project-rag down"])
+    assert out["halted"] == "project_rag_outage_reported" and out["reports"] == ["project-rag down"]
     passing = [_urow("a", 3)]
     assert rag_use.ue_retrieval_verdict(ue=True, rows=passing, friction_rows=[{"r": 1}], outage_reports=[])["halted"] == \
         "ue_retrieval_check_failed"

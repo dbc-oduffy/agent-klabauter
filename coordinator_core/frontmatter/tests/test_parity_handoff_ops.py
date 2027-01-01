@@ -207,7 +207,7 @@ Body text for parity testing.
 # Basic fixture with an HTML comment preamble (installer-seeded baton shape).
 # Tests that preamble+HTML-comment blocks are preserved verbatim through all ops.
 _PREAMBLE_FIXTURE = """\
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 title: Parity Preamble Handoff
@@ -737,7 +737,7 @@ class TestConsumeParity:
             "consume preamble: golden mismatch.\n"
             f"golden:\n{expected!r}\n\nPython:\n{py_content!r}"
         )
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
         assert "<!-- generated: 2026-01-01 -->" in py_content
 
 
@@ -906,7 +906,7 @@ class TestShipParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         assert py_content == expected
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
 
 
 # ---------------------------------------------------------------------------

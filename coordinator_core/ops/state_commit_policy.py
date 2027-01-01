@@ -17,7 +17,7 @@ CROSS_BOX_RECORD_READERS: dict[str, str] = {
     "run.json": "example-cockpit-repo:src/lib/cockpit/working-on.ts",
     "manifest.json": "ask_contract.read_halt_record",
     "requirements.md": "ask_contract.requirement_first_lines",
-    "pm-intent.md": "ask_route_witness._ask_path",
+    "pm-intent.md": "coordinator_core.distill.warp_record.asked_section",
     "ask.md": "halt_pauses._ask_record",
     "relayed-ask.md": "halt_pauses._ask_record",
     "run-outcome.json": "coordinator_core.distill.warp_consumed.classify_runs",

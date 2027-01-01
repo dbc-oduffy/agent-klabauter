@@ -1,21 +1,38 @@
-# New box: the agent-klabauter engine half
+# Boxes the Group EM knows
 
-What the DoE box-onboarding playbook can cite for a third box (Mac Mini, 64GB, example-retrieval-repo + ue-addon host, no direct ethernet yet). Shipped rows name command, op and file; GUARDED-STOP rows name the row they wait on. Functions are cited by name.
+A box that the Group EM grants to, counts capacity on and places runs on has a row in its registry. That is a list of its own, beside the
+links for messages, which [`cross-box-sessions.md`](../wiki/cross-box-sessions.md) sets up.
 
-| # | Item | Status | Cite |
-|---|------|--------|------|
-| 1 | Installer on fresh macOS | Shipped | `python3 scripts/setup.py --i-am-agent`, one command, no PATH change. On a PEP-668 interpreter with no deps, `provision_deps` in `scripts/setup.py` calls `engine_interpreter.ensure` (`coordinator_core/install/engine_interpreter.py`): one `pip install --target <settings-home>/engine-site`, no venv, never `--break-system-packages`. |
-| 2a | Capability probe | Shipped | `python -m coordinator_core.group_em.box_probe` writes `capability` into `<home>/state/group-em/box.json` (`write_capability`; fields `os`, `arch`, `cpu_count`, `ram_mb`, `python`, `gpu` (null), `has_p4`, `has_ue`; zero spawn, `shutil.which` plus `UE_ROOT`/`UNREAL_ENGINE_ROOT`; `has_ue` also reads the machine-local `unreal.local.toml`/`unreal.toml` for an `unreal.engines.<id>.root` or `editor_exe` that exists on disk). File: `coordinator_core/group_em/box_probe.py`. |
-| 2b | Identity, registry row | Shipped | `box_registry.ensure_identity` mints `box.json`; op `groupem.box_register` (`coordinator_core/ops/group_em_box_federation.py`) writes the registry row via `box_registry.register`, including the `transport` record. |
-| 2c | Key issuance | Shipped | `box_key.ensure_key` mints this box's key; op `groupem.box_key_pin` pins a peer's key (`box_key.pin_peer_key`). File: `coordinator_core/group_em/box_key.py`. |
-| 2d | Machine-local `box.*` keys | GUARDED-STOP: no engine writer exists; machine-local is DoE's surface (plan 7cbfb1 "Out of scope") | Route to DoE. Engine reads `box.json` only. |
-| 3 | No direct ethernet | Shipped, no code | `box_transport` ssh transport (`ssh_host`) takes any `host` in the box's `{kind: ssh, host, invoke}` transport: a LAN address or a tunnel endpoint. The relay falls back to the settings-home coordinator-invoke door when the engine is absent (`_receive_via_door` in `coordinator/bin/unimatrix-relay.py`, d890b6), covered by `coordinator/bin/tests/test_unimatrix_relay_grant_mode.py::test_relay_without_engine_replies_through_the_door`. Direct-cable ethernet transport: out of scope. |
-| 4a | Roster and heartbeat | Shipped | op `groupem.box_roster`; `box_heartbeat.stamp` (heartbeat) and `remote_roster.refresh` / `publish_local` (snapshots). Files: `coordinator_core/group_em/box_heartbeat.py`, `remote_roster.py`. |
-| 4b | Placement | Shipped | op `groupem.box_place` with a capability requirement, e.g. `{"run": "<label>", "requirement": {"has_ue": true, "min_ram_mb": 60000}}` selects a registered box whose probe record satisfies it (`placement.satisfies` / `place_run`; `min_<key>` is a floor, other keys exact). |
-| 4c | Register the live Mac Mini | GUARDED-STOP: operator act, needs the box online and ssh-reachable | Run 2a-2c on the Mini, then `groupem.box_register` with its transport (and `key_b64` when the Mini's root is not locally readable); its `pins` reply names each pinned and unpinned peer id in both directions, and `groupem.box_key_pin` is the remedy for each id it names unpinned. |
+| Command | Does |
+|---|---|
+| `agent-klabauter groupem.box_register` | writes the row `<settings home>/state/group-em/boxes/<box id>.json` and pins the keys on both sides; a pinned key is never replaced by another |
+| `agent-klabauter groupem.box_roster` | the boxes, and what runs there |
+| `agent-klabauter groupem.capacity_place` | finds a box with room for a job |
+| `agent-klabauter groupem.box_retire` | moves the row to `retired-boxes/`; the links for messages stay |
 
-## Order on the new box
+A box id has letters, digits, `-` and `_`. A session on another box is `<box id>:<session id>`; a bare session id means this
+box. **Never go by the process id:** it means nothing on another box.
 
-1. Item 1: `python3 scripts/setup.py --i-am-agent`.
-2. Item 2a-2c.
-3. Item 4c registration once the box is reachable; verify with `groupem.box_roster` and a `groupem.box_place` with the requirement above.
+## How a box is reached
+
+The field `transport` of its row:
+
+- none, or `fs`: its settings home is a folder on this machine, for example a share. One that is not there is never made here; the
+  answer is then `box_root_unreachable`.
+- `{"kind": "ssh", "host": …, "invoke": …}`: `invoke` is the full path of `coordinator-invoke` there, since a shell over ssh may
+  load no PATH. `tunnel_host` is tried when `host` does not answer. `remote_shell` is `posix`, or `cmd` for Windows.
+
+Addresses, users and key names stand in settings and in these rows only, never in code, pages or committed state.
+
+A box that does not answer has not lost its sessions: they are held, not reported as gone, until that box itself says that they
+ended.
+
+## Rules for ssh
+
+- **Always name the key:** `-i <key> -o IdentitiesOnly=yes`. A bare `ssh <box>` may ask the person's key agent, and a prompt opens on
+  their screen. A call that would need that key is a question to the Group EM, not something to repeat.
+- **A connection that ends does not end the program over there.** Whatever reads stdin has to stop at its end; after a timeout look
+  for the program that was left and end it.
+- Text and signatures go through stdin, not through the arguments, which every process of a box can read.
+
+**Not proven:** two real boxes with this program, macOS and Windows.

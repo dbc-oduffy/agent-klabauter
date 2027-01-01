@@ -29,7 +29,7 @@ import pytest
 
 pytestmark = pytest.mark.complete
 
-from coordinator_core._content_root_primitive import (
+from coordinator_core.data_root import (
     FLAT_CONTENT_ROOT_MARKER as _FLAT_CONTENT_ROOT_MARKER,
 )
 from coordinator_core.frontmatter.schema_corpus import (

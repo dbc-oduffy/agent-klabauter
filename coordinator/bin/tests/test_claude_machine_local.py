@@ -115,7 +115,7 @@ def _cli_get(key: str) -> str | None:
     return None
 
 
-def test_repos_example_retrieval_repo_matches_cli():
+def test_repos_project_rag_matches_cli():
     cli_val = _cli_get("repos.project_rag")
     if cli_val is None:
         pytest.skip("repos.project_rag not set on this machine")

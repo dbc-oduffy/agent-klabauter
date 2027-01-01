@@ -74,7 +74,7 @@ def test_vibe_argv_and_last_assistant_reply(tmp_path, stub):
     prompt = str(tmp_path / "art" / "prompt.txt")
     assert call["argv"] == ["/bin/vibe", "--prompt-file", prompt, "--output", "streaming", "--auto-approve", "--trust",
                             "--output-dir", str(tmp_path / "art" / "vibe-export"),
-                            *reduction("mistral", "code"), "--model", "zai-glm-5-3", "--thinking", "high"]
+                            *reduction("mistral", "code"), "--model", "mistral-5-0-flash", "--thinking", "high"]
     assert "--enabled-tools" in call["argv"]
     assert call["stdin"] == ""
 
@@ -122,13 +122,26 @@ def test_tier_maps_to_native_model_and_effort_flags(tmp_path, stub):
     assert receipt["requested_model"] == "muse-wonder-1.0"
     _run(tmp_path, "mistral", {"model": "sonnet", "effort": "high"}, box=box)
     argv = seen[-1]["argv"]
-    assert argv[argv.index("--model") + 1] == "zai-glm-5-3"
+    assert argv[argv.index("--model") + 1] == "mistral-5-0-flash"
     assert argv[argv.index("--thinking") + 1] == "high"
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
-    assert receipt["requested_model"] == "zai-glm-5-3"
+    assert receipt["requested_model"] == "mistral-5-0-flash"
 
 
-@pytest.mark.parametrize("backend,fallback", [("muse", "muse-wonder-1.0"), ("mistral", "zai-glm-5-3")])
+def test_vibe_stage_runs_and_records_nano_where_the_list_refuses_flash(tmp_path, stub, capsys):
+    seen, box = stub
+    models = [{"id": "mistral-5-0-flash", "requires": {"kind": "higher_plan"}}, {"id": "mistral-5-0-nano"}]
+    cache = {"a": {"stored_at_timestamp": 1, "payload": {"models": models}}}
+    (tmp_path / "model_catalog_cache.json").write_text(json.dumps(cache), encoding="utf-8")
+    _run(tmp_path, "mistral", box=box)
+    argv = seen[-1]["argv"]
+    assert argv[argv.index("--model") + 1] == "mistral-5-0-nano"
+    receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
+    assert receipt["requested_model"] == receipt["resolved_model"] == "mistral-5-0-nano"
+    assert "this plan does not serve mistral-5-0-flash; starting mistral-5-0-nano" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend,fallback", [("muse", "muse-wonder-1.0"), ("mistral", "mistral-5-0-flash")])
 def test_omitted_tier_runs_fallback_tier(tmp_path, stub, backend, fallback):
     seen, box = stub
     _run(tmp_path, backend, box=box)
@@ -159,7 +172,7 @@ def test_vibe_thinking_preserves_supported_effort_and_defaults_by_role(tmp_path,
     _run(tmp_path, "mistral", {"agentType": agent_type, "effort": requested}, box=box)
     argv = seen[-1]["argv"]
     assert argv.count("--model") == argv.count("--thinking") == 1
-    assert argv[-4:] == ["--model", "zai-glm-5-3", "--thinking", expected]
+    assert argv[-4:] == ["--model", "mistral-5-0-flash", "--thinking", expected]
 
 
 @pytest.mark.parametrize("backend,options,match", [

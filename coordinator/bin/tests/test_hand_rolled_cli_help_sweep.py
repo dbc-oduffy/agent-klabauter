@@ -151,7 +151,7 @@ _SWEPT_HELP_ENTRYPOINTS = (
     "coordinator-host-session.py",
     "coordinator-untrack-restore.py",
     "learn-lessons-reconcile-candidates-batch.py",
-    "probe-cwd-example-retrieval-repo-relevance.py",
+    "probe-cwd-project-rag-relevance.py",
     "sibling-own-edit-drill.py",
     "unimatrix-codex-held-drain.py",
     "unimatrix-codex-hook-mcp.py",
@@ -484,7 +484,7 @@ _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
     "coordinator-grok.py",  # runs grok-coordinator.py, which forwards --help to the grok CLI
     "coordinator-untrack-restore.py",  # git-hook body: --help is passed to the restore op
     "coordinator-vibe.py",  # runs vibe-coordinator.py, which execs the installed vibe CLI
-    "probe-cwd-example-retrieval-repo-relevance.py",  # --help exits 0 with no stdout
+    "probe-cwd-project-rag-relevance.py",  # --help exits 0 with no stdout
     "running-job-custody.py",  # takes no arguments: any argument is a usage exit 1
     "sibling-own-edit-drill.py",  # ignores argv and runs the drill
     "unimatrix-codex-held-drain.py",  # PostToolUse hook: reads a JSON payload on stdin, no --help surface
@@ -598,7 +598,7 @@ class TestHandRolledCliHelpSweep(unittest.TestCase):
         for rel_path in (
             "check-agent-klabauter-doctor-sentinel.sh",
             "coordinator-untrack-restore.py",
-            "probe-cwd-example-retrieval-repo-relevance.py",
+            "probe-cwd-project-rag-relevance.py",
             "sibling-own-edit-drill.py",
             "unimatrix-codex-held-drain.py",
             "unimatrix-codex-hook-mcp.py",

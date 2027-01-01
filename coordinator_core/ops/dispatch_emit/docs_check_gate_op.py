@@ -1,9 +1,9 @@
-"""`dispatch.docs_check_rag_gate`: did the docs-checker leg use example-retrieval-repo when it had to.
+"""`dispatch.docs_check_rag_gate`: did the docs-checker leg use project-rag when it had to.
 
 Reads the docs-checker child's own transcript (no subprocess): a UE repo with
-Example-retrieval-repo installed whose docs-checker had every call refused (or engine_queryable False) is
+project-rag installed whose docs-checker had every call refused (or engine_queryable False) is
 `rag_corpus_down`; failures that were only timeouts yield `degraded`; a checker that made no
-Example-retrieval-repo call yields `rag_not_used`, and an unlocatable or unreadable transcript yields
+project-rag call yields `rag_not_used`, and an unlocatable or unreadable transcript yields
 `transcript_unreadable`: neither is an outage, and each reply carries `branch` naming which fired.
 Otherwise every `[rag:]`/`[live:]` citation in the checker's final text
 must be backed by a tool call in any agent transcript of the run (`citation_unbacked` if not).
@@ -253,7 +253,7 @@ def _headless_verdict(root: str, run_id: str, label: str, queryable: Any, branch
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """`_verdict` plus ``index_freshness {state, refresh_queued}``, raised before the RAG-use judgment.
 
-    Only a UE repo with example-retrieval-repo installed carries the field; the precondition is advisory
+    Only a UE repo with project-rag installed carries the field; the precondition is advisory
     and never changes the verdict.
     """
     root = str(params.get("repo_root") or repo_root or Path.cwd())

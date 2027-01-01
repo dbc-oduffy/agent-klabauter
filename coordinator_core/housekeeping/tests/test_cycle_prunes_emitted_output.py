@@ -38,6 +38,11 @@ def _script(plans: Path, name: str) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def tidy_is_yes(monkeypatch) -> None:
+    monkeypatch.setattr(cycle.machine_resolver, "registry_get_strict", lambda _key: "yes")
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"

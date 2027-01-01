@@ -366,7 +366,7 @@ def test_detect_gpu_windows_picks_discrete_over_integrated(monkeypatch):
     """Regression net for the first-found-adapter defect: the reference box
     enumerated `Intel(R) Graphics` (2GB, index 0001) ahead of an
     `NVIDIA GeForce RTX 5070 Ti` (16GB, index 0002), so `hardware.vram_gb`
-    landed at 2 on a machine with 16 — and example-retrieval-repo's embed sidecar sizes
+    landed at 2 on a machine with 16 — and project-rag's embed sidecar sizes
     itself off that value. Enumeration order is not a capability ranking."""
     _install_fake_winreg(
         monkeypatch,

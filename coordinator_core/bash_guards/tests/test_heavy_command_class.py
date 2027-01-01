@@ -30,7 +30,7 @@ HEAVY = [
     ("UnrealBuildTool.exe Foo Win64", H.UE),
     ("RunUAT.bat BuildCookRun", H.UE),
     ("python project_rag_cli.py reindex --purge", H.REINDEX),
-    ("python ../example-retrieval-repo/project_rag_cli.py index", H.REINDEX),
+    ("python ../project-rag/project_rag_cli.py index", H.REINDEX),
     # PowerShell dialect and wrapper peels
     ("& tsc --noEmit", H.TYPECHECK),
     ('pwsh -Command "tsc --noEmit"', H.TYPECHECK),

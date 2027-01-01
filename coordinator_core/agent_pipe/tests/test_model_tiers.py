@@ -180,16 +180,21 @@ def test_agy_em_default_effort_is_medium():
 
 def test_current_mistral_routing_avoids_deprecated_medium():
     from coordinator_core.agent_pipe.model_tiers import DEPRECATED_MODELS
-    # PM ruling 2026-12-02: every mistral slot is the current zai-glm, never -flash.
-    for name in ("haiku", "sonnet", "opus"):
-        assert model_for_tier("mistral", name) == "zai-glm-5-3"
+    assert model_for_tier("mistral", "haiku") == "mistral-5-0-nano"
+    for name in ("sonnet", "opus"):
+        assert model_for_tier("mistral", name) == "mistral-5-0-flash"
+    for name in ("fable", "mythos"):
+        assert model_for_tier("mistral", name) is None
     assert DEPRECATED_MODELS["mistral-medium-3-5"]["replacement"] == "mistral-large-4"
     assert model_tier("mistral", "mistral-large-4") == "unknown"  # no longer a routed slot
-    assert model_tier("mistral", "zai-glm-5-3") == "frontier"
-    assert model_tiers.model_for_agent("mistral", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "zai-glm-5-3"
+    assert model_tier("mistral", "zai-glm-5-3") == "unknown"
+    assert model_tier("mistral", "mistral-5-0-flash") == "frontier"
+    assert model_tier("mistral", "mistral-5-0-nano") == "standard"
+    sonnet = model_tiers.model_for_agent("mistral", "coordinator:executor", "---\nmodel: sonnet\n---\n")
+    assert sonnet == "mistral-5-0-flash"
 
 
-def test_mistral_every_slot_is_zai_glm_and_never_flash():
+def test_zai_glm_resolution_never_picks_a_flash_variant():
     from coordinator_core.agent_pipe.model_tiers import latest_zai_glm, resolve_mistral_model
     from pathlib import Path
 

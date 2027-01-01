@@ -79,7 +79,7 @@ def test_tool_family_without_rag(tmp_path, monkeypatch, names, expected):
     assert rp.tool_family(tmp_path, mcp_names=names, plugin_roots=[]) == expected
 
 
-def test_tool_family_example_retrieval_repo_when_installed(tmp_path):
+def test_tool_family_project_rag_when_installed(tmp_path):
     assert rp.tool_family(tmp_path, tier="rag", mcp_names=["context7"], plugin_roots=[]) == "project-rag"
 
 

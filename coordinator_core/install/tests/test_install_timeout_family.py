@@ -51,18 +51,13 @@ _QUARANTINE_PREFIXES = ("coordinator_core/install/", "scripts/")
 
 def _install_surface_sources() -> Iterator[Path]:
     """Every production module of the install surface — the package's own
-    modules and migrations, plus the three standalone scripts. Test modules
-    are excluded: a test asserting on a timeout is describing behaviour, not
-    setting policy."""
+    modules and migrations. Test modules are excluded: a test asserting on a
+    timeout is describing behaviour, not setting policy."""
     for path in sorted(_INSTALL_PKG.rglob("*.py")):
         rel = path.relative_to(_INSTALL_PKG).as_posix()
         if rel.startswith("tests/") or Path(rel).name.startswith("test_"):
             continue
         yield path
-    for name in ("setup.py", "windows_install_acceptance.py", "windows_install_probe.py"):
-        candidate = _REPO_ROOT / "scripts" / name
-        if candidate.is_file():
-            yield candidate
 
 
 def _numeric(node: ast.AST) -> float | None:

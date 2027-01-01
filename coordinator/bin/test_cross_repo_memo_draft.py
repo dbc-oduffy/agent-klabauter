@@ -530,7 +530,7 @@ def test_draft_resolved_sibling_receiver_ok() -> None:
         mock_impl = _make_mock_machine_local_keys_and_get(
             tmpdir, {"repos.project_rag": receiver_repo}
         )
-        _write_registry_toml(claude_home, {_repo_key_for("example-retrieval-repo-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
+        _write_registry_toml(claude_home, {_repo_key_for("project-rag-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
         env = {
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
@@ -540,7 +540,7 @@ def test_draft_resolved_sibling_receiver_ok() -> None:
 
         result = _run_dispatcher_in_repo(
             sender_repo,
-            ["draft", "sibling-recv", "--to", "example-retrieval-repo-em", "--title", "x", "--kind", "fyi"],
+            ["draft", "sibling-recv", "--to", "project-rag-em", "--title", "x", "--kind", "fyi"],
             env=env,
         )
 
@@ -587,7 +587,7 @@ def test_draft_premise_check_advisory_fires_and_does_not_crash() -> None:
         mock_impl = _make_mock_machine_local_keys_and_get(
             tmpdir, {"repos.project_rag": receiver_repo}
         )
-        _write_registry_toml(claude_home, {_repo_key_for("example-retrieval-repo-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
+        _write_registry_toml(claude_home, {_repo_key_for("project-rag-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
         env = {
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
@@ -597,7 +597,7 @@ def test_draft_premise_check_advisory_fires_and_does_not_crash() -> None:
 
         result = _run_dispatcher_in_repo(
             sender_repo,
-            ["draft", "premise-pin", "--to", "example-retrieval-repo-em", "--title", "x", "--kind", "ask"],
+            ["draft", "premise-pin", "--to", "project-rag-em", "--title", "x", "--kind", "ask"],
             env=env,
         )
 
@@ -975,14 +975,14 @@ def test_compose_open_without_editor() -> None:
             raise AssertionError(f"{name}: " + (f"compose --open without EDITOR should warn about EDITOR. output: {combined!r}"))
 
 
-_KNOWN_FOR_FOLD = ["coordinator-content-repo-em", "example-retrieval-repo-em", "example-retrieval-repo-ue-addon-em"]
+_KNOWN_FOR_FOLD = ["coordinator-content-repo-em", "project-rag-em", "project-rag-ue-addon-em"]
 
 
 def test_repo_name_folds_to_canonical_receiver_id() -> None:
     mod = _load_dispatcher_module()
     for spelled in ("coordinator-content-repo", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
         got = mod._canonical_receiver_for(spelled, _KNOWN_FOR_FOLD)
-        want = "coordinator-content-repo-em" if spelled.lower().startswith("doe") else "example-retrieval-repo-em"
+        want = "coordinator-content-repo-em" if spelled.lower().startswith("doe") else "project-rag-em"
         assert got == want, f"{spelled!r} -> {got!r}, want {want!r}"
 
 

@@ -417,7 +417,7 @@ def check_no_residual_pattern(
 
     `protected_literals` (§ `protect.py`), if supplied, is masked out of both the rel-path
     and the content BEFORE this pattern search runs -- a store-declared functional literal
-    (e.g. `example_retrieval_repo` in `repo = "project_rag"`) that happens to contain a fleet codename
+    (e.g. `project_rag` in `repo = "project_rag"`) that happens to contain a fleet codename
     must not fail this leak-check, since the guard's job is finding an accidental codename
     mention, not this row's own deliberately-shipped wire value. Any OTHER occurrence of the
     same codename text outside a protected literal still matches and still fails.

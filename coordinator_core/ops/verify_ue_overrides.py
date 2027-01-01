@@ -17,7 +17,7 @@ ladder.
 
 machine-local keys consumed (must be set in registry.local.toml):
     repos.claude_unreal_holodeck  — root of the example-game-workbench-repo repo
-    repos.project_rag             — root of the example-retrieval-repo repo
+    repos.project_rag             — root of the project-rag repo
     repos.dronesim                — root of the example-sim-repo UE project (optional; skipped
                                      if unset on this machine)
 

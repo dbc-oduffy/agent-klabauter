@@ -359,3 +359,19 @@ def test_multi_id_processes_all_when_one_fails(tmp_path, capsys):
 
 def test_multi_id_all_ok_exits_zero(tmp_path, capsys):
     assert main(["road-a", "road-b", "--root", str(tmp_path)]) == 0
+
+
+def test_refused_index_is_kept_and_not_committed(tmp_path, capsys, monkeypatch):
+    stub_index = _make_stub_index(tmp_path, "test-roadmap-a", CALLOUT_BODY)
+    fake_cc_root = tmp_path / "fake-cc-root"
+    fake_cc_root.mkdir()
+    monkeypatch.setattr(refresh_roadmap_callout, "_resolve_cc_root", lambda: str(fake_cc_root))
+    monkeypatch.setattr(refresh_roadmap_callout, "_is_trusted_root", lambda cc_root: True)
+    with mock.patch(
+        "coordinator_core.ops.ceremony.detached_render_commit.commit_own_artifact"
+    ) as commit:
+        rc = main(["test-roadmap-a", "--root", str(tmp_path)], self_commit=True)
+    assert rc == 1
+    assert "now finds nothing" in capsys.readouterr().err
+    assert stub_index.read_text(encoding="utf-8") == CALLOUT_BODY
+    commit.assert_not_called()

@@ -142,7 +142,7 @@ CORRECTED 2026-08-29 -- THE POST-COMMIT GIT HOOK IS NOT A PUBLISHER ON THIS
 PATH, and this docstring claimed it was. `commit_paths` is zero-spawn by
 construction: it writes the objects and moves the ref in-process and never
 invokes the `git` binary, so git never runs `.git/hooks/post-commit` and
-`coordinator_core.hooks.auto_push` is never reached from here. That was true
+no hook push is reached from here. That was true
 the moment C4 repointed this module off `run_commit_pipeline` (which DID spawn
 git, and therefore did fire the hook); the sentence naming the hook survived
 the repoint and became false without anything failing. Every commit this module

@@ -299,7 +299,7 @@ def _classify_shape(
     `unrecognized_sink`, when given, accumulates unrecognized-`scope_kind`
     counts (keyed by the kind string) instead of printing a WARN per record —
     the per-record flood buried the real trailing error on a legacy corpus
-    (2026-08-15 example-retrieval-repo-em memo). The caller (`build_segments`, and the
+    (2026-08-15 project-rag-em memo). The caller (`build_segments`, and the
     write-time record classification this mirrors) owns the dict and emits
     ONE aggregated WARN after its walk. `None` (the default) preserves the
     old per-call print, for any direct caller of this function that has no

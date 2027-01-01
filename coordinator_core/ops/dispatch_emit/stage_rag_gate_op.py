@@ -1,4 +1,4 @@
-"""`dispatch.stage_rag_gate`: did the workers of one run's stage use example-retrieval-repo.
+"""`dispatch.stage_rag_gate`: did the workers of one run's stage use project-rag.
 
 Reads every non-relay agent transcript of the Workflow run whose agent heads name `run_id`
 (no subprocess, one pass per transcript) and returns `rag_use.stage_rag_verdict`. A verdict is a
@@ -178,7 +178,7 @@ def excused_rows(rows: list[dict], roles: dict, halted_ids: set, segment_of: dic
 
     A gated row in `halted_ids` is `halted_segment` (checked first). A silent gated scout stage row
     is `rescout` when its subject and segment hold at least one `rescout` row and every such row
-    made example-retrieval-repo calls. A row with unknown calls (None) is never excused.
+    made project-rag calls. A row with unknown calls (None) is never excused.
     """
     live = [r for r in rows if isinstance(r, dict) and r.get("rag_calls") is not None
             and r.get("agent_id") and rag_use.is_gated(r.get("agent_type"), roles)]
@@ -368,7 +368,7 @@ def _session_note(session_id: str, store: dict) -> str:
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """Per-agent example-retrieval-repo verdict for the workers of run `run_id`, armed by `rag_use.rag_tier`.
+    """Per-agent project-rag verdict for the workers of run `run_id`, armed by `rag_use.rag_tier`.
 
     Params: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session),
     optional ``labels`` (only those agent labels count), ``plugin_root`` (gated-roles file home;
@@ -384,8 +384,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     Tier none is ``not_applicable``; tier rag or ue arms the gate even when the repo is stale or
     unserved. Returns ``{verdict: not_applicable|ok|degraded|rag_not_used|transcript_unreadable,
     tier, rag_calls, per_worker, roles_source, halted_by?, reason?}``; ``verdict`` is rag_not_used
-    when any gated agent made zero calls (a flag: unused or under-cadence example-retrieval-repo never halts), and
-    ``halted_by`` (from `rag_use.agent_rag_halt`) is set only for example_retrieval_repo_not_serving or
+    when any gated agent made zero calls (a flag: unused or under-cadence project-rag never halts), and
+    ``halted_by`` (from `rag_use.agent_rag_halt`) is set only for project_rag_not_serving or
     ue_corpus_gap. Unknown (no session, run or transcript) is ``transcript_unreadable``,
     never zero, and never halts. A ``transcript_unreadable`` reply carries
     ``gate_evaluated: false`` (the gate did not run; never a content verdict). A caller

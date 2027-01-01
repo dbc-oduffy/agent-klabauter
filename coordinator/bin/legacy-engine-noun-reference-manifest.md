@@ -78,7 +78,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/bin/coordinator-complete-entry.py:52` | PROSE-ONLY | `#          agent-klabauter coordinator_core.ops.coordinator_complete_entry)` |
 | `coordinator/bin/coordinator-doc-new.py:154` | PROSE-ONLY | `pointer file → machine-local ``repos.agent_klabauter``), so a hand-set` |
 | `coordinator/bin/coordinator-doc-new.py:562` | PROSE-ONLY | `# reviewer's own confined Bash call), and must keep working even when agent-klabauter's own` |
-| `coordinator/bin/coordinator-doc-new.py:594` | PROSE-ONLY | `wrong: five confirmed misattributions across agent-klabauter and example-retrieval-repo in` |
+| `coordinator/bin/coordinator-doc-new.py:594` | PROSE-ONLY | `wrong: five confirmed misattributions across agent-klabauter and project-rag in` |
 | `coordinator/bin/coordinator-doc-new.py:890` | PROSE-ONLY | `(coordinator-content-repo); coordinator_core.handoff_creation_guard (agent-klabauter) — the` |
 | `coordinator/bin/coordinator-doc-new.py:1087` | PROSE-ONLY | `resolves to (observed live in this checkout: local `agent-klabauter` vs.` |
 | `coordinator/bin/coordinator-doc-new.py:1362` | PROSE-ONLY | `"""Resolve the human-readable harness name (e.g. `agent-klabauter-76`) of` |
@@ -117,7 +117,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/bin/cross-repo-memo.py:383` | PROSE-ONLY | `# Spec backlink: cross-repo/inbox/2026-07-21-agent-klabauter-em-check-addressee-op-facade-repoint.md` |
 | `coordinator/bin/cross-repo-memo.py:409` | PROSE-ONLY | `# contract surface: agent-klabauter's coordinator_core/ops/fleet/_memo_resolver.py` |
 | `coordinator/bin/cross-repo-memo.py:911` | PROSE-ONLY | `(agent-klabauter, example-cockpit-repo in the reported case) — the gap was` |
-| `coordinator/bin/cross-repo-memo.py:1258` | PROSE-ONLY | `# coordinator-content-repo, example-retrieval-repo, agent-klabauter, example-cockpit-repo,` |
+| `coordinator/bin/cross-repo-memo.py:1258` | PROSE-ONLY | `# coordinator-content-repo, project-rag, agent-klabauter, example-cockpit-repo,` |
 | `coordinator/bin/cross-repo-memo.py:2257` | PROSE-ONLY | `cross-repo/inbox/2026-07-21-agent-klabauter-em-scoped-to-engine-fixed-gate-is-yours.md).` |
 | `coordinator/bin/cross-repo-memo.py:2315` | - | `receiver-side frontmatter (agent-klabauter bcc7cdbe). Sub-keys absent/blank` |
 | `coordinator/bin/cross-repo-memo.py:2853` | PROSE-ONLY | `# 'agent-klabauter-em') rather than hard-failing — see memo_draft.py's` |
@@ -412,7 +412,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/bin/tests/test_unimatrix_addressing.py:366` | - | `rows = [_row("agent-klabauter-74f4"), _row("agent-klabauter"), _row("agent-klabauter-7f"), _row("unrelated-session")]` |
 | `coordinator/bin/tests/test_unimatrix_addressing.py:367` | - | `assert addressing.suggest("agent-klabauter-7f44", rows) == [` |
 | `coordinator/bin/tests/test_unimatrix_addressing.py:368` | - | `"agent-klabauter-74f4", "agent-klabauter-7f", "agent-klabauter"]` |
-| `coordinator/bin/tests/test_unimatrix_addressing.py:372` | - | `rows = [_row("agent-klabauter-7g5"), _row("agent-klabauter-9a77"), _row("example-retrieval-repo-7f44"), _row("project-mak")]` |
+| `coordinator/bin/tests/test_unimatrix_addressing.py:372` | - | `rows = [_row("agent-klabauter-7g5"), _row("agent-klabauter-9a77"), _row("project-rag-7f44"), _row("project-mak")]` |
 | `coordinator/bin/tests/test_unimatrix_addressing.py:373` | - | `assert addressing.suggest("agent-klabauter-7f44", rows) == ["agent-klabauter-7g5"]` |
 | `coordinator/bin/tests/test_unimatrix_addressing.py:391` | - | `assert addressing.suggest(name, [_row("agent-klabauter")]) == []` |
 | `coordinator/bin/tests/test_unimatrix_addressing.py:392` | - | `assert addressing.suggest("qqqqzzzzxxxx", [_row("agent-klabauter-7f44")]) == []` |
@@ -642,8 +642,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/lib/percolate/targets.py:512` | PROSE-ONLY | `# which post-split lands on agent-klabauter's root — KNOWN-WRONG for the` |
 | `coordinator/lib/percolate/tests/test_post_transform_projection_parses.py:12` | PROSE-ONLY | ``percolate-store.yaml`'s `base.depersonalize` maps BOTH `agent-klabauter` and `agent-klabauter` to` |
 | `coordinator/lib/percolate/tests/test_post_transform_projection_parses.py:217` | - | `"agent-klabauter/agent-klabauter -> agent-klabauter collision shape)"` |
-| `coordinator/lib/receiver_state_reader.py:1` | PROSE-ONLY | `"""Read a peer session's receiver-state verdict, as written by agent-klabauter's sensor.` |
-| `coordinator/lib/receiver_state_reader.py:11` | PROSE-ONLY | `(the session hub, outside `.git`), written by agent-klabauter's `coordinator_core.session.receiver_state` module` |
 | `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py:69` | PROSE-ONLY | ```repos.agent_klabauter`` (the SOURCE TREE / agent-klabauter repo location, the exact` |
 | `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py:194` | PROSE-ONLY | `"""Resolve the agent-klabauter root path via the env-then-registry` |
 | `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py:207` | PROSE-ONLY | `(per-machine override, wins on collision) — key "repos.agent_klabauter"` |
@@ -700,8 +698,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/lib/tests/test_install_rendezvous_sweep_fixture.py:90` | - | `"not vendored in agent-klabauter; not a defect in agent-klabauter."` |
 | `coordinator/lib/tests/test_settings_home_cli.py:66` | - | `"test targets is not vendored in agent-klabauter; not a defect in "` |
 | `coordinator/lib/tests/test_settings_home_cli.py:67` | - | `"agent-klabauter."` |
-| `coordinator/lib/trusted-root-guard-cli.py:39` | PROSE-ONLY | `Canonical trust-core: coordinator_core.trusted_root_guard (agent-klabauter) —` |
-| `coordinator/lib/trusted-root-guard-cli.py:42` | PROSE-ONLY | `Native module: agent-klabauter coordinator_core/trusted_root_guard.py` |
 | `coordinator/scripts/install-maximalist.py:45` | PROSE-ONLY | `# AND `repos.agent_klabauter` registered via machine-local, OR `AGENT_KLABAUTER_ROOT`` |
 | `coordinator/scripts/install-maximalist.py:95` | PROSE-ONLY | `# cross-repo/inbox/2026-07-21-agent-klabauter-em-dec11-full-test-cmd-mechanism.md.` |
 | `coordinator/scripts/install-maximalist.py:350` | PROSE-ONLY | `"""Editable-`pip install` agent-klabauter's `coordinator_core` package into` |
@@ -861,7 +857,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/tests/test_queue_append_workstream_native_transport.py:205` | - | `"the isolation harness leaked a write into the REAL agent-klabauter repo's "` |
 | `coordinator/tests/test_readme_mirror_parity.py:33` | PROSE-ONLY | `SHAPE percolate's own `substitute` transform uses (longest-key-first, so `agent-klabauter`` |
 | `coordinator/tests/test_readme_mirror_parity.py:74` | - | `("agent-klabauter", "agent-klabauter"),` |
-| `coordinator/tests/test_readme_mirror_parity.py:203` | PROSE-ONLY | ``agent-klabauter` / `example-retrieval-repo` are deliberately NOT checked here: this target's` |
+| `coordinator/tests/test_readme_mirror_parity.py:203` | PROSE-ONLY | ``agent-klabauter` / `project-rag` are deliberately NOT checked here: this target's` |
 | `coordinator/tests/test_reap_stale_locks.py:14` | PROSE-ONLY | `SKIP, NOT FAIL, WHEN agent-klabauter IS ABSENT` |
 | `coordinator/tests/test_reap_stale_locks.py:16` | PROSE-ONLY | `(agent-klabauter engine) — skip (not fail) when the sibling agent-klabauter` |
 | `coordinator/tests/test_reap_stale_locks.py:39` | - | `AGENT_KLABAUTER_ROOT = REPO_ROOT.parent / "agent-klabauter"` |
@@ -901,9 +897,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/tests/test_self_claim_snippet_sync.py:18` | PROSE-ONLY | ``_claim_if_session` helper (agent-klabauter side) calls` |
 | `coordinator/tests/test_snippet_registry_conditional.py:38` | PROSE-ONLY | ``repos.agent_klabauter` machine-local entry). Unlike the archive-stamp-cli /` |
 | `coordinator/tests/test_snippet_registry_conditional.py:88` | - | `"repos.agent_klabauter is not set",` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:14` | PROSE-ONLY | ``coordinator_core.trusted_root_guard` (agent-klabauter) as part of the` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:18` | PROSE-ONLY | `agent-klabauter's own test suite — DR-047: DoE owns contract, agent-klabauter owns` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:53` | PROSE-ONLY | `Native module: agent-klabauter coordinator_core/trusted_root_guard.py` |
 | `coordinator/tests/test_verify_dist_publish_repo_sync_plugin_root.py:6` | PROSE-ONLY | `migrated to agent-klabauter (b644d5a9 in coordinator-content-repo, 8a28a6ca here) while` |
 | `coordinator/tests/test_verify_publish_targets_portable_sync.py:225` | - | `"agent-klabauter": "agent-klabauter\|mirror\|publish-mirror:agent_klabauter\|plugin-source:agent-klabauter/coordinator_core\|coordinator_core",` |
 | `coordinator/tests/test_verify_publish_targets_portable_sync.py:318` | - | `assert vpts._source_map_routed_entries("plugin-source:agent-klabauter/coordinator=bin,lib") == (` |
@@ -946,9 +939,9 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/bash_guards/tests/guard_message_corpus.py:3563` | - | `return _fire_rewrite_sendmessage_peer_name("agent-klabauter-c8")` |
 | `coordinator_core/bash_guards/tests/guard_message_corpus.py:5670` | - | `sibling = Path(scratch) / "agent-klabauter"` |
 | `coordinator_core/bash_guards/tests/guard_message_corpus.py:6800` | PROSE-ONLY | `itself sits under the user home. A checkout at `~/X/agent-klabauter` --` |
-| `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:30` | - | `existing = {"e:\\", "f:\\", "e:\\example-retrieval-repo", "e:\\agent-klabauter", "f:\\dev"}  # abs-path-ok: in-memory fake drive table` |
+| `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:30` | - | `existing = {"e:\\", "f:\\", "e:\\project-rag", "e:\\agent-klabauter", "f:\\dev"}  # abs-path-ok: in-memory fake drive table` |
 | `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:66` | - | `assert _enveloped(guard.check)(_payload(INCIDENT, "E:\\agent-klabauter")) is not None` |
-| `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:70` | - | `cmd = INCIDENT.replace("cd /f/dev/research/example-retrieval-repo/scip-clang", "cd /e/agent-klabauter")` |
+| `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:70` | - | `cmd = INCIDENT.replace("cd /f/dev/research/project-rag/scip-clang", "cd /e/agent-klabauter")` |
 | `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:71` | - | `assert _enveloped(guard.check)(_payload(cmd, "E:\\agent-klabauter")) is None` |
 | `coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py:86` | - | `assert _enveloped(guard.check)(_payload(INVOKE_AFTER_HEREDOC, "E:\\agent-klabauter")) is None` |
 | `coordinator_core/bash_guards/tests/test_block_noncanonical_branch_creation.py:474` | - | `(text withheld: names the legacy root)` |
@@ -1142,7 +1135,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/frontmatter/tests/test_schema_validate.py:6754` | - | `'from_repo': 'agent-klabauter',` |
 | `coordinator_core/frontmatter/tests/test_schema_validate.py:7858` | - | `'from_repo': 'agent-klabauter-em',` |
 | `coordinator_core/frontmatter/tests/test_vendored_research_contract.py:87` | - | `research = {"value_class": "unblock", "sources": ["repo"], "targets": [{"source": "repo", "ref": "agent-klabauter"}]}` |
-| `coordinator_core/frontmatter/tests/test_vendored_schema_codename_leak.py:50` | PROSE-ONLY | `agent-klabauter / agent_klabauter, example-retrieval-repo / example_retrieval_repo, cockpit /` |
+| `coordinator_core/frontmatter/tests/test_vendored_schema_codename_leak.py:50` | PROSE-ONLY | `agent-klabauter / agent_klabauter, project-rag / project_rag, cockpit /` |
 | `coordinator_core/frontmatter/tests/test_vendored_schema_codename_leak.py:53` | PROSE-ONLY | `These name agent-klabauter's own identity and its sibling` |
 | `coordinator_core/git/commit_context.py:76` | PROSE-ONLY | `pass -- verified by agent-klabauter-75 and carried here rather than` |
 | `coordinator_core/git/commit_trailers.py:39` | PROSE-ONLY | `landed directly into agent-klabauter under the DoE->agent-klabauter cross-repo write` |
@@ -1580,14 +1573,14 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/ops/fleet/_memo_resolver.py:1157` | - | `fail-loud error — e.g. 'agent-klabauter-em' -> suggests 'agent-klabauter-em'.` |
 | `coordinator_core/ops/fleet/_memo_resolver.py:1210` | - | `'agent-klabauter-em'?" — forcing a manual retype of a suggestion the CLI` |
 | `coordinator_core/ops/fleet/_memo_resolver.py:1249` | PROSE-ONLY | `# typed must appear in it ('agent-klabauter-em' -> 'agent-klabauter-em'). Edit` |
-| `coordinator_core/ops/fleet/_memo_resolver.py:1251` | PROSE-ONLY | `# different repo ('agent-klabauter-em' -> 'example-retrieval-repo-em' when agent-klabauter is` |
+| `coordinator_core/ops/fleet/_memo_resolver.py:1251` | PROSE-ONLY | `# different repo ('agent-klabauter-em' -> 'project-rag-em' when agent-klabauter is` |
 | `coordinator_core/ops/fleet/backfill_memo_disposition.py:109` | - | `"reply memo: DoE 2026-07-26-agent-klabauter-em-planless-dispatch-sidecar-fallback-exists.md"` |
 | `coordinator_core/ops/fleet/backfill_memo_disposition.py:114` | - | `"reply memo: DoE 2026-07-26-agent-klabauter-em-b4-author-fork-seam-decision.md; "` |
 | `coordinator_core/ops/fleet/backfill_memo_disposition.py:128` | - | `"actioned_note": "reply memo: DoE 2026-07-26-agent-klabauter-em-portability-gates-already-discharged.md",` |
 | `coordinator_core/ops/fleet/backfill_memo_disposition.py:136` | - | `"reply memo: example-market-data-repo 2026-07-26-agent-klabauter-em-competitor-url-field-bilateral-gate.md"` |
 | `coordinator_core/ops/fleet/backfill_memo_disposition.py:146` | - | `"actioned_note": "reply memo: cockpit 2026-07-26-agent-klabauter-em-memo-body-projection-scope-accepted.md",` |
 | `coordinator_core/ops/fleet/backfill_memo_disposition.py:174` | - | `"reply memo: DoE 2026-07-26-agent-klabauter-em-gate3-exemplar-already-landed-no-relay-owed.md "` |
-| `coordinator_core/ops/fleet/consumer_corpus_preflight.py:7` | PROSE-ONLY | `CONSUMER trees (coordinator-content-repo, agent-klabauter, example-retrieval-repo, example-cockpit-repo,` |
+| `coordinator_core/ops/fleet/consumer_corpus_preflight.py:7` | PROSE-ONLY | `CONSUMER trees (coordinator-content-repo, agent-klabauter, project-rag, example-cockpit-repo,` |
 | `coordinator_core/ops/fleet/consumer_corpus_preflight.py:45` | PROSE-ONLY | `first cut of this hardening would have gated a re-vendor on agent-klabauter's` |
 | `coordinator_core/ops/fleet/consumer_corpus_preflight.py:189` | - | `"agent-klabauter": "agent_klabauter",` |
 | `coordinator_core/ops/fleet/memo_draft.py:281` | - | `"project-rag", "agent-klabauter", "coordinator-content-repo", "coordinator-claude",` |
@@ -1711,8 +1704,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/ops/memo/tests/test_memo_transition_unit.py:1230` | - | `to: "agent-klabauter-em"` |
 | `coordinator_core/ops/memo/tests/test_memo_transition_unit.py:1241` | - | `in_reply_to: "2026-07-28-agent-klabauter-em-sat-01-store-home-answer.md"` |
 | `coordinator_core/ops/memo_triage.py:641` | PROSE-ONLY | ```-Users-example-operator-X-agent-klabauter``. Absent → auto-memory corpus is` |
-| `coordinator_core/ops/name_personas.py:14` | PROSE-ONLY | `guarantee of) a `agent-klabauter` sibling clone, `coordinator_core`, or a` |
-| `coordinator_core/ops/name_personas.py:15` | PROSE-ONLY | ``.agent-klabauter-live-root` machine-local pointer. A `from coordinator_core.ops.name_personas` |
 | `coordinator_core/ops/op_budget_breaches.py:158` | PROSE-ONLY | `#: the same day (agent-klabauter-84, session 6d3e6581, 2026-08-21).` |
 | `coordinator_core/ops/percolate_preflight_scratch_publish.py:157` | PROSE-ONLY | `agent-klabauter has ever kept publish-targets.portable under coordinator/` |
 | `coordinator_core/ops/plan_status_transition.py:85` | PROSE-ONLY | `agent-klabauter-em-plan-status-transition-wired-node-spawn-gone.md -- it was` |
@@ -1732,7 +1723,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/ops/repo_bootstrap.py:9` | PROSE-ONLY | `fence at `templates/handoffs/install-agent-klabauter.md:86` (clone agent-klabauter to a` |
 | `coordinator_core/ops/review_mint/tests/test_execute_review.py:1196` | - | `{"id": "T8", "owner_repo": "agent-klabauter", "owner_root": "/roots/engine",` |
 | `coordinator_core/ops/review_mint/tests/test_execute_review.py:1215` | - | `assert "T8: owner agent-klabauter is not on this machine" in text` |
-| `coordinator_core/ops/scratchpad_sweep.py:35` | PROSE-ONLY | `example-retrieval-repo read dead when queried with cwd=agent-klabauter. The age gate` |
+| `coordinator_core/ops/scratchpad_sweep.py:35` | PROSE-ONLY | `project-rag read dead when queried with cwd=agent-klabauter. The age gate` |
 | `coordinator_core/ops/session/emit_effective_delivery.py:180` | - | `"SessionEnd registration retired 2026-08-27 per PM ruling: commits are EM-initiated. See cross-repo/inbox/2026-08-27-agent-klabauter-em-retire-sessionend-auto-co` |
 | `coordinator_core/ops/session/fix_concrete_path_citations.py:435` | PROSE-ONLY | `folder" (`agent-klabauter` is a normalized substring of` |
 | `coordinator_core/ops/session/fix_concrete_path_citations.py:436` | PROSE-ONLY | ``agent-klabauter-backup-2026` either way); requiring a full-segment` |
@@ -1943,7 +1934,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/ops/test_validate_install_contract.py:606` | - | `"discovery": {"candidates": ["../agent-klabauter"]},` |
 | `coordinator_core/ops/test_validate_install_contract.py:607` | - | `"default": "../agent-klabauter",` |
 | `coordinator_core/ops/test_verify_coverage.py:12` | PROSE-ONLY | `Run: cd agent-klabauter && python3 -m pytest coordinator_core/ops/test_verify_coverage.py -q` |
-| `coordinator_core/ops/test_verify_templates_setup_sync_claude_config_dir.py:11` | PROSE-ONLY | `Spec backlink: cross-repo/inbox/2026-08-14-example-retrieval-repo-em-claude-home-routing-gap-c6-agent-klabauter-sites.md` |
+| `coordinator_core/ops/test_verify_templates_setup_sync_claude_config_dir.py:11` | PROSE-ONLY | `Spec backlink: cross-repo/inbox/2026-08-14-project-rag-em-claude-home-routing-gap-c6-agent-klabauter-sites.md` |
 | `coordinator_core/ops/test_write_working_repos_yaml.py:15` | - | `added = dwr.write_working_repos_yaml(["C:/coordinator-content-repo", "/home/u/agent-klabauter"], target)` |
 | `coordinator_core/ops/test_write_working_repos_yaml.py:16` | - | `assert added == ["C:/coordinator-content-repo", "/home/u/agent-klabauter"]` |
 | `coordinator_core/ops/tests/conftest.py:58` | - | `"author: agent-klabauter-em",` |
@@ -2150,9 +2141,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/plugin_health/tests/test_sentinel.py:956` | PROSE-ONLY | `# from coordinator-content-repo's coordinator/bin/ into agent-klabauter's own coordinator/bin/,` |
 | `coordinator_core/py_probe_sh.py:94` | PROSE-ONLY | `# foreign-identity: OUT-OF-CLASS — the "agent-klabauter-59" citation at` |
 | `coordinator_core/py_probe_sh.py:142` | PROSE-ONLY | `fail-open/fail-closed difference. (Finding raised by agent-klabauter-59's` |
-| `coordinator_core/receiver_state_reader.py:1` | PROSE-ONLY | `"""Read a peer session's receiver-state verdict, as written by agent-klabauter's sensor.` |
-| `coordinator_core/receiver_state_reader.py:11` | PROSE-ONLY | `written by agent-klabauter's `coordinator_core.session.receiver_state` module` |
-| `coordinator_core/reconcile/ac27_differential_oracle.py:15` | PROSE-ONLY | `baton in coordinator-content-repo, agent-klabauter, example-cockpit-repo, example-retrieval-repo, and` |
+| `coordinator_core/reconcile/ac27_differential_oracle.py:15` | PROSE-ONLY | `baton in coordinator-content-repo, agent-klabauter, example-cockpit-repo, project-rag, and` |
 | `coordinator_core/reconcile/ac27_differential_oracle.py:103` | - | `("repos.agent_klabauter", "agent-klabauter"),` |
 | `coordinator_core/reconcile/gate_eval.py:2858` | - | `dispatch brief, "TWO CORRECTIONS FROM agent-klabauter-d3": their readout` |
 | `coordinator_core/reconcile/tests/test_gate_eval.py:2865` | PROSE-ONLY | `"""The agent-klabauter-d3 correction: FREED requires every blocked_by id` |
@@ -2180,7 +2169,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/roadmap/audit.py:248` | - | `"unresolvable (no AGENT_KLABAUTER_ROOT env, no repos.agent_klabauter "` |
 | `coordinator_core/roadmap/audit.py:2046` | PROSE-ONLY | `# repos.agent_klabauter machine-local entry), not this module's own` |
 | `coordinator_core/roadmap/number_stubs.py:98` | PROSE-ONLY | ```agent-klabauter/coordinator_core/roadmap/``, unrelated to any consumer repo's` |
-| `coordinator_core/roadmap/pm_gate_signal.py:43` | PROSE-ONLY | `agent-klabauter-em") rather than a role word, and resolving who is` |
 | `coordinator_core/roadmap/prep_gate.py:227` | - | `"agent-klabauter",` |
 | `coordinator_core/roadmap/prep_gate.py:1229` | - | ```agent-klabauter@coordinator_core/...`` has said the same thing as one writing` |
 | `coordinator_core/roadmap/prep_gate.py:1230` | - | ```agent-klabauter/coordinator_core/...``, and a leg that saw only one of them` |
@@ -2194,7 +2182,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/roadmap/tests/test_mise_prep_upgrade_falsifier.py:111` | - | `("agent-klabauter@06da09b0d4", "06da09b0d4"),` |
 | `coordinator_core/roadmap/tests/test_mise_prep_upgrade_falsifier.py:122` | - | `"agent-klabauter cc63e10d; coordinator-content-repo HEAD 1649952d2",` |
 | `coordinator_core/roadmap/tests/test_mise_prep_upgrade_falsifier.py:125` | - | `"agent-klabauter @ bbbfb0de (first taken at 9954721197)",` |
-| `coordinator_core/roadmap/tests/test_pm_gate_signal.py:133` | - | `"blocking_notes": "coordinate with agent-klabauter-em on rollout",` |
 | `coordinator_core/roadmap/tests/test_prep_gate.py:904` | - | `own = tmp_path / "agent-klabauter"` |
 | `coordinator_core/roadmap/tests/test_prep_gate.py:906` | - | `assert "agent-klabauter" not in pg.fleet_siblings(own)` |
 | `coordinator_core/roadmap/tests/test_prep_gate.py:932` | - | `assert "agent-klabauter" in pg.fleet_siblings(doctrine)` |
@@ -2595,7 +2582,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/tests/test_two_axis_env_export.py:69` | PROSE-ONLY | `the worker warms that memo with this box's real `repos.agent_klabauter`, the` |
 | `coordinator_core/tests/test_two_axis_env_export.py:70` | PROSE-ONLY | `primary answers `C:/agent-klabauter` and the stub is never called at all --` |
 | `coordinator_core/tests/test_two_axis_env_export.py:193` | - | `assert seen["key"] == "repos.agent_klabauter"` |
-| `coordinator_core/tests/test_warm_identity_env_reads.py:127` | - | `"inspection: five wrong stamps across agent-klabauter and example-retrieval-repo in one "` |
+| `coordinator_core/tests/test_warm_identity_env_reads.py:127` | - | `"inspection: five wrong stamps across agent-klabauter and project-rag in one "` |
 | `coordinator_core/tracker_holder.py:237` | - | `_AGENT_KLABAUTER_SOURCE_TREE_KEY = "repos.agent_klabauter"` |
 | `coordinator_core/tracker_holder.py:257` | PROSE-ONLY | `# names the live checkout (agent-klabauter) the reader must point at` |
 | `coordinator_core/tracker_holder.py:264` | - | `f"{_AGENT_KLABAUTER_SOURCE_TREE_KEY} /path/to/agent-klabauter"` |
@@ -3927,7 +3914,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/bin/percolate-sweep-scope-probe.py:114` | - | `visited = set(agent_klabauter_pct.iter_surface_files(target.dest_dir, **file_surface_params))` |
 | `coordinator/bin/plan-capture-persist.py:41` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/bin/plan-tasks-grouping-digest.py:47` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
-| `coordinator/bin/probe-cwd-example-retrieval-repo-relevance.py:46` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
+| `coordinator/bin/probe-cwd-project-rag-relevance.py:46` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/bin/probe-onboarding-currency.py:107` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/bin/promote-shipped-in-flight-stubs.py:78` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/bin/provision-sidecar.py:179` | - | `agent_klabauter_root = fod._resolve_agent_klabauter_root_silent()` |
@@ -4999,8 +4986,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/lib/setup-seed-health-ledger.py:48` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/lib/spawn_detect.py:790` | - | `Two distinct reasons, both meaning "not agent-klabauter's source":` |
 | `coordinator/lib/spawn_detect.py:800` | - | ``dist` is deliberately NOT in this list. In this repo `dist/` holds agent-klabauter's` |
-| `coordinator/lib/trusted-root-guard-cli.py:50` | - | `def _resolve_agent_klabauter_root() -> str:` |
-| `coordinator/lib/trusted-root-guard-cli.py:85` | - | `agent_klabauter_root = _resolve_agent_klabauter_root()` |
 | `coordinator/scripts/chain-walk.py:65` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/scripts/first-run.py:50` | - | `agent_klabauter_root = require_dispatch_engine_on_path()` |
 | `coordinator/scripts/install-maximalist.py:110` | - | `from cc_invoke import _resolve_agent_klabauter_root  # noqa: E402` |
@@ -5290,7 +5275,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/tests/test_list_reverse_drift_scoping.py:124` | - | `def test_no_scope_emits_all_rows(tmp_path, real_agent_klabauter_root):` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:126` | - | `result = _run_lister(reg_dir, str(tmp_path), real_agent_klabauter_root)` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:131` | - | `def test_consumer_repo_noop(tmp_path, real_agent_klabauter_root):` |
-| `coordinator/tests/test_list_reverse_drift_scoping.py:133` | - | `result = _run_lister(reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", "C:/example-retrieval-repo")` |
+| `coordinator/tests/test_list_reverse_drift_scoping.py:133` | - | `result = _run_lister(reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", "C:/project-rag")` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:138` | - | `def test_own_source_repo_matches(tmp_path, real_agent_klabauter_root):` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:141` | - | `reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", "C:/example-game-workbench-repo"` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:147` | - | `def test_meta_repo_checks_all(tmp_path, real_agent_klabauter_root):` |
@@ -5300,7 +5285,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/tests/test_list_reverse_drift_scoping.py:166` | - | `def test_own_repo_msys_form_matches(tmp_path, real_agent_klabauter_root):` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:169` | - | `reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", "/x/example-game-workbench-repo"` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:175` | - | `def test_consumer_scopes_out_cmdless_plugin_no_misconfig(tmp_path, real_agent_klabauter_root):` |
-| `coordinator/tests/test_list_reverse_drift_scoping.py:177` | - | `result = _run_lister(reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", "C:/example-retrieval-repo")` |
+| `coordinator/tests/test_list_reverse_drift_scoping.py:177` | - | `result = _run_lister(reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", "C:/project-rag")` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:181` | - | `def test_meta_repo_cmdless_plugin_misconfig(tmp_path, real_agent_klabauter_root):` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:184` | - | `reg_dir, str(tmp_path), real_agent_klabauter_root, "--scope-repo", f"{tmp_path}/.claude"` |
 | `coordinator/tests/test_list_reverse_drift_scoping.py:189` | - | `def test_scope_repo_missing_arg(tmp_path, real_agent_klabauter_root):` |
@@ -5560,11 +5545,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator/tests/test_sync_plugin_wiki_mirror_guard.py:59` | - | `def _require_agent_klabauter_root():` |
 | `coordinator/tests/test_sync_plugin_wiki_mirror_guard.py:60` | - | `if _resolve_agent_klabauter_root() is None:` |
 | `coordinator/tests/test_sync_plugin_wiki_mirror_guard.py:82` | - | `env["COORDINATOR_ENGINE_ROOT"] = _resolve_agent_klabauter_root()` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:87` | - | `global AGENT_KLABAUTER_ROOT_RESOLVED` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:90` | - | `from cc_invoke import _resolve_agent_klabauter_root` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:92` | - | `AGENT_KLABAUTER_ROOT_RESOLVED = _resolve_agent_klabauter_root()` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:105` | - | `"COORDINATOR_ENGINE_ROOT": AGENT_KLABAUTER_ROOT_RESOLVED,` |
-| `coordinator/tests/test_trusted_root_guard_cli.py:248` | - | `"COORDINATOR_ENGINE_ROOT": AGENT_KLABAUTER_ROOT_RESOLVED,` |
 | `coordinator/tests/test_verify_publish_targets_portable_sync.py:249` | - | `class TestCheckAgentKlabauterOwnedRowsPresent:` |
 | `coordinator/tests/test_verify_publish_targets_portable_sync.py:251` | - | `agent_klabauter_rows = {name: f"{name}\|mirror\|d\|s\|" for name in vpts.KLABAUTER_TARGET_NAMES}` |
 | `coordinator/tests/test_verify_publish_targets_portable_sync.py:252` | - | `assert vpts._check_agent_klabauter_owned_rows_present(agent_klabauter_rows, vpts.KLABAUTER_TARGET_NAMES) == []` |
@@ -7282,16 +7262,16 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `coordinator_core/percolate/tests/test_store.py:1575` | - | `assert agent_klabauter_root_env in real_baseline` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:92` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:102` | - | `registry(agent_klabauter=repo)` |
-| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:109` | - | `registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")` |
+| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:109` | - | `registry(agent_klabauter=repo, project_rag=tmp_path / "rag")` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:126` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:169` | - | `registry(player_preview=repo, agent_klabauter=tmp_path / "mk")` |
-| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:183` | - | `registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")` |
+| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:183` | - | `registry(agent_klabauter=repo, project_rag=tmp_path / "rag")` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:190` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:197` | - | `registry(agent_klabauter=repo)` |
-| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:204` | - | `registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")` |
+| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:204` | - | `registry(agent_klabauter=repo, project_rag=tmp_path / "rag")` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:217` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:228` | - | `registry(agent_klabauter=repo)` |
-| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:249` | - | `registry(agent_klabauter=repo, example_retrieval_repo=rag)` |
+| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:249` | - | `registry(agent_klabauter=repo, project_rag=rag)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:271` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:282` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:298` | - | `registry(agent_klabauter=repo)` |
@@ -7979,11 +7959,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `scripts/flip/hookcheck.py:17` | - | `EVERY_LINE = "crates/agent-klabauter-guards-shell/cases/every-line.json"` |
 | `scripts/flip/hookcheck.py:723` | - | `text = text.replace("/tmp/agent-klabauter-scenes/" + os.path.basename(scene)[:-4], "@SCENE@")` |
 | `scripts/flip/hookcheck.py:902` | - | `top = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache"), "agent-klabauter-hc")` |
-| `scripts/measure_setup_steps.py:40` | - | `_AGENT_KLABAUTER_REPO_ROOT = Path(__file__).resolve().parent.parent` |
-| `scripts/measure_setup_steps.py:193` | - | `agent_klabauter_root_str = str(_AGENT_KLABAUTER_REPO_ROOT)` |
-| `scripts/measure_setup_steps.py:194` | - | `if agent_klabauter_root_str in sys.path:` |
-| `scripts/measure_setup_steps.py:197` | - | `f"harness's own repo root {agent_klabauter_root_str!r} is on sys.path, "` |
-| `scripts/measure_setup_steps.py:198` | - | `"which would let the target import agent-klabauter's coordinator_core "` |
 | `scripts/retire_claude_bin.py:50` | - | `AGENT_FORWARDER_MARKER = "from _resolve_agent_klabauter import exec_cli"` |
 | `scripts/retire_claude_bin.py:85` | - | `"_resolve_agent_klabauter.py",` |
 | `scripts/setup.py:327` | - | `_maybe_emit_engine_root_retired as _emit_agent_klabauter_root_retired,` |
@@ -8094,7 +8069,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `scripts/setup.py:4396` | - | `def apply_settings_manifest_env(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> bool:` |
 | `scripts/setup.py:4408` | - | `if str(agent_klabauter_root_resolved) not in sys.path:` |
 | `scripts/setup.py:4409` | - | `sys.path.insert(0, str(agent_klabauter_root_resolved))` |
-| `scripts/setup.py:4426` | - | `def apply_example_retrieval_repo_mcp_timeout(agent_klabauter_root_resolved: Path) -> bool:` |
+| `scripts/setup.py:4426` | - | `def apply_project_rag_mcp_timeout(agent_klabauter_root_resolved: Path) -> bool:` |
 | `scripts/setup.py:4434` | - | `if str(agent_klabauter_root_resolved) not in sys.path:` |
 | `scripts/setup.py:4435` | - | `sys.path.insert(0, str(agent_klabauter_root_resolved))` |
 | `scripts/setup.py:4472` | - | `def apply_transcript_retention_default(agent_klabauter_root_resolved: Path, args: Args) -> None:` |
@@ -8259,7 +8234,7 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `scripts/setup.py:6858` | - | `repair_known_marketplaces_keys(agent_klabauter_root_resolved)` |
 | `scripts/setup.py:6859` | - | `repair_agy_status_line(agent_klabauter_root_resolved)` |
 | `scripts/setup.py:6864` | - | `if not apply_settings_manifest_env(repo_root, agent_klabauter_root_resolved, args):` |
-| `scripts/setup.py:6867` | - | `apply_example_retrieval_repo_mcp_timeout(agent_klabauter_root_resolved)` |
+| `scripts/setup.py:6867` | - | `apply_project_rag_mcp_timeout(agent_klabauter_root_resolved)` |
 | `scripts/setup.py:6868` | - | `apply_transcript_retention_default(agent_klabauter_root_resolved, args)` |
 | `scripts/setup.py:6869` | - | `apply_cross_session_inbound_default(agent_klabauter_root_resolved, args)` |
 | `scripts/setup.py:6870` | - | `apply_need_to_have_tools(agent_klabauter_root_resolved, args)` |
@@ -8395,9 +8370,6 @@ The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites `docs
 | `scripts/tests/test_cloud_setup_orchestration.py:2719` | - | `helper was inlined at its single call site in `run_agent_klabauter_setup`; this` |
 | `scripts/tests/test_cloud_setup_orchestration.py:2732` | - | `cloud_setup.run_agent_klabauter_setup(cloud_setup.Report())` |
 | `scripts/tests/test_cloud_setup_orchestration.py:2752` | - | `cloud_setup.run_agent_klabauter_setup(cloud_setup.Report())` |
-| `scripts/tests/test_measure_setup_steps.py:54` | - | `own_root = str(mss._AGENT_KLABAUTER_REPO_ROOT)` |
-| `scripts/tests/test_measure_setup_steps.py:99` | - | `monkeypatch.syspath_prepend(str(mss._AGENT_KLABAUTER_REPO_ROOT))` |
-| `scripts/tests/test_measure_setup_steps.py:107` | - | `assert str(mss._AGENT_KLABAUTER_REPO_ROOT) not in sys.path` |
 
 ## RENAMEABLE-LOCAL (519)
 
@@ -8614,35 +8586,21 @@ Grouped into file-disjoint slices, one per surface directory, so the identifier 
 | file:line | secondary | text |
 |---|---|---|
 | `coordinator_core/agent_pipe/worker_mode.py:172` | - | `return Preflight(False, "worker target is the agent-klabauter engine repo: workers do not land engine changes")` |
-| `coordinator_core/architecture_survey/health_ledger.py:13` | - | `_agent_klabauter_root,` |
-| `coordinator_core/architecture_survey/health_ledger.py:30` | - | `engine_tree = _agent_klabauter_root()` |
 | `coordinator_core/baton_assemble/tests/test_apply_claim_follows_successor_spawns.py:19` | - | `from coordinator_core.test_baton_assemble import _FAKE_OPERATOR_CONFIG, _REPO_AGENT_KLABAUTER_BIN, _ReplayHarness, _write_artifact` |
 | `coordinator_core/baton_assemble/tests/test_apply_claim_follows_successor_spawns.py:149` | - | `monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)` |
 | `coordinator_core/baton_assemble/tests/test_apply_rerun_after_d6_degrade_resumes.py:22` | - | `_REPO_AGENT_KLABAUTER_BIN,` |
 | `coordinator_core/baton_assemble/tests/test_apply_rerun_after_d6_degrade_resumes.py:32` | - | `monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)` |
 | `coordinator_core/baton_assemble/tests/test_apply_scratch_citations.py:15` | - | `_REPO_AGENT_KLABAUTER_BIN,` |
 | `coordinator_core/baton_assemble/tests/test_apply_scratch_citations.py:27` | - | `monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)` |
-| `coordinator_core/benchmarks/ask_gate_warm_process_time.py:199` | - | `_link_tree(repo_root / "coordinator" / "lib" / "resolve-agent-klabauter",` |
-| `coordinator_core/benchmarks/ask_gate_warm_process_time.py:200` | - | `clone / "coordinator" / "lib" / "resolve-agent-klabauter", skip_dirs=("__pycache__", "tests"))` |
 | `coordinator_core/benchmarks/backlog_first_pass_tokens.py:57` | - | `from coordinator_core._agent_klabauter_root import _machine_local_get` |
-| `coordinator_core/benchmarks/box_concurrency_probe.py:61` | - | `def agent_klabauter_root() -> Path:` |
-| `coordinator_core/benchmarks/box_concurrency_probe.py:158` | - | `agent-klabauter = agent_klabauter_root()` |
-| `coordinator_core/benchmarks/box_concurrency_probe.py:161` | - | `run_pair("cross_repo", (agent-klabauter, doe), hold_s, wrapper=wrapper),` |
-| `coordinator_core/benchmarks/box_concurrency_probe.py:162` | - | `run_pair("same_tree", (agent-klabauter, agent-klabauter), hold_s, wrapper=wrapper),` |
-| `coordinator_core/benchmarks/box_concurrency_probe.py:163` | - | `run_pair("shortage", (agent-klabauter, doe), hold_s, wrapper=wrapper, shortage=True),` |
-| `coordinator_core/benchmarks/codex_child_ask_gate_warm.py:142` | - | `_link_tree(_REPO / "coordinator" / "lib" / "resolve-agent-klabauter",` |
-| `coordinator_core/benchmarks/codex_child_ask_gate_warm.py:143` | - | `clone / "coordinator" / "lib" / "resolve-agent-klabauter", skip_dirs=("__pycache__", "tests"))` |
 | `coordinator_core/benchmarks/cold_guard_path_cost.py:219` | - | `shim = Path("coordinator") / "lib" / "resolve-agent-klabauter"` |
-| `coordinator_core/benchmarks/door_dead_engine_cold_leg.py:303` | - | `shim = Path("coordinator") / "lib" / "resolve-agent-klabauter"` |
 | `coordinator_core/benchmarks/ended_run_hunk_owner_replay.py:362` | - | `shim = Path("coordinator") / "lib" / "resolve-agent-klabauter"` |
-| `coordinator_core/benchmarks/percolate_publish_git_native_cost.py:240` | - | `ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})` |
 | `coordinator_core/benchmarks/publish_end_of_run_gates_profile.py:163` | - | `engine = publish._import_agent_klabauter_percolate()` |
 | `coordinator_core/benchmarks/publish_end_of_run_gates_profile.py:175` | - | `ctx = publish.PercolateEngineContext(engine_agent_klabauter=engine, store=store)` |
 | `coordinator_core/benchmarks/sizing_assemble_process_budget.py:41` | - | `AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]` |
 | `coordinator_core/benchmarks/sizing_assemble_process_budget.py:42` | - | `_BIN = AGENT_KLABAUTER_ROOT / "coordinator" / "bin"` |
 | `coordinator_core/benchmarks/sizing_assemble_process_budget.py:123` | - | `mp.setattr(shim, "_cc_invoke_resolve_agent_klabauter_root", lambda: (lambda: str(AGENT_KLABAUTER_ROOT)))` |
 | `coordinator_core/benchmarks/submit_ask_hook_to_reply_legs.py:261` | - | `_link_tree(source_root / "coordinator" / "lib" / "resolve-agent-klabauter", root / "coordinator" / "lib" / "resolve-agent-klabauter",` |
-| `coordinator_core/benchmarks/swap_submit_caller.py:320` | - | `for rel in (Path("lib"), Path("..") / "lib" / "resolve-agent-klabauter"):` |
 | `coordinator_core/benchmarks/tests/test_atlas_catchup_budget.py:29` | - | `_AGENT_KLABAUTER_ROOT,` |
 | `coordinator_core/benchmarks/tests/test_atlas_freshness_commit_budget.py:46` | - | `_AGENT_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)` |
 | `coordinator_core/benchmarks/tests/test_atlas_freshness_commit_budget.py:135` | - | `env.setdefault("COORDINATOR_ENGINE_ROOT", _AGENT_KLABAUTER_ROOT)` |
@@ -8718,7 +8676,7 @@ Grouped into file-disjoint slices, one per surface directory, so the identifier 
 | `coordinator_core/owner_mark.py:40` | - | `_PUBLISH_ENGINE_DIRNAME = "agent-klabauter-publish-engine"` |
 | `coordinator_core/percolate/repo_key_literals.py:81` | - | `"agent_klabauter": "agent_klabauter",` |
 | `coordinator_core/percolate/tests/test_repo_key_literals.py:208` | - | `assert calls and first[1] == [("mod.py", f'"{_OLD}"'), ("note.md", "'agent_klabauter'")]` |
-| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:77` | - | `registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")` |
+| `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:77` | - | `registry(agent_klabauter=repo, project_rag=tmp_path / "rag")` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:144` | - | `registry(player_preview=repo, agent_klabauter=tmp_path / "mk")` |
 | `coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py:176` | - | `registry(agent_klabauter=repo)` |
 | `coordinator_core/plugin_health/doe_bin_forwarders.py:24` | - | `SYNC_SCRIPT = "setup/sync_bin_lib_from_agent_klabauter.py"` |
@@ -8752,7 +8710,7 @@ Grouped into file-disjoint slices, one per surface directory, so the identifier 
 | `coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py:110` | - | `rc, lines = mod.run(content_root=doe, agent_klabauter_root=agent-klabauter)` |
 | `coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py:120` | - | `_rc, lines = mod.run(content_root=Path(_REAL_DOE), agent_klabauter_root=Path(__file__).resolve().parents[3])` |
 | `coordinator_core/plugin_health/tests/test_p23_wrapper_source_agrees_with_installer.py:61` | - | `agent_klabauter_root=str(box["live"]),` |
-| `coordinator_core/rulings/challenge.py:60` | - | `_REPO_NAME_RE = re.compile(r"\b(?:DoE\|agent-klabauter\|klabauter\|example-retrieval-repo\|uhura)\b", _I)` |
+| `coordinator_core/rulings/challenge.py:60` | - | `_REPO_NAME_RE = re.compile(r"\b(?:DoE\|agent-klabauter\|klabauter\|project-rag\|uhura)\b", _I)` |
 | `coordinator_core/sizing_assemble/test_provenance_stamp.py:45` | - | `from coordinator_core import _agent_klabauter_root, resolve_coordinator_clone as rcc` |
 | `coordinator_core/sizing_assemble/test_provenance_stamp.py:58` | - | `monkeypatch.setattr(_agent_klabauter_root, "_machine_local_get", refuse)` |
 | `coordinator_core/subscriptions/build.py:19` | - | `CRATE = Path(__file__).resolve().parents[2] / "crates" / "agent-klabauter-allowance"` |
@@ -8889,12 +8847,6 @@ Grouped into file-disjoint slices, one per surface directory, so the identifier 
 | `scripts/flip/speed/inside.py:103` | - | `timed(f"hook before a shell call, {host}", mode, ["agent-klabauter", "hook", "--host", host], event("PreToolUse", **bash), times=quick)` |
 | `scripts/flip/speed/longer.py:17` | - | `if re.search(r"warm/server\.py\|agent-klabauter\S* .*\bserve\b", words):` |
 | `scripts/flip/whole_events.py:271` | - | `text = text.replace("/tmp/agent-klabauter-scenes/" + case["scene"], base)` |
-| `scripts/probe_watchdog_workflow_survival.py:115` | - | `case = Path(os.environ['AGENT_KLABAUTER_SURVIVAL_CASE'])` |
-| `scripts/probe_watchdog_workflow_survival.py:260` | - | `PYTHONDONTWRITEBYTECODE='1', AGENT_KLABAUTER_SURVIVAL_CASE=str(case))` |
-| `scripts/probe_watchdog_workflow_survival.py:527` | - | `parser.add_argument('--engine-root', type=Path, default=os.environ.get('AGENT_KLABAUTER_SURVIVAL_ENGINE'))` |
-| `scripts/probe_watchdog_workflow_survival.py:528` | - | `parser.add_argument('--source-sha', default=os.environ.get('AGENT_KLABAUTER_SURVIVAL_SOURCE_SHA'))` |
-| `scripts/probe_watchdog_workflow_survival.py:550` | - | `with tempfile.TemporaryDirectory(prefix='agent-klabauter-c2-') as directory:` |
-| `scripts/probe_watchdog_workflow_survival.py:555` | - | `'case = os.getenv("AGENT_KLABAUTER_SURVIVAL_CASE")\n'` |
 | `scripts/ship/cross_build.py:45` | - | `PACKED = {*PACKED_TESTS, *(f"agent_klabauter_{name}" for name in PACKED_CRATES if name not in ("run", "cli"))}` |
 | `scripts/ship/cross_build.py:46` | - | `SELECTION = [*(a for name in PACKED_CRATES for a in ("-p", f"agent-klabauter-{name}")), "--lib",` |
 | `scripts/ship/cross_build.py:50` | - | `FAST = ("agent-klabauter-value", "agent-klabauter-kernel", "agent-klabauter-records", "agent-klabauter-git", "agent-klabauter-guards-shell", "agent-klabauter-guards-write",` |
@@ -9137,7 +9089,7 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator/bin/plan-tasks-grouping-digest.py`
 - `coordinator/bin/pre_commit_corpus_artifact_guard.py`
 - `coordinator/bin/priority-set.py`
-- `coordinator/bin/probe-cwd-example-retrieval-repo-relevance.py`
+- `coordinator/bin/probe-cwd-project-rag-relevance.py`
 - `coordinator/bin/probe-memory-headroom.py`
 - `coordinator/bin/probe-onboarding-currency.py`
 - `coordinator/bin/promote-shipped-in-flight-stubs.py`
@@ -9357,7 +9309,6 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator/lib/percolate/tests/test_publish_sync_inject_exemption.py`
 - `coordinator/lib/percolate/tests/test_publish_sync_renamed_dir_exemption.py`
 - `coordinator/lib/percolate/tests/test_step_zero_scripts_reachable.py`
-- `coordinator/lib/receiver_state_reader.py`
 - `coordinator/lib/register-coordinator-mirror.py`
 - `coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py`
 - `coordinator/lib/resolve-agent-klabauter/tests/test_engine_target_fact.py`
@@ -9373,7 +9324,6 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator/lib/test_home_resolution_lint_engine.py`
 - `coordinator/lib/tests/test_disk_budget_sweep_cli.py`
 - `coordinator/lib/tests/test_doe_carried_lib_parity.py`
-- `coordinator/lib/trusted-root-guard-cli.py`
 - `coordinator/scripts/chain-walk.py`
 - `coordinator/scripts/first-run.py`
 - `coordinator/scripts/install-maximalist.py`
@@ -9509,7 +9459,6 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator/tests/test_stamp_plan_status_on_ship.py`
 - `coordinator/tests/test_step9_artifact_absence_guard.py`
 - `coordinator/tests/test_step9_pre_staged_ownership_filter.py`
-- `coordinator/tests/test_trusted_root_guard_cli.py`
 - `coordinator/tests/test_verify_dist_publish_repo_sync_plugin_root.py`
 - `coordinator/tests/test_verify_no_console_flash.py`
 - `coordinator/tests/test_verify_no_console_flash_file_allow.py`
@@ -9564,12 +9513,10 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator_core/baton_assemble/tests/test_apply_degrade_no_compensation.py`
 - `coordinator_core/baton_assemble/tests/test_discovery_tier_expectation.py`
 - `coordinator_core/benchmarks/bash_dispatch_probe.py`
-- `coordinator_core/benchmarks/box_concurrency_probe.py`
 - `coordinator_core/benchmarks/op_fixtures.py`
 - `coordinator_core/benchmarks/shim_prototype_dispatcher.py`
 - `coordinator_core/benchmarks/shim_prototype_inprocess.py`
 - `coordinator_core/benchmarks/shim_prototype_measure.py`
-- `coordinator_core/benchmarks/swap_submit_caller.py`
 - `coordinator_core/benchmarks/tests/test_archival_commit_process_budget.py`
 - `coordinator_core/benchmarks/tests/test_atlas_recount_commit_v2_budget.py`
 - `coordinator_core/benchmarks/tests/test_bash_dispatch_process_time_gate.py`
@@ -9887,7 +9834,6 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator_core/ops/emit/sections/roadmap_dag.py`
 - `coordinator_core/ops/emit/sections/roadmaps.py`
 - `coordinator_core/ops/emit/sections/routine_signals.py`
-- `coordinator_core/ops/emit/skipped_stage.py`
 - `coordinator_core/ops/emit/tests/test_doe_drift.py`
 - `coordinator_core/ops/emit/tests/test_emit_parity.py`
 - `coordinator_core/ops/emit/tests/test_goal_wire_2130.py`
@@ -9957,7 +9903,6 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator_core/ops/memo_fate_partition.py`
 - `coordinator_core/ops/memo_transition.py`
 - `coordinator_core/ops/migrate_state_to_agent_klabauter.py`
-- `coordinator_core/ops/name_personas.py`
 - `coordinator_core/ops/new_project_scaffold.py`
 - `coordinator_core/ops/normalize_claimed_frontmatter.py`
 - `coordinator_core/ops/op_budget_breaches.py`
@@ -10173,7 +10118,6 @@ Aggregate count plus generated file list only -- no per-line rationale (would ma
 - `coordinator_core/py_probe_sh.py`
 - `coordinator_core/pyresolve.py`
 - `coordinator_core/rea_ledger/canonical.py`
-- `coordinator_core/receiver_state_reader.py`
 - `coordinator_core/reconcile/__init__.py`
 - `coordinator_core/reconcile/commit_reality.py`
 - `coordinator_core/reconcile/commitments_recheck.py`

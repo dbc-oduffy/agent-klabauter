@@ -24,12 +24,11 @@ from pathlib import Path
 
 import pytest
 
-import coordinator_core.hooks.auto_push as auto_push_mod
 from coordinator_core.testing import git_setup
 import coordinator_core.ops.push_outstanding as push_outstanding_mod
-from coordinator_core.hooks.auto_push import CONTRACT_PUBLISH_TIMEOUT_SECS
 from coordinator_core.ops.ceremony.push import PushOutcome
 from coordinator_core.ops.push_outstanding import (
+    CONTRACT_PUBLISH_TIMEOUT_SECS,
     _gitattributes_declares_lfs_filter,
     _range_touches_lfs_paths,
     push_outstanding,
@@ -475,8 +474,27 @@ def _record_invoke(monkeypatch, *, raise_exc: bool = False):
         if raise_exc:
             raise RuntimeError("boom")
 
-    monkeypatch.setattr(auto_push_mod, "_invoke_cockpit_publish", _fake_invoke)
+    monkeypatch.setattr(push_outstanding_mod, "_invoke_cockpit_publish", _fake_invoke)
     return calls
+
+
+def test_cockpit_publish_nonzero_exit_warns_and_does_not_raise(monkeypatch, tmp_path, capsys):
+    script_dir = tmp_path / ".github" / "scripts"
+    script_dir.mkdir(parents=True)
+    script_path = script_dir / "publish_cockpit_contract.py"
+    script_path.write_text("# stub\n", encoding="utf-8", newline="\n")
+
+    class _FakeResult:
+        returncode = 1
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _FakeResult())
+    monkeypatch.setattr(push_outstanding_mod, "_resolve_python_exe", lambda: "python3")
+
+    push_outstanding_mod._invoke_cockpit_publish(str(tmp_path), script_path)
+
+    err = capsys.readouterr().err
+    assert "[coordinator]" in err
+    assert "publish_cockpit_contract.py" in err
 
 
 def test_cockpit_publish_fires_on_schema_touched_landed_push(monkeypatch, tmp_path):

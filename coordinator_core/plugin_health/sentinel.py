@@ -41,11 +41,11 @@ implementation, not a trampoline over the bash — see that module's docstring).
 `_run_prereq_probe_function` now dispatches `func_name` to the corresponding
 `prereq_probe` module-level callable in-process; no bash spawn remains for
 P-15/P-17. Agent-klabauter does not delete or otherwise touch DoE's or
-Example-retrieval-repo-ue-addon's vendored bash copy — only agent-klabauter's own bridge is retired.
+project-rag-ue-addon's vendored bash copy — only agent-klabauter's own bridge is retired.
 
 P-5/P-6/P-6s (coordinator_whoami import + envelope probes) and the
 `coordinator_whoami.machine` registry-read are RETIRED — `coordinator_whoami` itself
-is RETIRED (scripts/setup.py declares it "no provisioning step creates it"), so a
+is RETIRED (no provisioning step creates it), so a
 probe asserting its importability was a permanent false RED with a remedy
 (`bin/ensure-coordinator-venv.sh`) that no longer exists in either tree. See
 `state/cross-repo/archive/2026-09-11-coordinator-content-repo-em-doctor-p5-probes-retired-whoami.md`.
@@ -684,8 +684,8 @@ def probe_p4(ml_cmd: Optional[str], sh_bin: Path) -> List[ProbeNote]:
 # GRAVESTONE — P-5 (coordinator_whoami import check), P-6 (per-plugin envelope
 # probe, plus _whoami_plugin_modules/_P6_BATCH_DRIVER_SOURCE/
 # _parse_p6_batch_output), and P-6s (session envelope probe) retired here.
-# `coordinator_whoami` is itself RETIRED (scripts/setup.py: "no provisioning
-# step creates it"), so these probes were a permanent false RED whose printed
+# `coordinator_whoami` is itself RETIRED (no provisioning
+# step creates it), so these probes were a permanent false RED whose printed
 # remedy (bin/ensure-coordinator-venv.sh) had already been deleted. Zero
 # non-doctor callers at removal. See
 # state/cross-repo/archive/2026-09-11-coordinator-content-repo-em-doctor-p5-probes-retired-whoami.md.

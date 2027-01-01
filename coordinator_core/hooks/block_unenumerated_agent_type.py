@@ -237,7 +237,7 @@ def resolve_subagent_type(tool_input: Dict[str, Any]) -> str:
 #: where most installed plugin agents actually materialize (`installed_
 #: plugins.json` almost always points `installPath` at a `cache/<marketplace>/
 #: <plugin>/<version>` directory, never the un-cached plugin source), so
-#: excluding it silently dropped `example-retrieval-repo:*` and `feature-dev:*` (a
+#: excluding it silently dropped `project-rag:*` and `feature-dev:*` (a
 #: Tier-4-named dispatch type) from the roster. `data/` stays excluded only
 #: in the sense that it has no `agents/` subtree to find -- walking it is
 #: harmless and cheap, so it is no longer special-cased at all.

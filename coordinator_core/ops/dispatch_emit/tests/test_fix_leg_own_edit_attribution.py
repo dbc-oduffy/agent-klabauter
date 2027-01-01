@@ -261,7 +261,7 @@ def test_fix_leg_edit_after_an_unprinted_bash_rewrite_is_journaled_with_the_fix_
 @pytest.mark.xfail(
     strict=True,
     reason="cause (b): an unobserved Bash rewrite cannot be told from a peer's edit in a shared file; crediting it "
-    "swept a peer's hunks into example-retrieval-repo-ue-addon SC08 (a2a6901729). Needs a Bash/formatter write observer.",
+    "swept a peer's hunks into project-rag-ue-addon SC08 (a2a6901729). Needs a Bash/formatter write observer.",
 )
 def test_withheld_own_delta_after_a_bash_rewrite_and_a_fix_leg_edit_carries_the_worktree_blob(live: Path) -> None:
     """Cause (b), AC2: the run's withheld-own-delta must carry the post-fix bytes. The Bash rewrite is in

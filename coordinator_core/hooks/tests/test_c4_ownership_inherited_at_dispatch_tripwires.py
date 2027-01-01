@@ -707,26 +707,6 @@ _EXPECTED_CLAIM_INDEX_LOOKUP_CALL_SITES = frozenset(
             "coordinator_core/authoring_leaks/run_owner.py",
             "owning_runs",
         ),
-        # Lookup-cost benchmark: times `claim_index.lookup` itself. Read-only measurement; it never
-        # refuses a land or widens a pathspec.
-        (
-            "coordinator_core/benchmarks/claim_index_lookup_cost.py",
-            "run",
-        ),
-        (
-            "coordinator_core/benchmarks/claim_index_lookup_cost.py",
-            "measure_lookup",
-        ),
-        (
-            "coordinator_core/benchmarks/claim_index_lookup_cost.py",
-            "measure_concurrent.run",
-        ),
-        # Claim-lookup spike: reads the lookup's recorded kinds to pick the liveness-probe holders.
-        # A benchmark; read-only, never refuses a land or widens a pathspec.
-        (
-            "coordinator_core/benchmarks/claim_lookup_spike.py",
-            "_run",
-        ),
         # Abandoned-agent withhold: names which left-behind paths a live dispatched agent still claims
         # so the landing leaves them out. A lookup that cannot answer withholds every path; it only
         # subtracts from the landing and adds no path to a pathspec.

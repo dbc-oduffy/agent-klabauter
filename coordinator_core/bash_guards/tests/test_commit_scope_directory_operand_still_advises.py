@@ -247,7 +247,7 @@ def test_the_sweep_override_is_registered_in_the_operator_reference():
 # ---------------------------------------------------------------------------
 # C -- a sweeping scope must not inherit the no-scope-at-all vocabulary
 #
-# Two independent field reports of the same defect: example-retrieval-repo-em 2026-09-02
+# Two independent field reports of the same defect: project-rag-em 2026-09-02
 # ("the commit guard says 'names no scope' at a command that named one"), and
 # coordinator-content-repo-em 2026-09-04, which reproduced it by calling the check function
 # directly -- no dispatcher, no `cd` prefix -- and so retired the theory that

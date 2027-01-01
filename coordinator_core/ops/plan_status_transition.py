@@ -26,7 +26,7 @@ Usage (argv, mirrors the node CLI verbatim):
 ``--check`` writes nothing: it exits with the apply's own refusal and exit code, or 0 saying
 what would be stamped (commit and cascade are not evaluated).
 
-``--override-reason`` (2026-08-10, cross-repo memo example-retrieval-repo-em-close-out-
+``--override-reason`` (2026-08-10, cross-repo memo project-rag-em-close-out-
 stamps-implemented-without-reading-the-ac-table.md): an explicit,
 self-documenting override of `stamp-implemented`'s own completeness verdict
 (the AC-open-rows advisory `_ac_open_rows_warning` prints -- advisory only,
@@ -505,7 +505,7 @@ def _parse_args(argv: List[str]) -> _Opts:
     of verb.
 
     ``--override-reason`` (2026-08-10, cross-repo memo
-    2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-without-reading-
+    2026-08-10-project-rag-em-close-out-stamps-implemented-without-reading-
     the-ac-table.md) is parsed the same way, generically, for the same
     reason: gating an out-of-verb flag belongs to `main()`, not the parser
     (see the rejection there for `stamp-superseded`).
@@ -1418,7 +1418,7 @@ def _refuse_if_live_foreign_holder(plan_path: Path, worktree_root: Path, closing
     `deployment_state` — defence-in-depth for the incident this closes: a
     session-shape misdetection resolved a LIVE PEER's plan as the closing
     session's own governing plan and stamped it `implemented` (cross-repo
-    memo `2026-08-10-example-retrieval-repo-em-wsc-misdetection-wrote-to-a-live-peers-
+    memo `2026-08-10-project-rag-em-wsc-misdetection-wrote-to-a-live-peers-
     plan.md`).
 
     Returns a human-readable refusal reason (non-None -> caller must fail
@@ -1517,8 +1517,8 @@ def _ac_open_rows_warning(plan_path: str, plan_text: str) -> None:
     """Emit an advisory-only WARNING to stderr naming any still-open
     `## Acceptance Criteria` table rows, immediately after a successful
     (non-no-op) `stamp-implemented` flip -- cross-repo memo
-    `2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-without-
-    reading-the-ac-table.md` from example-retrieval-repo-em: this CLI's own flip gate
+    `2026-08-10-project-rag-em-close-out-stamps-implemented-without-
+    reading-the-ac-table.md` from project-rag-em: this CLI's own flip gate
     is entirely the `_FROZEN_STATUSES`/`_FLIPPABLE_STATUSES` vocabulary
     matrix; it never opened the plan's AC table at all.
 

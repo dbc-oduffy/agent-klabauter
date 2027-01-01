@@ -2237,7 +2237,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #            docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "changelog.compute_day_fields": OpClass.COMPUTE_ONLY,
     # changelog.daily_log — COMPUTE_ONLY: ranked plans completed in a window, from the
-    # example-retrieval-repo plans_completed view or a git-free docs/plans scan; reads only, no model call, never writes.
+    # project-rag plans_completed view or a git-free docs/plans scan; reads only, no model call, never writes.
     "changelog.daily_log": OpClass.COMPUTE_ONLY,
     # ceremony.plan_wiki_map — COMPUTE_ONLY: read-only map from completed plans to the wiki
     # pages they affect; no writes.

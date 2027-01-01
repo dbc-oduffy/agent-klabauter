@@ -59,18 +59,18 @@ _GLOBAL_UE_OFF = {
 
 def _setup_success_tree(tmp_path):
     example_game_repo_dir = tmp_path / "example-game-repo-repo"
-    example_retrieval_repo = tmp_path / "example-retrieval-repo-repo"
+    project_rag = tmp_path / "project-rag-repo"
     home = tmp_path / "home"
-    for d in (example_game_repo_dir, example_retrieval_repo, home):
+    for d in (example_game_repo_dir, project_rag, home):
         d.mkdir(parents=True, exist_ok=True)
     _write_settings(str(example_game_repo_dir / ".claude" / "settings.json"), _FULLY_ENABLED)
-    _write_settings(str(example_retrieval_repo / ".claude" / "settings.json"), _FULLY_ENABLED)
+    _write_settings(str(project_rag / ".claude" / "settings.json"), _FULLY_ENABLED)
     # The GLOBAL file is UE-OFF, and that is the passing shape. It used to be
     # seeded `_FULLY_ENABLED` here because the verifier demanded `true` in it --
     # the exact state per-project gating forbids, which is why a correct machine
     # reported three WRONG lines on every close ceremony.
     _write_settings(str(home / ".claude" / "settings.json"), _GLOBAL_UE_OFF)
-    return example_game_repo_dir, example_retrieval_repo, home
+    return example_game_repo_dir, project_rag, home
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +99,7 @@ def test_no_ue_repo_registered_is_not_applicable(monkeypatch: pytest.MonkeyPatch
 
 
 def test_partial_registration_walks_only_what_is_registered(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, _example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, _project_rag, home = _setup_success_tree(tmp_path)
     _seed_registry(tmp_path, **{"repos.claude_unreal_holodeck": str(example_game_repo_dir)})
     monkeypatch.setenv("HOME", str(home))
     rc = vuo.main([])
@@ -124,13 +124,13 @@ def test_missing_directory_fails_loud(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 def test_missing_settings_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     example_game_repo_dir = tmp_path / "example-game-repo-repo"
-    example_retrieval_repo = tmp_path / "example-retrieval-repo-repo"
+    project_rag = tmp_path / "project-rag-repo"
     home = tmp_path / "home"
-    for d in (example_game_repo_dir, example_retrieval_repo, home):
+    for d in (example_game_repo_dir, project_rag, home):
         d.mkdir(parents=True, exist_ok=True)
     _seed_registry(
         tmp_path,
-        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(example_retrieval_repo)},
+        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(project_rag)},
     )
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))  # home_dir() is USERPROFILE-aware on Windows; HOME alone is ignored there
@@ -142,7 +142,7 @@ def test_missing_settings_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
 
 
 def test_wrong_key_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, project_rag, home = _setup_success_tree(tmp_path)
     _write_settings(
         str(example_game_repo_dir / ".claude" / "settings.json"),
         {"holodeck-control@claude-unreal-holodeck": False, "holodeck@claude-unreal-holodeck": True,
@@ -150,7 +150,7 @@ def test_wrong_key_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
     )
     _seed_registry(
         tmp_path,
-        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(example_retrieval_repo)},
+        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(project_rag)},
     )
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))  # home_dir() is USERPROFILE-aware on Windows; HOME alone is ignored there
@@ -162,14 +162,14 @@ def test_wrong_key_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
 
 
 def test_no_game_dev_vendor_enabled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, project_rag, home = _setup_success_tree(tmp_path)
     _write_settings(
         str(example_game_repo_dir / ".claude" / "settings.json"),
         {"holodeck-control@claude-unreal-holodeck": True, "holodeck@claude-unreal-holodeck": True},
     )
     _seed_registry(
         tmp_path,
-        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(example_retrieval_repo)},
+        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(project_rag)},
     )
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))  # home_dir() is USERPROFILE-aware on Windows; HOME alone is ignored there
@@ -180,10 +180,10 @@ def test_no_game_dev_vendor_enabled(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 
 def test_example_sim_repo_optional_when_unset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, project_rag, home = _setup_success_tree(tmp_path)
     _seed_registry(
         tmp_path,
-        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(example_retrieval_repo)},
+        **{"repos.claude_unreal_holodeck": str(example_game_repo_dir), "repos.project_rag": str(project_rag)},
     )
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))  # home_dir() is USERPROFILE-aware on Windows; HOME alone is ignored there
@@ -194,7 +194,7 @@ def test_example_sim_repo_optional_when_unset(monkeypatch: pytest.MonkeyPatch, t
 
 
 def test_success_all_expected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, project_rag, home = _setup_success_tree(tmp_path)
     example_sim_repo_dir = tmp_path / "example-sim-repo-repo"
     example_sim_repo_dir.mkdir()
     _write_settings(str(example_sim_repo_dir / ".claude" / "settings.json"), _FULLY_ENABLED)
@@ -202,7 +202,7 @@ def test_success_all_expected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, c
         tmp_path,
         **{
             "repos.claude_unreal_holodeck": str(example_game_repo_dir),
-            "repos.project_rag": str(example_retrieval_repo),
+            "repos.project_rag": str(project_rag),
             "repos.dronesim": str(example_sim_repo_dir),
         },
     )
@@ -215,13 +215,13 @@ def test_success_all_expected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, c
 
 
 def test_a_ue_enabled_global_settings_file_is_the_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, project_rag, home = _setup_success_tree(tmp_path)
     _write_settings(str(home / ".claude" / "settings.json"), _FULLY_ENABLED)
     _seed_registry(
         tmp_path,
         **{
             "repos.claude_unreal_holodeck": str(example_game_repo_dir),
-            "repos.project_rag": str(example_retrieval_repo),
+            "repos.project_rag": str(project_rag),
         },
     )
     monkeypatch.setenv("HOME", str(home))
@@ -235,13 +235,13 @@ def test_a_ue_enabled_global_settings_file_is_the_drift(monkeypatch: pytest.Monk
 
 
 def test_a_global_settings_file_with_no_ue_keys_passes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    example_game_repo_dir, example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, project_rag, home = _setup_success_tree(tmp_path)
     _write_settings(str(home / ".claude" / "settings.json"), {})
     _seed_registry(
         tmp_path,
         **{
             "repos.claude_unreal_holodeck": str(example_game_repo_dir),
-            "repos.project_rag": str(example_retrieval_repo),
+            "repos.project_rag": str(project_rag),
         },
     )
     monkeypatch.setenv("HOME", str(home))
@@ -265,7 +265,7 @@ _EXAMPLE_GAME_REPO_ONLY = {"holodeck-control@claude-unreal-holodeck": True, "hol
 
 
 def _one_ue_repo(monkeypatch, tmp_path, enabled: dict):
-    example_game_repo_dir, _example_retrieval_repo, home = _setup_success_tree(tmp_path)
+    example_game_repo_dir, _project_rag, home = _setup_success_tree(tmp_path)
     _write_settings(str(example_game_repo_dir / ".claude" / "settings.json"), enabled)
     _seed_registry(tmp_path, **{"repos.claude_unreal_holodeck": str(example_game_repo_dir)})
     monkeypatch.setenv("HOME", str(home))

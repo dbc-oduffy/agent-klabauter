@@ -103,7 +103,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.guard_family_stage_prompt_preamble": "coordinator_core.hooks.guard_family_stage_prompt_preamble",
     "hooks.preuse_bash_bulk_cpu_priority": "coordinator_core.hooks.preuse_bash_bulk_cpu_priority",
     "hooks.postusefailure_path_fault_advisory": "coordinator_core.hooks.postusefailure_path_fault_advisory",
-    "hooks.project_rag_detect":              "coordinator_core.hooks.example_retrieval_repo_detect",
+    "hooks.project_rag_detect":              "coordinator_core.hooks.project_rag_detect",
     "hooks.session_start_group_em_autoenter": "coordinator_core.hooks.session_start_group_em_autoenter",
     "hooks.session_start_thread_caps":       "coordinator_core.hooks.session_start_thread_caps",
     "hooks.em_engine_nag":                    "coordinator_core.hooks.em_engine_nag",

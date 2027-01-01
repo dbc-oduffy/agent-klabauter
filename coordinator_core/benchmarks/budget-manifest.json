@@ -101,7 +101,7 @@
       "target_ms": 500,
       "tolerance": {"kind": "relative", "value": 0.2},
       "spawn_count_budget": 0,
-      "_rationale": "Warm-served `machine-local get <set key>` through the door: no per-call interpreter start, one TOML read in the resident engine; the kernel's scan budget and deadline are armed in-process per read call. 500ms is the brightline bar, a target not a measurement; the measured figure is recorded by coordinator_core/benchmarks/machine_local_get_cost.py. Pinned by coordinator/bin/tests/test_machine_local_entrypoint.py."
+      "_rationale": "Warm-served `machine-local get <set key>` through the door: no per-call interpreter start, one TOML read in the resident engine; the kernel's scan budget and deadline are armed in-process per read call. 500ms is the brightline bar, a target not a measurement; the figure was measured by a benchmark that was deleted on 2026-12-30. Pinned by coordinator/bin/tests/test_machine_local_entrypoint.py."
     },
     "plan.merge": {
       "target_ms": 63,
@@ -206,7 +206,7 @@
         "kind": "relative",
         "value": 0.2
       },
-      "_rationale": "Repeat per-hook liveness check on a 64MiB transcript with a live run, measured by coordinator_core/benchmarks/warp_live_earlier_lines_budget.py (measured repeat 0.0ms, cold 62.5ms; target_ms is the cold-scan ceiling); target x (1 + tolerance) stays under the 200ms one-process bar."
+      "_rationale": "Repeat per-hook liveness check on a 64MiB transcript with a live run, measured by a benchmark that was deleted on 2026-12-30 (measured repeat 0.0ms, cold 62.5ms; target_ms is the cold-scan ceiling); target x (1 + tolerance) stays under the 200ms one-process bar."
     },
     "cartography.chunk_table": {
       "target_ms": 74,
@@ -487,7 +487,7 @@
       "spawn_count_budget": {
         "rev_list_per_page": 1
       },
-      "_rationale": "Process time of one handler page over this repo's state/warp, measured by coordinator_core/benchmarks/clearable_runs_page_cost.py --assert-under-ms 500 (Mac-mini, macOS arm64, 2026-12-23, 12,158 run dirs, source tree with the journal step): delivered 129 pages, median 258.2ms, worst 429.4ms (rerun: 121 pages, 197.2ms, 324.1ms); with the journal step replaced 125 pages, median 227.2ms, worst 363.5ms (rerun: 208.8ms, 319.6ms). Earlier, without the journal step (Windows, 2026-12-22, about 11,600 run dirs): worst 468.8ms. The page stops gathering on a process-time budget, but the landed-sha tree reads, driver checks and journal reads run after it, so the worst page sits near the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas, pinned by coordinator_core/tests/test_no_uncounted_spawn_on_budgeted_path.py."
+      "_rationale": "Process time of one handler page over this repo's state/warp, measured by a benchmark that was deleted on 2026-12-30, with --assert-under-ms 500 (Mac-mini, macOS arm64, 2026-12-23, 12,158 run dirs, source tree with the journal step): delivered 129 pages, median 258.2ms, worst 429.4ms (rerun: 121 pages, 197.2ms, 324.1ms); with the journal step replaced 125 pages, median 227.2ms, worst 363.5ms (rerun: 208.8ms, 319.6ms). Earlier, without the journal step (Windows, 2026-12-22, about 11,600 run dirs): worst 468.8ms. The page stops gathering on a process-time budget, but the landed-sha tree reads, driver checks and journal reads run after it, so the worst page sits near the 500ms brightline, which is the target. At most one process: the git rev-list over candidate landed shas, pinned by coordinator_core/tests/test_no_uncounted_spawn_on_budgeted_path.py."
     },
     "dispatch.run_terminality": {
       "target_ms": 300,
@@ -701,7 +701,7 @@
         "kind": "relative",
         "value": 0.0
       },
-      "_rationale": "The brightline bar itself, no slack: the composite and each composed op (distill.apply_disposal, fleet.archive_completed_plans, fleet.scratch_hygiene) must each stay under 500ms process time (this process plus reaped children) at default arguments. Measured and gated by coordinator_core/benchmarks/distill_bookkeeping_bench.py, which also reports spawn counts per leg; the static spawn-site count is pinned in _STATIC_SPAWN_COUNT_PINS."
+      "_rationale": "The brightline bar itself, no slack: the composite and each composed op (distill.apply_disposal, fleet.archive_completed_plans, fleet.scratch_hygiene) must each stay under 500ms process time (this process plus reaped children) at default arguments. Measured and gated by a benchmark that was deleted on 2026-12-30, which also reported spawn counts per leg; the static spawn-site count is pinned in _STATIC_SPAWN_COUNT_PINS."
     }
   },
   "_catering_relay_baseline": {
@@ -775,7 +775,7 @@
     "spawn_attribution": [],
     "doc": "docs/plans/2026-08-21-catering-costs-what-the-work-costs.md",
     "note": "C2/C3-era baseline for AC2/AC3, measured at the relay boundary (both ops through one ipc.dispatch_ops_from_hook), cold interpreter per sample, real payload shape. control_relay isolates the floor cost of dispatch_ops_from_hook itself (a stubbed no-op op registered outside the hooks package's eager import graph) from what catering's two ops add on top. SUPERSEDED as AC2/AC3 evidence: commit d728c37cb ('C6 stop-check') re-ran this harness post-fix and reported different, authoritative numbers in its own commit message (process p50 484.4 / p90 515.6 / max 531.3, AC2 NOT MET) but did not overwrite this block with them -- real_relay below still holds the earlier, superseded measurement. Cite d728c37cb and 65bbe1323's commit messages for post-fix AC2/AC3 evidence, not this block.",
-    "provenance": "Frozen point-in-time stamp, not a value any code resolves. Re-run coordinator_core.benchmarks.catering_path_bench for a fresh measurement -- as of 2026-08-23 that harness refuses to run on this box (_verify_spawn_count_derivation aborts). d728c37cb re-ran this harness post-fix and recorded its own (higher, AC2-failing) figures in its commit message, but did not write them into this JSON block; the real_relay numbers here predate that re-run."
+    "provenance": "Frozen point-in-time stamp, not a value any code resolves. Measured by a benchmark that was deleted on 2026-12-30 -- as of 2026-08-23 that harness refused to run on this box (_verify_spawn_count_derivation aborts). d728c37cb re-ran this harness post-fix and recorded its own (higher, AC2-failing) figures in its commit message, but did not write them into this JSON block; the real_relay numbers here predate that re-run."
   },
   "_hook_seam_http_transport": {
     "measured_on": "2026-08-23",
@@ -883,7 +883,7 @@
           "p50": 11.284,
           "max": 38.674
         },
-        "shape": "coordinator_core.benchmarks.listener_availability (8f49c9cc7) --sample --engine-root C:/agent-klabauter --interval 60. read_discovery + GET /health only: never ensure_listener (which would measure its own side effect), never the C door (which falls through to cold Python and so cannot report down), never POST /hook.",
+        "shape": "A benchmark that was deleted on 2026-12-30 (8f49c9cc7), run with --sample --engine-root C:/agent-klabauter --interval 60. read_discovery + GET /health only: never ensure_listener (which would measure its own side effect), never the C door (which falls through to cold Python and so cannot report down), never POST /hook.",
         "measured_on": "2026-08-25",
         "ownership_correction": "The prior note called sampling the stamped clone 'a cross-repo action with its own owner'. That inverted the ownership: C:/agent-klabauter is agent-klabauter's own publish mirror. No cross-repo ask was needed and none was made.",
         "what_this_does_not_support": "A steady-state claim across a working day, or time-of-day variation. DoE's own pipe-server sampling on this box found a 31.5-minute outage caused by a percolate deleting the build stamp (docs/research/2026-08-25-http-listener-availability.md) -- a routine, repeatable deploy event this window did not span. The risk on this transport is deploys, not churn, and this number does not measure deploys.",
@@ -895,7 +895,7 @@
     },
     "driver_reproduced": {
       "measured_on": "2026-08-25",
-      "produced_by": "coordinator_core.benchmarks.hook_seam_bench.run_hook_fire_breakdown (H5) -- python -m coordinator_core.benchmarks.hook_seam_bench --n 25 --k-process 20",
+      "produced_by": "a benchmark that was deleted on 2026-12-30 (H5), run with --n 25 --k-process 20",
       "why_this_block_exists": "H5's reconciliation: every row above this key was taken by hand, not by any code this repo owns, so a re-run cannot reproduce them. This block IS the bench's own output -- re-running the cited command reproduces it, which is the property the hand-taken rows above lack.",
       "arms_reconciled_2026-08-25": "AC1 originally named a four-arm breakdown (client-cold-in-process, client-cold-warm-dispatch, door-warm, control floor); this dispatch brief supersedes it with three -- today's cold chain, HTTP warm hit, control -- reflecting the HTTP transport C2/C3 landed and the H4 wiring-gap fix, and reports process time, spawn count, AND wall side by side rather than wall-never per the original AC1 text.",
       "method": "arms interleaved round-robin (Arm/run_interleaved), n=25 wall samples/arm, warmup=3 discarded; process time/spawn count via batched_process_time_ms, k=20, for the one arm that spawns a child.",
@@ -954,7 +954,7 @@
     },
     "ac1_n30": {
       "measured_on": "2026-08-25",
-      "produced_by": "coordinator_core.benchmarks.hook_seam_bench.run_hook_fire_breakdown -- python -m coordinator_core.benchmarks.hook_seam_bench --n 30 --k-process 20",
+      "produced_by": "a benchmark that was deleted on 2026-12-30, run with --n 30 --k-process 20",
       "why_this_block_exists": "AC1 asks n>=30. The driver_reproduced block above is the n=25 run. AC1 was AMENDED (PM-directed) on two counts -- the four-arm list names two mechanisms the reshape deleted, and its never-wall-clock clause is the one this plan already retracted as break-class -- but n>=30 was NOT amended, because it was the one term that was not wrong. Re-run rather than argue the bar down.",
       "method": "arms interleaved round-robin, n=30 wall samples/arm, warmup=3 discarded; process time and spawn count via batched_process_time_ms k=20.",
       "wall_ms": {
@@ -1050,7 +1050,7 @@
   "_ac8_subagent_start_relay_remeasure": {
     "measured_on": "2026-08-25",
     "code_sha": "8d5003196cb8f4755809b8dacd2c642347c37a3b",
-    "produced_by": "coordinator_core.benchmarks.catering_path_bench.run_and_record(n=30) -- the same instrument that produced the figure this plan opens with",
+    "produced_by": "a benchmark that was deleted on 2026-12-30 (n=30) -- the same instrument that produced the figure this plan opens with",
     "unit": "getrusage process time, ms. Same unit as the 218.8ms this plan opens with; a wall figure would not be comparable to it.",
     "against": "AC8: the 218.8ms real-relay process p90 in this plan Problem section, n=30 cold, code_sha 626c07f84",
     "real_relay": {
@@ -1105,8 +1105,8 @@
       "term_2_the_two_ops_own_cost": "Real minus control: 78.2ms p90 before (218.8-140.6), 62.5ms now (156.25-93.75). The two catering ops add 15.7ms less than they did.",
       "why_this_is_not_a_residual": "Both terms are measured arms, not one arm and a subtraction. The control is a real run of the same relay with the op bodies stubbed, so the floor is observed rather than inferred -- which is what this plan Anti-scope demands (\"Do not attribute a cost by subtraction ... a residual is not an attribution\"). The subtraction that remains, real minus control, is the difference of TWO measured quantities rather than an unexplained remainder."
     },
-    "spawn_count_note": "SETTLED 2026-08-25 (pickup), replacing the open question this key previously recorded. THE RELAY GENUINELY SPAWNS NOTHING; the enumeration is not blind. Direct measurement, invocation shape stated: batched_process_time_ms([sys.executable, '-c', <script>], k=3, cwd=_REPO_ROOT) reads procs_per_call 1.0 for the real relay arm, 1.0 for the control arm, 1.0 for a bare `pass` script (the root-inclusive floor, which fixes the convention), and 2.0 for a script that deliberately spawns one child -- same primitive, same k, same cwd. An instrument that reads 2.0 on a deliberate child in the identical call is observing the relay's zero, not missing its spawns. enumerate_spawn_set's independent Popen-patch view agrees at [], and the two disagree in what they could miss (the job object is spawn-mechanism-blind and catches os.system/posix_spawn; the Popen patch catches only in-process Popen constructions), so their agreement is corroboration rather than one instrument counted twice. A DEFECT FOUND SETTLING IT, now fixed: spawn_count = max(0, round(procs_per_call) - 1) is NOT injective at the low end -- procs_per_call 0.0 and 1.0 both derive to spawn_count 0. 0.0 is a reading the primitive really produces (see _hook_seam_http_transport's warm arms), so the collapse is reachable rather than theoretical, and the recorded 0.0 in this block structurally COULD NOT have answered its own question. catering_path_bench now records raw procs_per_call alongside spawn_count for exactly this reason. The p50/p90/max 0.0 figures in real_relay/control_relay above predate that and are read here against the direct measurement, not on their own.",
-    "instrument_fix_required_to_take_this_measurement": "catering_path_bench refused to run on Windows at all until 2026-08-25. Its `_verify_spawn_count_derivation` known-truth fixture was `python -> git --version`, DERIVED at 2.0 root-inclusive; measured here it reads 3.0 deterministically (5/5) against a 1.0 no-child baseline, because Git for Windows spawns a helper of its own. The derivation under test was never wrong -- its oracle binary was. Swapped to `python -> python -c pass`, whose child count is a property of CPython rather than of whichever git build is on PATH. The guard fired correctly on a fixture that could not hold.",
+    "spawn_count_note": "SETTLED 2026-08-25 (pickup), replacing the open question this key previously recorded. THE RELAY GENUINELY SPAWNS NOTHING; the enumeration is not blind. Direct measurement, invocation shape stated: batched_process_time_ms([sys.executable, '-c', <script>], k=3, cwd=_REPO_ROOT) reads procs_per_call 1.0 for the real relay arm, 1.0 for the control arm, 1.0 for a bare `pass` script (the root-inclusive floor, which fixes the convention), and 2.0 for a script that deliberately spawns one child -- same primitive, same k, same cwd. An instrument that reads 2.0 on a deliberate child in the identical call is observing the relay's zero, not missing its spawns. enumerate_spawn_set's independent Popen-patch view agrees at [], and the two disagree in what they could miss (the job object is spawn-mechanism-blind and catches os.system/posix_spawn; the Popen patch catches only in-process Popen constructions), so their agreement is corroboration rather than one instrument counted twice. A DEFECT FOUND SETTLING IT, now fixed: spawn_count = max(0, round(procs_per_call) - 1) is NOT injective at the low end -- procs_per_call 0.0 and 1.0 both derive to spawn_count 0. 0.0 is a reading the primitive really produces (see _hook_seam_http_transport's warm arms), so the collapse is reachable rather than theoretical, and the recorded 0.0 in this block structurally COULD NOT have answered its own question. The benchmark that measured this, deleted on 2026-12-30, recorded raw procs_per_call alongside spawn_count for exactly this reason. The p50/p90/max 0.0 figures in real_relay/control_relay above predate that and are read here against the direct measurement, not on their own.",
+    "instrument_fix_required_to_take_this_measurement": "The benchmark that measured this, deleted on 2026-12-30, refused to run on Windows at all until 2026-08-25. Its `_verify_spawn_count_derivation` known-truth fixture was `python -> git --version`, DERIVED at 2.0 root-inclusive; measured here it reads 3.0 deterministically (5/5) against a 1.0 no-child baseline, because Git for Windows spawns a helper of its own. The derivation under test was never wrong -- its oracle binary was. Swapped to `python -> python -c pass`, whose child count is a property of CPython rather than of whichever git build is on PATH. The guard fired correctly on a fixture that could not hold.",
     "spawn_count_raw_procs_per_call": {
       "measured_on": "2026-08-25",
       "k": 3,

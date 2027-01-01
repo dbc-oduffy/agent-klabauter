@@ -133,17 +133,6 @@ because it is the doctrinally correct location for this value's shape (per-machi
 source) — not because a memoization hazard forces it. If C1 or C5 introduces caching later, this
 reasoning must be re-checked against that addition specifically.
 
-**Amendment (C4): the key is installer-seeded, not purely operator-set.** The residency argument
-above (per-machine, no live source) holds regardless of *who* writes the value — it was written
-against an initial design where only an operator ever set this key by hand. C4
-(`scripts/setup.py::_seed_fleet_env_root_from_klabauter`) changed that: on every install run, once
-`register_agent_klabauter_root` has registered `repos.agent_klabauter` in the same pass, the installer
-seeds `fleet_env.root = <klabauter-root>/.fleet-env` if the key currently reads absent. An operator
-retains full control — a key that already carries a value (operator-set, or seeded by a prior run)
-is never overwritten — but a fresh install with a discoverable klabauter checkout no longer requires
-a hand-run `machine-local set` to land the environment at its contracted location. See § "Setting
-the key on a machine," below, for the corrected operator-vs-installer split.
-
 **The key returns a PATH.** Its value is the fleet environment's root directory. Two distinct
 resolver contracts exist in this repo and C1 must pick deliberately:
 
@@ -279,25 +268,15 @@ gets one; this is the normal rollout-window state, not an error. For the full pr
 operator distinguishes "not rolled out yet" from "opted out," see § The day-one absent-key
 property (AC5b), above.
 
-**Setting the key on a machine — installer-seeded by default, operator-overridable.** As of C4,
-`scripts/setup.py`'s install chain seeds this key itself
-(`_seed_fleet_env_root_from_klabauter`, called from `install_fleet_shared_environment`,
-immediately before `ensure_fleet_env()` runs and after `register_agent_klabauter_root` has registered
-`repos.agent_klabauter` in the same pass): if `fleet_env.root` reads absent AND
-`repos.agent_klabauter` is registered, the installer writes
-`fleet_env.root = <klabauter-root>/.fleet-env` and never touches the key again on a machine where
-it already carries a value. This is `fleet-env.py`'s own CLI reading a key it did not write — the
-CLI itself remains read-only (`get` only, see above); the write comes from the install chain, not
-from this script. An operator can still set (or override) the key directly, and always wins over
-the seed — the installer only fills an absent key, it never re-asserts one that already has a
-value:
+**Setting the key on a machine — by hand.** No installer seeds this key: the Python installer that
+did is gone, and `agent-klabauter install` writes nothing there. A value it seeded earlier stays.
+`fleet-env.py`'s CLI is read-only (`get` only, see above); an operator sets the key:
 
 ```
 machine-local set fleet_env.root <absolute-path-to-.fleet-env>
 ```
 
-A machine with no discoverable klabauter checkout (`repos.agent_klabauter` unregistered) gets no
-seed and falls through to `fleet-env.py`'s absent-key behaviour above, same as before C4.
+A machine where the key is absent gets `fleet-env.py`'s absent-key behaviour above.
 `fleet-env.py` does not implement a fallback location for the absent case — that is
 `coordinator_core/install/fleet_env_resolve.py`'s ladder (C5), a distinct module from this one and
 from the C4 seed above: C5's ladder runs only when rung 1 (this key, seeded or not) is unusable,
@@ -319,7 +298,7 @@ private choice:** `fleet_env.py::_FLEET_ENV_IMPORT_PROBES` = `yaml`, `pydantic`,
 subset of the fleet union's direct requests, not its full ~250-package transitive closure — chosen
 to cover the union's genuinely distinct consumption shapes (lightweight cross-repo utility via
 `yaml`/`pydantic`/`psutil`/`numpy`; the GPU-heavy ML stack via `torch`/`transformers`; the vector
-store via `lancedb` (example-retrieval-repo's LanceDB migration off chromadb, which carried an unfixed
+store via `lancedb` (project-rag's LanceDB migration off chromadb, which carried an unfixed
 pre-auth RCE — DR-L3-chromadb-exit-to-lancedb — retired chromadb from the fleet union entirely);
 the PM-ruled floor via `huggingface_hub`) without every provisioning run
 paying to import all ~250 packages. An environment missing ANY of these imports is rebuilt, never
@@ -377,10 +356,10 @@ replaces it wholesale with the full binding contract (a named registration call 
 ## The sibling `.pth` binding contract (C6)
 
 **Settled prior art, cited so it is never re-derived.**
-`example-market-data-repo/scripts/setup.py::path_wire_example_retrieval_repo()` already writes a
-repo-namespaced `.pth` basename (`example_market_data_repo_example_retrieval_repo_sibling.pth`) carrying an
-ABSOLUTE path, located via `sysconfig.get_path('purelib')`. (Cited as `provision_venv → path_wire_example_retrieval_repo` until
-2026-09-05; that repo has since made venv provisioning opt-in, so `path_wire_example_retrieval_repo` is
+`path_wire_project_rag()` in example-market-data-repo's `setup.py` (in its `scripts/`) already writes a
+repo-namespaced `.pth` basename (`example_market_data_repo_project_rag_sibling.pth`) carrying an
+ABSOLUTE path, located via `sysconfig.get_path('purelib')`. (Cited as `provision_venv → path_wire_project_rag` until
+2026-09-05; that repo has since made venv provisioning opt-in, so `path_wire_project_rag` is
 reached from its `main()` against whichever interpreter the install targeted, not from the venv
 path. The convention this section borrows is unchanged.) That module's own docstring warns: *"a
 relative literal in a `.pth` resolves relative to site-packages, not this repo root, and silently
@@ -501,33 +480,33 @@ Naming the migration path is in scope here; performing it in any of these repos'
 each repo's own maintainers make the change, driven by a cross-repo memo (dispatched by the EM, not
 authored into their trees).
 
-- **example-retrieval-repo's venv interpreter persisted into `~/.claude.json` as the MCP Python.** Migration:
-  once the fleet environment is provisioned, example-retrieval-repo's install path points the MCP server
+- **project-rag's venv interpreter persisted into `~/.claude.json` as the MCP Python.** Migration:
+  once the fleet environment is provisioned, project-rag's install path points the MCP server
   registration at the fleet environment's interpreter (`<fleet-env-root>/Scripts/python.exe` on
   Windows, `<fleet-env-root>/bin/python` on POSIX, resolved via
   `coordinator_core.install.fleet_env.resolve_environment_root()` or
   `python3 coordinator/bin/fleet-env.py get`) instead of its own repo-local `.venv`'s interpreter,
   and calls `register_sibling_binding("project_rag", "<own-package>", <own repo root>)` for any
-  in-process import surface it still needs on `sys.path` (its editable installs — `example_retrieval_repo`,
-  `example_retrieval_repo_ue_addon`, `coordinator_whoami` — become `.pth`-style bindings rather than `pip
+  in-process import surface it still needs on `sys.path` (its editable installs — `project_rag`,
+  `project_rag_ue_addon`, `coordinator_whoami` — become `.pth`-style bindings rather than `pip
   install -e` targets inside a repo-local venv).
-- **example-retrieval-repo-ue-addon's three-tier host-venv resolution chain** (`--host-venv`,
-  `EXAMPLE_RETRIEVAL_REPO_HOST_VENV_OVERRIDE`, `server.json::python_executable`, `.venv` derivation). Migration:
+- **project-rag-ue-addon's three-tier host-venv resolution chain** (`--host-venv`,
+  `PROJECT_RAG_HOST_VENV_OVERRIDE`, `server.json::python_executable`, `.venv` derivation). Migration:
   the chain's terminal rung (today, deriving a `.venv` path) instead resolves the fleet environment
   via the same `resolve_environment_root()` / `fleet-env.py get` call; the three override tiers above
-  it are unaffected (an explicit `--host-venv`/`EXAMPLE_RETRIEVAL_REPO_HOST_VENV_OVERRIDE`/`server.json` value
+  it are unaffected (an explicit `--host-venv`/`PROJECT_RAG_HOST_VENV_OVERRIDE`/`server.json` value
   still wins, exactly as today) — only what an unset chain derives to changes.
-- **example-market-data-repo's installer provisioning a repo-local `.venv`** (`scripts/setup.py`).
+- **example-market-data-repo's installer provisioning a repo-local `.venv`** (its `setup.py`, in its `scripts/`).
   Added 2026-09-05, and the omission is worth naming rather than quietly filling: this section
   enumerated three consumers while the § above cited **example-market-data-repo's own
-  `path_wire_example_retrieval_repo` as the prior art this contract's fleet-wide `.pth` naming rule was
+  `path_wire_project_rag` as the prior art this contract's fleet-wide `.pth` naming rule was
   adopted from**. The one repo whose convention the fleet borrowed had no migration path of its
-  own. Migration, already substantially done in that repo: `scripts/setup.py` no longer creates a
+  own. Migration, already substantially done in that repo: that installer no longer creates a
   venv by default (its `provision_venv` is now behind an opt-in `--venv` break-glass, and the
   default installs into the interpreter it was invoked with) — so the pin this section would have
   had to unwind is already gone. What remains is the positive half: when
   `fleet-env-bind.py`/`fleet-env.py` report a provisioned environment, its installer targets that
-  interpreter and registers its bindings (`market_intel` itself, and the `example_retrieval_repo` sibling it
+  interpreter and registers its bindings (`market_intel` itself, and the `project_rag` sibling it
   path-wires today) rather than installing per-repo. Their DR-090 and the fleet ruling that bans
   per-repo venvs are the same decision seen from two repos; nothing here is owed back to us.
 - **example-game-repo's sidecar launch hard-failing on an absent `.venv-sidecar`.** This is the one binding
@@ -538,6 +517,6 @@ authored into their trees).
   fleet environment carries the modern hub; example-game-repo's own sidecar isolation problem is example-game-repo's to
   resolve, not a input this design accepts). Migration path named for completeness: example-game-repo's main
   `.venv` (non-sidecar) is a fleet-environment candidate under the same interpreter-resolution swap
-  as example-retrieval-repo above; the sidecar's separate, incompatible-by-design environment stays a distinct
+  as project-rag above; the sidecar's separate, incompatible-by-design environment stays a distinct
   installation outside this shared environment until example-game-repo's own future DR resolves the
   `huggingface_hub` split (survey: "a separate future DR (PM Option 1), NOT realized here").

@@ -849,7 +849,7 @@ class TestBareSlugSuffixFallback:
     """2026-07-28 defect fix — `_search_dirs_for_basename` did a literal
     `rglob(basename)`, so a bare slug (no `.md` suffix) never matched the
     `<slug>.md` file it names on disk. Covers the reproduction shape from
-    `cross-repo/inbox/2026-07-28-example-retrieval-repo-em-pickup-bare-slug-unresolvable.md`:
+    `cross-repo/inbox/2026-07-28-project-rag-em-pickup-bare-slug-unresolvable.md`:
     `pickup-assemble brief <bare-slug>` failed while
     `pickup-assemble brief <bare-slug>.md` resolved fine."""
 

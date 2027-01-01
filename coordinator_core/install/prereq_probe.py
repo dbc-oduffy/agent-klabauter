@@ -15,7 +15,7 @@ already-landed find_python()/emit_line() from rather than re-deriving
 either.
 
 Vendor closure for sibling repos re-vendoring this suite (e.g.
-Example-retrieval-repo-ue-addon): `prereq_probe.py` + `manifest_reader.py` +
+project-rag-ue-addon): `prereq_probe.py` + `manifest_reader.py` +
 `step_zero_emit.py` + `win_portability.py` (the `no_console_creationflags`
 import below) — all four stdlib-only once `coordinator_core.ipc` is treated
 as optional (see the guarded `register_op` import below). Verified, not
@@ -152,7 +152,7 @@ except ModuleNotFoundError as exc:
     # coordinator_core.lifecycle and coordinator_core.op_scopes on import —
     # weight this module has no need of outside the full in-repo engine.
     # This module is also vendored byte-stable by sibling repos (e.g.
-    # example-retrieval-repo-ue-addon) whose only interest is the probe functions
+    # project-rag-ue-addon) whose only interest is the probe functions
     # themselves, never op dispatch; a hard `ipc` import would drag the
     # whole engine into a vendor tree that has no engine to dispatch into.
     # The fallback below mirrors the real register_op(name, handler=None)

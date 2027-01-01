@@ -34,12 +34,12 @@ def _kinds(services):
     return [(s.kind, s.label) for s in services]
 
 
-def test_example_retrieval_repo_plist_and_its_process_tree_are_owned(tmp_path):
+def test_project_rag_plist_and_its_process_tree_are_owned(tmp_path):
     ctx = _ctx(tmp_path)
     old = ctx.old
-    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={old}/example-retrieval-repo/serve; exec python $S/run_daemon_supervisor.py")
-    root = _proc(ctx, 859, f"python {old}/example-retrieval-repo/serve/x/project_rag_scripts/run_daemon_supervisor.py")
-    child = _proc(ctx, 860, f"python {old}/example-retrieval-repo/serve/x/worker.py", ppid=859)
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={old}/project-rag/serve; exec python $S/run_daemon_supervisor.py")
+    root = _proc(ctx, 859, f"python {old}/project-rag/serve/x/project_rag_scripts/run_daemon_supervisor.py")
+    child = _proc(ctx, 860, f"python {old}/project-rag/serve/x/worker.py", ppid=859)
     grandchild = _proc(ctx, 861, f"python {old}/other/helper.py", ppid=860)
     owned, foreign = recognise_owned(ctx, [h_plist, root, child, grandchild])
     assert foreign == []
@@ -106,7 +106,7 @@ def test_scheduled_task_is_owned(tmp_path):
 
 def test_foreign_process_naming_the_old_home_stays_foreign(tmp_path):
     ctx = _ctx(tmp_path)
-    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/example-retrieval-repo exec run_daemon_supervisor.py")
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/project-rag exec run_daemon_supervisor.py")
     stranger = _proc(ctx, 900, f"python /srv/job.py --home {ctx.old}")
     owned, foreign = recognise_owned(ctx, [h_plist, stranger])
     assert foreign == [stranger]
@@ -115,8 +115,8 @@ def test_foreign_process_naming_the_old_home_stays_foreign(tmp_path):
 
 def test_pid_without_ppid_and_without_definition_match_is_foreign(tmp_path):
     ctx = _ctx(tmp_path)
-    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/example-retrieval-repo exec run_daemon_supervisor.py")
-    root = _proc(ctx, 1, f"python {ctx.old}/example-retrieval-repo/run_daemon_supervisor.py")
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/project-rag exec run_daemon_supervisor.py")
+    root = _proc(ctx, 1, f"python {ctx.old}/project-rag/run_daemon_supervisor.py")
     orphan = _proc(ctx, 2, f"python {ctx.old}/misc/thing.py")
     child_of_unknown = _proc(ctx, 3, f"python {ctx.old}/misc/other.py", ppid=999)
     owned, foreign = recognise_owned(ctx, [h_plist, root, orphan, child_of_unknown])
@@ -126,7 +126,7 @@ def test_pid_without_ppid_and_without_definition_match_is_foreign(tmp_path):
 
 def test_child_of_a_foreign_pid_is_foreign(tmp_path):
     ctx = _ctx(tmp_path)
-    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/example-retrieval-repo exec run_daemon_supervisor.py")
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/project-rag exec run_daemon_supervisor.py")
     stranger = _proc(ctx, 50, f"python /srv/job.py {ctx.old}")
     kid = _proc(ctx, 51, f"python {ctx.old}/x.py", ppid=50)
     _owned, foreign = recognise_owned(ctx, [h_plist, stranger, kid])
@@ -161,8 +161,8 @@ def test_ppid_cycle_terminates_and_stays_foreign(tmp_path):
 
 def test_unpinned_process_and_other_holders_pass_through(tmp_path):
     ctx = _ctx(tmp_path)
-    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/example-retrieval-repo exec run_daemon_supervisor.py")
-    tolerated = _proc(ctx, 70, f"python {ctx.old}/example-retrieval-repo/run_daemon_supervisor.py", pinned=False)
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/project-rag exec run_daemon_supervisor.py")
+    tolerated = _proc(ctx, 70, f"python {ctx.old}/project-rag/run_daemon_supervisor.py", pinned=False)
     env_holder = Holder("launchctl-env", "launchctl getenv PATH", "legacy", True, {"name": "PATH", "value": SOURCE_DIR_NAME})
     owned, foreign = recognise_owned(ctx, [h_plist, tolerated, env_holder])
     assert foreign == [tolerated, env_holder]
@@ -233,8 +233,8 @@ def test_ppid_chain_child_of_an_on_demand_process_is_unchanged(tmp_path):
 
 def test_definition_descended_process_keeps_an_empty_lifecycle(tmp_path):
     ctx = _ctx(tmp_path)
-    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/example-retrieval-repo exec run_daemon_supervisor.py")
-    root = _proc(ctx, 859, f"python {ctx.old}/example-retrieval-repo/run_daemon_supervisor.py")
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/project-rag exec run_daemon_supervisor.py")
+    root = _proc(ctx, 859, f"python {ctx.old}/project-rag/run_daemon_supervisor.py")
     owned, _ = recognise_owned(ctx, [h_plist, root])
     assert {s.lifecycle for s in owned} == {""}
 

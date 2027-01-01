@@ -36,6 +36,8 @@ def _mirror_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     row = _TARGET.replace("-", "_")
     monkeypatch.setenv(f"MACHINE_LOCAL_PUBLISH_MIRRORS_{row.upper()}_PATH", str(tmp_path / "mirror"))
     monkeypatch.setenv("COORDINATOR_CODENAME_REGISTRY_KEYS", f"repos.{row}")
+    # The staged sources are this tree's, so the store must be this tree's too, not the committed one.
+    monkeypatch.setattr(publish, "_committed_setup_file", lambda path: None)
 
 
 def _registering(op: str) -> str:
@@ -73,7 +75,7 @@ def _dispatch(
     stage, dest = tmp_path / "stage", tmp_path / "dest"
     _write(stage, "ops/_registry_map.py", _map(*rows))
     _write(dest, "ops/__init__.py", "_EAGER_OP_MODULES = []\n")
-    _write(dest, "ops/example_retrieval_repo_detect.py", _registering("hooks.example_retrieval_repo_detect"))
+    _write(dest, "ops/project_rag_detect.py", _registering("hooks.project_rag_detect"))
     _write(dest, "ops/kept.py", _registering("ops.kept"))
     staged = publish.ResolvedTarget(
         name=row.name, mode=row.mode, source_dir=row.source_dir, dest_dir=stage,
@@ -86,7 +88,7 @@ def _dispatch(
     return (stage / "ops" / "_registry_map.py").read_text(encoding="utf-8")
 
 
-_HOOK = ("hooks.project_rag_detect", "ops.example_retrieval_repo_detect")
+_HOOK = ("hooks.project_rag_detect", "ops.project_rag_detect")
 _KEPT = ("ops.kept", "ops.kept")
 _PERCOLATE = ("percolate.run", "ops.percolate_run")
 
@@ -94,7 +96,7 @@ _PERCOLATE = ("percolate.run", "ops.percolate_run")
 def test_staged_map_keeps_the_renamed_hook_row_and_loses_the_percolate_rows(tmp_path: Path) -> None:
     published = _dispatch(tmp_path, (_HOOK, _KEPT, _PERCOLATE))
 
-    assert '"hooks.example_retrieval_repo_detect"' in published
+    assert '"hooks.project_rag_detect"' in published
     assert '"ops.kept"' in published
     assert "percolate" not in published
 
@@ -107,4 +109,4 @@ def test_a_shipped_op_without_its_map_row_raises_naming_it(tmp_path: Path) -> No
 def test_an_op_whose_module_this_round_removes_needs_no_map_row(tmp_path: Path) -> None:
     published = _dispatch(tmp_path, (_HOOK,), removed_rels=frozenset({"ops/kept.py"}))
 
-    assert '"hooks.example_retrieval_repo_detect"' in published
+    assert '"hooks.project_rag_detect"' in published

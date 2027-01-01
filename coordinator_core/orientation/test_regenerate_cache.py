@@ -534,7 +534,7 @@ def test_pinboard_only_rederives_housekeeping_section(tmp_path):
 
     2026-07-28 update: this test ALSO used to assert the fast path never clears the
     failures log after embedding it (that was Defect 1 -- see
-    cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+    cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
     -- a third write path that delivered records into the cache without ever completing
     the deliver-exactly-once contract, so every record surfaced here would repeat at
     every future regen forever). Now that `patch_pinboard_only` clears after a real,
@@ -617,7 +617,7 @@ def test_pinboard_only_housekeeping_present_to_absent(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Defect 1 fix (2026-07-28) -- patch_pinboard_only's own deliver-exactly-once clear.
-# cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+# cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
 # ---------------------------------------------------------------------------
 
 
@@ -682,7 +682,7 @@ def test_pinboard_only_real_write_with_no_housekeeping_content_does_not_touch_lo
 
 # ---------------------------------------------------------------------------
 # Defect 2 fix (2026-07-28) -- _emit_housekeeping dedup + per-record cap.
-# cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+# cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
 # ---------------------------------------------------------------------------
 
 
@@ -1248,7 +1248,7 @@ def test_resolve_capability_pointers_reads_local_md_list(tmp_path):
     (repo / "coordinator.local.md").write_text(
         "---\n"
         "capability_pointers:\n"
-        '  - "example-retrieval-repo: query engine source via mcp__project-rag__* tools"\n'
+        '  - "project-rag: query engine source via mcp__project-rag__* tools"\n'
         "  - architecture atlas: docs/architecture/systems/\n"
         "---\n",
         encoding="utf-8",
@@ -1257,7 +1257,7 @@ def test_resolve_capability_pointers_reads_local_md_list(tmp_path):
     pointers = mod.resolve_capability_pointers(str(repo))
 
     assert pointers == [
-        "example-retrieval-repo: query engine source via mcp__project-rag__* tools",
+        "project-rag: query engine source via mcp__project-rag__* tools",
         "architecture atlas: docs/architecture/systems/",
     ]
 
@@ -1312,7 +1312,7 @@ def test_capabilities_section_renders_between_atlas_and_fast_test(tmp_path):
         "---\n"
         "fast_test_cmd: pytest -q\n"
         "capability_pointers:\n"
-        "  - example-retrieval-repo: query engine source\n"
+        "  - project-rag: query engine source\n"
         "---\n",
         encoding="utf-8",
     )
@@ -1323,7 +1323,7 @@ def test_capabilities_section_renders_between_atlas_and_fast_test(tmp_path):
     caps_idx = output.index("## Capabilities")
     fast_idx = output.index("## Fast test")
     assert atlas_idx < caps_idx < fast_idx
-    assert "- example-retrieval-repo: query engine source" in output
+    assert "- project-rag: query engine source" in output
 
 
 def test_capabilities_section_is_elastic_not_protected():
@@ -1351,7 +1351,7 @@ def test_capabilities_section_is_elastic_not_protected():
 def test_pinboard_only_does_not_rederive_capabilities(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     (repo / "coordinator.local.md").write_text(
-        "---\ncapability_pointers:\n  - example-retrieval-repo: query engine source\n---\n",
+        "---\ncapability_pointers:\n  - project-rag: query engine source\n---\n",
         encoding="utf-8",
     )
     cache_file = _seed_full_cache(repo, pinboard="2026-08-14 handoff: old note")
@@ -1524,7 +1524,7 @@ def test_atomic_replace_stat_permission_error_propagates(tmp_path, monkeypatch):
 # from push-failures.log alone. See regenerate_cache.py's
 # `emit_auto_push_health` docstring-adjacent comments for the full
 # rationale; these tests exercise the reporting surface only, never
-# auto_push.py's own timing.
+# push timing.
 # ---------------------------------------------------------------------------
 
 from datetime import datetime as _datetime, timezone as _timezone

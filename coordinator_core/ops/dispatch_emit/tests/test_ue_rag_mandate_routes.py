@@ -1,4 +1,4 @@
-"""Bug-blitz workers carry the example-retrieval-repo mandate in a UE repo; the roadmap-blitz script composes the mandatory belt."""
+"""Bug-blitz workers carry the project-rag mandate in a UE repo; the roadmap-blitz script composes the mandatory belt."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _ue(monkeypatch: pytest.MonkeyPatch, value: bool) -> None:
     monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [])
 
 
-def test_a_ue_repo_grind_script_tells_every_worker_it_must_use_example_retrieval_repo(tmp_path: Path, monkeypatch) -> None:
+def test_a_ue_repo_grind_script_tells_every_worker_it_must_use_project_rag(tmp_path: Path, monkeypatch) -> None:
     _ue(monkeypatch, True)
     script = _emit(tmp_path).script
     assert ue_mandatory_belt.RAG_MANDATE[:60] in script

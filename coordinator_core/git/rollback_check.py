@@ -40,7 +40,7 @@ Negative spec:
 
     - TWO SPAWNS AT MOST PER 8000 PATH CHARS (`rev-parse`, then one
       `git log --first-parent --raw`): measured on 21 paths over 1000
-      commits (example-retrieval-repo): the git spawns 15.6-31ms process time, 2 spawns,
+      commits (project-rag): the git spawns 15.6-31ms process time, 2 spawns,
       0 object reads; the in-process walk with targeted single-entry tree
       lookups (`_tree_lookup`) 1156-1172ms process time, 3717 object reads,
       down from 1.6s with full tree parses. The spawn path wins on both axes

@@ -1,4 +1,4 @@
-"""A UE repo's composed run docs-checks the plan and the diff before review, each leg gated on example-retrieval-repo use."""
+"""A UE repo's composed run docs-checks the plan and the diff before review, each leg gated on project-rag use."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _checker_prompt_span(script, label):
 
 
 def _health_repo(tmp_path, monkeypatch, lanes, mapped=True):
-    """A non-UE repo whose example-retrieval-repo home (under COORDINATOR_SETTINGS_HOME) carries `lanes`."""
+    """A non-UE repo whose project-rag home (under COORDINATOR_SETTINGS_HOME) carries `lanes`."""
     import json
 
     repo = tmp_path / "work" / "demo"

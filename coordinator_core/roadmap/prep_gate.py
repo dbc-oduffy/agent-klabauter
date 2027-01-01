@@ -1013,7 +1013,7 @@ def _writes_shape_refused_at_emit(
     pathspec would stage every unrelated dirty file beneath it. Every one of
     these refusals fires AFTER this bar has already stamped
     ``mise_prepped_*`` — moving the check here catches it before the stamp,
-    not after (example-retrieval-repo, 2026-09-07: 12 certified rows carried a
+    not after (project-rag, 2026-09-07: 12 certified rows carried a
     directory-shaped write; DR-*-terminal-test-phase-refuse-vs-omit.md
     carried a bare glob).
 
@@ -1194,9 +1194,9 @@ def _sibling_named(value: str, siblings: Sequence[str]) -> Optional[str]:
     """The fleet repo ``value`` begins with, or None.
 
     Backslashes fold to ``/`` and leading ``./`` / ``../`` segments drop, so
-    ``..\\example-retrieval-repo\\x`` reads as ``example-retrieval-repo/x``. The name must end at a
+    ``..\\project-rag\\x`` reads as ``project-rag/x``. The name must end at a
     separator or the end of the value; ``-`` and ``_`` are name characters, so
-    ``example-retrieval-repo-ue-addon`` is never ``example-retrieval-repo``.
+    ``project-rag-ue-addon`` is never ``project-rag``.
     """
     folded = value.strip().replace("\\", "/").casefold()
     while folded.startswith(("./", "../")):
@@ -1253,7 +1253,7 @@ def _path_leaves_repo(
     separator names one entry at THIS repo's root — the plan is creating it, and
     a plan is allowed to create a root-level file or directory. That was the
     false-positive shape this docstring previously named and dismissed as
-    unobserved; it has since been observed (example-retrieval-repo
+    unobserved; it has since been observed (project-rag
     ``docs/plans/2026-09-06-inbox-blitz-xs-s-bundle.md``, row T8, a new
     root-level ``ADOPTERS`` file), and the only way its author could pass the bar
     was to delete the declared write from ``writes:`` — the leg forced an
@@ -1545,7 +1545,7 @@ def _gate_covers_reason(value: str, siblings: Sequence[str], gates: List[Dict[st
 
     Finding 1 (code-reviewer, 2026-09-08-hoexec-close/mise-prep-gate.md): a row
     writing into ``agent-klabauter`` carrying an ``external_gate`` naming a
-    DIFFERENT sibling (``example-retrieval-repo``) used to silence the undeclared-path
+    DIFFERENT sibling (``project-rag``) used to silence the undeclared-path
     defect on the strength of gate PRESENCE alone. Attaching an unrelated gate
     must be no better than attaching none. Correlated by ``owner_repo``,
     case-folded, against the SIBLING-NAME match — the same identity
@@ -3095,7 +3095,7 @@ def _schema(
 ) -> Dict[str, Any]:
     """``plan.schema.json`` over the frontmatter this gate is about to certify.
 
-    example-retrieval-repo, 2026-09-11: a plan reached approved AND certified carrying
+    project-rag, 2026-09-11: a plan reached approved AND certified carrying
     ``prime_exit_criterion.derived_from`` with a paragraph of prose where the
     schema wants ``^state/sizings/.+\\.yaml$``. The prep gate passed it because
     its own predicates check PRESENCE and non-placeholder-ness, never SHAPE —
@@ -3771,7 +3771,7 @@ def _upgrade_fix_line() -> str:
     This message is emitted through `plan.prep_gate` into whatever repo is being
     gated, and the bare relative literal it used to carry —
     `coordinator/bin/mise-prep-upgrade.py` — resolves against THAT repo, where it
-    does not exist. Measured on example-retrieval-repo-ue-addon: every NOT-PREPPED verdict the
+    does not exist. Measured on project-rag-ue-addon: every NOT-PREPPED verdict the
     op returned named a file absent from the repo it was talking about.
 
     It is the same defect coordinator-claude's own `mise-prep-gate.py` was repaired
@@ -3953,7 +3953,7 @@ def refusal_message(
         # It cannot repair a value that is present and the wrong SHAPE, so for
         # a schema-only refusal it writes nothing and reports `0 would be
         # written` — a repair line pointing at a no-op, which costs the author
-        # the run it takes to discover that. (example-retrieval-repo, 2026-09-11: ran
+        # the run it takes to discover that. (project-rag, 2026-09-11: ran
         # `--upgrade` across the whole refused set and got exactly that.)
         lines.append(
             "  fix: correct the named field(s) in the plan's frontmatter by hand — "

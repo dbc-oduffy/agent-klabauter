@@ -6,7 +6,7 @@ file-index is local (one `git ls-files`). Over rag, each door is asked once per 
 edges and last-touch when the cost record opts `needs.edges` in (`fetch: true`); and the index
 currency door when `index_currency.fetch` is true. A reply marked pending is waited on and asked
 again within one bounded deadline per fetch. Without a door the need is written covered:false and
-nothing is called, so example-retrieval-repo stays optional. Never a per-page call, never a daemon start.
+nothing is called, so project-rag stays optional. Never a per-page call, never a daemon start.
 Imports stdlib and coordinator_core only (cartography and git helpers load lazily).
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ Post = Callable[[str, dict[str, Any], float], dict[str, Any]]
 
 
 class StructureUnavailable(Exception):
-    """example-retrieval-repo cannot answer for this repo now: daemon unreachable, or it answered for another project."""
+    """project-rag cannot answer for this repo now: daemon unreachable, or it answered for another project."""
 
 
 def _address(costs: dict[str, Any]) -> str:
@@ -214,7 +214,7 @@ def _rows(data: dict[str, Any], key: str) -> list[dict[str, Any]] | None:
 def _place(row: dict[str, Any], older: str = "path") -> Any:
     """The repo-relative file a reply row is about.
 
-    external-constraint: example-retrieval-repo names it `file_path`; a server from before that change says `path`, or `file` for a page.
+    external-constraint: project-rag names it `file_path`; a server from before that change says `path`, or `file` for a page.
     """
     return row.get("file_path") or row.get(older)
 

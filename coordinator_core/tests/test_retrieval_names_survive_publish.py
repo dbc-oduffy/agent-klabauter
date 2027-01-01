@@ -42,7 +42,6 @@ _CONSTANTS = (
     ("coordinator_core/roadmap/prep_gate.py", "FLEET_REPOS"),
     ("coordinator_core/ops/fleet/consumer_corpus_preflight.py", "FLEET_REPO_KEYS"),
     ("coordinator_core/rulings/challenge.py", "_REPO_NAME_RE"),
-    ("scripts/cloud_setup.py", "RETRIEVAL_REPO_SLUG"),
 )
 
 _USE_SITES = (
@@ -58,24 +57,11 @@ _USE_SITES = (
     ("coordinator_core/install/host_install_codex.py", 'env.get("PROJECT_RAG_HTTP_PORT")'),
     ("coordinator_core/install/host_install_mistral.py", 'env.get("PROJECT_RAG_HTTP_HOST")'),
     ("coordinator_core/install/host_install_mistral.py", 'env.get("PROJECT_RAG_HTTP_PORT")'),
-    ("coordinator_core/ops/probe_cwd_example_retrieval_repo_relevance.py", '"project-rag-ue-addon", "data"'),
+    ("coordinator_core/ops/probe_cwd_project_rag_relevance.py", '"project-rag-ue-addon", "data"'),
 )
 
 _SCRIPTS = (
-    "scripts/cloud_setup.py",
-    "scripts/rag_ue_retrieval_install.py",
-    "scripts/rag_work_target_index.py",
     "scripts/rag_fleet_register.py",
-)
-
-# Log file names and operator-facing prose: nothing resolves them.
-_PROSE = (
-    "-cloud-install.log",
-    "-cloud-install-output.log",
-    " repo bundle",
-    "resolver cannot use",
-    "Every listed repo is a work target",
-    "[rag_work_target_index] nothing to do",
 )
 
 
@@ -156,10 +142,10 @@ def test_a_rendered_index_plan_keeps_the_module_prefix(render):
 
 @_needs_store
 @pytest.mark.parametrize("rel_path", _SCRIPTS)
-def test_a_rendered_cloud_script_names_no_placeholder_outside_prose(render, rel_path):
+def test_a_rendered_script_names_no_placeholder(render, rel_path):
     out = render(rel_path)
     imports = [ast.unparse(n) for n in ast.walk(ast.parse(out)) if isinstance(n, (ast.Import, ast.ImportFrom))]
-    strings = [s for s in ratchet._runtime_strings(out) if not any(p in s for p in _PROSE)]
+    strings = ratchet._runtime_strings(out)
 
     assert not _scrubbed(imports + strings)
 

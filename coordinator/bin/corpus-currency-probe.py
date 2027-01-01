@@ -199,12 +199,12 @@ def _remount_command(publish_ref: str, band: str, repo_slug: str) -> str:
     """
     staging_dir = f"<staging>/{band}"
     return (
-        f"python <example-retrieval-repo-root>/project_rag_scripts/lib/download_corpus.py "
+        f"python <project-rag-root>/project_rag_scripts/lib/download_corpus.py "
         f"--release-url {publish_ref} "
         f"--target-dir {staging_dir} "
         f"--expected-sha256 <sha256-from-publish> "
         f"--min-schema 1 "
-        f"&& python <example-retrieval-repo-root>/project_rag_cli.py import-lance-parquet-consumer "
+        f"&& python <project-rag-root>/project_rag_cli.py import-lance-parquet-consumer "
         f"--parquet-dir {staging_dir} "
         f"--repo-slug {repo_slug}"
     )

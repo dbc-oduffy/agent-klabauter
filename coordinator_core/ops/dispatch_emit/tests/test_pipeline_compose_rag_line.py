@@ -1,4 +1,4 @@
-"""Composer: every engine-spawned pipeline worker prompt states example-retrieval-repo-first on a served repo, none on an unserved one."""
+"""Composer: every engine-spawned pipeline worker prompt states project-rag-first on a served repo, none on an unserved one."""
 
 from __future__ import annotations
 
@@ -52,9 +52,9 @@ def test_a_preamble_carrying_the_plugin_token_or_the_line_gets_no_second_line(tm
     from coordinator_core.ops.dispatch_emit import emit
 
     monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
-    for carried in ("intro\nPROJECT-RAG-FIRST: example-retrieval-repo is running here", f"intro\n{_MARK} select it"):
-        assert emit._with_example_retrieval_repo_line(carried, tmp_path) == carried
-    assert _MARK in emit._with_example_retrieval_repo_line("intro", tmp_path)
+    for carried in ("intro\nPROJECT-RAG-FIRST: project-rag is running here", f"intro\n{_MARK} select it"):
+        assert emit._with_project_rag_line(carried, tmp_path) == carried
+    assert _MARK in emit._with_project_rag_line("intro", tmp_path)
 
 
 def test_ue_tier_revisions_state_the_cadence_once_and_other_tiers_do_not(tmp_path, monkeypatch):
@@ -102,6 +102,6 @@ def test_plugin_token_preamble_gets_the_repo_key_sentence_once(tmp_path, monkeyp
 
     monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
     monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: "repos.x")
-    out = emit._with_example_retrieval_repo_line("intro\nPROJECT-RAG-FIRST: running", tmp_path)
+    out = emit._with_project_rag_line("intro\nPROJECT-RAG-FIRST: running", tmp_path)
     assert out.count('repo="repos.x"') == 1 and _MARK not in out
-    assert emit._with_example_retrieval_repo_line(out, tmp_path) == out
+    assert emit._with_project_rag_line(out, tmp_path) == out

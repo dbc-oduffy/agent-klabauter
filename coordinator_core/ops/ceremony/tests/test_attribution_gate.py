@@ -335,7 +335,7 @@ def test_vacated_gate_spawns_no_subprocess(tmp_path):
 
 def test_mass_rename_builds_the_pool_once_and_still_passes(tmp_path, monkeypatch):
     """Every head-absent path diffs against one shared pool; rebuilding it per path made a
-    932-rename commit quadratic and outran the 30s op budget (example-retrieval-repo-ff, 2026-11-04)."""
+    932-rename commit quadratic and outran the 30s op budget (project-rag-ff, 2026-11-04)."""
     from coordinator_core.ops.ceremony import commit_gates
 
     repo = _init_repo(tmp_path)

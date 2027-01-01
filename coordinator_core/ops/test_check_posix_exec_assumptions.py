@@ -2303,7 +2303,7 @@ def test_no_per_file_exemption_is_subsumed_by_a_prefix() -> None:
 
 # ---------------------------------------------------------------------------
 # FILE-based prefix exclusion (`state/posix-exec-exempt-prefixes.json`,
-# 2026-08-03, example-retrieval-repo thread): the same EXEMPT_PREFIXES admission test,
+# 2026-08-03, project-rag thread): the same EXEMPT_PREFIXES admission test,
 # granted per-repo from a file instead of an in-code dict this module's own
 # maintainer must edit.
 # ---------------------------------------------------------------------------
@@ -2460,7 +2460,7 @@ def test_check_no_stale_exempt_prefixes_flags_stale_file_based_prefix(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# --json CLI mode (2026-08-03, example-retrieval-repo thread): machine-readable output
+# --json CLI mode (2026-08-03, project-rag thread): machine-readable output
 # for CI tooling that would otherwise have to text-scrape stdout.
 # ---------------------------------------------------------------------------
 

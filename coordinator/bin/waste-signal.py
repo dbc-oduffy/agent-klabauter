@@ -784,10 +784,10 @@ def run_attribute_diff(
 
 #: Direct daemon port. Stopgap per module docstring's THE STATIC SIGNAL section -- lives in this
 #: one module constant, no retry/backoff layer, no cache.
-EXAMPLE_RETRIEVAL_REPO_MCP_URL = "http://127.0.0.1:8767/mcp"
+PROJECT_RAG_MCP_URL = "http://127.0.0.1:8767/mcp"
 
 #: example-retrieval-repo's own documented per-call contract (module docstring, cause (a)).
-EXAMPLE_RETRIEVAL_REPO_CALL_TIMEOUT_S = 30
+PROJECT_RAG_CALL_TIMEOUT_S = 30
 
 #: The three failure causes, named apart, never sharing a word (module docstring). Cause (c) --
 #: `unindexed_paths` -- is deliberately NOT a member of this set: it is a measured, partial-success
@@ -824,7 +824,7 @@ class _HttpStreamableTransport:
     fake transports used in tests implement that same narrow interface without touching a socket.
     """
 
-    def __init__(self, url: str = EXAMPLE_RETRIEVAL_REPO_MCP_URL, timeout: float = EXAMPLE_RETRIEVAL_REPO_CALL_TIMEOUT_S) -> None:
+    def __init__(self, url: str = PROJECT_RAG_MCP_URL, timeout: float = PROJECT_RAG_CALL_TIMEOUT_S) -> None:
         self._url = url
         self._timeout = timeout
         self._session_id: Optional[str] = None
@@ -1005,7 +1005,7 @@ def fetch_duplicate_block_candidates(
         return DuplicateBlocksCallResult(
             status=MEASUREMENT_STATUS_NOT_MEASURABLE,
             not_measurable_reason=STATIC_NOT_MEASURABLE_DAEMON_UNREACHABLE,
-            hint=f"example-retrieval-repo daemon unreachable: {exc}",
+            hint=f"project-rag daemon unreachable: {exc}",
             response=None,
         )
     return _classify_duplicate_blocks_envelope(envelope)
@@ -1041,7 +1041,7 @@ class ReverifiedDuplicateGroups:
 
 
 def _member_path(member: Any) -> Any:
-    """A duplicate group member's file. external-constraint: example-retrieval-repo says `file_path`, an older server `path`."""
+    """A duplicate group member's file. external-constraint: project-rag says `file_path`, an older server `path`."""
     return (member.get("file_path") or member.get("path")) if isinstance(member, dict) else None
 
 
@@ -1191,7 +1191,7 @@ STATIC_PATH_STATUS_COULD_NOT_MEASURE_UNCOVERED = "could-not-measure-index-did-no
 #: is the freshness gap `state/audits/2026-08-27-static-waste-signal-disposition.md` already names
 #: and ratifies as a standing limit, not one this module claims to have closed.
 _STATIC_ATTRIBUTION_BASIS = (
-    "per-path re-verified duplicate-block membership: example-retrieval-repo's index (built at its own last "
+    "per-path re-verified duplicate-block membership: project-rag's index (built at its own last "
     "indexing time) filtered to duplicate groups whose members' current on-disk bytes, re-read and "
     "re-hashed at report time, still match the group's own reported content_hash -- never "
     "cross-member agreement alone, and never a claim the index itself is current"

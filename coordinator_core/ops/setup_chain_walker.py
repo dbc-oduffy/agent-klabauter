@@ -256,13 +256,10 @@ def _sibling_search_root(repo_root: Path, manifest_path: Path) -> Path:
     3. ``repo_root`` — the pre-existing floor, so a caller whose tree matches
        neither marker behaves exactly as before.
 
-    Deliberately identity-free. ``scripts/setup.py::resolve_repo_identity``
-    answers a DIFFERENT question (WHICH repo this is: agent-klabauter vs
-    agent-klabauter) from an enumerated marker set, and this walker resolves
+    Deliberately identity-free. WHICH repo this is (agent-klabauter vs
+    agent-klabauter) is a DIFFERENT question, and this walker resolves
     deps for arbitrary repos rather than a known list — see
-    ``_configurable_location_for``. It is also not importable here:
-    ``scripts/`` is not a package and pyproject's packages.find includes only
-    ``coordinator_core*``.
+    ``_configurable_location_for``.
     """
     from coordinator_core.subagent_sandbox.engine import resolve_git_root_cheap
 
@@ -287,8 +284,7 @@ def _resolve_dep_root(
 ) -> tuple[Path, bool]:
     """Resolve a dep's root, honouring the manifest's declared override ladder
     for ``dep_id`` (``configurable_locations[].override.{flag,env}``) ahead of
-    the plain sibling-dir default — the SAME rung order
-    ``scripts/setup.py::_resolve_coordinator_claude_root`` uses: --<flag> CLI
+    the plain sibling-dir default — rung order: --<flag> CLI
     arg -> $<ENV> -> sibling dir. Falls back to the sibling-dir default when
     the manifest declares no ``configurable_locations`` entry for this dep
     (e.g. an ordinary plugin-to-plugin dep with no override surface of its
@@ -1338,7 +1334,7 @@ def _resolve_coordinator_root_ladder(
     never pass gate 2 below). Absent key, empty value, or a derivation that
     returns `None` is a rung MISS, not an error — fail-open, so an OSS
     single-tree box with no such key behaves byte-identically to today.
-    This rung is written by the installer's content-root migration
+    This rung is written by the content-root migration
     (`content_root.migrate_legacy_config`) or by
     `machine-local set engine.working_repos.content_root <path>`; a box that
     carries only the legacy key is migrated, not read through here.

@@ -35,9 +35,6 @@ ALLOWLIST: dict[str, str] = {
     "coordinator/bin/publish.py::_synthetic_registry_manifest_overrides": (
         "writes the snippet-registry fixture `_snippets_dir / registry.toml` in a tmp plugin tree"
     ),
-    "coordinator_core/benchmarks/machine_local_get_cost.py::_fixture": (
-        "seeds a registry.local.toml inside a private tmp dir pointed at by MACHINE_LOCAL_REGISTRY_DIR"
-    ),
     "coordinator_core/install/host_install_grok.py::_snapshot": (
         "REGISTRY_FILE there is grok's installed-plugins/registry.json, not a machine-local registry"
     ),

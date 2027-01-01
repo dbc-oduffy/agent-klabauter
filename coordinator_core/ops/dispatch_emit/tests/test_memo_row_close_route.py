@@ -189,7 +189,7 @@ def test_registered_receiver_url_close_still_refuses(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "verdict", [None, "example-retrieval-repo-em", {"rejection_class": "registry_error"}, {"rejection_class": "ambiguous_receiver"}]
+    "verdict", [None, "project-rag-em", {"rejection_class": "registry_error"}, {"rejection_class": "ambiguous_receiver"}]
 )
 def test_only_unknown_receiver_verdict_counts_as_unregistered(verdict) -> None:
     from coordinator_core.ops.dispatch_emit.memo_rows import memo_receiver_unregistered

@@ -265,7 +265,7 @@ def test_a_capture_that_was_cut_short_gives_no_report(tmp_path, capsys):
 
 @pytest.mark.parametrize(("image", "cmd", "expected"), [
     ("python3.exe", HOOK_CMD, mod.HOOK),
-    ("python3.exe", r"python3 C:\x\hooks\example-retrieval-repo-grep-nudge.py", mod.HOOK),
+    ("python3.exe", r"python3 C:\x\hooks\project-rag-grep-nudge.py", mod.HOOK),
     ("hook-run.exe", "hook-run x", mod.HOOK),
     ("bash.exe", 'bash -c "C:/x/bin/statusline.exe"', mod.STATUS),
     ("statusline.exe", "statusline", mod.STATUS),

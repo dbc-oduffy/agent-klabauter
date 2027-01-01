@@ -231,7 +231,7 @@ def _cmd_rag_staleness_survey(argv: list[str]) -> int:
 
     age = payload.get("age", "an unknown time ago")
     recommendation = payload.get("recommendation_command", payload.get("recommendation", ""))
-    print(f"example-retrieval-repo last scanned {age}. Verdict: {verdict}. Recommend: {recommendation}.")
+    print(f"Project-RAG last scanned {age}. Verdict: {verdict}. Recommend: {recommendation}.")
     return 0
 
 

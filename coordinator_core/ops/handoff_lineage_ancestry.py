@@ -7,7 +7,7 @@ then that handoff's origin, transitively, until an edge is absent/sentinel or a
 cycle is detected. Returns the ordered ancestry list. This is agent-klabauter's compute half
 of the fork-provenance lineage story (the "handoff.has_live_children family"); the
 durable, transitive, fleet-wide ancestry query ("everything under goal/plan/session
-X") is example-retrieval-repo's surface per
+X") is project-rag's surface per
 docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md (successor to the
 tree-local docs/decisions/2026-07-03-tri-plane-ownership-boundary.md) — OUT OF SCOPE here.
 NOTE: which surface owns fleet-wide ancestry queries, now that custody of the underlying
@@ -62,7 +62,7 @@ Sibling: coordinator_core/ops/handoff_children.py (handoff.has_live_children fam
 
 Negative-spec:
 - Does NOT build the durable/transitive fleet-wide ancestry query — that is
-  example-retrieval-repo's surface (ratified tri-plane boundary). This op is the live,
+  project-rag's surface (ratified tri-plane boundary). This op is the live,
   single-repo compute primitive only.
 - Does NOT write any file, run git, or mutate coordinator substrate.
 - Does NOT let ``origin_handoff`` auto-union into continuity/coverage/archival

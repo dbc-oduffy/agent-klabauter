@@ -32,7 +32,7 @@ def test_all_systems_come_from_one_committed_source_and_route_the_same_ops():
 
 def test_no_program_names_the_machine_that_built_it():
     # Four texts are the engine's own: cloud_setup.py and the program itself in the help for a cloud box, /home/user, where
-    # such a box has its checkouts, and an index of example-retrieval-repo, `<name>/root/graph.db`.
+    # such a box has its checkouts, and an index of project-rag, `<name>/root/graph.db`.
     # trap: a program holds its texts without a gap, so "/home/" may be followed by the next one. A path goes on with a slash.
     named = re.compile(rb"/root/(?!cloud_setup\.py|agent-klabauter\b|graph\.db)|/(?:home|Users)/(?!user/)[\w.-]+/|[A-Z]:\\Users\\")
     assert named.search(b"x/home/anna/dev") and named.search(b"/Users/anna/dev") and named.search(b"/root/dev/x")

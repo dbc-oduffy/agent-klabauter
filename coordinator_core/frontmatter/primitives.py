@@ -294,7 +294,7 @@ def read_fm_block_scalar(fm: str, key: str) -> Optional[BlockScalar]:
     against real note text was comparing against a two-character sigil —
     which is how a convergence test over a block-scalar
     ``execution_authorized_note`` silently answered "not converged" forever
-    (cross-repo memo, example-retrieval-repo-em, 2026-08-20).
+    (cross-repo memo, project-rag-em, 2026-08-20).
 
     Negative-spec: this does NOT resolve folded (``>``) line-joining or
     chomping into a final YAML string — it returns the body as authored.

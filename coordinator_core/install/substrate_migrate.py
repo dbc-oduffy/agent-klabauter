@@ -6,7 +6,7 @@ settings-home.
 Copies legacy files into `<settings-home>/`, then replaces
 the legacy `~/.claude/machine-local` real directory with a compat pointer
 (POSIX symlink or Windows directory junction) so unmigrated direct-binding
-consumers (example-game-repo, example-retrieval-repo, example-retrieval-repo-ue-addon) keep resolving TOML
+consumers (example-game-repo, project-rag, project-rag-ue-addon) keep resolving TOML
 content through the legacy path unchanged.
 
 `setup/` is intentionally NOT migrated here — nothing reads `setup/` from

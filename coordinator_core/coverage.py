@@ -173,7 +173,7 @@ def _record_range_has_stored_head(sha_range: str) -> bool:
 #: `dlv-` prefix required (schema cross-field rule). Widened
 #: (docs/plans/2026-08-05-author-the-dlv-pattern-for-deliverable-i.md) to admit
 #: `.` and to reject the scaffolder's placeholder slug — a live carrier
-#: (dlv-first-class-consumer-install-5.8-dogfood-2d336d, example-retrieval-repo-ue-addon)
+#: (dlv-first-class-consumer-install-5.8-dogfood-2d336d, project-rag-ue-addon)
 #: falsified the previous "matches the two real mint shapes" claim, which was
 #: a blind spot, not cosmetic: a malformed id that this regex under-rejects
 #: still over-matches `git log --grep` and yields a false COVERED. Now

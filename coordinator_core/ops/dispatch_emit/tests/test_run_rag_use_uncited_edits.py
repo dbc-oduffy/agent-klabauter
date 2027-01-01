@@ -1,4 +1,4 @@
-"""dispatch.run_rag_use `ue_uncited_edits`: UE code edits with no backed example-retrieval-repo citation, per agent."""
+"""dispatch.run_rag_use `ue_uncited_edits`: UE code edits with no backed project-rag citation, per agent."""
 
 from __future__ import annotations
 

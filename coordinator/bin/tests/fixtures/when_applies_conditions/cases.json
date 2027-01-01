@@ -4,7 +4,7 @@
   {"tools": ["mcp__holodeck-control__*"], "always": true},
   {
    "tools": ["Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task", "Workflow", "WebFetch", "WebSearch", "mcp__project-rag__project_semantic_search", "mcp__project-rag__project_rag_blended_query", "mcp__project-rag__project_band_search", "Bash", "PowerShell"],
-   "root_files": ["*.uproject", "example-retrieval-repo.addons.yaml", ".claude/example-game-repo-likeness-fence.json"],
+   "root_files": ["*.uproject", "project-rag.addons.yaml", ".claude/example-game-repo-likeness-fence.json"],
    "root_text": [
     {"file": "coordinator.local.md", "text": "unreal"},
     {"file": ".claude/coordinator.local.md", "text": "unreal"}
@@ -43,7 +43,7 @@
   },
   {
    "name": "band guard denies in an addon repo",
-   "files": {"example-retrieval-repo.addons.yaml": "", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
+   "files": {"project-rag.addons.yaml": "", "transcript.jsonl": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n"},
    "dirs": [], "project_dir": "{root}", "cwd": "{root}",
    "payload": {"tool_name": "WebFetch", "tool_input": {"url": "https://dev.epicgames.com/documentation/x", "prompt": "Unreal Engine Nanite"}, "agent_id": "a1", "agent_transcript_path": "{root}/transcript.jsonl", "session_id": "s1"},
    "guards_say": "deny", "must_start": true, "why": "blocks; not an Unreal project"

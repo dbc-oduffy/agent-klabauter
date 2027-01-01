@@ -1,4 +1,4 @@
-"""Replay of the live failure: a example-retrieval-repo session Edits a coordinator-content-repo tracked
+"""Replay of the live failure: a project-rag session Edits a coordinator-content-repo tracked
 file. Runs through write_guards.engine.evaluate and asserts the deny, plus
 every allow shape (scratch, settings home, non-repo, G-EM / general-work cwd,
 author mode off, key present)."""

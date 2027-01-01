@@ -128,7 +128,7 @@ def _oracle_derive_key(repo_base: str) -> str:
     [
         "agent-klabauter",
         "coordinator-content-repo",
-        "example_retrieval_repo-ue-addon",
+        "project_rag-ue-addon",
         "My.Weird--Repo!!Name",
         "_leading_underscore",
         "trailing_underscore_",
@@ -410,9 +410,8 @@ def test_bash_version_ok_matches_live_bash_on_path():
 def test_run_post_toolchain_never_calls_ensure_venv(tmp_path, monkeypatch):
     """Step 4b (ensure-coordinator-venv) is retired outright from this
     module (docs/plans/2026-08-18-retire-coordinator-venv.md chunk C4,
-    AC5): `ensure_coordinator_venv` is reachable only via the explicit
-    `--allow-venv-fallback` opt-in elsewhere in the install chain
-    (`scripts/setup.py`, `substrate.py`'s Step C10a-3) — first-run.py's own
+    AC5): `ensure_coordinator_venv` is reachable only via an explicit
+    opt-in elsewhere — first-run.py's own
     CLI carries no such flag, so a failing (or even present) implementation
     of `ensure_coordinator_venv` must never be reached from here, and the
     chain completes successfully regardless of it."""

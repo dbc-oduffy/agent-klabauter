@@ -1724,7 +1724,7 @@ def test_help_flag_exits_0(stub_import_module):
 # claim `who-claims-path` reports. A peer EM read `_SUBCOMMANDS`, saw eight
 # verbs and no `release-path`, and reported a ledger-derived path claim as
 # having no exit while holding one — twice, across two memos
-# (cross-repo/inbox/2026-08-20-example-retrieval-repo-em-ledger-derived-path-claim-
+# (cross-repo/inbox/2026-08-20-project-rag-em-ledger-derived-path-claim-
 # {has-no-release,narrowed}.md). Enumerating verbs without their classes is
 # what made a shipped capability unreachable by reading.
 # ---------------------------------------------------------------------------

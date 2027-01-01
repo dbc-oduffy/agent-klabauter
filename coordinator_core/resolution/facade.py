@@ -269,7 +269,7 @@ def probe_engine_reachability(*, env: dict | None = None) -> EngineReachability:
 
 
 def _unreachable_remediation() -> str:
-    """The four-part not-found text; names `scripts/setup.py` as the runnable remedy."""
+    """The four-part not-found text; names `agent-klabauter install` as the runnable remedy."""
     from coordinator_core import engine_failure
 
     searched = RuntimeError("no resolution rung produced a agent-klabauter root that exists on disk")

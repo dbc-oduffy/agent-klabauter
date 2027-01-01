@@ -37,7 +37,7 @@ which must hold a non-empty JSON array; otherwise the close is refused with
 path segments naming pipelines whose leg halted: an entry that is also in ``segment_dirs``
 has its ``require_claims`` entries dropped and may have no dir; an entry outside
 ``segment_dirs`` is only echoed; the reply carries the list, success and refusal alike; the
-Example-retrieval-repo-use gate also receives it with ``segment_dirs`` (as passed, even for scouts) and ``scratch_dir``, and excuses a
+project-rag-use gate also receives it with ``segment_dirs`` (as passed, even for scouts) and ``scratch_dir``, and excuses a
 gated agent whose launch prompt names only halted segments), ``require_grounding`` (optional bool,
 scouts only, default false: true refuses the close with ``deliverable: false`` before any write
 when ``grounding.md`` is absent or whitespace-only). A scouts ``grounding.md`` that has text is
@@ -2317,7 +2317,7 @@ def _halt_next_action(
             if chained and not isinstance(segment, str) and segment_dirs == []:
                 segment = ""  # no nested segment dir: the agent belongs to the root segment
             if chained and not isinstance(segment, str):
-                return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
+                return f"re-run stage {run_id} with project-rag ({halted})"
             if rerun_label_shape_ok(a["label"]):
                 labels.append(f"{segment}/{a['label']}" if chained and segment else a["label"])
             else:
@@ -2329,7 +2329,7 @@ def _halt_next_action(
                 f"close run {run_id} against its existing synthesis.md: call research.close again with the same params; "
                 f"the single-call stages ({halted}) are not rerun and no research is repeated"
             )
-    return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
+    return f"re-run stage {run_id} with project-rag ({halted})"
 
 
 def _rag_gate(
@@ -2337,8 +2337,8 @@ def _rag_gate(
     halted_segments: Optional[list] = None, segment_dirs: Optional[list] = None, scratch_dir: str = "",
     web_only: bool = False, code_lookup: str = "",
 ) -> Optional[dict]:
-    """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none, ``web_only``
-    research, or an ``engine_corpus_only`` run, whose workers were told not to call example-retrieval-repo).
+    """The workers' project-rag-use verdict, or None when the gate does not apply (tier none, ``web_only``
+    research, or an ``engine_corpus_only`` run, whose workers were told not to call project-rag).
 
     An unreadable transcript is ``transcript_unreadable`` without ``halted_by``: unknown never halts.
     """
@@ -2392,7 +2392,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     five verdict counts); when a ``digest-*.md`` is newer than ``grounding.md`` that refusal also
     adds ``next_action: {op: "research.reground", params: {run_id, scratch_dir}}`` (absolute
     ``scratch_dir``).
-    A fully grounded scouts run whose rag gate halts ``example_retrieval_repo_cadence`` still closes: the reply
+    A fully grounded scouts run whose rag gate halts ``project_rag_cadence`` still closes: the reply
     carries ``cadence_gap`` (the halt verdict) beside the committed result; any other halt keeps its return.
     ``halted_segments`` is echoed in every reply when the param was given.
     A reply after a landed commit (a split child's open-rows halt, fresh or replayed, included) says ``committed: true`` and

@@ -1,4 +1,4 @@
-"""Composer under `code_lookup`: engine-corpus-only replaces the example-retrieval-repo line and drops prefetch and belts."""
+"""Composer under `code_lookup`: engine-corpus-only replaces the project-rag line and drops prefetch and belts."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ SHA = "a" * 40
 ONLY = CodeLookup(mode="engine_corpus_only", commit=SHA, source="param")
 FIRST = CodeLookup(mode="project_rag_first", commit=None, source="default")
 FORBIDDEN = (
-    "example-retrieval-repo-first", "PROJECT-RAG-FIRST", "example-retrieval-repo repo key", "cadence: ", "rag-prefetch", "_ragBlock",
+    "project-rag-first", "PROJECT-RAG-FIRST", "project-rag repo key", "cadence: ", "rag-prefetch", "_ragBlock",
     "_beltLeg", "pre-planning-research", "end-of-run-research", "run the same questions against the project itself",
     "never skip the project pass",
 )

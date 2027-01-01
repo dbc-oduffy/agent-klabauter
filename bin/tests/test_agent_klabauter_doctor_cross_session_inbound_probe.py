@@ -58,7 +58,7 @@ def test_absent_or_non_accept_is_flagged(probe, raw):
     r = mod._run_probe_cross_session_inbound()
     assert r.status == mod._DEGRADED and not r.skipped
     assert "crossSessionInbound" in r.detail
-    assert "scripts/setup.py" in r.remediation
+    assert "agent-klabauter install" in r.remediation
 
 
 def test_missing_settings_file_is_flagged(probe):

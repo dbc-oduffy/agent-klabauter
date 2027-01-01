@@ -33,7 +33,7 @@ CLAUDE_HOME=/tmp/sandbox redirects:
 COORDINATOR_SETTINGS_HOME is a direct settings-home override (does not affect
 .claude/ or .claude.json resolution).
 
-This matches plugins/example-retrieval-repo/scripts/_claude_config.py's semantics so the
+This matches plugins/project-rag/scripts/_claude_config.py's semantics so the
 two implementations stay coherent across the install chain.
 
 Env-var precedence (most-specific first, matching machine-local-registry.md §4a):

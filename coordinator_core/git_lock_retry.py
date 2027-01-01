@@ -94,10 +94,9 @@ LOCK_CONTENTION_SIGNATURES = (
 #: REMOTE push rejection, on the same "refs/heads/<branch>" wording -- a local
 #: race and a remote rejection cannot be told apart by substring, only by the
 #: `! [remote rejected]` line git prefixes the remote form with. No push path
-#: routes through this module today (`hooks/auto_push.py` owns that class and
-#: its own seconds-scale ladder), so this predicate never sees the remote form
-#: and nothing here excludes it. Wire a push path in here and you must handle
-#: that first.
+#: routes through this module today, so this predicate never sees the remote
+#: form and nothing here excludes it. Wire a push path in here and you must
+#: handle that first.
 REF_LOCK_CONTENTION_SIGNATURES = (
     "cannot lock ref",
 )

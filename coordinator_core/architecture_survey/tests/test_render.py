@@ -198,7 +198,7 @@ def test_structure_not_mutated(tmp_path: Path) -> None:
     assert s == before
 
 
-def test_render_emits_system_symbols_from_the_example_retrieval_repo_store(tmp_path: Path) -> None:
+def test_render_emits_system_symbols_from_the_project_rag_store(tmp_path: Path) -> None:
     from coordinator_core.symbol_knowledge.tests.test_anchors import _store
 
     _store(tmp_path, [("z/two.py", "fn", "function", "", "scip fn")])

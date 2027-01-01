@@ -352,7 +352,7 @@ Tier-U grant check (leg 2). See ``_classify_tox_nox`` for the full rationale
 and why no scoped branch is offered for ``-e``/``-s``/``--`` posargs.
 Reconstructed from a relayed finding (relay:
 cross-repo/inbox/2026-08-03-coordinator-content-repo-em-klabauter-rows-move-to-you-pm-
-ruled.md's sibling chain; original ``2026-08-01-example-retrieval-repo-em-test-suite-
+ruled.md's sibling chain; original ``2026-08-01-project-rag-em-test-suite-
 approval-gate-bypass.md`` not present in this tree) -- the relay named which
 rung each finding hit (Layer 3 identity leg; the Tier-F/U grant-check leg)
 without stating the shapes, which this fix supplies.
@@ -362,7 +362,7 @@ Classifier correction, 2026-08-03 -- R9 unexpanded-glob routearound:
 literal ``os.path.isdir`` check, so an unexpanded glob positional (``pytest
 coordinator_core/*/tests``) was never a directory ON DISK and slipped past
 leg 0 even though the shell expands it to the exact breadth R9 exists to
-refuse. Reported by example-retrieval-repo, relayed via
+refuse. Reported by project-rag, relayed via
 cross-repo/inbox/2026-08-03-coordinator-content-repo-em-two-rulings-plan-orphan-population-
 and-dr088-antiscope.md (Finding 2; the relay's "spelling-keyed" framing is
 imprecise -- the gap is isdir-keyed, not spelling-keyed). Fixed by expanding
@@ -380,7 +380,7 @@ with ``testpaths = ["tests"]`` classified as Tier T -- allowed for
 everyone, no identity leg, no Tier-U/F grant leg, no with-suite-mutex
 wrapper leg, no mutex leg -- even though pytest still COLLECTS the entire
 configured suite to deselect it; ``-k`` filters SELECTION, never
-COLLECTION. Confirmed live via example-retrieval-repo-em, which saturated a contested
+COLLECTION. Confirmed live via project-rag-em, which saturated a contested
 machine running this shape with nothing firing. Fixed by making a
 NON-EMPTY positional list govern outright: suite-shaped unless at least one
 positional is a real scope, regardless of the flag-derived bit. An EMPTY
@@ -392,7 +392,7 @@ configured ``testpaths``, zero collection required). Same class as the
 scope but COVERS wide scope), in its selection-flag variant -- NOT a new
 DR-088 ruling ("R10"); DR-088's Tier-T definition is unchanged, only
 Agent-klabauter's scope DERIVATION for this shape changed. Spec backlink:
-cross-repo/inbox/2026-08-14-example-retrieval-repo-em-em-level-expensive-command-guard-
+cross-repo/inbox/2026-08-14-project-rag-em-em-level-expensive-command-guard-
 question.md
 
 Spec backlink: cross-repo/inbox/2026-07-23-claude-central-em-test-suite-invocation-guards.md
@@ -2310,7 +2310,7 @@ def _classify_tox_nox(base: str, args: Sequence[str]) -> str:
 
     DR-088 test-suite-invocation-guard spelling-keyed-leg bypass, found
     2026-08-03 while reconstructing the relayed finding
-    ``2026-08-01-example-retrieval-repo-em-test-suite-approval-gate-bypass.md`` (not
+    ``2026-08-01-project-rag-em-test-suite-approval-gate-bypass.md`` (not
     present in this tree; relayed via
     ``cross-repo/inbox/2026-08-03-coordinator-content-repo-em-klabauter-rows-move-to-you-
     pm-ruled.md``'s sibling memo chain). Neither runner was in
@@ -3617,7 +3617,7 @@ def _pytest_directory_args(segments_argv: Sequence[Sequence[str]],
     same claim as being scoped to touched files. The touched set is read only
     to phrase the alternative in the deny text.
 
-    Glob-expansion closing (2026-08-03, example-retrieval-repo Finding 2, relayed via
+    Glob-expansion closing (2026-08-03, project-rag Finding 2, relayed via
     ``cross-repo/inbox/2026-08-03-coordinator-content-repo-em-two-rulings-plan-orphan-
     population-and-dr088-antiscope.md``): this leg was ``os.path.isdir``-keyed
     on the LITERAL positional, so an unexpanded glob (``pytest

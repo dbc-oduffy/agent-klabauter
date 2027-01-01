@@ -7,7 +7,7 @@ from coordinator_core.ops.dispatch_emit.run_hold import HeldRun
 
 
 def _hold():
-    return HeldRun("sess-1", "pm turn 9", "example-retrieval-repo tool gap closes", "2026-11-23T23:00:00Z")
+    return HeldRun("sess-1", "pm turn 9", "project-rag tool gap closes", "2026-11-23T23:00:00Z")
 
 
 def test_round_trip(tmp_path):
@@ -81,7 +81,7 @@ def test_wrong_shape_reads_unreadable_in_the_state(tmp_path):
 def test_held_reply_names_holder_release_and_continue():
     text = run_hold.held_reply("ask-1", _hold())
     assert "sess-1" in text and "pm turn 9" in text
-    assert "example-retrieval-repo tool gap closes" in text
+    assert "project-rag tool gap closes" in text
     assert f'args.{run_hold.CONTINUE_KEY}: "ask-1"' in text
     assert run_hold.CONTINUE_KEY == "continue_held"
 

@@ -1,8 +1,8 @@
 """
 coordinator_core.tests.test_post_install_probe_no_walk -- the post-install probe walks no filesystem.
 
-`scripts/setup.py :: run_health_probe` runs `bin/agent-klabauter-doctor-probe.py --step-zero --required-only`
-on the install path. This falsifier loads the probe module in-process, records every filesystem-walk
+`bin/agent-klabauter-doctor-probe.py --step-zero --required-only` is the post-install probe run.
+This falsifier loads the probe module in-process, records every filesystem-walk
 call (os.walk, os.scandir, Path.rglob, Path.glob, glob.glob) with the probe id that made it and the
 call site, delegates to the real function so one run names every walking probe, and asserts none
 was recorded. Per-probe cost is process time, never wall clock.

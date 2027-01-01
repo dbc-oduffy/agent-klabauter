@@ -96,6 +96,39 @@ def test_dry_run_lists_the_would_release_set(tmp_path, monkeypatch, capsys):
     assert "1 name a blocker that resolves to no handoff" in out
 
 
+def test_a_held_gate_is_named_and_old_files_left_is_explained(tmp_path, monkeypatch, capsys):
+    """Real cycle over a real record: a shipped blocker, a `gate_notes` hold, `native.tidy` unset."""
+    mod = _load_module()
+    _stub(mod, monkeypatch, tmp_path)
+    import coordinator_core.housekeeping.cycle as cycle
+    import coordinator_core.ops.fleet.archive_terminal_handoffs as ath
+
+    live = tmp_path / "state" / "handoffs"
+    live.mkdir(parents=True)
+    (live / "blocker.md").write_text("---\nstub_id: b-1\ndeployment_state: shipped\n---\n", encoding="utf-8")
+    (live / "held.md").write_text(
+        "---\nstub_id: h-1\ndeployment_state: awaiting_gate\nblocked_by: [b-1]\ngate_notes: ask first\n---\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ath, "plan_sweep", lambda *_a, **_k: ([], []))
+    monkeypatch.setattr(cycle.machine_resolver, "registry_get_strict", lambda _key: None)
+
+    assert mod.main(["--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would release 0 gated handoff(s)" in out
+    assert "gate held: state/handoffs/held.md (by gate_notes)" in out
+
+    real = cycle.plan_gate_releases(tmp_path, tmp_path / ".git")
+    monkeypatch.setattr(
+        cycle, "_handler",
+        lambda _p, _c: {"exit_code": 0, "gates_held": real["gates_held"], "not_swept": [cycle._why_old_files_stay()]},
+    )
+    assert mod.main(["--cap", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "gate held: state/handoffs/held.md (by gate_notes)" in out
+    assert "old files were left: native.tidy is not yes" in out
+
+
 def test_dry_run_with_no_close_skips_the_release_plan(tmp_path, monkeypatch, capsys):
     mod = _load_module()
     _stub(mod, monkeypatch, tmp_path)

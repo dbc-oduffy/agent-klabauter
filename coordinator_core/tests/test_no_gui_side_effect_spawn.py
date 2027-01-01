@@ -607,8 +607,6 @@ _BASELINE: dict[str, dict[str, int]] = {
     'coordinator_core/ops/verify_no_powershell_flash.py': {'raw_spawn': 1},
     'coordinator_core/percolate/publish_lease.py': {'raw_spawn': 1},
     'coordinator_core/pyresolve.py': {'pythonw': 3},
-    'scripts/cloud_setup.py': {'raw_spawn': 1},
-    'scripts/rag_work_target_index.py': {'raw_spawn': 3},
 }
 
 _INTERACTIVE_LAUNCHERS = frozenset(

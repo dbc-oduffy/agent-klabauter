@@ -1646,7 +1646,7 @@ def _mutation_deadline_for(method: Any) -> float:
 
 
 #: WHAT THIS MESSAGE MAY CLAIM, and why it no longer claims delivery
-#: (example-retrieval-repo-ue-addon-em, 2026-09-02): it used to open "this MUTATING op's
+#: (project-rag-ue-addon-em, 2026-09-02): it used to open "this MUTATING op's
 #: request was delivered to the warm engine". `delivered` is set after
 #: `flush()` returns, which proves the bytes left THIS process -- not that the
 #: engine read them, and not that it dispatched them. A complete frame sitting
@@ -3072,7 +3072,7 @@ def _try_warm_dispatch_inner(
 # AC3: a stdlib-only, `-S -E`-runnable CLI fast path.
 #
 # Everything above this line is `try_warm_dispatch` -- the in-process API
-# `invoke/__main__.py` and `scripts/setup.py` call today, imported as
+# `invoke/__main__.py` calls today, imported as
 # `coordinator_core.warm.client`. That import path pays whatever
 # `sys.path`/`site` machinery got this process to `coordinator_core` in the
 # first place; it is not itself `-S -E`-runnable, because `-S -E` skips site

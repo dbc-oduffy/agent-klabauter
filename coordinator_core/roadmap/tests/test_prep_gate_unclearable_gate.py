@@ -16,7 +16,7 @@ _GATED = """- id: {id}
   queue_scope: project
   disposition: open
   external_gate:
-    - owner_repo: example-retrieval-repo
+    - owner_repo: project-rag
       condition: peer lands
       requires: {requires}
 {extra}"""

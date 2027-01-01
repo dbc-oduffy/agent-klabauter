@@ -170,7 +170,7 @@ def _mp_repo_root_from_plugin_root_candidate(candidate: str, *, allow_unchanged_
 
     Single-sourced (state/debt-backlog/2026-08-08-three-divergent-copies-of-
     the-plugin-roo-8d584d3b90d3.yaml): delegates to coordinator_core.
-    _content_root_primitive.repo_root_from_plugin_root_candidate() (the same
+    data_root.repo_root_from_plugin_root_candidate() (the same
     engine package this file already imports coordinator_core from, via
     _same_path() below — no new import edge), with THIS copy's own historical
     shape reproduced exactly via keyword args: drive_root_guard="normpath"
@@ -225,7 +225,7 @@ def _mp_repo_root_from_plugin_root_candidate(candidate: str, *, allow_unchanged_
     import cc_invoke
 
     cc_invoke.ensure_engine_on_path(__file__)
-    from coordinator_core._content_root_primitive import repo_root_from_plugin_root_candidate
+    from coordinator_core.data_root import repo_root_from_plugin_root_candidate
 
     return repo_root_from_plugin_root_candidate(
         candidate,

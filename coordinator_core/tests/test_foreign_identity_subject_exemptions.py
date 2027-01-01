@@ -80,12 +80,12 @@ def _read(rel_path: str) -> str:
 
 _SUBJECT_SITES = [
     ("coordinator_core/engine_root.py", "broken or partial agent-klabauter checkout"),
-    ("coordinator_core/ops/check_rag_state.py", "python3 <agent-klabauter>/scripts/setup.py"),
-    ("coordinator_core/ops/generate_repomap.py", "python3 <agent-klabauter>/scripts/setup.py"),
+    ("coordinator_core/ops/check_rag_state.py", "`agent-klabauter install`"),
+    ("coordinator_core/ops/generate_repomap.py", "`agent-klabauter install`"),
     ("coordinator_core/ops/generate_repomap.py", "Install the coordinator-claude plugin"),
     ("coordinator_core/state_root.py", "engine.source_root <path-to-live-agent-klabauter>"),
     ("coordinator_core/tracker_holder.py", "/path/to/agent-klabauter"),
-    ("coordinator_core/trusted_root_guard.py", "python3 <agent-klabauter>/scripts/setup.py"),
+    ("coordinator_core/trusted_root_guard.py", "`agent-klabauter install`"),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo@{sha}"'),
     ("coordinator_core/ops/check_generator_output_staleness.py", 'f"coordinator-content-repo:{pair.artifact}"'),
 ]
@@ -122,7 +122,7 @@ _DECLARATION_RE = re.compile(
     r"#\s*foreign-identity:\s*(SUBJECT|NOT-REACHABLE|OUT-OF-CLASS)\s*[—-]\s*(\S.*)$"
 )
 _KNOWN_VERDICTS = ("SUBJECT", "NOT-REACHABLE", "OUT-OF-CLASS")
-_EXPECTED_DECLARATION_COUNT = 27
+_EXPECTED_DECLARATION_COUNT = 28
 
 
 def _all_declaration_lines() -> list[tuple[str, int, str]]:

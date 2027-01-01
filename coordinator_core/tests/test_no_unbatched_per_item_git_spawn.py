@@ -772,11 +772,6 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # batched call cannot be starved per leg. Benchmark-only, never on an engine path; it is
         # the acceptance oracle of `docs/plans/2026-11-15-hnd-engine-ask-submission-silently-b2be6d.md`.
         ('coordinator_core/benchmarks/submit_ask_hook_to_reply_legs.py', 'measure_starved', '_door_call', 0),
-        # 2026-12-05 -- # class: measurement-is-the-loop. `warm_restart_fail_open_loop.run_loop` times
-        # one door call per index while a warm-engine restart is triggered mid-loop; each call IS
-        # the sample of fail-open behaviour across the restart, so one batched call has no
-        # before/during/after to observe. Benchmark-only, never on an engine path.
-        ('coordinator_core/benchmarks/warm_restart_fail_open_loop.py', 'run_loop', 'door_call', 0),
         # 2026-10-12 -- # class: structural-floor. `ceremony_common.run.driver._run_segments`
         # walks a ceremony spec's front door then its residue segments: a fixed, spec-declared
         # handful of ordered stages, not data items. Each segment's owed steps come from the run
@@ -811,11 +806,6 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # CLI owned by DoE whose per-file `# record_count:` is the attribution the breakdown
         # prints. Batching needs a multi-path mode in that script first, which is DoE's surface.
         ('coordinator_core/ops/central_run_due.py', 'main', '_count_universals', 0),
-        # 2026-10-07 -- # class: structural-floor. `_migrate`'s per-ref `git branch -m`: there is
-        # no multi-ref rename. `update-ref --stdin` create-then-delete removes the same ref file
-        # on a case-folding filesystem (the very case this migration exists for), and drops the
-        # reflog, `branch.<name>.*` config and HEAD-following that `branch -m` carries.
-        ('coordinator_core/ops/migrate_branch_canonical_case.py', '_migrate', '_git', 0),
         # 2026-10-07 -- # class: structural-floor. `orphan_branch_sweep.main`'s per-merged-branch
         # `git log <tip> --after=<merged_at>`: each branch brings its own tip AND its own
         # timestamp, so no single invocation answers two of them; the alternative is rebuilding
@@ -926,21 +916,6 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # 2026-12-23 -- # class: measurement-is-the-loop. Each cold start is the sample.
         # Bounded by --runs (default DEFAULT_RUNS).
         ("coordinator/bin/measure-codex-hook-budget.py", "main", "measure_cold", 0),
-        # 2026-12-23 -- # class: structural-floor. setup.py joins several hosts as
-        # `rc = rc or ...`, so one failure skips later hosts and one exit code does not name the
-        # host; the loop also checks agy straight after its own step. Bounded by the hosts chosen
-        # for enrolment.
-        ("coordinator_core/install/coordinator_install_entry.py", "main", "call", 0),
-        # 2026-12-23 -- # class: structural-floor. Each repo installs its own dependencies into
-        # its own .venv. Bounded by the registered repos under FLEET_COLLECT_TOTAL_BUDGET_S.
-        ("coordinator_core/install/fleet_test_env.py", "fleet_test_env_items", "_install_deps", 0),
-        # 2026-12-23 -- # class: structural-floor. Each repo's tests are collected in its own
-        # folder by its own .venv interpreter (the engine's when it has none). Bounded by the
-        # registered repos under FLEET_COLLECT_TOTAL_BUDGET_S.
-        ("coordinator_core/install/fleet_test_env.py", "fleet_test_env_items", "_probe", 0),
-        # 2026-12-23 -- # class: measurement-is-the-loop. The overlap of two separate runs is the
-        # result. Bounded at two.
-        ("coordinator_core/benchmarks/box_concurrency_probe.py", "run_pair", "_launch", 0),
         # 2026-12-23 -- # class: measurement-is-the-loop. Each child is one run, killed or ended
         # normally. Bounded by --runs.
         ("coordinator_core/benchmarks/cruft_growth_probe.py", "run_probe", "spawn_child", 0),

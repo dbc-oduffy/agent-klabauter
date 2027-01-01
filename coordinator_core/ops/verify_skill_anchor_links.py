@@ -136,7 +136,7 @@ import re
 import sys
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 from coordinator_core.content_root import read_content_root
 
 

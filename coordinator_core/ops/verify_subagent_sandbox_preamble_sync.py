@@ -69,8 +69,7 @@ Negative-spec (deliberate divergences / faithfully-reproduced oracle shape):
       dependency port): extract_block used to shell out to `node
       lib/sentinel-blocks-cli.js extract` for lack of a ported extraction
       primitive; `coordinator_core.text.sentinel_blocks.extract_block` (a
-      byte-parity port of `coordinator/bin/lib/sentinel-blocks.js`, already
-      landed and used by `coordinator_core/text/sentinel_blocks_cli.py`) now
+      byte-parity port of `coordinator/bin/lib/sentinel-blocks.js`) now
       does the same string-slice op in-process, so there is no subprocess to
       require `node` on PATH for. This retires an entire class of
       environment-dependency (node-missing) exit-2 failure this module could

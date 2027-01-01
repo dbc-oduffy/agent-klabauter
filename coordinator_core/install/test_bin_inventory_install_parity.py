@@ -152,7 +152,7 @@ def test_renamed_launchers_run_the_published_script_with_an_empty_name_map(
         for name, target in _derive_agent_helper_target_map(_REPO_ROOT / "coordinator" / "bin").items()
         if target in table
     }
-    assert {"check-agent-klabauter-doctor-sentinel", "probe-cwd-example-retrieval-repo-relevance"} <= set(renamed)
+    assert {"check-agent-klabauter-doctor-sentinel"} <= set(renamed)
     engine = tmp_path / "engine"
     (engine / "coordinator" / "bin").mkdir(parents=True)
     (engine / "coordinator_core").mkdir()

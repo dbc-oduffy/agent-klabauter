@@ -64,7 +64,7 @@ def test_param_agrees_with_repo_commit(repo):
 
 def test_param_turns_on_over_a_rag_first_repo(repo):
     root, _, _ = repo
-    _settings(root, "code_lookup: example_retrieval_repo_first")
+    _settings(root, "code_lookup: project_rag_first")
     assert cl.resolve(root, "engine_corpus_only").mode == "engine_corpus_only"
 
 
@@ -141,7 +141,7 @@ def test_unresolvable_head_raises(tmp_path):
 def test_brief_line():
     line = cl.brief_line(cl.CodeLookup("engine_corpus_only", "a" * 40, "param"))
     assert line.startswith(cl.CODE_LOOKUP_MARK)
-    assert f"no example-retrieval-repo for this repo's code; use git grep and git show at {'a' * 40}" in line
+    assert f"no project-rag for this repo's code; use git grep and git show at {'a' * 40}" in line
     assert 'search_scope="unreal"' in line
     assert "outranks" in line
 

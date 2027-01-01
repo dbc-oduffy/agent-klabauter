@@ -1594,7 +1594,7 @@ def _run_joining_handler(coro: Any) -> Any:
     handler then reads -- and hands to every child it spawns (`git commit`'s
     trailer hook included) -- whichever session THAT task mirrored in, or the
     server spawner's pristine identity between tasks. Measured 2026-09-22: a
-    example-retrieval-repo workday-complete apply committed under three foreign
+    project-rag workday-complete apply committed under three foreign
     Session-Ids in one run (`state/bug-backlog/2026-09-22-a-session-holds-
     write-claims-on-a-peer-r-c14423a992c3.yaml`).
 

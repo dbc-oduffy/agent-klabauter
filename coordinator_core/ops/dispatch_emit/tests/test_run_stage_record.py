@@ -190,9 +190,9 @@ def test_the_composed_build_stage_halts_on_a_halted_by_reply_before_review() -> 
     assert script.count("dispatch.stage_rag_gate") == 1
     assert script.index("dispatch.stage_rag_gate") < script.index("await _ragGate('build')") < script.index("const _reviewPaths")
     halted = _gate_js_run(
-        "{ verdict: 'rag_not_used', rag_calls: 0, per_worker: [], halted_by: { halted: 'example_retrieval_repo_not_serving' } }"
+        "{ verdict: 'rag_not_used', rag_calls: 0, per_worker: [], halted_by: { halted: 'project_rag_not_serving' } }"
     )
-    assert halted["halted"] == "example_retrieval_repo_not_serving" and halted["rag_use"]["rag_calls"] == 0
+    assert halted["halted"] == "project_rag_not_serving" and halted["rag_use"]["rag_calls"] == 0
     assert "project-rag" in halted["next_action"]
 
 

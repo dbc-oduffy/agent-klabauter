@@ -84,7 +84,7 @@ class capture_session:
 #: coordinator guard from arbitrary content that reached the same stream. Our
 #: guards therefore habituate agents to obeying unattributed tool-output
 #: imperatives — which is the fleet-side half of the injection report
-#: example-retrieval-repo-em filed on 2026-08-04 (a harness-emitted message claiming a
+#: project-rag-em filed on 2026-08-04 (a harness-emitted message claiming a
 #: third-party edit and instructing concealment; five firings, all disclosed
 #: only because the dispatching EM hand-wrote an anti-injection line into every
 #: brief). Marking our own traffic is what lets the dispatched-agent rule be

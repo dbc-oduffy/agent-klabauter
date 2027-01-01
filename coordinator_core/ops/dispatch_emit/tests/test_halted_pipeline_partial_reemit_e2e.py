@@ -39,7 +39,7 @@ def test_a_halted_sized_single_segment_partial_reemit_keeps_close_sizing_and_rev
 
     run_name = Path(newest_run_for_sizing(repo, rel)).name
     assert run_name.endswith(halted_run) or halted_run in run_name
-    mark_halted(repo, run_name, "example_retrieval_repo_cadence")
+    mark_halted(repo, run_name, "project_rag_cadence")
     assert (repo / halted_rel(run_name)).is_file()
     append_revision(repo, run_name, "narrow to cell A", "pm", "note")
     append_revision(repo, run_name, "also cover cell B", "pm", "note")

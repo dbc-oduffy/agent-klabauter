@@ -1,6 +1,6 @@
-"""Fixture bodies that keep a scripts/ suite from writing outside the checkout and tmp.
+"""Fixture bodies that keep a test suite from writing outside the checkout and tmp.
 
-Shared by the core conftest and scripts/test_setup.py, so the guard applies however the suite is
+Shared by the repo-root and core conftests, so the guard applies however the suite is
 collected (default, --confcutdir, --rootdir, --noconftest). Each function is a generator body for an
 autouse fixture; the caller owns the fixture declaration.
 """

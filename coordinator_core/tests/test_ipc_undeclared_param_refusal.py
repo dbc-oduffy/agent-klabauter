@@ -58,10 +58,23 @@ def test_undeclared_key_refused_before_handler_runs():
     assert _calls == []
 
 
-def test_declared_keys_and_underscore_envelope_keys_accepted():
-    resp = _dispatch(_STRICT, {"root": "x", "apply": True, "_origin_worktree": "/w"})
+def test_declared_keys_accepted_and_the_frame_field_routes():
+    resp = asyncio.run(
+        ipc.dispatch_message(
+            {"jsonrpc": "2.0", "id": 1, "method": _STRICT, "params": {"root": "x", "apply": True},
+             "_origin_worktree": "/w"}
+        )
+    )
     assert "error" not in resp, resp
     assert len(_calls) == 1
+
+
+@pytest.mark.parametrize("key, value", [("_origin_worktree", "/w"), ("__probe", 1)])
+def test_an_underscore_key_in_params_is_refused_before_the_handler(key, value):
+    resp = _dispatch(_STRICT, {"root": "x", key: value})
+    assert resp["error"]["code"] == ipc.INVALID_PARAMS
+    assert key in resp["error"]["message"]
+    assert _calls == []
 
 
 def test_non_strict_schema_accepts_extra_keys():
@@ -86,6 +99,6 @@ def test_the_file_path_fallback_reads_a_flat_or_wrapped_event(params):
 
 
 def test_undeclared_param_keys_unit():
-    assert ipc.undeclared_param_keys(_STRICT, {"a": 1, "root": 2, "_z": 3}) == ["a"]
+    assert ipc.undeclared_param_keys(_STRICT, {"a": 1, "root": 2, "_z": 3}) == ["_z", "a"]
     assert ipc.undeclared_param_keys(_LOOSE, {"a": 1}) == []
     assert ipc.undeclared_param_keys("test.no_such_op", {"a": 1}) == []

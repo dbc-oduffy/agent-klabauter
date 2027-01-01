@@ -1783,7 +1783,7 @@ def _missing_mcp_paths(spec: dict) -> list[str]:
 
 
 def _is_rag_server(name: str) -> bool:
-    """True for a example-retrieval-repo registration or one of the servers it is split into."""
+    """True for a project-rag registration or one of the servers it is split into."""
     return "project-rag" in name or "project_rag" in name or name in ("this-repo", "reference-library", "index-builder")
 
 
@@ -2154,8 +2154,7 @@ def step_currency(ctx: Ctx) -> StepResult:
 def _bundled_engine_root() -> Path | None:
     return next(
         (parent for parent in Path(__file__).resolve().parents
-         if (parent / "coordinator_core" / "__init__.py").is_file()
-         and (parent / "scripts" / "setup.py").is_file()),
+         if (parent / "coordinator_core" / "__init__.py").is_file()),
         None,
     )
 
@@ -2390,8 +2389,7 @@ LEGACY_MARKETPLACE = "coordinator-claude"
 _PLUGIN_KEY = "coordinator@"
 _LEGACY_PLUGIN_KEY = f"{_PLUGIN_KEY}{LEGACY_MARKETPLACE}"
 _UNKNOWN_FLAG_RE = re.compile(r"unrecognized arguments|unknown option|unknown flag")
-# 60s base + fleet_test_env.FLEET_COLLECT_TOTAL_BUDGET_S (mirrored literally: this module does
-# not import coordinator_core); drift is pinned by test_engine_check_timeout_covers_fleet_collect_budget.
+# 60s base + 240s for the fleet collection walk an older engine's `--check` still runs.
 _ENGINE_CHECK_TIMEOUT = 60 + 240
 # The --plan probe skips the fleet collection walk, so it carries only the base budget.
 _PLAN_ENGINE_CHECK_TIMEOUT = 60
@@ -2547,14 +2545,16 @@ def _verify_plugin_update(market: str) -> str:
 
 
 def _engine_setup_script() -> tuple[Path | None, str]:
-    """The engine's `scripts/setup.py`; a sandbox build runs this checkout's own (the pinned mirror can predate `--agent-klabauter-live-root`)."""
+    """The engine's `scripts/setup.py`, where it has one; a sandbox build prefers this checkout's own (the pinned mirror can predate `--agent-klabauter-live-root`)."""
     bundled = _bundled_engine_root() if _SANDBOX_ENGINE_ROOT else None
+    if bundled and not (bundled / "scripts" / "setup.py").is_file():
+        bundled = None
     ok, root = (True, str(bundled)) if bundled else _engine_root()
     if not ok:
         return None, "engine root does not resolve"
     script = Path(root) / "scripts" / "setup.py"
     if not script.is_file():
-        return None, f"{script} not found"
+        return None, "this engine is installed with `agent-klabauter install`"
     return script, ""
 
 
@@ -3190,7 +3190,7 @@ SHARED_PROFILE_EFFECTS = [
     "a dot-claude link created beside the dev root on Windows",
 ]
 _WINDOWS_ONLY_EFFECTS = frozenset({SHARED_PROFILE_EFFECTS[2]})
-"""Shared-profile writes the engine refresh (scripts/setup.py) can make even on an already-current engine; listed by --plan before any apply. Hand-maintained mirror of setup.py's git-config, merge-driver and dot-claude-link steps: add an entry when setup.py gains another shared-profile write."""
+"""Shared-profile writes the engine refresh can make even on an already-current engine; listed by --plan before any apply. Hand-maintained list of an older engine's git-config, merge-driver and dot-claude-link steps."""
 
 
 def shared_profile_effects() -> list[str]:
@@ -3380,7 +3380,7 @@ def _receipt_after_only_run(results: list[dict], ctx: Ctx) -> dict:
     return record_concluded(results, set(), ctx)
 
 
-#: The command the closing NEXT line names; the same command scripts/setup.py closes with.
+#: The command the closing NEXT line names.
 UNIMATRIX_INSTALL_COMMAND = "python3 coordinator/bin/unimatrix-install.py --install"
 
 

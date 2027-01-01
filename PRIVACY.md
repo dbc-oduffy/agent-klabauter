@@ -3,11 +3,11 @@
 **agent-klabauter** — a control-plane engine by [Dónal
 O'Duffy](https://github.com/dbc-oduffy)
 
-Last updated: 2026-12-25
+Last updated: 2027-01-01
 
 ## What this software does
 
-`coordinator_core` computes and mutates coordination state — handoffs, plans, reviews,
+The engine computes and mutates coordination state — handoffs, plans, reviews,
 session records, changelogs — as files inside your own repositories. It runs on your machine,
 invoked by you, by a git hook, or by an agent session you started. A resident server may stay
 during sessions; it listens on this machine only.
@@ -19,17 +19,19 @@ telemetry, no crash reports. What it counts about its own work stays in files on
 
 ## What it connects to by itself
 
-- **Its own updates.** While its resident server runs, the engine fetches its own clone with `git`, at most every ten
-  minutes, from the remote that the clone has: normally this repository on GitHub. If there is a newer release on the
-  branch that it follows, it moves to it. GitHub sees what it sees of any `git fetch`: your address and, if you use one,
-  your login. `python3 -m coordinator_core.warm.engine_roll --hold "<reason>"` stops this, and the same with
-  `--release-hold` lets it go on. With `COORDINATOR_WARM=0` there is no resident server and so no such fetch.
-- **What is left of your subscriptions.** Every 20 minutes the installed program `subscription-allowance` asks the
-  command-line tools of the agent vendors that you are signed in to how much of your allowance is left. They ask their
-  own services, with your own login. No model runs for it. Remove its scheduled job to stop it.
+- **Its own updates.** While its resident server runs, the engine asks this repository on GitHub for its list of releases, at
+  most every ten minutes, with `git ls-remote`. If there is a newer one, it fetches the program for your system and installs it.
+  GitHub sees what it sees of any `git fetch`: your address and, if you use one, your login.
+  `agent-klabauter engine-roll --hold "<reason>"` stops this until `agent-klabauter engine-roll --release-hold`. With
+  `COORDINATOR_WARM=0` there is no resident server and so no such look.
+- **What is left of your subscriptions.** After you worked with an agent vendor's command-line tool, the resident server
+  asks that tool how much of your allowance is left, at most every 20 minutes. It asks its own service, with your own
+  login. No model runs for it. With `COORDINATOR_WARM=0` there is no resident server and nothing is asked.
 - **Pushes, on a machine set up to develop the engine or the plugin.** There, commits on your own working branches are
   pushed to the remote of their repository without being asked. On every other machine they are not. `push-hold set`
   stops all pushes of a repository.
+- **Your other machines, if you linked any.** To reach one that does not answer at its known address, the engine asks the local
+  network for it by name (mDNS). Without linked machines it does not.
 
 ## What it sends because you asked
 
@@ -42,6 +44,14 @@ Everything the engine writes is on your own disk:
 
 - **Work-state artifacts** — in your project's own working tree. If you commit and push them, they go where you push.
 - **Machine-local settings and logs** — in a settings directory in your home directory.
+
+**It writes private text into your repositories,** where a commit could publish it: what you type, in `.coordinator-local/`, and
+in a repository that the settings name as `repos.<name>`, Claude's memory files beyond the fifth, in `state/lessons/`. git ignores
+neither by itself.
+
+**It deletes none of your files by age unless you ask for it.** Automatic tidying is off until the setting `native.tidy` is `yes`,
+and even then it works only on a machine set up to develop the engine or the plugin, and in a repository only if the settings name it.
+Claude Code itself deletes old sessions, as its own setting `cleanupPeriodDays` says. [`INSTALL.md`](INSTALL.md) says more.
 
 There is no hosted component of ours to send anything to.
 

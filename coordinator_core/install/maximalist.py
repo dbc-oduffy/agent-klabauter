@@ -1980,11 +1980,8 @@ def _run_body(
 
     # -- Phase 3 Step 3 (partial) -- best-effort seed repos.agent_klabauter --
     # Breaks the agent-klabauter<->coordinator install-order circularity (cross-repo ask
-    # 2026-07-22, claude-central-em "Ask 1"): agent-klabauter-first installs advisory-skip
-    # this key in scripts/setup.py::register_agent_klabauter_root() because machine-local
-    # isn't yet on PATH at that point in ITS OWN chain, and a coordinator-first
-    # install never chains back to seed it either -- so the key has only ever
-    # existed on this machine because it was hand-set once (2026-07-03). Seeding
+    # 2026-07-22, claude-central-em "Ask 1"): a coordinator-first install has no
+    # other step here that seeds this key. Seeding
     # it here, from the agent-klabauter clone that is running THIS install, closes the
     # loop from the agent-klabauter side without waiting on a coordinator-side fix.
     #
@@ -2068,8 +2065,7 @@ def _run_body(
     # least `repos.content_root` and `repos.agent_klabauter`, which the sweep
     # below enumerates via `_registry_repo_roots` (same source
     # `ensure_hooks_fleet` reads for hooks). WARN-only, never blocks the
-    # install, matching scripts/setup.py::apply_git_perf_config's own
-    # non-blocking convention. On a genuinely fresh machine the registry
+    # install. On a genuinely fresh machine the registry
     # holds only those two repos, so sweeping two is the correct outcome
     # here, not a partial-coverage bug.
     if check_only:

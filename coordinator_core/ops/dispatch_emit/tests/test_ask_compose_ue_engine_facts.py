@@ -55,7 +55,7 @@ def test_served_compose_degrades_a_warming_search_and_never_aborts(monkeypatch: 
     script = _compose()
     assert script.count("search_degraded: <reason>") == script.count(_MARK) == 1
     assert script.count("never stop or abort the review") == script.count(_MARK)
-    assert "ABORT: example-retrieval-repo" not in script
+    assert "ABORT: project-rag" not in script
 
 
 def test_unserved_repo_briefs_carry_no_clause(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,7 +73,7 @@ def test_unserved_compose_omits_every_clause_line(monkeypatch: pytest.MonkeyPatc
 
 
 def test_real_reader_on_a_bare_repo_yields_no_clause() -> None:
-    # "REPO" has no example-retrieval-repo index, so the real reader answers "" and nothing is emitted.
+    # "REPO" has no project-rag index, so the real reader answers "" and nothing is emitted.
     assert _MARK not in _compose()
 
 

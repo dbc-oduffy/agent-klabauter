@@ -23,7 +23,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from coordinator_core._content_root_primitive import FLAT_CONTENT_ROOT_MARKER
+from coordinator_core.data_root import FLAT_CONTENT_ROOT_MARKER
 from coordinator_core.frontmatter.schema_corpus import (
     DEV_REPO_SENTINEL,
     published_subset_reason,

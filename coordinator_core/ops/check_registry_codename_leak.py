@@ -53,7 +53,7 @@ from coordinator_core.machine_resolver import merged_flat_registry as _merged_fl
 
 # D1 keep-set — prefix-matched against slug (strip repos. prefix first).
 # 'coordinator' matches 'coordinator_claude'; 'deep_research' matches
-# 'deep_research_claude'; 'project_rag' matches 'example_retrieval_repo_ue_addon'.
+# 'deep_research_claude'; 'project_rag' matches 'project_rag_ue_addon'.
 # 'content_root' kept: OSS resolve-coordinator-clone.sh reads the legacy
 # content_root registry key at runtime (PM-ratified 2026-07-10).
 # 'example_doctrine_repo' kept: a SECOND machine-local registry alias for the

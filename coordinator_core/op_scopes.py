@@ -956,7 +956,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.run_terminality":                 "show_top",
     # dispatch.clearable_runs — COMPUTE_ONLY: reads state/warp under the calling worktree.
     "dispatch.clearable_runs":                  "show_top",
-    # dispatch.docs_check_rag_gate — COMPUTE_ONLY, "common_dir": detects UE and example-retrieval-repo in the CALLING
+    # dispatch.docs_check_rag_gate — COMPUTE_ONLY, "common_dir": detects UE and project-rag in the CALLING
     # repo (`repo_root`), so the warm engine must resolve the caller's worktree.
     "dispatch.docs_check_rag_gate":             "common_dir",
     # dispatch.stage_rag_gate — COMPUTE_ONLY, "common_dir": serves_repo and the transcripts resolve from the

@@ -335,7 +335,7 @@ class TestRamLeg:
     def test_unconfigured_floor_denies_naming_setup(self, host, missing):
         del host.config[missing]
         out = _enveloped(guard.check)(_payload("pnpm build"))
-        assert "unconfigured" in _reason(out) and "scripts/setup.py" in _reason(out)
+        assert "unconfigured" in _reason(out) and "agent-klabauter install" in _reason(out)
 
     @pytest.mark.parametrize("bad", ["", "abc", "0", "-5"])
     def test_malformed_floor_denies(self, host, bad):

@@ -26,7 +26,6 @@ _CHECKER_PATH = (
     / "check-persona-names.py"
 )
 
-_RAG = "project-" + "rag"
 _DECK = "holo" + "deck"
 _BELT = "coordinator_core/ops/dispatch_emit/ue_mandatory_belt.py"
 
@@ -86,10 +85,10 @@ def test_whole_value_string_and_mcp_prefix_pass(checker, monkeypatch, capsys, tm
 @pytest.mark.parametrize(
     "body",
     (
-        f'X = "guard interpreter ({_RAG} pin)"\n',
-        f"# {_RAG} is the server\n",
-        f'X = 1  # {_RAG}\n',
-        f'"""Module notes: {_RAG} door."""\nY = 1\n',
+        f'X = "guard interpreter ({_DECK}-control pin)"\n',
+        f"# {_DECK}-control is the server\n",
+        f'X = 1  # {_DECK}-control\n',
+        f'"""Module notes: {_DECK} door."""\nY = 1\n',
         f'X = "{_DECK}"  # {_DECK} again\n',
         f'X = "{_DECK} server"\n',
     ),

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.run import GitResult
-from coordinator_core.hooks.auto_push import log_failure
+from coordinator_core.git.push_policy import log_failure
 from coordinator_core.warm import push_background, push_cadence
 from coordinator_core.testing import git_setup
 

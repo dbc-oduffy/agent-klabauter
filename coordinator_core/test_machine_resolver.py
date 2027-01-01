@@ -260,9 +260,9 @@ def test_resolve_research_target_falls_back_to_repos_registry(monkeypatch, tmp_p
 
 def test_registry_get_reads_concern_local_file_above_registry(monkeypatch, tmp_path):
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
-    monkeypatch.delenv("MACHINE_LOCAL_EXAMPLE_RETRIEVAL_REPO_PYTHON", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_PROJECT_RAG_PYTHON", raising=False)
     (tmp_path / "registry.toml").write_text(
-        'concerns = ["example_retrieval_repo"]\n[project_rag]\npython = "shadowed"\n', encoding="utf-8"
+        'concerns = ["project_rag"]\n[project_rag]\npython = "shadowed"\n', encoding="utf-8"
     )
     (tmp_path / "project_rag.local.toml").write_text(
         "[project_rag]\npython = '/usr/bin/py'\n", encoding="utf-8"

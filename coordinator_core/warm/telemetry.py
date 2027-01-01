@@ -723,7 +723,7 @@ def slow_request_rows(rows, threshold_secs: float = SLOW_REQUEST_SECS) -> list:
 def flush_requests(engine_root: Optional[Path] = None) -> None:
     """Drain the ring into `request_telemetry_path` with one locked append. Its only per-request
     disk write; the request path itself writes the ring only, and callers flush on a slow request,
-    a stall watcher or the idle tick. Consumer: stall diagnosis and `warm_restart_stall_bench`.
+    a stall watcher or the idle tick. Consumer: stall diagnosis.
     Best-effort: never raises; rows are dropped if the lock or write fails.
 
     Size bound: under the held lock the file rotates (log_rotation cascade) before an append that

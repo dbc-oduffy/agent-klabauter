@@ -11,7 +11,7 @@ was dispatched to ship, so a later chunk can build a ratchet report on top
 of pure data rather than re-deriving the regexes.
 
 Extraction grammar -- extension allowlist, decided deliberately, not
-inherited by accident. `example-retrieval-repo` allowlists many source extensions
+inherited by accident. `project-rag` allowlists many source extensions
 (`.py` included) on the reasoning that a citation is a citation whatever
 the target's language. This module allowlists **`.md` only**. That is a
 narrower deliberate choice, not an oversight: every one of this chunk's

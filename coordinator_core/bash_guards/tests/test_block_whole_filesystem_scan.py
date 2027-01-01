@@ -76,7 +76,7 @@ def test_allows_scoped(cmd) -> None:
     assert _run(cmd) is None
 
 
-def test_root_scan_deny_recommends_example_retrieval_repo() -> None:
+def test_root_scan_deny_recommends_project_rag() -> None:
     assert "code-index semantic search" in _reason(_run("grep -r foo /"))
 
 
@@ -182,7 +182,7 @@ HUGE_DENY = [
     f"grep -rn foo {UE}/Engine/Plugins/Runtime/GroomPlugin",
     f"find {UE}/Engine/Plugins -name '*.h' -exec grep -l foo {{}} +",
     f"du -sh {UE}/Engine/Source",
-    "grep -rln relb example-retrieval-repo-ue-addon/scratch",
+    "grep -rln relb project-rag-ue-addon/scratch",
     "grep -rl 45ac1e scratch --include=*.log",
     "rg foo scratch",
     "find scratch -name x -exec cat {} +",

@@ -410,3 +410,24 @@ def test_a_warp_run_past_the_lookback_is_closed_by_an_open_cursor_and_left_by_a_
     late = _ask(tmp_path, n=2, age=drain.MINTED_SWEEP_LOOKBACK_SECONDS + 100, kind="warp")
     _drain(tmp_path, Fire())
     assert _marker(tmp_path, late) is None  # the cursor is done: older warp dirs are left, not reaped
+
+
+@pytest.mark.parametrize("live,basis", [(True, "process"), (False, "recency-window")])
+def test_an_owner_that_may_be_there_is_told_once_and_nothing_starts(tmp_path, monkeypatch, live, basis):
+    from coordinator_core.ops.dispatch_emit import handoff_start
+    from coordinator_core.session import liveness
+
+    told: list = []
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda *a, **k: (live, basis))
+    monkeypatch.setattr(handoff_start, "notify", lambda root, run, owner, key, text: told.append((run, owner, text)) or True)
+    fire, run_id = Fire(), _ask(tmp_path)
+    _drain(tmp_path, fire)
+    _drain(tmp_path, fire, now=NOW + 60)
+    assert fire.calls == []
+    ((run, owner, text),) = told
+    assert (run, owner) == (run_id, OWNER) and "does not start it" in text
+    assert _marker(tmp_path, run_id) is None
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda *a, **k: (False, "process"))
+    _drain(tmp_path, fire, now=NOW + 120)
+    assert fire.calls == [run_id]

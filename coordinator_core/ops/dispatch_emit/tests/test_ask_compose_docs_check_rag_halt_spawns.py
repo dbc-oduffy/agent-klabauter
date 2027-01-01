@@ -1,4 +1,4 @@
-"""A UE repo's composed run docs-checks the plan and the diff before review, each leg gated on example-retrieval-repo use."""
+"""A UE repo's composed run docs-checks the plan and the diff before review, each leg gated on project-rag use."""
 
 from __future__ import annotations
 

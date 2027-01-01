@@ -38,7 +38,7 @@ def test_handle_follows_the_resolved_name(monkeypatch):
 
 
 def test_other_repo_suffix_is_not_gated(monkeypatch):
-    assert not _gated(monkeypatch, _DOCTRINE, "blocked on example-retrieval-repo-3 today")
+    assert not _gated(monkeypatch, _DOCTRINE, "blocked on project-rag-3 today")
 
 
 def test_none_name_keeps_pm_and_drops_handle(monkeypatch):

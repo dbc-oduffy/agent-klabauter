@@ -213,7 +213,7 @@ def annotate_deny(
     ORDERING: reason first, unlock block second (2026-08-11 flip; was
     prepend, now append). Driving incidents, in order:
 
-    1. `cross-repo/archive/2026-08-10-example-retrieval-repo-em-guard-unlock-banner-
+    1. `cross-repo/archive/2026-08-10-project-rag-em-guard-unlock-banner-
        needs-separate-invocation-clause.md` — the leading disclaimer needed
        its own sentence, not a shared one with the bypass instruction. Fixed
        by giving the disclaimer its own leading clause (still true today).

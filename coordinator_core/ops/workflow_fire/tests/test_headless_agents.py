@@ -12,7 +12,7 @@ import pytest
 from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.codex_runner import review
 from coordinator_core.codex_runner import workflow as agents
-from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS
+from coordinator_core.install.project_rag_mcp_timeout import PROJECT_RAG_MCP_TOOL_TIMEOUT_MS
 from coordinator_core.ops.workflow_fire import headless_agents
 from typing import TYPE_CHECKING
 
@@ -376,7 +376,7 @@ def _claude_argv_with_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, o
     return seen[0]
 
 
-def test_empty_mcp_servers_grants_no_example_retrieval_repo_and_loads_no_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_empty_mcp_servers_grants_no_project_rag_and_loads_no_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
     argv = _claude_argv_with_options(tmp_path, monkeypatch, {"mcpServers": []})
     assert "--strict-mcp-config" in argv
@@ -385,7 +385,7 @@ def test_empty_mcp_servers_grants_no_example_retrieval_repo_and_loads_no_server(
     assert not (tmp_path / "agent" / "mcp.json").exists()
 
 
-def test_absent_mcp_servers_still_grants_example_retrieval_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_absent_mcp_servers_still_grants_project_rag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
     argv = _claude_argv_with_options(tmp_path, monkeypatch, {})
     assert "--mcp-config" in argv and "mcp__project-rag__project_symbol" in argv
@@ -505,7 +505,7 @@ def test_unresolved_plugin_root_launches_as_before_with_an_advisory(
     assert "worker scope not applied" in caplog.text
 
 
-def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_claude_worker_argv_grants_project_rag_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     argv = _claude_argv(tmp_path, monkeypatch, "claude")
     granted = argv[argv.index("--allowedTools") + 1:]
     assert argv[:5] == ["claude", "-p", "--output-format", "stream-json", "--verbose"]
@@ -520,7 +520,7 @@ def test_claude_worker_loads_only_the_servers_its_grant_names(tmp_path: Path, mo
     config = Path(argv[argv.index("--mcp-config") + 1])
     assert config == (tmp_path / "agent" / "mcp.json").resolve()
     assert json.loads(config.read_text(encoding="utf-8")) == {
-        "mcpServers": {"project-rag": {**_RAG_ENTRY, "timeout": EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS}}}
+        "mcpServers": {"project-rag": {**_RAG_ENTRY, "timeout": PROJECT_RAG_MCP_TOOL_TIMEOUT_MS}}}
     assert argv.index("--mcp-config") > argv.index("--allowedTools") + len(headless_agents.CLAUDE_WORKER_RAG_TOOLS)
 
 

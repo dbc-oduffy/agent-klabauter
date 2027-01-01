@@ -12,7 +12,7 @@ mechanically re-expresses ``state/handoffs/**``, ``archive/handoffs/**``, and th
 hidden ``state/handoffs/.archive/`` (a P4 landmine named in the plan's execution
 notes — outside every glob, harmless under dual-read, fatal once tolerance
 retires) against an arbitrary ``repo_root`` — agent-klabauter's own or a consumer repo's
-(example-retrieval-repo, example-cockpit-repo).
+(project-rag, example-cockpit-repo).
 
 Mapping (mirrors agent-klabauter's own C5+C8 live-data migration, ``e2cf1a08``, byte-for-byte
 — that commit's per-record decisions ARE the specification, not a template to
@@ -203,7 +203,7 @@ _KNOWN_DEPLOYMENT_STATES: Set[str] = {
 # deployment_state: superseded is INVALID on every vocabulary (old or new) — it is
 # the handoff STATUS axis's retired 2026-06-26 token (DoE ruling: retirement
 # replacement expression is status: consumed + deployment_state: abandoned)
-# written onto the wrong axis. Observed in example-retrieval-repo's corpus on records dated
+# written onto the wrong axis. Observed in project-rag's corpus on records dated
 # AFTER that retirement (2026-07-03..07-14) — fleet-migration fallout, not a
 # data-entry error local to that repo. Recognized (not fail-loud) so it can be
 # REPAIRED (normalized to "abandoned" per the 2026-06-26 ruling, then split by
@@ -366,9 +366,9 @@ def _resolve_superseded_by(
     ``superseded_by`` is NOT a agent-klabauter handoff-schema field — it lives only on
     the memo schema (``coordinator_core/frontmatter/schema_validate.py``
     ~:1258-1270). This rung exists purely as tolerance for foreign-corpus
-    shapes encountered when this op runs against a CONSUMER tree (example-retrieval-repo
+    shapes encountered when this op runs against a CONSUMER tree (project-rag
     et al.), never as an endorsement of ``superseded_by`` on agent-klabauter's own
-    handoffs. Mirrors a sibling-repo lesson: example-retrieval-repo's own migrator
+    handoffs. Mirrors a sibling-repo lesson: project-rag's own migrator
     mis-closed records by treating reverse-lineage as the only succession
     channel — a record can carry positive succession proof reachable ONLY via
     its own forward ``superseded_by`` pointer, never named by any other

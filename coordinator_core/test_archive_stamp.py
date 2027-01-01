@@ -2158,7 +2158,7 @@ class TestShipHandoff:
         stamp does not, so a record already invalid for a reason neither write
         touches used to take shipped_in and then refuse deployment_state:shipped —
         shipped to a reader of shipped_in, unshipped to a reader of
-        deployment_state (example-retrieval-repo-ue-addon, 2026-09-11: `handoff_phase` on a
+        deployment_state (project-rag-ue-addon, 2026-09-11: `handoff_phase` on a
         kind the validator does not admit). It must refuse with nothing written."""
         repo = tmp_path / "repo"
         _init_repo(repo)
@@ -2184,7 +2184,7 @@ class TestShipHandoff:
         """The twin of the test above on the archive=True route. That route takes
         mode="stamp_shipped", whose stamp and flip sit ~450 lines apart with the
         git-mv between them, so it half-wrote for the same reason and needed its
-        own pre-check (example-retrieval-repo-ue-addon-d9, 2026-09-11: rqsi-14, a
+        own pre-check (project-rag-ue-addon-d9, 2026-09-11: rqsi-14, a
         session-handoff carrying roadmap_id)."""
         repo = tmp_path / "repo"
         _init_repo(repo)
@@ -2630,7 +2630,7 @@ class TestSupersedeArchiveHandoff:
     def test_shipped_predecessor_with_ledger_claim_is_stamped_with_its_holder(self, tmp_path):
         """The holder-less `status: claimed` mirror, at the observed shape.
 
-        Measured 2026-08-10 in example-retrieval-repo: 34 of 231 archived `status: claimed`
+        Measured 2026-08-10 in project-rag: 34 of 231 archived `status: claimed`
         handoffs carried NO holder field at all (and no `claimed_at`, which is
         why the schema's `claimed + claimed_at => claimed_by` cross-field rule
         never fired on them). Reproduced here: the op's DR-242 gate admits a

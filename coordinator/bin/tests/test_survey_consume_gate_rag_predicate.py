@@ -74,7 +74,7 @@ def test_zero_byte_index_is_absent(gate, tmp_path):
     assert "zero bytes" in out["reason"]
 
 
-def test_no_example_retrieval_repo_dir_is_absent(gate, tmp_path):
+def test_no_project_rag_dir_is_absent(gate, tmp_path):
     assert gate._rag_predicate(str(tmp_path))["rag_present"] is False
 
 
@@ -126,7 +126,9 @@ def test_unregistered_repo_with_rag_detected_carries_defect(gate, tmp_path, monk
     pred = out["rag_predicate"]
     assert pred["rag_registered"] is False
     assert pred["defect"]["kind"] == "unregistered-repo"
-    assert "python scripts/setup.py" in pred["defect"]["fix"]
+    from coordinator_core.install.rag_fleet_registration import remedy_line
+
+    assert pred["defect"]["fix"] == remedy_line(tmp_path.name)
 
 
 def test_registered_repo_with_rag_detected_has_no_defect(gate, tmp_path, monkeypatch):
@@ -141,7 +143,7 @@ def test_registered_repo_with_rag_detected_has_no_defect(gate, tmp_path, monkeyp
 def test_rag_absent_on_box_leaves_predicate_unchanged(gate, tmp_path, monkeypatch):
     from coordinator_core.install import rag_fleet_registration as reg
 
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: None)
+    monkeypatch.setattr(reg, "detect_project_rag", lambda: None)
 
     pred = gate._rag_predicate(str(tmp_path))
 
@@ -154,7 +156,7 @@ def test_failed_registration_check_says_why(gate, tmp_path, monkeypatch):
     def _boom():
         raise RuntimeError("resolver broke")
 
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", _boom)
+    monkeypatch.setattr(reg, "detect_project_rag", _boom)
 
     pred = gate._rag_predicate(str(tmp_path))
 

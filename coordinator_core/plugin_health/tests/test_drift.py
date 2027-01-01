@@ -4,7 +4,7 @@ coordinator_core.plugin_health.tests.test_drift
 Pytest port of coordinator-content-repo coordinator/bin/check-plugin-drift.test.sh — the Leg-3
 working-tree-root regression net pinning fix d82ba601 + follow-up 9acb8ab9:
 `git -C <live_path> status` on a data-only live path NESTED inside a parent git
-repo (no nested .git, e.g. Example-retrieval-repo's ~/.claude/plugins/example-retrieval-repo) used to
+repo (no nested .git, e.g. project-rag's ~/.claude/plugins/project-rag) used to
 escape UPWARD to the enclosing repo and report the parent's transient dirty tree
 as the plugin's own — a perpetual false "[drift] working-tree ... refresh
 blocked" on every active session. git_worktree_root_if_self() encapsulates the

@@ -1710,7 +1710,7 @@ def test_payload_type_key_still_wins_over_report_type_map(
 
 
 # ---------------------------------------------------------------------------
-# UE docs-checker example-retrieval-repo leg
+# UE docs-checker project-rag leg
 # ---------------------------------------------------------------------------
 
 _DOCS_CHECKER = "coordinator:docs-checker"
@@ -1780,7 +1780,7 @@ def test_docs_checker_clause_absent_without_rag_or_without_uproject_or_other_age
 
 
 # ---------------------------------------------------------------------------
-# example-retrieval-repo-first leg: any worker on a served repo
+# Project-rag-first leg: any worker on a served repo
 # ---------------------------------------------------------------------------
 
 _RAG_MARK = "Code lookup: project-rag first."
@@ -1855,7 +1855,7 @@ def test_rag_line_is_withheld_when_the_spawn_prompt_carries_the_plugin_token(
     from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
     _serve(monkeypatch, True)
-    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nPROJECT-RAG-FIRST: example-retrieval-repo is running here")
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nPROJECT-RAG-FIRST: project-rag is running here")
     result = compose_catering(_payload("coordinator:executor", "s-rag", str(git_repo)), cwd=str(git_repo))
     assert _RAG_MARK not in result
 

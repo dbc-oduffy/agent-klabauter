@@ -49,7 +49,7 @@ Verified live on this box (2026-08-21), not assumed:
     `install_bin_forwarders` started deriving a `coordinator-invoke.ps1`
     forwarder from `coordinator/bin/coordinator-invoke.py` (both land in
     the SAME settings-home `bin/` this module installs into, one second
-    apart in a single `scripts/setup.py` run, live-measured
+    apart in a single installer run, live-measured
     2026-08-22) -- a `.ps1` sibling is now a certainty on every install,
     not an absence to keep true. `install_door()` below removes that one
     shadowing sibling on every successful install so the constraint holds
@@ -133,9 +133,8 @@ WIRED, NOT DEFERRED. This paragraph used to end "wiring a call to this
 function into substrate.py's real install flow is a separate,
 deliberately-deferred decision: this module only builds the capability."
 That stopped being true and read as authoritative long after it did.
-Both routes are live: `scripts/setup.py :: install_warm_door` calls
-`install_door()`, and `substrate.py :: _write_native_door_forwarder`
-calls `install_named_forwarder()` for every door-eligible name (C5,
+Both routes are live: `install_door()` installs the door, and
+`substrate.py :: _write_native_door_forwarder` calls `install_named_forwarder()` for every door-eligible name (C5,
 docs/plans/2026-08-26-every-forwarder-that-can-reach-the-door-does.md).
 """
 
@@ -1107,7 +1106,7 @@ def _pin_mismatch(bin_dst: Path) -> Optional[str]:
         return None
     return (
         f"installed door does not launch the pinned interpreter {interpreter}: {why} "
-        "-- re-run scripts/setup.py (fix the pin first if it cannot run 'import sys')"
+        "-- run `agent-klabauter install` (fix the pin first if it cannot run 'import sys')"
     )
 
 
@@ -1338,17 +1337,13 @@ def claim_bare_name(bin_dst: Path) -> "list[Path]":
     counterpart to installing it.
 
     NOT called from inside `install_door()` -- deliberately. `install_door`
-    is the WINDOWS install path only; on POSIX, `scripts/setup.py ::
-    install_warm_door` produces the door via
-    `door_install_posix_build.build_or_advise` and never calls
-    `install_door` at all, so a removal hung off that one function would be
-    dead code on every Mac and Linux box (measured: a full `scripts/setup.py
-    --i-am-agent` run landed the door and left `coordinator-invoke.ps1` in
-    place, 2026-08-22). Both platforms land the door at the identical
-    `bin_dst / DOOR_INSTALLED_NAME` path, so ONE caller -- `install_warm_door`,
-    once `dest` is established by either of its branches -- calls this
-    single function for both, rather than duplicating the removal call into
-    every producer of a door binary.
+    is the WINDOWS install path only; on POSIX the door comes from
+    `door_install_posix_build.build_or_advise`, which never calls
+    `install_door`, so a removal hung off that one function would be
+    dead code on every Mac and Linux box. Both platforms land the door at the
+    identical `bin_dst / DOOR_INSTALLED_NAME` path, so the caller invokes this
+    single function once `dest` is established, rather than duplicating the
+    removal call into every producer of a door binary.
 
     Idempotent and non-raising -- see `_remove_shadowing_forwarder_siblings`
     (the implementation this wraps) for why. Must NOT be called on a
@@ -1750,12 +1745,9 @@ def install_door(
     # module docstring). The `else` branch that miss fell into called
     # `door_build.build()` -- `warm/door/build.py`, Windows-shaped end to
     # end (`-ladvapi32 -lshell32 -Xlinker /Brepro` against a `windows.h`
-    # TU) -- unconditionally on every POSIX install. `scripts/setup.py ::
-    # install_warm_door` already routes correctly (`sys.platform == "win32"`
-    # first, `door_install_posix_build.build_or_advise` otherwise); this
-    # reuses that exact routing and helper rather than re-deriving a second
-    # one, so the two install-time door writers can never disagree on which
-    # builder POSIX gets.
+    # TU) -- unconditionally on every POSIX install. The routing is
+    # `sys.platform == "win32"` first, `door_install_posix_build.build_or_advise`
+    # otherwise.
     if sys.platform == "win32":
         route = (forwarder_route if forwarder_route is not None else read_forwarder_route()) or ""
         if route.strip().lower() == ROUTE_PY:
@@ -1871,7 +1863,7 @@ def install_door(
         # Rebuilding unconditionally therefore did not merely cost time, it
         # manufactured the very divergence the currency audit exists to catch:
         # `install_named_forwarder` landed one image across 387 name slots, then
-        # `scripts/setup.py :: install_warm_door` recompiled this one name over
+        # a second installer step recompiled this one name over
         # the top, and `audit_installed_image_currency` -- whose reference is
         # this path -- reported 386 of 387 correctly-installed slots "a build
         # behind" with a remediation (re-run the installer) that reproduced the
@@ -2768,7 +2760,7 @@ def latest_door_build_failure(engine_root: Optional[Path] = None) -> Optional[st
 
     `substrate` builds the door in a child process and prints its failure to
     that child's stderr only; the durable copy is the degrade row, so this is
-    how `setup.py` can show the error instead of a bare "door not installed".
+    how a caller can show the error instead of a bare "door not installed".
     """
     marker = "door build: compile"
     for row in reversed(install_door_degrade_rows(engine_root)):

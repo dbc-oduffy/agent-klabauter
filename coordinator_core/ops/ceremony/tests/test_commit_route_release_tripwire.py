@@ -325,21 +325,9 @@ ALLOWLIST: dict[str, dict[str, object]] = {
     # VERIFIED INELIGIBLE, not asserted: `release_committed_claims(sid, paths)`
     # cannot be called without a session id, and neither function below has
     # one anywhere in its body (checked by AST, not by eye).
-    "benchmarks/probe_commit_pipeline.py::one": {
-        "reason": "ineligible: a benchmark fixture commit in a throwaway "
-        "repo -- no session holds a claim over these paths, and the "
-        "function threads no session id to release one with",
-        "confirmed": True,
-    },
     "benchmarks/commit_leg_profile.py::_commit": {
         "reason": "ineligible: a benchmark fixture commit in a throwaway "
         "clone -- no session holds a claim over these paths, and the "
-        "function threads no session id to release one with",
-        "confirmed": True,
-    },
-    "benchmarks/reverify_scope_selection.py::_commit": {
-        "reason": "ineligible: a benchmark fixture commit in a throwaway "
-        "repo -- no session holds a claim over these paths, and the "
         "function threads no session id to release one with",
         "confirmed": True,
     },
@@ -423,39 +411,11 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/consolidate_brief_cost.py::_build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/land_run_dirty_scan_bytes.py::build_fixture": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/landing_worktree_sync_cost.py::_build": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/landing_worktree_sync_cost.py::measure_once": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/post_run_finish_bench.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/publish_under_live_engine.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/review_prep_peer_scale.py::_fast_import": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/run_landing_spike.py::land_core": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/run_landing_spike.py::land_scratch": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -495,10 +455,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/run_baton_cascade_full_path.py::build_corpus": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     # `fast_import_landing` (the SEVENTH mechanism): benchmark fixtures that seed
     # a throwaway repo's history through `git fast-import`. `build_real_shape`
     # moved its fixture commit to `_commit_dirs_fast_import` (cc8a14fbfe), so
@@ -519,14 +475,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/lost_definition_leg_profile.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/probe_since_base_overlap.py::_fast_import": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/workweek_complete_brief_full_path.py::_build": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
@@ -536,10 +484,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "confirmed": True,
     },
     "benchmarks/close_without_script_full_path.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/engine_op_overhead_attribution.py::ensure_fixture": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -576,10 +520,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "confirmed": True,
     },
     "benchmarks/halted_record_commit_full_path.py::build_refire_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/run_baton_cascade_full_path.py::build_corpus": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -640,22 +580,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "confirmed": True,
     },
     "benchmarks/baseline_export_cache_profile.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/commit_paths_pin_loop_budget.py::_call_once": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/commit_paths_pin_loop_budget.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/hunk_split_large_file_budget.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/land_credited_profile.py::leg_h_commit": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -935,10 +859,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/updatedocs_gates_cold_full_path.py::ensure_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "git/kept_pin.py::pin_kept": {
         "reason": "ineligible: writes a pin commit of blob references "
         "under a kept-blobs ref via `cas_ref`; touches no worktree "
@@ -962,10 +882,6 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/consolidate_brief_cost.py::_build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/land_run_dirty_scan_bytes.py::build_fixture": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
@@ -974,23 +890,11 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/review_prep_peer_scale.py::_fast_import": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/sizing_assemble_process_budget.py::build_fixture": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
     "benchmarks/validate_commit_machine_a_replay.py::inflate_index": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/distill_bookkeeping_bench.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/update_docs_ops_budget.py::ensure_ops_fixture": {
         "reason": "ineligible: benchmark fixture seeding a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -1010,15 +914,7 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: commits a delivered memo into the receiver repo, never the sending session's own worktree -- no session claims exist there to release",
         "confirmed": True,
     },
-    "benchmarks/backfill_run_records_batch.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/catalog_entry_landing_replay.py::_init_repo": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/comment_lint_budget.py::_commit": {
         "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -1038,23 +934,11 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/fleet_memo_claim_replay.py::_build_fixture": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/halted_record_commit_full_path.py::build_pair_split_fixture": {
         "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
         "confirmed": True,
     },
     "benchmarks/halted_record_commit_full_path.py::peer_moves_head": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/joint_land_reply_budget.py::build_cycle": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/land_gate_stall_probe.py::build_fixture": {
         "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
         "confirmed": True,
     },
@@ -1070,43 +954,7 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
         "confirmed": True,
     },
-    "benchmarks/landing_pack_count_bound.py::_build_repo": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/landing_pack_count_bound.py::measure": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/landing_test_gate_reuse.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/measured_rev_dirty_tree_budget.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/percolate_publish_git_native_cost.py::build_fixture": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/percolate_publish_git_native_cost.py::change_source": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/percolate_publish_git_native_cost.py::land_staging": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
     "benchmarks/publish_cross_process_reuse_probe.py::build_repo": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/staged_not_landed_halt_replay.py::_repo": {
-        "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
-        "confirmed": True,
-    },
-    "benchmarks/submit_bug_blitz_door_outcomes.py::_build_repo": {
         "reason": "ineligible: benchmark fixture commit in a throwaway repo; no claims exist",
         "confirmed": True,
     },

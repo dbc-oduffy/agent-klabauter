@@ -151,7 +151,7 @@ def test_found_material_already_in_the_run_dir_gates_without_spawning(monkeypatc
         {
             "status": "halted",
             "halted": "refusal",
-            "reason": "stage refused: example-retrieval-repo-ue-addon: thin_corpus lacks band proof (cause ue_bands_unsearched)",
+            "reason": "stage refused: project-rag-ue-addon: thin_corpus lacks band proof (cause ue_bands_unsearched)",
         },
         {
             "status": "resumed",

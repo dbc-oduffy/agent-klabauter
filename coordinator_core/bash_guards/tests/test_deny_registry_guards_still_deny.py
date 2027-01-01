@@ -260,7 +260,7 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
         return mod._handler(
             {
                 "tool_name": "Bash",
-                "tool_input": {"command": "example-retrieval-repo search needle"},
+                "tool_input": {"command": "project-rag search needle"},
                 "agent_id": _AGENT_ID,
                 "cwd": str(tmp_path),
             }

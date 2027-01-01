@@ -15,9 +15,8 @@ from coordinator_core.install import host_registry
 
 REPO = Path(__file__).resolve().parents[3]
 
-#: The five files that install a host. Adding an installer means adding it here.
+#: The files that install a host. Adding an installer means adding it here.
 INSTALLERS = (
-    "scripts/setup.py",
     "coordinator/lib/install/coordinator_install.py",
     "coordinator/bin/unimatrix-install.py",
     "coordinator/bin/unimatrix-autolink.py",
@@ -28,12 +27,9 @@ INSTALLERS = (
 #: line shift never stales an entry; an entry that stops matching fails test_allowlist_has_no_stale_entries.
 #: The set only shrinks.
 SUBSETS = {
-    ("scripts/setup.py", "('codex', 'agy', 'grok', 'mistral', 'muse')"): "--enroll-runtime applies to the hosts with a runtime to enroll",
     ("coordinator/bin/unimatrix-install.py",
      "{'codex': enroll_codex_runtime, 'agy': enroll_agy_runtime, 'grok': enroll_grok_runtime, 'muse': enroll_muse_runtime, 'mistral': enroll_vibe_runtime}"):
         "runtime-enrol function per host that has a runtime to enroll",
-    ("scripts/setup.py", "{'codex': host_install_codex.apply, 'agy': host_install_agy.apply, 'grok': host_install_grok.apply, 'mistral': host_install_mistral.apply}"):
-        "per-host installer dispatch",
     ("coordinator/bin/unimatrix-install.py", "{'codex': ['codex-hook-trust'], 'agy': ['agy-plugin-install'], 'grok': []}"):
         "per-host deferred-action table",
     ("coordinator/bin/unimatrix-install.py", "{'agy': agy_status, 'grok': grok_status}"):

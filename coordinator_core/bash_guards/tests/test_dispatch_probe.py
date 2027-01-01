@@ -153,7 +153,7 @@ def test_ac3_powershell_grep_rewrite_advisory_fires_via_matcher_widening(monkeyp
     rules out "the assertion below happens to match some OTHER guard's
     output" as a false-positive shape.
     """
-    # A repo example-retrieval-repo serves gets the rag hint instead of the rewrite, and
+    # A repo project-rag serves gets the rag hint instead of the rewrite, and
     # that verdict is machine state.
     monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda cwd=None: False)
 

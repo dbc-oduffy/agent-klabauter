@@ -7,7 +7,7 @@ they were one and offered them the reviewer's `coordinator-doc-new --type
 review-findings` allowlist as their remedy.
 
 That is a wrong diagnosis, not a cosmetic one, and it has a measured cost.
-`2026-08-20-example-retrieval-repo-em-executor-confined-under-the-reviewer-allowlist.md`
+`2026-08-20-project-rag-em-executor-confined-under-the-reviewer-allowlist.md`
 reported a confined `coordinator:executor`. Two agent-klabauter sessions across
 nineteen days went looking for the executor in
 `_helpers._CONFINED_FINDINGS_AGENTS` — the one set that cannot contain it —

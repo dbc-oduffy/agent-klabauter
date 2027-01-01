@@ -10,14 +10,14 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
 - id: F1
   title: "Same-name hookspec/hookimpl resolution: query the dispatch rows of EVERY candidate symbol"
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/symbol_references.py
+  surface: project_rag_mcp/tools/symbol_references.py
   writes:
-    - example_retrieval_repo_mcp/tools/symbol_references.py
+    - project_rag_mcp/tools/symbol_references.py
     - tests/test_symbol_references_dispatch_impl.py
   reads_at_head:
     - project_rag_core/dispatch_points.py
     - project_rag_core/structural.py
-    - example_retrieval_repo_priming/producers/dispatch_point_producer.py
+    - project_rag_priming/producers/dispatch_point_producer.py
     - tests/test_symbol_references.py
     - tests/test_symbol_authority_union.py
     - tests/test_symbol_edge_reachability_invariant.py
@@ -117,9 +117,9 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
 - id: F2
   title: "Carry the inferred disclosure through _adapt_symbol_references_for_referencers"
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/live.py
+  surface: project_rag_mcp/tools/live.py
   writes:
-    - example_retrieval_repo_mcp/tools/live.py
+    - project_rag_mcp/tools/live.py
   depends_on:
     - chunk: F1
       gate_kind: epistemic-premise
@@ -163,7 +163,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     - tests/test_dispatch_point_trace_lane.py
     # Declared for the contingency named in the body ONLY: if the lane genuinely cannot emit
     # (spec, impl) at max_depth=1, the fix lands here. No other row writes this file in any wave.
-    - example_retrieval_repo_mcp/tools/dispatch_trace.py
+    - project_rag_mcp/tools/dispatch_trace.py
   queue_scope: project
   disposition: open
   traces_to_brief: "`project_referencers` and `project_trace` on the dispatch site return"
@@ -185,7 +185,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     merely assumed, and leave a comment naming this decision at the call site.
 
     If the executor finds the lane genuinely cannot emit `(spec, impl)` at `max_depth=1`, that is
-    a lane defect to fix in `example_retrieval_repo_mcp/tools/dispatch_trace.py` and a note in close-out —
+    a lane defect to fix in `project_rag_mcp/tools/dispatch_trace.py` and a note in close-out —
     not a reason to re-open the depth semantics.
 
 - id: F4
@@ -205,7 +205,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     message states the remedy — add an entry. It names two files; each carries exactly one
     occurrence of one primitive.
 
-      - `example_retrieval_repo_mcp/tools/dispatch_trace.py:118` — ours, added by the halted run. It opens
+      - `project_rag_mcp/tools/dispatch_trace.py:118` — ours, added by the halted run. It opens
         `structural_project.sqlite3` read-only through `sqlite_uri(...)` for the code lane's BFS.
         Classify it against the category its sibling read surfaces use for the same act (read the
         existing entries and the category definitions in this file and pick the one whose stated
@@ -225,7 +225,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     function registered in `project_rag_core.workstate_store.read_api._DISPATCH`, and its
     primitives are `get_backend`, `resolve_band_reader`, `deposit_vault_chunks` and
     `principal_scoped_bands` — not `sqlite3.connect(`.
-    `example_retrieval_repo_mcp/tools/dispatch_trace.py` registers nothing in that table and calls none of
+    `project_rag_mcp/tools/dispatch_trace.py` registers nothing in that table and calls none of
     the four, so the name collision on the word "dispatch" is coincidental. Read it once to
     confirm the rule has not changed, then classify; if its scope HAS widened to this module,
     that is a genuine design question about where the code lane's DB open belongs, and the row
@@ -284,9 +284,9 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
 - id: F6
   title: "Clear the priming-side type and export debt the landed diff left"
   change_kind: code-edit
-  surface: example_retrieval_repo_priming/producer_fingerprint.py
+  surface: project_rag_priming/producer_fingerprint.py
   writes:
-    - example_retrieval_repo_priming/producer_fingerprint.py
+    - project_rag_priming/producer_fingerprint.py
   queue_scope: project
   disposition: open
   traces_to_brief: "Teach the graph that a reference to a dispatch point implies the things that"
@@ -301,16 +301,16 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
         path.
       - `producer_fingerprint.py` — `_get_source_root_for_producer`, `_last_ok_fingerprint` and
         `_write_ledger` reported unused. For EACH, establish whether it is genuinely dead or
-        reached dynamically (grep the whole repo, including `example_retrieval_repo_scripts`, before
+        reached dynamically (grep the whole repo, including `project_rag_scripts`, before
         deciding). Delete the genuinely dead ones; for any reached dynamically, leave it and name
         the call site in a comment. Do not delete a function this file's own tests exercise —
         `tests/test_producer_fingerprint_band_sensitivity_tripwire.py` is the one that exercises
         this module's fingerprint scope, so run it before and after any deletion. (The brief
         names a plain `test_producer_fingerprint` test file for this module; no such file exists
         in this tree — the band-sensitivity tripwire above is the one that guards it.)
-      - `example_retrieval_repo_priming/producers/__init__.py` stays UNTOUCHED, and this row does not
+      - `project_rag_priming/producers/__init__.py` stays UNTOUCHED, and this row does not
         declare it. It is empty, so
-        `from example_retrieval_repo_priming.producers import dispatch_point_producer` already works at
+        `from project_rag_priming.producers import dispatch_point_producer` already works at
         runtime (the producer executes and writes rows in this author's probe); only Pyright's
         unknown-import-symbol diagnostic fires, at `tests/test_dispatch_point_producer.py:11` and
         `tests/test_dispatch_point_end_to_end.py:18`. No sibling producer is re-exported there and
@@ -333,7 +333,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     # regression from this diff, the fix lands in live.py and F7 is the row that owns it. F7 runs
     # strictly after F2 (its only other writer), so this adds no concurrent-write hazard; if the
     # measurement shows pre-existing, this file is not touched at all.
-    - example_retrieval_repo_mcp/tools/live.py
+    - project_rag_mcp/tools/live.py
   depends_on:
     - chunk: F1
       gate_kind: output-consumption-runtime
@@ -352,7 +352,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
 
     **1. Green the end-to-end file as written, and change it only where it asserts something
     untrue.** Run `tests/test_dispatch_point_end_to_end.py` whole. Both doors must answer on
-    BOTH fixture specs — the `example_retrieval_repo_*`-conventional one and `gather_widgets`, which is the
+    BOTH fixture specs — the `project_rag_*`-conventional one and `gather_widgets`, which is the
     generality assertion — with the hookimpl in `impl_plugin.py` and a tier in
     `{INFERRED, NAMING}`, never `STATIC`/`EXPLICIT`, and with no `confidence_min` passed. The
     fixture and the producer are already correct (`pairs=2; resolved=2`), so an edit to this test
@@ -368,11 +368,11 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     **The measurement only answers the question if the ARCHIVED modules are the ones imported.**
     `pyproject.toml` sets `pythonpath = ["."]` and `--import-mode=importlib`, so invoking
     `python -m pytest scratch/baseline-check/tests/...` from the repo root imports
-    `example_retrieval_repo_mcp` / `example_retrieval_repo_core` from the LIVE, diff-carrying tree — and a red/green
+    `project_rag_mcp` / `project_rag_core` from the LIVE, diff-carrying tree — and a red/green
     result obtained that way cannot distinguish pre-existing from regression at all. Run from
     INSIDE `scratch/baseline-check` (its own `pyproject.toml` is then rootdir), and record, as part
     of the verbatim evidence, the resolved module paths:
-    `python -c "import example_retrieval_repo_mcp, example_retrieval_repo_core; print(project_rag_mcp.__file__, project_rag_core.__file__)"`.
+    `python -c "import project_rag_mcp, project_rag_core; print(project_rag_mcp.__file__, project_rag_core.__file__)"`.
     If either resolves outside `scratch/baseline-check` (an editable install of the live tree will
     do exactly that), the run is not evidence — say so and report the measurement as
     UNSETTLED rather than reading its colour. The variable under test is the landed diff and

@@ -63,7 +63,7 @@ def _object(response):
     return {}
 
 
-def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.monotonic, opener=urllib.request.urlopen) -> dict:
+def probe_project_rag(*, config_path=None, budget=0.2, clock=time.monotonic, opener=urllib.request.urlopen) -> dict:
     deadline = clock() + budget
     stage = "configuration"
     route = {"server": RAG_SERVER, "configured": False, "transport": "http"}

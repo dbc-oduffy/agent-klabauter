@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 from coordinator_core.subscriptions.program import PREBUILT, TARGETS, files
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.win_portability import no_console_creationflags, run_forwarding
 
 REPO = Path(__file__).resolve().parents[2]
 CRATE = "crates/agent-klabauter-allowance"
@@ -54,8 +54,8 @@ def _build(folder: Path) -> int:
         for old, new in ((env.get("CARGO_HOME") or str(Path.home() / ".cargo"), "cargo"), (str(crate), "agent-klabauter-allowance")))
     for target, linker in _LINKERS.items():
         env[f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER"] = linker
-    subprocess.run(["cargo", "build", "--release", "--locked", "--bins", *(f"--target={target}" for target in targets)],
-                   cwd=crate, env=env, check=True, **quiet)
+    run_forwarding(["cargo", "build", "--release", "--locked", "--bins", *(f"--target={target}" for target in targets)],
+                   stdout=sys.stdout, stderr=sys.stderr, cwd=crate, env=env, check=True, **quiet)
     for target in targets:
         for name in files(target):
             dest = PREBUILT / target / name

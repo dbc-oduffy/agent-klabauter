@@ -1,6 +1,6 @@
 """The code-index MCP servers by name, and the groups of their tools that guards, grants and counters share.
 
-`example-retrieval-repo` is the server registered today; `this-repo`, `reference-library` and `index-builder` are the three it is
+`project-rag` is the server registered today; `this-repo`, `reference-library` and `index-builder` are the three it is
 split into. A call is `(server, bare tool)`, the server as registered. Stdlib only: the hook event table imports this.
 """
 

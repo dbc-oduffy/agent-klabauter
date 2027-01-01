@@ -563,7 +563,7 @@ def test_prime_exit_does_not_require_a_falsifier(tmp_path):
 
 
 def test_prose_where_the_schema_wants_a_sizings_path_is_a_defect(tmp_path):
-    """example-retrieval-repo, 2026-09-11: the reported case, which reached approved AND
+    """project-rag, 2026-09-11: the reported case, which reached approved AND
     certified.
 
     `derived_from` was a paragraph of prose. PRIME_EXIT passed it — the field is
@@ -888,7 +888,7 @@ def test_a_settings_home_write_is_not_an_undeclared_cross_repo_dependency(tmp_pa
   title: Settings-home write
   change_kind: config-edit
   surface: settings home
-  writes: [{path}/machine-local/example_retrieval_repo.toml]
+  writes: [{path}/machine-local/project_rag.toml]
   queue_scope: project
   disposition: open
 """
@@ -942,7 +942,7 @@ def test_the_repo_s_own_name_is_subtracted_case_insensitively(tmp_path):
 
 
 def test_a_sibling_named_in_a_different_case_is_still_caught(tmp_path):
-    """Defect 2. The corpus does not agree with itself on case — example-retrieval-repo's own
+    """Defect 2. The corpus does not agree with itself on case — project-rag's own
     plans and cross-repo archive spell the doctrine repo `coordinator-content-repo` 1207 times
     against `coordinator-content-repo` 1052 — so a case-sensitive `==`/`startswith` left a row
     declaring a genuine cross-repo surface in the corpus's own spelling unseen by
@@ -979,7 +979,7 @@ def test_case_folding_does_not_weaken_the_separator_rule(tmp_path):
 
 def test_a_new_root_level_entry_is_not_read_as_a_cross_repo_write(tmp_path):
     """Defect 3. ROOT-EXISTENCE's named false-positive shape, no longer
-    hypothetical: example-retrieval-repo `docs/plans/2026-09-06-inbox-blitz-xs-s-bundle.md`
+    hypothetical: project-rag `docs/plans/2026-09-06-inbox-blitz-xs-s-bundle.md`
     row T8 declares a new root-level `ADOPTERS` file, and the only way past the
     bar was to delete that write from `writes:` — the leg forced an
     UNDER-declaration, inverting the one rule the bar enforces.
@@ -1031,7 +1031,7 @@ def test_an_unreplaced_placeholder_path_is_its_own_defect_no_gate_clears(tmp_pat
         "  surface: docs/x.md\n"
         "  writes: ['<surface-resolved-in-chunk>']\n"
         "  external_gate:\n"
-        "    - owner_repo: example-retrieval-repo\n"
+        "    - owner_repo: project-rag\n"
         "      condition: they land the op\n"
         "      requires: landed-work\n"
         "  queue_scope: project\n  disposition: open\n"
@@ -1095,7 +1095,7 @@ def test_a_consumes_hit_with_no_ungated_entry_is_still_a_defect(tmp_path):
     spine = (
         "- id: C1\n  title: t\n  change_kind: code-edit\n"
         "  surface: docs/x.md\n  writes: [docs/x.md]\n"
-        "  consumes: [example-retrieval-repo/coordinator_core/x.py]\n"
+        "  consumes: [project-rag/coordinator_core/x.py]\n"
         "  queue_scope: project\n  disposition: open\n"
     )
     report = _gate(tmp_path, _write_plan(tmp_path, frontmatter=_CLEAN_FM, spine=spine))
@@ -1113,25 +1113,25 @@ def test_an_ungated_entry_naming_a_written_path_is_refused(tmp_path):
     spine = (
         "- id: C1\n  title: t\n  change_kind: code-edit\n"
         "  surface: docs/x.md\n"
-        "  writes: [example-retrieval-repo/coordinator_core/w.py]\n"
-        "  reads: [example-retrieval-repo/coordinator_core/x.py]\n"
+        "  writes: [project-rag/coordinator_core/w.py]\n"
+        "  reads: [project-rag/coordinator_core/x.py]\n"
         "  external_reads_ungated:\n"
-        "    - path: example-retrieval-repo/coordinator_core/w.py\n"
-        "      owner_repo: example-retrieval-repo\n"
+        "    - path: project-rag/coordinator_core/w.py\n"
+        "      owner_repo: project-rag\n"
         "      reason: examined\n"
         "  queue_scope: project\n  disposition: open\n"
     )
     report = _gate(tmp_path, _write_plan(tmp_path, frontmatter=_CLEAN_FM, spine=spine))
     assert report["classes"]["EXTERNAL_DEPS"]["kind"] == "external-dep-undeclared"
     assert "WRITES" in report["classes"]["EXTERNAL_DEPS"]["detail"]
-    assert "example-retrieval-repo/coordinator_core/w.py" in report["classes"]["EXTERNAL_DEPS"]["detail"]
+    assert "project-rag/coordinator_core/w.py" in report["classes"]["EXTERNAL_DEPS"]["detail"]
 
 
 def test_an_ungated_entry_naming_a_path_not_in_reads_is_refused(tmp_path):
     entries = (
         "  external_reads_ungated:\n"
-        "    - path: example-retrieval-repo/coordinator_core/other.py\n"
-        "      owner_repo: example-retrieval-repo\n"
+        "    - path: project-rag/coordinator_core/other.py\n"
+        "      owner_repo: project-rag\n"
         "      reason: examined\n"
     )
     report = _gate(tmp_path, _write_plan(tmp_path, frontmatter=_CLEAN_FM, spine=_reads_spine(entries)))
@@ -1159,10 +1159,10 @@ def test_an_ungated_entry_never_clears_a_writes_hit(tmp_path):
     spine = (
         "- id: C1\n  title: t\n  change_kind: code-edit\n"
         "  surface: docs/x.md\n"
-        "  writes: [example-retrieval-repo/coordinator_core/w.py]\n"
+        "  writes: [project-rag/coordinator_core/w.py]\n"
         "  external_reads_ungated:\n"
-        "    - path: example-retrieval-repo/coordinator_core/w.py\n"
-        "      owner_repo: example-retrieval-repo\n"
+        "    - path: project-rag/coordinator_core/w.py\n"
+        "      owner_repo: project-rag\n"
         "      reason: examined\n"
         "  queue_scope: project\n  disposition: open\n"
     )
@@ -1252,7 +1252,7 @@ def test_the_sha_excludes_frontmatter_so_a_stamp_survives_its_own_write(tmp_path
 
 
 def test_a_schema_only_refusal_does_not_name_a_converter_that_cannot_fix_it(tmp_path):
-    """example-retrieval-repo, 2026-09-11: they ran `mise-prep-upgrade --upgrade` across the
+    """project-rag, 2026-09-11: they ran `mise-prep-upgrade --upgrade` across the
     whole refused set and got `0 would be written`.
 
     The converter DERIVES missing declarations from the plan's body. It cannot
@@ -1303,7 +1303,7 @@ def test_a_derivable_defect_still_routes_to_the_converter(tmp_path):
 
 
 def test_a_date_typed_created_is_not_a_schema_defect(tmp_path):
-    """The false positive example-retrieval-repo reported fleet-wide on 2026-09-11, pinned
+    """The false positive project-rag reported fleet-wide on 2026-09-11, pinned
     against so it cannot become true later.
 
     `created: 2026-08-20` unquoted parses as a `datetime.date` while the schema
@@ -1312,7 +1312,7 @@ def test_a_date_typed_created_is_not_a_schema_defect(tmp_path):
     it), and `blitz_land` writes `execution_authorized_at` the same way, so a
     gate rejecting these would reject the engine's own writer's output.
 
-    Measured when the report came in: across example-retrieval-repo's 248 plans, 43 are
+    Measured when the report came in: across project-rag's 248 plans, 43 are
     schema-invalid and ZERO are invalid only on date-typed fields.
     """
     import datetime
@@ -1426,14 +1426,14 @@ def test_matched_sibling_normalises_paths_and_matches_names_exactly(value, expec
 
 
 def test_a_dotdot_sibling_read_is_cleared_by_its_ungated_entry(tmp_path):
-    path = "../example-retrieval-repo-ue-addon/x.py"
+    path = "../project-rag-ue-addon/x.py"
     spine = _reads_spine("", owner="..").replace("../coordinator_core/x.py", path[3:]).replace(
         f"reads: [{path[3:]}]", f"reads: [{path}]"
     )
     entries = (
         "  external_reads_ungated:\n"
         f"    - path: {path}\n"
-        "      owner_repo: example-retrieval-repo-ue-addon\n"
+        "      owner_repo: project-rag-ue-addon\n"
         "      reason: read-only, examined\n"
     )
     spine = spine.replace("  queue_scope", entries + "  queue_scope", 1)
@@ -1481,9 +1481,9 @@ def test_a_done_disposition_reads_as_coded(tmp_path):
     assert [r["disposition"] for r in rows] == ["coded"]
 
 
-def test_the_ue_addon_is_a_fleet_name_distinct_from_example_retrieval_repo():
+def test_the_ue_addon_is_a_fleet_name_distinct_from_project_rag():
     assert "project-rag-ue-addon" in pg.FLEET_REPOS
-    assert pg._matched_sibling("example-retrieval-repo-ue-addon/x.py", pg.FLEET_REPOS) == "project-rag-ue-addon"
+    assert pg._matched_sibling("project-rag-ue-addon/x.py", pg.FLEET_REPOS) == "project-rag-ue-addon"
 
 
 @pytest.mark.parametrize(

@@ -1070,7 +1070,7 @@ DOCS_CHECKER_RAG_CLAUSE = (
 def _compose_docs_checker_rag_leg(
     payload: Dict[str, Any], cwd: Optional[str], agent_type: str, subagent_type: str
 ) -> str:
-    """The heavy-use / abort clause for a UE docs-checker with example-retrieval-repo installed, else "".
+    """The heavy-use / abort clause for a UE docs-checker with project-rag installed, else "".
 
     Also persists the child's `{run_id, stage}` beside its Workflow run when the payload
     resolves to one. Spawns nothing; a lookup miss never suppresses the clause.
@@ -1121,7 +1121,7 @@ def _reap_stale_rag_markers(store: Path, now: Optional[float] = None) -> None:
 
 
 def _claim_rag_line_once(payload: Dict[str, Any]) -> bool:
-    """True when this (session, agent) has not yet been handed the example-retrieval-repo line; claims it.
+    """True when this (session, agent) has not yet been handed the project-rag line; claims it.
 
     The claim is a marker file under `<settings-home>/state/rag-line-once/`, named by a hash of
     the session and agent ids and created exclusively, so concurrent starts of one agent race to
@@ -1158,20 +1158,20 @@ def _read_spawn_prompt_cached(payload: Dict[str, Any], cache: Optional[Dict[str,
     return prompt
 
 
-def _compose_example_retrieval_repo_leg(
+def _compose_project_rag_leg(
     payload: Dict[str, Any], cwd: Optional[str], already: str, prompt_cache: Optional[Dict[str, str]] = None
 ) -> str:
-    """The example-retrieval-repo-first line for any worker on a example-retrieval-repo-served repo, else "".
+    """The project-rag-first line for any worker on a project-rag-served repo, else "".
 
     Withheld when `already` (the legs composed so far) or the worker's own spawn prompt carries
-    the line or the example-retrieval-repo plugin's `PROJECT-RAG-FIRST` token, and when this (session,
+    the line or the project-rag plugin's `PROJECT-RAG-FIRST` token, and when this (session,
     agent) was already handed it. A spawn prompt carrying the engine-corpus-only mark yields "".
     No subprocess; a lookup miss or error yields "".
     """
     from coordinator_core.hooks.guard_engine_corpus_only import is_marked
     from coordinator_core.ops.dispatch_emit import emit
 
-    if emit._carries_example_retrieval_repo_line(already) and emit._carries_example_retrieval_repo_repo_key(already):
+    if emit._carries_project_rag_line(already) and emit._carries_project_rag_repo_key(already):
         return ""
     if is_marked(payload):
         return ""
@@ -1180,20 +1180,20 @@ def _compose_example_retrieval_repo_leg(
         return ""
     top = _show_toplevel_no_spawn(root) or root
 
-    if emit._carries_example_retrieval_repo_line(already):
+    if emit._carries_project_rag_line(already):
         text = already
         sentence_only = True
     else:
-        line = emit._example_retrieval_repo_brief_line(top)
+        line = emit._project_rag_brief_line(top)
         if not line:
             return ""
         prompt = _read_spawn_prompt_cached(payload, prompt_cache)
-        sentence_only = emit._carries_example_retrieval_repo_line(prompt)
+        sentence_only = emit._carries_project_rag_line(prompt)
         text = prompt if sentence_only else line
     if sentence_only:
-        if emit._carries_example_retrieval_repo_repo_key(text) or emit._carries_example_retrieval_repo_repo_key(already):
+        if emit._carries_project_rag_repo_key(text) or emit._carries_project_rag_repo_key(already):
             return ""
-        line = emit._example_retrieval_repo_repo_key_sentence(top)
+        line = emit._project_rag_repo_key_sentence(top)
         if not line:
             return ""
     if not _claim_rag_line_once(payload):
@@ -1434,7 +1434,7 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
 
     rag_text = ""
     try:
-        rag_text = _compose_example_retrieval_repo_leg(
+        rag_text = _compose_project_rag_leg(
             payload, cwd, sidecar_text + blocks_leg_text + docs_checker_text, prompt_cache
         )
     except Exception:

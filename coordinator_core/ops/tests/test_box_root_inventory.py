@@ -720,22 +720,22 @@ def test_the_roots_parent_that_is_accounted_for_is_not_a_stray(box):
 
 
 def test_each_maker_basis(box):
-    box.settings["example_retrieval_repo.staging_root"] = str(box.home / "staging" / "inner")
+    box.settings["project_rag.staging_root"] = str(box.home / "staging" / "inner")
     box.repos["repos.project_rag"] = str(box.tmp / "elsewhere" / "project-rag")
-    for name in ("staging", "example_retrieval_repo-staging", "mystery"):
+    for name in ("staging", "project_rag-staging", "mystery"):
         (box.home / name).mkdir()
 
     strays = _strays(bri.inventory())
 
     assert (strays["staging"]["probable_maker"], strays["staging"]["maker_basis"]) == (
-        "example_retrieval_repo.staging_root", "setting")
-    assert (strays["example_retrieval_repo-staging"]["probable_maker"], strays["example_retrieval_repo-staging"]["maker_basis"]) == (
+        "project_rag.staging_root", "setting")
+    assert (strays["project_rag-staging"]["probable_maker"], strays["project_rag-staging"]["maker_basis"]) == (
         "repos.project_rag", "name")
     assert (strays["mystery"]["probable_maker"], strays["mystery"]["maker_basis"]) == (None, "unknown")
 
 
 def test_a_setting_that_is_the_stray_is_reported_off_root(box):
-    box.settings["example_retrieval_repo.staging_root"] = str(box.home / "staging")
+    box.settings["project_rag.staging_root"] = str(box.home / "staging")
     box.settings["paths.scratch_root"] = str(box.tmp / "scratch")
     box.settings["tool.build_dirs"] = ["~/b1", "relative/b2", 3]
     box.settings["tool.build_dirs_on"] = True
@@ -748,7 +748,7 @@ def test_a_setting_that_is_the_stray_is_reported_off_root(box):
     found = bri.inventory()["off_root_settings"]
 
     assert found == [
-        {"key": "example_retrieval_repo.staging_root", "value": str(box.home / "staging"), "expected_key": "paths.scratch_root"},
+        {"key": "project_rag.staging_root", "value": str(box.home / "staging"), "expected_key": "paths.scratch_root"},
         {"key": "tool.build_dirs", "value": str(box.home / "b1"), "expected_key": "paths.build_root"},
     ]
 
@@ -851,14 +851,14 @@ def test_operating_system_entries(name, place, where, uid, flavour, kept):
 
 
 def test_settings_read_covers_concern_files(tmp_path, monkeypatch):
-    _file(tmp_path / "registry.toml", b'concerns = ["example_retrieval_repo"]\n"a.one" = "x"\n')
-    _file(tmp_path / "example_retrieval_repo.toml", b'staging_root = "/s"\n')
+    _file(tmp_path / "registry.toml", b'concerns = ["project_rag"]\n"a.one" = "x"\n')
+    _file(tmp_path / "project_rag.toml", b'staging_root = "/s"\n')
     _file(tmp_path / "project_rag.local.toml", b"not = = toml")
     monkeypatch.setattr(bri.machine_resolver, "registry_dirs_checked", lambda: [tmp_path])
 
     flat, unread = bri._settings()
 
-    assert flat["example_retrieval_repo.staging_root"] == "/s" and flat["a.one"] == "x"
+    assert flat["project_rag.staging_root"] == "/s" and flat["a.one"] == "x"
     assert unread == ["project_rag.local.toml"]
 
 

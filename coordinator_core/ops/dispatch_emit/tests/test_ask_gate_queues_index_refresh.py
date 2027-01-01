@@ -1,4 +1,4 @@
-"""dispatch.ask_gate queues example-retrieval-repo's refresh for a stale index when it binds a run, and never waits on it."""
+"""dispatch.ask_gate queues project-rag's refresh for a stale index when it binds a run, and never waits on it."""
 
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ def test_a_cold_cache_gate_makes_exactly_one_detached_verdict_spawn(repo, monkey
 
     home = tmp_path_factory.mktemp("settings-home")
     monkeypatch.setattr(settings_home_mod, "settings_home", lambda: home)
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: SimpleNamespace(root=home, interpreter="py"))
+    monkeypatch.setattr(reg, "detect_project_rag", lambda: SimpleNamespace(root=home, interpreter="py"))
     monkeypatch.setattr(rag_freshness, "_slugs_for", lambda root: ["slug"])
     verdict_spawns: list = []
     monkeypatch.setattr(rag_freshness, "default_verdict_spawn_fn", lambda argv, cwd: verdict_spawns.append((list(argv), cwd)))

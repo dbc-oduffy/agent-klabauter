@@ -362,7 +362,7 @@ def test_zero_stage_inline_review_runs_bookkeep_wave_and_review_stamp_mints(repo
 
 
 def test_refuses_inline_review_missing_stem_or_slices(repo):
-    """example-retrieval-repo EM memo 2026-09-28-...-trailer-none: the digest handed
+    """project-rag EM memo 2026-09-28-...-trailer-none: the digest handed
     `inline_review` with no `integration_stem`/`slices` (post-review-
     integrator-retirement drift), and this op rendered them as the literal
     string 'None' in the landed trailer. Refuse instead of writing None."""

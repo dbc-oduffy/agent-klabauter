@@ -3116,7 +3116,7 @@ def agy_absolute_allow_rule():
 
 
 AGY_MCP_ALLOW_RULE = "mcp(project-rag/*)"
-#: That rule and one per server example-retrieval-repo is split into; `index-builder` stays ungranted.
+#: That rule and one per server project-rag is split into; `index-builder` stays ungranted.
 AGY_MCP_ALLOW_RULES = (AGY_MCP_ALLOW_RULE, "mcp(this-repo/*)", "mcp(reference-library/*)")
 AGY_BARE_SAFE_COMMIT_RULE = "command(coordinator-safe-commit *)"
 
@@ -4063,7 +4063,7 @@ def bounce_messaging(roster, ps=None, term=None, kill=None, alive=None, launchct
     """Relaunch the messaging set at nice 0 under launchd, draining first; no sudo.
 
     `roster` is the live roster (session names) taken as input and echoed in the result. Targets are every
-    settings-home-prefix process with nice != 0 from one `ps` read, minus the example-retrieval-repo serve lineage. Drain
+    settings-home-prefix process with nice != 0 from one `ps` read, minus the project-rag serve lineage. Drain
     is the supervisors' own SIGTERM stop (`stopped` / `release_on_sigterm`, which log and release the bound
     sockets); the pids are polled for `drain_seconds` and only a straggler past that is SIGKILLed. Then the
     autolink agent is booted out and bootstrapped, so autolink relinks each box with nice-0 children.
@@ -4672,7 +4672,7 @@ def _enroll_source(host, plugin_root=None, dest=None, engine_root=None) -> "Enro
 _ENROLL_SOURCE_REMEDY = (
     "remedy: name one plugin root holding skills/live-peers/SKILL.md, templates/unimatrix/peer-doctrine.md and "
     "global-doctrine/ (or templates/global-doctrine/): rerun with CLAUDE_PLUGIN_ROOT=<root> in the environment "
-    "(setup.py --host <h> --enroll-runtime) or pass --plugin-root <root> to unimatrix-install.py --enroll-runtime --hosts <h>")
+    "or pass --plugin-root <root> to unimatrix-install.py --enroll-runtime --hosts <h>")
 
 
 def _chosen_enroll_source(label, host, plugin_root, dest, out, engine_root=None) -> "EnrollSource | None":
@@ -5080,11 +5080,12 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     from coordinator_core.install.host_install_agy import HostInstallRefused
     if not host_present("grok"):
         return _grok_missing(out, "grok CLI absent (not found on PATH)",
-                             "install the Grok CLI so `grok` (grok.exe on Windows) is on PATH, then rerun: python scripts/setup.py --i-am-agent")
+                             "install the Grok CLI so `grok` (grok.exe on Windows) is on PATH, then rerun: agent-klabauter install")
     ready, note = external_session_capability(str(root))
     if not ready:
+        # foreign-identity: SUBJECT - the registry key that the reader has to set
         return _grok_missing(out, f"lifecycle unavailable: {note}",
-                             "update the published engine (machine-local set repos.agent_klabauter <published klabauter root>), then rerun: python scripts/setup.py --i-am-agent")
+                             "update the published engine (machine-local set repos.agent_klabauter <published klabauter root>), then rerun: agent-klabauter install")
     try:
         if config.exists():
             tomllib.loads(config.read_text(encoding="utf-8"))
@@ -5095,7 +5096,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         print(f"Grok runtime: hooks={_hooks_word('Grok', owned != [wanted], wanted, dest, check, out)} trust={trust.mcp}", file=out)
         if trust.mcp not in ("current", "would-write"):
             return _grok_missing(out, f"folder trust {trust.mcp}: {'; '.join(trust.notes) or trust.config_path}",
-                                 f"repair or remove {trust.config_path} (valid TOML), then rerun: python scripts/setup.py --i-am-agent")
+                                 f"repair or remove {trust.config_path} (valid TOML), then rerun: agent-klabauter install")
         source = _chosen_enroll_source("Grok", "grok", plugin_root, dest, out, engine_root=root)
         if source is None:
             return _grok_missing(out, "plugin source unresolved",
@@ -5110,7 +5111,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         print(f"Grok runtime: folder trust {written.mcp}", file=out)
         if written.mcp not in ("written", "current"):
             return _grok_missing(out, f"folder trust {written.mcp}: {'; '.join(written.notes) or written.config_path}",
-                                 f"free or repair {written.config_path}(.lock) and any process holding it, then rerun: python scripts/setup.py --i-am-agent")
+                                 f"free or repair {written.config_path}(.lock) and any process holding it, then rerun: agent-klabauter install")
         copied = []
         try:
             install_scripts(root / "coordinator" / "bin", dest, copied.append)
@@ -5129,19 +5130,19 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
             plugin_root, skills_root, True, grok_skills_path())
         if missing:
             return _grok_missing(out, f"incomplete: {', '.join(missing)}",
-                                 "rerun: python scripts/setup.py --i-am-agent (seeds the missing standing doctrine and skills)")
+                                 "rerun: agent-klabauter install (seeds the missing standing doctrine and skills)")
         plugin = host_install_grok.reconcile_plugin(Path(plugin_root))
         print(f"Grok runtime: plugin {plugin.status}" + "".join(f"; {note}" for note in plugin.notes)
               + "".join(f"; rule not discovered: {rule}" for rule in plugin.rules_undiscovered), file=out)
         if not plugin.ok:
             return _grok_missing(out, f"plugin {plugin.status}",
-                                 f"fix the fault named above, then remove the registration: grok plugin uninstall {plugin.plugin} --confirm, then rerun: python scripts/setup.py --i-am-agent")
+                                 f"fix the fault named above, then remove the registration: grok plugin uninstall {plugin.plugin} --confirm, then rerun: agent-klabauter install")
         if grok_plugin_exposes_skills(grok_skills_path().parent, plugin_root):
             print(f"Grok runtime: skills exposed by the plugin; pruned {len(_seed().unseed_codex_skills(grok_skills_path()))} seeded", file=out)
         _record_enrolled_source(dest, "grok", source.root)
     except (OSError, ValueError, RuntimeError, HostInstallRefused) as exc:
         return _grok_missing(out, f"{type(exc).__name__}: {exc}",
-                             "repair the file named above (config.toml, hooks/coordinator.json, trusted_folders.toml), then rerun: python scripts/setup.py --i-am-agent")
+                             "repair the file named above (config.toml, hooks/coordinator.json, trusted_folders.toml), then rerun: agent-klabauter install")
     print("Grok runtime ready", file=out)
     return 0
 
@@ -5823,7 +5824,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     ap.add_argument("--out", metavar="DIR", help="write the agy plugin tree (translated plugin source) into DIR; "
                     f"default under --install: <settings home>/unimatrix/{AGY_PLUGIN_TREE_DIR}")
     ap.add_argument("--bounce", action="store_true", help="macOS: drain the live roster, SIGTERM every settings-home "
-                    "process at nice != 0 (example-retrieval-repo serve lineage excluded), then boot the autolink launchd agent out "
+                    "process at nice != 0 (project-rag serve lineage excluded), then boot the autolink launchd agent out "
                     "and in so the messaging set relaunches at nice 0; no sudo")
     args = ap.parse_args(argv)
     if args.undo is not None:
@@ -6312,7 +6313,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     launcher_stale = [(p, r) for p, r in unupgraded if p == launcher_path]
     unupgraded = [(p, r) for p, r in unupgraded if p != launcher_path]
     for path, reason in launcher_stale:
-        print(f"STALE: {path}: {reason}; replace with: {sys.executable} {Path(engine_root) / 'scripts' / 'setup.py'} --i-am-agent --warm on", file=out)
+        print(f"STALE: {path}: {reason}; replace with: agent-klabauter install", file=out)
     for path, reason in unupgraded:
         print(f"REFUSE: {path}: {reason}; this installer cannot upgrade that copy, replace it from the engine source", file=out)
     if want_agy:

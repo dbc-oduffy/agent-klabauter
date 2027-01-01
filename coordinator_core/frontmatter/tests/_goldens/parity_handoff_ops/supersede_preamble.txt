@@ -1,4 +1,4 @@
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 title: Parity Preamble Handoff

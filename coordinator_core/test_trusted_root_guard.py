@@ -387,7 +387,7 @@ def test_fail_loud_diagnostics_show_empty_anchor_and_caveat_override(capsys: pyt
     assert "content_root resolved to:" in err
     assert "agent_klabauter_root resolved to:" in err
     assert "registry repos.content_root" in err
-    assert "scripts/setup.py" in err
+    assert "agent-klabauter install" in err
     assert "COORDINATOR_PLUGIN_ROOT_TRUSTED=1 would mask it" in err
 
 

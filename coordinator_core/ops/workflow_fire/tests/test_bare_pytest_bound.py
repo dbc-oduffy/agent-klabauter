@@ -1,4 +1,4 @@
-"""A bare `pytest` command word resolves from PATH to an arbitrary interpreter (witness: `no module example_retrieval_repo_core`);
+"""A bare `pytest` command word resolves from PATH to an arbitrary interpreter (witness: `no module project_rag_core`);
 delivery binds it to the stamped interpreter. The wrapper bootstrap carries COORDINATOR_ENGINE_ROOT."""
 from __future__ import annotations
 

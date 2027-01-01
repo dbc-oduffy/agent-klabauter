@@ -91,14 +91,14 @@ def test_block_of_the_single_server_is_rewritten_in_place(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("body", [f'url = "{BASE}"\n', 'url = "http://elsewhere/mcp"\n', 'command = "project-rag"\nargs = ["serve"]\n'])
-def test_foreign_example_retrieval_repo_entry_stays_beside_the_new_block_with_a_note(tmp_path: Path, body: str) -> None:
+def test_foreign_project_rag_entry_stays_beside_the_new_block_with_a_note(tmp_path: Path, body: str) -> None:
     cfg = _cfg(tmp_path)
     cfg.parent.mkdir(parents=True)
     original = f"[mcp_servers.project-rag]\n{body}"
     cfg.write_text(original)
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_WRITTEN
-    assert len(r.notes) == 1 and "example-retrieval-repo entry left in place" in r.notes[0]
+    assert len(r.notes) == 1 and "project-rag entry left in place" in r.notes[0]
     assert cfg.read_text() == f"{original}\n{hic.render_block(BASE)}"
 
 

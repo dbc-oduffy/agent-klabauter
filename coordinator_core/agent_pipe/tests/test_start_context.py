@@ -119,7 +119,7 @@ def test_vibe_argv_per_profile(profile, argv):
     assert reduction("mistral", profile) == argv
 
 
-def test_vibe_read_and_code_keep_the_example_retrieval_repo_tools_the_stage_calls():
+def test_vibe_read_and_code_keep_the_project_rag_tools_the_stage_calls():
     for profile in ("read", "code"):
         assert "re:^project_rag.*" in reduction("vibe", profile)
     assert "re:^project_rag.*" not in reduction("vibe", "relay")
@@ -198,8 +198,8 @@ def test_lookups_spawn_nothing_and_read_no_file(monkeypatch):
                 depth_reduction(family, profile, tier)
                 depth_reduction_env(family, profile, tier)
     for profile in start_context.PROFILES:
-        agy_omits_mcp(profile, has_example_retrieval_repo=True)
-        agy_omits_mcp(profile, has_example_retrieval_repo=False)
+        agy_omits_mcp(profile, has_project_rag=True)
+        agy_omits_mcp(profile, has_project_rag=False)
 
 
 def test_unknown_family_and_profile_are_refused():
@@ -249,7 +249,7 @@ def test_every_measured_flag_appears_in_flags_json_with_a_positive_saving(family
             used |= _units(depth_reduction(family, profile, tier))
             used |= {f"{k}={v}" for k, v in depth_reduction_env(family, profile, tier)}
     if family == "mistral":
-        # The split servers' patterns grant what the measured example_retrieval_repo one grants; they reduce nothing themselves.
+        # The split servers' patterns grant what the measured project_rag one grants; they reduce nothing themselves.
         assert "--enabled-tools re:^project_rag.*" in saved
         used -= {f"--enabled-tools re:^{name.replace('-', '_')}.*" for name in LOOKUP_SERVERS}
     assert used
@@ -298,7 +298,7 @@ def test_agy_lean_home_omissions_and_unreducible_note():
     assert "mcp_config.json" in note
 
 
-@pytest.mark.parametrize("profile, has_example_retrieval_repo, expected", [
+@pytest.mark.parametrize("profile, has_project_rag, expected", [
     ("relay", True, True),
     ("relay", False, True),
     ("read", True, False),
@@ -306,14 +306,14 @@ def test_agy_lean_home_omissions_and_unreducible_note():
     ("code", True, False),
     ("code", False, True),
 ])
-def test_agy_omits_mcp_matrix(profile, has_example_retrieval_repo, expected):
-    assert agy_omits_mcp(profile, has_example_retrieval_repo=has_example_retrieval_repo) is expected
+def test_agy_omits_mcp_matrix(profile, has_project_rag, expected):
+    assert agy_omits_mcp(profile, has_project_rag=has_project_rag) is expected
 
 
 @pytest.mark.parametrize("bad_profile", ("admin", "", "none"))
 def test_agy_omits_mcp_refuses_unknown_profile(bad_profile):
     with pytest.raises(ValueError, match="profile"):
-        agy_omits_mcp(bad_profile, has_example_retrieval_repo=True)
+        agy_omits_mcp(bad_profile, has_project_rag=True)
 
 
 @pytest.mark.parametrize("family", ("vibe", "mistral"))

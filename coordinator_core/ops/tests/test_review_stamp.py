@@ -166,7 +166,7 @@ def test_mint_finds_an_inline_review_line_outside_the_trailer_block(tmp_path: Pa
 
 
 def test_mint_falls_back_to_receipt_session_id_when_sidecar_has_no_plan_id(tmp_path: Path) -> None:
-    """example-retrieval-repo cc6525cf0 repair path: a commit landed by the pre-fix
+    """project-rag cc6525cf0 repair path: a commit landed by the pre-fix
     engine carries an integration sidecar with NO `plan_id` at all. `mint`
     still resolves it via the plan's own `<stem>.workflow.mjs.emitted.json`
     receipt's `session_id`, joined against the sidecar's `lead_session_id`."""
@@ -724,7 +724,7 @@ def test_mint_repair_without_a_prep_sidecar_names_its_producer(tmp_path: Path) -
 
 
 def test_mint_repair_builds_record_when_no_sidecar_resolves_at_all(tmp_path: Path) -> None:
-    """example-retrieval-repo-shaped case (cc6525cf0, trailer `applies None`): no
+    """project-rag-shaped case (cc6525cf0, trailer `applies None`): no
     sidecar resolves for the stem at all. `--repair` falls back to the
     plan's own emit-receipt session_id to find the terminal commit, then
     the same prep/wave discovery as above."""

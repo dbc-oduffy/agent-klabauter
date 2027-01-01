@@ -6,8 +6,8 @@
  *
  * args contract:
  *   repoRoot: string          ABSOLUTE, REQUIRED; every brief anchors repo-relative paths here.
- *   ragRepo: string | null    OPTIONAL example-retrieval-repo repository id; omit for the repoRoot basename, null for an unindexed checkout.
- *   rag_health: boolean       OPTIONAL. false = example-retrieval-repo down or stalled: pre-vets skipped, every baton goes to full review.
+ *   ragRepo: string | null    OPTIONAL project-rag repository id; omit for the repoRoot basename, null for an unindexed checkout.
+ *   rag_health: boolean       OPTIONAL. false = project-rag down or stalled: pre-vets skipped, every baton goes to full review.
  *   waveIndex: number         0 is the ungated wave.
  *   trailDir: string          ABSOLUTE; every agent writes its sidecar here.
  *   provisionSidecarCli: string  REQUIRED; resolved absolute `provision-sidecar` invocation.
@@ -1048,7 +1048,7 @@ Write only the pre-vet sidecar.
 
 ${task}
 
-Every example-retrieval-repo call (\`search\`, \`symbol\`, \`read\`; load each with
+Every project-rag call (\`search\`, \`symbol\`, \`read\`; load each with
 ToolSearch \`select:mcp__this-repo__<name>\` first (or on Agy, read \`<appDataDir>/mcp/this-repo/<tool>.json\` and call \`call_mcp_tool\`)) MUST pass \`repo="${RAG_REPO}"\`. If the service rejects
 that repository as unknown, stop the lookups and return \`ragOk: false\`, \`escalate: true\` with the reason.
 

@@ -12,8 +12,8 @@ archived-memo.schema.json, consumed by agents and coordinator-content-repo's rou
 — so they are in scope for that discriminator.
 
 Investigation for this chunk (C7c) found no navigation prose: the handful of
-`coordinator-content-repo` / `example-retrieval-repo` mentions inside description strings were
-historical attribution ("example-retrieval-repo-em's inbox-blitz proposal", "DoE-
+`coordinator-content-repo` / `project-rag` mentions inside description strings were
+historical attribution ("project-rag-em's inbox-blitz proposal", "DoE-
 claude-local extension") or `repos.<key>` functional-identifier examples,
 never a "go read <repo>" instruction. A follow-up EM ruling overrode that
 disposition: this module's emitted JSON is a row in a later chunk's

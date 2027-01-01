@@ -334,7 +334,7 @@ def test_await_admission_stale_verdict_one_verdict_one_spawn_across_polls(monkey
     assert record["freshness"] == {
         "state": "stale",
         "refresh_queued": True,
-        "message": "example-retrieval-repo index stale; refresh queued",
+        "message": "project-rag index stale; refresh queued",
     }
 
 

@@ -3,12 +3,12 @@
 Returns one verdict per precondition check the plugin's ``skill-preconditions.yaml``
 registers for a skill. The one check shape the yaml carries is a cache read: the
 check's ``reads_cache`` file (relative to the repo root, written by the async
-SessionStart freshness leg) holds a example-retrieval-repo verdict and a ``checked_epoch``.
+SessionStart freshness leg) holds a project-rag verdict and a ``checked_epoch``.
 
 Invariants:
   * Read-only: no process is spawned, no refresh is queued, no file is written.
     ``fallback_command`` is never run; ``on_stale`` is reported, never actuated.
-  * Verdicts: ``not_applicable`` (the repo has no registered example-retrieval-repo slug),
+  * Verdicts: ``not_applicable`` (the repo has no registered project-rag slug),
     ``absent`` (no readable cache, or the cached verdict is absent), ``stale``
     (cache older than ``max_age_hours``, or a verdict that is not ``current``),
     ``fresh``, and ``unsupported`` for a check outside the cache-read shape.

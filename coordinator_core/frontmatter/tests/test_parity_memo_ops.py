@@ -237,7 +237,7 @@ created: 2026-06-01
 
 # Fresh memo with HTML-comment preamble (installer-seeded baton shape).
 _PREAMBLE_MEMO = """\
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 kind: fyi
@@ -250,7 +250,7 @@ created: 2026-06-01
 
 # In-progress memo with HTML-comment preamble.
 _IN_PROGRESS_PREAMBLE_MEMO = """\
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 kind: fyi
@@ -692,7 +692,7 @@ class TestClaimParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         _assert_oracle_parity(js_content, py_content, "claim preamble")
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
         assert "<!-- generated: 2026-01-01 -->" in py_content
 
 
@@ -878,7 +878,7 @@ class TestActionParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         _assert_oracle_parity(js_content, py_content, "action preamble")
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
 
     def test_action_all_digit_realized_by_quoted(self, tmp_path):
         """realized_by='12345678' (all digits, valid hex SHA) is QUOTED in both paths.
@@ -1271,7 +1271,7 @@ class TestReleaseParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         _assert_oracle_parity(js_content, py_content, "release preamble")
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
 
 
 # ---------------------------------------------------------------------------

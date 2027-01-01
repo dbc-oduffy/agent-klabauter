@@ -20,7 +20,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def _seed_prior_reply_row(sender_repo: Path, *, in_reply_to: str, sent_by: str):
     _write_sent_records(sender_repo, [{
         "sent_at": "2026-09-11T10:00:00Z",
-        "to": "example-retrieval-repo-em",
+        "to": "project-rag-em",
         "topic": "the-original-topic",
         "kind": "ask",
         "summary": "the earlier reply",
@@ -42,7 +42,7 @@ def _write_reply_draft(sender_repo: Path, topic: str, *, in_reply_to, sent_by: s
         "---\n"
         'title: "A reply"\n'
         'from: "agent-klabauter-engine"\n'
-        'to: "example-retrieval-repo-em"\n'
+        'to: "project-rag-em"\n'
         "created: 2026-09-11\n"
         "status: draft\n"
         "delivery_mode: receiver-repo\n"

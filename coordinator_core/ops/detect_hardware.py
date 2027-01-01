@@ -218,7 +218,7 @@ def _detect_gpu_windows() -> Tuple[Optional[str], Optional[int]]:
     adapter the registry happened to enumerate first. On a laptop or a desktop
     with an iGPU that is the INTEGRATED adapter — on the reference box it
     reported `Intel(R) Graphics` / 2GB while an `NVIDIA GeForce RTX 5070 Ti`
-    with 16GB sat at the next index. Example-retrieval-repo's embed sidecar sizes itself
+    with 16GB sat at the next index. project-rag's embed sidecar sizes itself
     off `hardware.vram_gb`, so first-found silently provisions the whole fleet
     against the weakest adapter on the machine. Enumeration order is not a
     capability ranking; do not restore `-First 1` semantics for oracle parity.

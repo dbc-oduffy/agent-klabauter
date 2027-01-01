@@ -2,7 +2,7 @@
 
 Thoroughness is mechanical, not trusted: every claim must carry one cell per
 always-on corpus, the improvement queue must be enumerated, and plan code
-anchors must be checked through example-retrieval-repo (or the gap named). A hole is a
+anchors must be checked through project-rag (or the gap named). A hole is a
 refusal naming the missing cell. Pure functions over the caller's text.
 """
 from __future__ import annotations
@@ -149,7 +149,7 @@ def _check_queue(log: dict[str, Any], errors: list[str]) -> None:
 
 
 def _is_rag_tool(tool: str) -> bool:
-    """True for a example-retrieval-repo tool by its bare name, or a tool of the servers it is split into by either name."""
+    """True for a project-rag tool by its bare name, or a tool of the servers it is split into by either name."""
     server, bare = split_tool(tool) or (None, tool)
     return tool.startswith(RAG_TOOL_PREFIX) or (server != RAG_SERVER and bare in SPLIT_TOOLS)
 
@@ -178,7 +178,7 @@ def _check_anchors(log: dict[str, Any], plan_text: str | None, errors: list[str]
         logged = " ".join(str(ck.get("anchor", "")) for ck in checks if isinstance(ck, dict))
         absent = [a for a in wanted if a not in logged]
         if absent:
-            errors.append(f"plan code anchors not checked via example-retrieval-repo: {', '.join(absent[:5])}")
+            errors.append(f"plan code anchors not checked via project-rag: {', '.join(absent[:5])}")
     elif status in ("none", "unavailable"):
         if not _named_reason(ca.get("reason")):
             errors.append(f"code_anchors {status} without a named reason")

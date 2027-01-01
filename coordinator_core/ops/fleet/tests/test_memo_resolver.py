@@ -216,11 +216,11 @@ class TestRegistryHomeHonorsMachineLocalImpl:
         monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
 
         impl_script = self._make_mocked_settings_home(
-            tmp_path, 'schema = 1\n"repos.project_rag" = "/abs/path/to/example-retrieval-repo"\n'
+            tmp_path, 'schema = 1\n"repos.project_rag" = "/abs/path/to/project-rag"\n'
         )
         monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl_script))
 
-        assert read_registry_repos() == {"repos.project_rag": "/abs/path/to/example-retrieval-repo"}
+        assert read_registry_repos() == {"repos.project_rag": "/abs/path/to/project-rag"}
 
     def test_read_publish_mirrors_honors_machine_local_impl_override(self, tmp_path, monkeypatch):
         unrelated_home = tmp_path / "unrelated-claude-home"
@@ -436,7 +436,7 @@ class TestSuggestNearestReceiver:
     def test_agent_klabauter_em_suggests_agent_klabauter_em(self):
         all_repos = {
             "repos.agent_klabauter": "/abs/path/to/agent-klabauter",
-            "repos.project_rag": "/abs/path/to/example-retrieval-repo",
+            "repos.project_rag": "/abs/path/to/project-rag",
         }
 
         suggestion = suggest_nearest_receiver("agent-klabauter-em", all_repos)
@@ -447,7 +447,7 @@ class TestSuggestNearestReceiver:
         assert suggest_nearest_receiver("anything-em", {}) is None
 
     def test_wildly_unrelated_id_returns_none(self):
-        all_repos = {"repos.project_rag": "/abs/path/to/example-retrieval-repo"}
+        all_repos = {"repos.project_rag": "/abs/path/to/project-rag"}
 
         suggestion = suggest_nearest_receiver("xyz-completely-unrelated-zzz", all_repos)
 
@@ -549,7 +549,7 @@ class TestCanonicalReceiverId:
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         self._make_manifest(tmp_path, claude_home, central_ids=[_DOE_EM])
 
-        assert canonical_receiver_id("example-retrieval-repo-em") == "example-retrieval-repo-em"
+        assert canonical_receiver_id("project-rag-em") == "project-rag-em"
 
     def test_manifest_absent_is_passthrough_noop(self, tmp_path, monkeypatch):
         missing_home = tmp_path / "no-content-root-home"
@@ -557,7 +557,7 @@ class TestCanonicalReceiverId:
         monkeypatch.setenv("CLAUDE_HOME", str(missing_home))
 
         assert canonical_receiver_id("claude-central-em") == "claude-central-em"
-        assert canonical_receiver_id("  Example-Retrieval-Repo-EM  ") == "example-retrieval-repo-em"
+        assert canonical_receiver_id("  Project-Rag-EM  ") == "project-rag-em"
 
     def test_ambiguous_central_ids_raises(self, tmp_path, monkeypatch):
         claude_home = _make_claude_home(
@@ -939,7 +939,7 @@ class TestReceiverCheckoutDefect:
         repo.mkdir()
         (repo / ".git").mkdir()
         assert receiver_checkout_defect(repo) is None
-        assert undeliverable_checkout_refusal("example-retrieval-repo-em", repo) is None
+        assert undeliverable_checkout_refusal("project-rag-em", repo) is None
 
     def test_flat_plugin_manifest_marker_is_publish_mirror(self, tmp_path):
         repo = tmp_path / "coordinator-claude"
@@ -985,7 +985,7 @@ class TestExplicitGitRepoReceiver:
     def test_em_id_is_never_read_as_a_path(self):
         from coordinator_core.ops.fleet._memo_resolver import explicit_git_repo_path
 
-        assert explicit_git_repo_path("example-retrieval-repo-em") is None
+        assert explicit_git_repo_path("project-rag-em") is None
 
 
 class TestUnregisteredSelfIdentityIsItsOwnLowercaseName:

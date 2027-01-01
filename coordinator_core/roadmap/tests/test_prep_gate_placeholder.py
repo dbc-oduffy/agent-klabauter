@@ -195,7 +195,7 @@ def test_every_path_the_refusal_names_resolves_from_where_its_reader_stands() ->
     claim the message makes. `plan.prep_gate` emits this message into whatever repo
     is being gated, so the bare relative literal it used to carry —
     `coordinator/bin/mise-prep-upgrade.py` — resolved against THAT repo, where it
-    does not exist. Measured on example-retrieval-repo-ue-addon: every NOT-PREPPED verdict the
+    does not exist. Measured on project-rag-ue-addon: every NOT-PREPPED verdict the
     op returned named a file absent from the repo it was talking about, while
     coordinator-claude's own `mise-prep-gate.py` CLI printed a resolved absolute
     path for the same plan and the same verdict. One bar, two doors, two answers.

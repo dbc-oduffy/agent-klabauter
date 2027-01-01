@@ -21,7 +21,7 @@ def _ctx(envelope: dict) -> str:
     return (envelope.get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
-def test_a_marked_worker_gets_no_example_retrieval_repo_advice(indexed_repo, monkeypatch) -> None:
+def test_a_marked_worker_gets_no_project_rag_advice(indexed_repo, monkeypatch) -> None:
     from coordinator_core.hooks import guard_engine_corpus_only as guard
 
     sid = str(uuid.uuid4())
@@ -168,7 +168,7 @@ def test_the_door_saves_the_session_record(indexed_repo, tmp_path: Path) -> None
     assert etc.load_state(etc.state_path(str(indexed_repo), sid), transcript)["turns"] == 1
 
 
-def test_launch_record_failure_keeps_example_retrieval_repo_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_launch_record_failure_keeps_project_rag_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(params):
         raise RuntimeError("x")
 

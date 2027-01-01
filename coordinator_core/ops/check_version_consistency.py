@@ -25,7 +25,7 @@ the flat OSS publish-repo layout (repo root). Auto-discovers the bundle root.
 
 Caller identity (P124-C1): with no `--root`, this gate no longer assumes its
 caller HOLDS the agent-coordinator bundle just because a marketplace.json
-happens to sit somewhere under it — example-retrieval-repo's own root marketplace.json
+happens to sit somewhere under it — project-rag's own root marketplace.json
 (name "project-rag") is not the subject. `--repo-root <dir>` names the repo
 being closed (default: the caller's cwd, via git toplevel, same as before);
 every non-`--root` discovery rung is rooted at THAT value only, never cwd

@@ -13,7 +13,7 @@ ever spawned.
 
 Negative-spec: does NOT assert anything about the installed `post-commit`
 git hook shim (`ensure_post_commit_hook`) -- that is a SEPARATE route to
-the same `hooks/auto_push.py` module, out of this chunk's scope (C6 touches
+a push, out of this chunk's scope (C6 touches
 only the engine's own in-process replay call, not the on-disk hook script).
 A real `git commit` in this test would still fire that hook if one were
 installed; the fixtures below never install one, so the only spawn path

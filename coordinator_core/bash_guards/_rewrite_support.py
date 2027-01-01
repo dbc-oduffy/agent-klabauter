@@ -152,20 +152,20 @@ def _ready(text: str) -> Any:
     return ReadyCommand(text=text)
 
 
-_EXAMPLE_RETRIEVAL_REPO_HINT = (
+_PROJECT_RAG_HINT = (
     "project-rag: use its search, symbol and reference lookups (via ToolSearch) "
     "for content lookups; grep is fine for literal text."
 )
 
 
-def _example_retrieval_repo_hint(payload: Optional[Dict[str, Any]] = None) -> str:
-    """The example-retrieval-repo recommendation sentence when a local signal shows the payload's
+def _project_rag_hint(payload: Optional[Dict[str, Any]] = None) -> str:
+    """The project-rag recommendation sentence when a local signal shows the payload's
     repo is served, else ''. File read only; never raises."""
     try:
         from coordinator_core.bash_guards._rag_serving import serves_repo
 
         cwd = (payload or {}).get("cwd") or None
-        return _EXAMPLE_RETRIEVAL_REPO_HINT if serves_repo(cwd) else ""
+        return _PROJECT_RAG_HINT if serves_repo(cwd) else ""
     except Exception:  # noqa: BLE001 -- a recommendation never turns a bug into a failure
         return ""
 

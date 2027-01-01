@@ -118,8 +118,8 @@ def context(payload, env, *, plugin_root=None, observed=None, probe=None, family
     route = None
     if adapter.is_unreal(payload):
         if probe is None:
-            from coordinator_core.host_hooks.ue_route import probe_example_retrieval_repo
-            probe = probe_example_retrieval_repo
+            from coordinator_core.host_hooks.ue_route import probe_project_rag
+            probe = probe_project_rag
         route = probe()
     text = adapter.render_context(payload, role, route)
     if isinstance(route, dict) and route.get("verdict") == "unverified":

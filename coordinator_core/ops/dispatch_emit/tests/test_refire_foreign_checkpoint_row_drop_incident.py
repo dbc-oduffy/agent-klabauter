@@ -1,4 +1,4 @@
-"""example-retrieval-repo d5aca3: another plan's checkpoint and another run's halt record touched fix rows' shared
+"""project-rag d5aca3: another plan's checkpoint and another run's halt record touched fix rows' shared
 writes, so a refire credited them as landed and staged only the test rows."""
 
 from __future__ import annotations

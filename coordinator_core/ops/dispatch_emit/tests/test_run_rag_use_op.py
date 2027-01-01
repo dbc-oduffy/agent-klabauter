@@ -248,7 +248,7 @@ def test_outage_phrase_in_final_report_halts_and_plain_text_does_not(env, monkey
     _report(env, "a1", "Done.\nproject-rag was fine; the build was slow")
     assert "halted_by" not in env()
     for benign in (
-        "example-retrieval-repo worked, retry after it timed out once",
+        "project-rag worked, retry after it timed out once",
         "project-rag was not down",
         "project-rag server wasn't unreachable",
         "no project-rag outage",

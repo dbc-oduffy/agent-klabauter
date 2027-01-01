@@ -92,7 +92,7 @@ def plugin_home(tmp_path: Path) -> Path:
     )
 
     manifest_install_root = tmp_path / "manifest-installs" / "project-rag"
-    _write_agent_md(manifest_install_root / "plugin" / "agents" / "example-retrieval-repo-researcher.md", "example-retrieval-repo-researcher")
+    _write_agent_md(manifest_install_root / "plugin" / "agents" / "project-rag-researcher.md", "project-rag-researcher")
     plugins.mkdir(parents=True, exist_ok=True)
     (plugins / "installed_plugins.json").write_text(
         json.dumps(
@@ -229,7 +229,7 @@ def test_resolve_roster_unions_all_three_sources(content_root: Path, plugin_home
     assert "game-dev:staff-game-dev" in roster
     assert "feature-dev:code-explorer" in roster
     assert "agent-sdk-dev:sdk-reviewer" in roster
-    assert "example-retrieval-repo:example-retrieval-repo-researcher" in roster
+    assert "project-rag:project-rag-researcher" in roster
     assert "game-dev:deleted-ghost" not in roster
 
 
@@ -267,7 +267,7 @@ def test_marketplace_style_plugin_leg_alone(tmp_path: Path) -> None:
 def test_manifest_style_plugin_leg_with_plugin_subdir_nesting(tmp_path: Path) -> None:
     plugins_root = tmp_path / "home" / ".claude" / "plugins"
     install_root = tmp_path / "manifest-installs" / "project-rag"
-    _write_agent_md(install_root / "plugin" / "agents" / "example-retrieval-repo-researcher.md", "example-retrieval-repo-researcher")
+    _write_agent_md(install_root / "plugin" / "agents" / "project-rag-researcher.md", "project-rag-researcher")
     plugins_root.mkdir(parents=True, exist_ok=True)
     (plugins_root / "installed_plugins.json").write_text(
         json.dumps(
@@ -281,7 +281,7 @@ def test_manifest_style_plugin_leg_with_plugin_subdir_nesting(tmp_path: Path) ->
         encoding="utf-8",
     )
     names = mod._manifest_style_plugin_roster(plugins_root)
-    assert "example-retrieval-repo:example-retrieval-repo-researcher" in names
+    assert "project-rag:project-rag-researcher" in names
 
 
 def test_manifest_style_plugin_leg_malformed_json_degrades_to_empty(tmp_path: Path) -> None:
@@ -558,7 +558,7 @@ def test_fixture_roster_allows_harness_builtins_and_regression_plugin_types(
     assert roster is not None
     for expected in ("Explore", "Plan", "general-purpose"):
         assert expected in roster, f"{expected!r} missing from roster — three-source union regressed"
-    assert "example-retrieval-repo:example-retrieval-repo-researcher" in roster
+    assert "project-rag:project-rag-researcher" in roster
     assert "feature-dev:code-explorer" in roster
 
 
@@ -572,7 +572,7 @@ def test_fixture_roster_allows_via_check_not_just_resolve_roster(
         "Explore",
         "Plan",
         "general-purpose",
-        "example-retrieval-repo:example-retrieval-repo-researcher",
+        "project-rag:project-rag-researcher",
         "feature-dev:code-explorer",
     ):
         envelope = mod.check(_agent_payload(subagent_type))
@@ -732,7 +732,7 @@ def test_lazy_agent_definitions_match_the_installed_catalog(plugin_home, content
     plugins = plugin_home / ".claude" / "plugins"
     manifest_agents = tmp_path / "manifest-installs" / "project-rag" / "plugin" / "agents"
     repo_agents = plugins / "external-repo" / "project-rag" / "agents"
-    _write_agent_md(repo_agents / "example-retrieval-repo-researcher.md", "lower-precedence")
+    _write_agent_md(repo_agents / "project-rag-researcher.md", "lower-precedence")
     _write_agent_md(repo_agents / "fallback.md", "fallback")
     _write_agent_md(manifest_agents / "fallback.md", "unparseable")
     (manifest_agents / "fallback.md").write_text("---\nname: [broken\n---\n", encoding="utf-8")
@@ -744,8 +744,8 @@ def test_lazy_agent_definitions_match_the_installed_catalog(plugin_home, content
     lookup = mod.AgentDefinitionLookup(**options)
     installed = mod._load_plugin_roster(str(plugin_home)) | exhaustive.keys()
     assert {key: lookup.get(key) for key in installed} == {key: exhaustive.get(key) for key in installed}
-    assert lookup.get("example-retrieval-repo:example-retrieval-repo-researcher")["name"] == "example-retrieval-repo-researcher"
-    assert lookup.get("example-retrieval-repo:fallback")["name"] == "fallback"
+    assert lookup.get("project-rag:project-rag-researcher")["name"] == "project-rag-researcher"
+    assert lookup.get("project-rag:fallback")["name"] == "fallback"
     assert lookup.get("coordinator:alias")["name"] == "alias"
     assert lookup.get("uninstalled:missing") is None
 

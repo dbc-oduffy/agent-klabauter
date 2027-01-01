@@ -78,7 +78,7 @@ MATCHERS = COMMAND_TOOL_NAMES
 GENERATES: List[str] = []
 
 _LOG_CMD_CHARS = 120
-_SETUP_REMEDY = "The box owner runs scripts/setup.py"
+_SETUP_REMEDY = "The box owner runs agent-klabauter install"
 _RETRY_READING = "Retry once the host reading recovers"
 
 
@@ -280,7 +280,7 @@ def _route(report_what: str, authorize_what: str) -> Any:
 
 
 def _setup_route() -> Any:
-    return _route("the unconfigured heavy_admission keys", "the box owner running scripts/setup.py")
+    return _route("the unconfigured heavy_admission keys", "the box owner running agent-klabauter install")
 
 
 def _payload_pid(payload: Mapping[str, Any]) -> Optional[int]:

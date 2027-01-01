@@ -47,7 +47,7 @@ def test_default_call_addresses_a_muse_session_through_its_face_on_disk(
     from coordinator_core.session import host_session_registry
 
     muse_sid = "01a22ec5-b07c-7e63-881d-401b33de3e2a"
-    name = "example-retrieval-repo-muse-mac-mini-loc-3"
+    name = "project-rag-muse-mac-mini-loc-3"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(hr.socket, "gethostname", lambda: "Mac-mini.local")

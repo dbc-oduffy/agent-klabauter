@@ -16,7 +16,7 @@ Agent-klabauter checks vendored-schema drift twice, against two different refere
     by the `agent-klabauter.schema.vendor_drift` doctor probe.
   * GATING tamper-check — `check_schema_drift(..., ref=<pinned SHA>)` against a
     per-schema pin in
-    `coordinator_core/frontmatter/tests/test_schema_validate.py::_QUEUE_SCHEMA_PINS`.
+    `crates/agent-klabauter-publish/data/schema-pins.txt::_QUEUE_SCHEMA_PINS`.
 
 Copying DoE's file in by hand satisfies the first and BREAKS the second. That is
 not hypothetical: on 2026-07-28 an installing agent followed the doctor probe's
@@ -135,13 +135,11 @@ from coordinator_core.frontmatter.schema_shape import (  # noqa: E402
 # ---------------------------------------------------------------------------
 _SCHEMAS_DIR = _REPO_ROOT / "coordinator_core" / "frontmatter" / "schemas"
 _DOE_SCHEMAS_REL = "coordinator/schemas"
-_PIN_REGISTRY_FILE = (
-    _REPO_ROOT / "coordinator_core" / "frontmatter" / "tests" / "test_schema_validate.py"
-)
+_PIN_REGISTRY_FILE = _REPO_ROOT / "crates" / "agent-klabauter-publish" / "data" / "schema-pins.txt"
 _PIN_REGISTRY_SYMBOL = "_QUEUE_SCHEMA_PINS"
 
-# `_rewrite_pin_registry` edits the pin registry inside a shared test module in place.
-MUTATES_APPEND = ["coordinator_core/frontmatter/tests/test_schema_validate.py"]
+# `_rewrite_pin_registry` edits the pin registry, which the native revendor shares, in place.
+MUTATES_APPEND = ["crates/agent-klabauter-publish/data/schema-pins.txt"]
 _SCHEMA_SUFFIX = ".schema.json"
 
 _GIT_TIMEOUT = 30
@@ -1234,7 +1232,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Why not `cp`: agent-klabauter checks vendored-schema drift twice — an ADVISORY check\n"
             "against DoE HEAD (the agent-klabauter.schema.vendor_drift doctor probe) and a GATING\n"
             "tamper-check against a per-schema pinned SHA in\n"
-            "coordinator_core/frontmatter/tests/test_schema_validate.py::_QUEUE_SCHEMA_PINS.\n"
+            "crates/agent-klabauter-publish/data/schema-pins.txt::_QUEUE_SCHEMA_PINS.\n"
             "Copying the file by hand satisfies the first and breaks the second.\n\n"
             "Examples:\n"
             "  # What is vendored, and how is each governed?\n"

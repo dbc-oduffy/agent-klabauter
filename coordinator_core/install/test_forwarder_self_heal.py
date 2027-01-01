@@ -523,7 +523,7 @@ class TestDriftedDoorIsRefreshedOncePerEngineStamp:
         second = capfd.readouterr().err
 
         assert len(calls) == 1 and calls[0][0] == self.NAME
-        assert first.count("[ADVISORY]") == 1 and "setup.py" in first
+        assert first.count("[ADVISORY]") == 1 and "agent-klabauter install" in first
         assert second == ""
 
     def test_a_new_engine_stamp_earns_a_fresh_attempt(self, tmp_path, monkeypatch):
@@ -545,6 +545,7 @@ class TestDriftedDoorIsRefreshedOncePerEngineStamp:
             raise SystemExit(1)
 
         monkeypatch.setattr("coordinator_core.install.substrate._cut_over_to_native_door", _exit)
+        monkeypatch.setattr("coordinator_core.install.door_install.install_door", lambda bin_dst, _root: bin_dst / "door")
 
         forwarder_self_heal.self_heal_forwarders()
         forwarder_self_heal.self_heal_forwarders()

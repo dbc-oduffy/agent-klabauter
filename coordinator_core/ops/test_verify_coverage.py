@@ -169,7 +169,7 @@ def test_subagent_builtin_harness_type_resolves(tmp_path: Path) -> None:
     # have no on-disk artifact by construction (harness-provided, not repo-authored)
     # and previously fell through resolve()'s bare-name agents lookup as orphans,
     # halting /update-docs in every consumer repo. See cross-repo/inbox/2026-08-06-
-    # example-retrieval-repo-em-verify-coverage-false-positive-orphans.md item 2.
+    # project-rag-em-verify-coverage-false-positive-orphans.md item 2.
     root = _scaffold(
         tmp_path,
         {"coordinator": {"skills": ["plan"]}},
@@ -327,7 +327,7 @@ def test_vendor_dir_excluded_from_sweep(tmp_path: Path) -> None:
 
 
 def test_docs_recovered_excluded_from_sweep(tmp_path: Path) -> None:
-    """cross-repo/archive/2026-08-16-example-retrieval-repo-em-ceremony-cli-defects-found-
+    """cross-repo/archive/2026-08-16-project-rag-em-ceremony-cli-defects-found-
     running-workweek-complete.md section 2: a recovered historical document
     names commands that genuinely existed when it was written, and rewriting it
     to name a live command falsifies the record. /update-docs Phase 11h2 HALTS

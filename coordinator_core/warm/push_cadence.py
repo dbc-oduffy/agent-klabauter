@@ -4,7 +4,7 @@ replaces the per-commit detached push.
 Spec backlink: docs/plans/2026-08-30-who-pushes-and-when.md § C4
 
 WHAT THIS REPLACES. `git_native`'s commit path used to spawn a fresh
-`python.exe` per commit (`hooks/auto_push.py::_detach_and_run`) to push the
+`python.exe` per commit to push the
 commit it just made. That per-commit detach is what C6/C7 delete; this
 module is the named, bounded guarantee that makes deleting it safe -- every
 commit still reaches the remote, just on a 600s cadence instead of
@@ -97,7 +97,7 @@ not be resurrected as an arbitration mechanism. A second concurrent
 sweeper DECLINES (returns without pushing) rather than racing.
 
 FEEDS THE FAILURE DETECTOR. `push_with_retry`/`push_outstanding` never call
-`auto_push.log_failure` -- that file's only two writers sit on the path
+`push_policy.log_failure` -- that file's only two writers sit on the path
 C6/C7 delete, and the Stop-time push-failure detector
 (`runtime-tripwire-em-check.py::_check_push_failures`, coordinator-content-repo) reads
 `.git/push-failures.log` written only by `log_failure`. A declined/failed
@@ -139,7 +139,7 @@ from coordinator_core.git.git_state import head_branch, head_sha
 from coordinator_core.git.git_objects import cas_ref
 from coordinator_core.git.git_objects import read_ref_loose_or_packed as _ref_sha
 from coordinator_core.git.run import run_git
-from coordinator_core.hooks.auto_push import branch_gate, log_failure
+from coordinator_core.git.push_policy import branch_gate, log_failure
 from coordinator_core.ops.ceremony.git_native import push_refspec
 from coordinator_core.ops.ceremony.push import (
     CADENCE_PUSH_RETRY_BUDGET_SECS,
@@ -464,7 +464,7 @@ def _feed_failure_detector(repo_root: Union[str, Path], outcome, *, err_class: O
     # `outcome.attempts`, never a literal: this feed passed `1` for three
     # months, and `log_failure` writes that number into `.git/push-failures.log`
     # as `after <N>` -- which every reader takes as the ladder depth actually
-    # run. Example-retrieval-repo-em read `cadence-sweep/... after 1` beside
+    # run. project-rag-em read `cadence-sweep/... after 1` beside
     # `direct push/... after 3` and inferred an asymmetric one-attempt ladder on
     # this leg (memo 2026-08-30). There is no such asymmetry: this leg reaches
     # `push_with_retry` through `push_outstanding` with the same

@@ -289,7 +289,7 @@ def test_unresolved_reason_names_the_unresolved_inputs():
 # ---------------------------------------------------------------------------
 # `baton_count` — 2026-08-04 sizing (`state/sizings/2026-08-04-mise-run-
 # record-should-carry-baton-count.yaml`), source memo
-# `cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-partition-
+# `cross-repo/inbox/2026-08-04-project-rag-em-brightline-partition-
 # mandatory-does-not-halt.md`. `None` (every existing caller's implicit
 # default) must leave every row selection above byte-identical; a resolved
 # `>= 2` is a MULTIPLIER on the row-4 brightline, never a forced partition,
@@ -1388,8 +1388,8 @@ def test_measure_session_review_scale_inputs_still_misattributes_untouch_claimed
 
 # ---------------------------------------------------------------------------
 # 2026-08-20 — the doc-only close stops routing through a PM waiver.
-# Source: cross-repo/inbox/2026-08-20-example-retrieval-repo-em-review-gate-doc-only-em-
-# discretion.md (example-retrieval-repo-em, PM-endorsed). The reported defect: one
+# Source: cross-repo/inbox/2026-08-20-project-rag-em-review-gate-doc-only-em-
+# discretion.md (project-rag-em, PM-endorsed). The reported defect: one
 # `workstream-complete-assemble` invocation produced two contradictory
 # verdicts over the same 16 commits — `review-brightline-gate` printed
 # `loc=0 VERDICT=single-reviewer-ok` (prose filtered out) while

@@ -113,7 +113,7 @@ def size_misaligned(em_size: Optional[str], engine_tshirt: str) -> bool:
 
 HALT_SPLIT = "split"
 
-#: The docs-checker cited a example-retrieval-repo or live-editor call the run's transcripts do not show.
+#: The docs-checker cited a project-rag or live-editor call the run's transcripts do not show.
 HALT_CITATION_UNBACKED = "citation_unbacked"
 HALT_RESEARCH = "research"
 #: A plugin-declared research-belt agent (pre-planning or end-of-run) matched the run and could not do its job.
@@ -131,7 +131,7 @@ BELT_CAUSE_DECLARATION_MISSING = "declaration_missing"
 BELT_CAUSE_ALIGNMENT_FINDING = "alignment_finding"
 #: A UE-repo thin or knowledge_gap halt whose research-found envelope does not prove the UE bands were searched.
 BELT_CAUSE_UE_BANDS_UNSEARCHED = "ue_bands_unsearched"
-#: A skip, not a halt cause (so not in `BELT_CAUSES`): a provider's example-retrieval-repo index was degraded, its owed basis is waived and a thin row stands in.
+#: A skip, not a halt cause (so not in `BELT_CAUSES`): a provider's project-rag index was degraded, its owed basis is waived and a thin row stands in.
 BELT_SKIP_RAG_DEGRADED = "rag_degraded"
 #: Skips, not halt causes: a provider wrote no found file (a thin row stands in), and open commissions over a thin corpus became thin rows.
 BELT_SKIP_FOUND_MISSING = "found_missing"

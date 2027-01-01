@@ -643,7 +643,7 @@ def test_run_with_stale_owning_workflow_journal_is_still_reaped(bare, tmp_path, 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_run_ids_filter_reaps_only_the_named_run(repo):
-    """example-retrieval-repo-8f 2026-11-01: a run_ids filter was ignored and the dry run listed the whole sweep."""
+    """project-rag-8f 2026-11-01: a run_ids filter was ignored and the dry run listed the whole sweep."""
     out = _reap(repo, dry_run=True, run_ids=[STALE])
     assert out["reaped"] == [STALE]
     assert all(s["run_id"] != STALE2 for s in out["skipped"])

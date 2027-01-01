@@ -346,10 +346,10 @@ GENERATES_EXTERNAL = True
 #
 # MINOR, not MAJOR: `category` is nullable and both vendored readers are
 # same-major-forward-tolerant (example-cockpit-repo `checkSchemaVersion()`,
-# example-retrieval-repo `_check_schema_version()`), so no consumer throws on the bump
+# project-rag `_check_schema_version()`), so no consumer throws on the bump
 # itself. The live risk is not crash-safety but ordering — cockpit's generated
 # reader is `.strict()` over the closed three-member enum, so a producer
-# emitting `first_party` before cockpit and example-retrieval-repo re-vendor quarantines
+# emitting `first_party` before cockpit and project-rag re-vendor quarantines
 # every such row per-row, silently, with both suites green. Hence D21's tiered
 # arm protocol: DoE lands the bundle and sends re-vendor memos BEFORE
 # example-market-data-repo begins emitting the member.
@@ -558,7 +558,14 @@ GENERATES_EXTERNAL = True
 # `scope` (`repo` | `machine`). `review-trail.workstream` gains a description; its shape is
 # unchanged. Expected red window: `ops/emit/tests/test_vendor_pin_version_consistency.py` and
 # `test_committed_emit_drift.py` until DoE regenerates the bundle at 4.18.0 and agent-klabauter re-vendors.
-CONTRACT_VERSION = "4.18.0"
+#
+# PATCH bump 4.18.0 -> 4.18.1: description texts only, no field, type, enum or required list
+# changed. Texts that named our repositories now name roles or made-up examples, because the publish
+# step replaces such names and the published emitter then writes other bytes than this one.
+# Expected red window: `ops/emit/tests/test_vendor_pin_version_consistency.py`,
+# `test_committed_emit_drift.py` and any emit path reaching `validate.assert_version_consistency`,
+# until DoE regenerates the bundle at 4.18.1 and agent-klabauter re-vendors.
+CONTRACT_VERSION = "4.18.1"
 
 # ---------------------------------------------------------------------------
 # ProvenanceEnvelope conditional injection — ported verbatim from

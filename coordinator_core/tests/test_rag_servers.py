@@ -78,7 +78,7 @@ def test_the_codex_bridge_sends_every_server_s_results_to_the_engine():
 
 
 @pytest.mark.parametrize("module,constant", [
-    ("bash_guards._rewrite_support", "_EXAMPLE_RETRIEVAL_REPO_HINT"),
+    ("bash_guards._rewrite_support", "_PROJECT_RAG_HINT"),
     ("bash_guards.guard_recursive_grep_repo_root", "_ADVICE"),
     ("bash_guards.rewrite_repo_root_search", "ADVISORY"),
     ("hooks.guard_grep_tool_scope", "_DENY_TEXT"),

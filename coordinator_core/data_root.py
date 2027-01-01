@@ -49,6 +49,7 @@ Sibling:       coordinator/bin/lib/coordinator_data_root.py (bin/-side twin; the
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 try:
@@ -151,21 +152,92 @@ def data_root(dir_name: str) -> Path:
         f"{flat_candidate} (OSS-flat layout, not found)."
     )
 
-# `content_root_for` and its marker are
-# PURE, no-intra-package-import primitives, moved to a leaf module so any
-# `coordinator_core` module can import them at module level without risking
-# the cycle that used to force `resolve_coordinator_clone.py` to hand-expand
-# the join instead (findings 4, 8). Re-exported here so every existing
-# `from coordinator_core.data_root import content_root_for` (and
-# `FLAT_CONTENT_ROOT_MARKER`) keeps working unchanged. See
-# `coordinator_core/_content_root_primitive.py` for the implementation and the
-# full rationale.
-#
-# `resolved_content_root()` (the
-# no-arg convenience wrapper around this) is deleted: it had zero call sites
-# anywhere in the diff that introduced it, in either twin.
-from coordinator_core._content_root_primitive import (  # noqa: E402,F401
-    FLAT_CONTENT_ROOT_MARKER,
-    content_root_for,
-    content_root_or_private,
-)
+
+# The content-root join below imports no other `coordinator_core` module, so any
+# module can import it at module level without a cycle. Its bin/-side twin in
+# `coordinator/bin/lib/coordinator_data_root.py` MUST stay behaviourally
+# identical: same two-candidate order, same marker, same fallback.
+FLAT_CONTENT_ROOT_MARKER = (".claude-plugin", "plugin.json")
+
+
+def content_root_for(repo_root) -> Path | None:
+    if not repo_root:
+        return None
+    if isinstance(repo_root, Path):
+        base = repo_root
+    else:
+        raw = str(repo_root)
+        base = Path(raw.rstrip("/\\") or raw)
+    private = base / "coordinator"
+    if private.is_dir():
+        return private
+    if base.joinpath(*FLAT_CONTENT_ROOT_MARKER).is_file():
+        return base
+    return None
+
+
+def content_root_or_private(repo_root) -> str:
+    content = content_root_for(repo_root)
+    if content is not None:
+        return str(content)
+    return os.path.join(str(repo_root), "coordinator")
+
+
+def repo_root_from_plugin_root_candidate(
+    candidate: str,
+    *,
+    drive_root_guard: str = "preserve",
+    basename_compare: str = "normcase",
+    manifest_relpath_fallback: bool = True,
+    allow_unchanged_fallback: bool = True,
+) -> str:
+    """Normalize a CLAUDE_PLUGIN_ROOT-shaped value to the coordinator REPO root.
+
+    CLAUDE_PLUGIN_ROOT is a *content* root: in the private/dev layout it is
+    `<repo_root>/coordinator`, one level below the repo root; in the OSS flat
+    layout the two coincide. Disambiguated by the `.claude-plugin/plugin.json`
+    marketplace marker: directly under `candidate` means candidate IS the repo
+    root; beside a `coordinator` basename means the parent is. Otherwise
+    `candidate` comes back unchanged, or "" when `allow_unchanged_fallback` is
+    False. Callers still gate on `os.path.isdir()` / manifest presence.
+
+    The three bin-side copies each picked up a different review fix, so each
+    divergence is an explicit parameter and none is resolved here:
+      drive_root_guard: "preserve" restores the raw candidate when stripping the
+        trailing separator would truncate a bare Windows drive root; "normpath"
+        routes through `os.path.normpath` first and does not protect that case.
+      basename_compare: "normcase" is case-insensitive on Windows only;
+        "casefold" is case-insensitive on every platform.
+      manifest_relpath_fallback: also accept a parent holding
+        `coordinator/schemas/coordinator-registry.manifest.json` (no marker).
+      allow_unchanged_fallback: False for call sites with no downstream
+        manifest gate, so an unrecognizable candidate cannot win over an
+        operator's explicit override just because it is a directory.
+    """
+    if drive_root_guard == "preserve":
+        raw = candidate
+        stripped = raw.rstrip("/\\")
+        if len(stripped) == 2 and stripped[1] == ":" and raw != stripped:
+            stripped = raw
+    elif drive_root_guard == "normpath":
+        stripped = os.path.normpath(candidate).rstrip("/\\")
+    else:
+        raise ValueError(f"unknown drive_root_guard: {drive_root_guard!r}")
+
+    if os.path.isfile(os.path.join(stripped, *FLAT_CONTENT_ROOT_MARKER)):
+        return stripped
+    parent = os.path.dirname(stripped)
+    basename = os.path.basename(stripped)
+    if basename_compare == "normcase":
+        basename_matches_coordinator = os.path.normcase(basename) == os.path.normcase("coordinator")
+    elif basename_compare == "casefold":
+        basename_matches_coordinator = basename.casefold() == "coordinator"
+    else:
+        raise ValueError(f"unknown basename_compare: {basename_compare!r}")
+    if basename_matches_coordinator and os.path.isfile(os.path.join(parent, *FLAT_CONTENT_ROOT_MARKER)):
+        return parent
+    if manifest_relpath_fallback and basename_matches_coordinator and os.path.isfile(
+        os.path.join(parent, "coordinator", "schemas", "coordinator-registry.manifest.json")
+    ):
+        return parent
+    return candidate if allow_unchanged_fallback else ""

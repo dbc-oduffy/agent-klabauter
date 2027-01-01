@@ -685,7 +685,7 @@ class TestGoalAppendHandlerPassthrough:
 # resolves the same logical repo to a phantom second repo_fk in rag's
 # (owner, repo, coordinator_root_path) keying, causing duplicate/inflated goals.
 #
-# Spec backlink: cross-repo/inbox/2026-07-21-example-retrieval-repo-em-goals-repo-fk-coordinator-root-split-latent.md
+# Spec backlink: cross-repo/inbox/2026-07-21-project-rag-em-goals-repo-fk-coordinator-root-split-latent.md
 # ---------------------------------------------------------------------------
 
 class TestNormalizeCoordinatorRootPath:

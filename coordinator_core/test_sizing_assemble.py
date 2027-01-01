@@ -1204,7 +1204,7 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # `required`. WHAT IT CLOSES: a later DR superseding an earlier one had
     # nowhere to go — `superseded_ruling` is rejected as an additional
     # property, so the supersession ended up in a trailing comment (reported by
-    # example-retrieval-repo, 2026-09-11, from a live plan-blitz run).
+    # project-rag, 2026-09-11, from a live plan-blitz run).
     # Moved 1.22.0 -> 1.23.0 (C1, agent-klabauter-ahead pin,
     # pln-sizing-engine-carries-exit-cri-af770b): folds DoE's 1.22.0 leaves in
     # verbatim, DROPS agent-klabauter's own R7-era additions (`first-person` leaves

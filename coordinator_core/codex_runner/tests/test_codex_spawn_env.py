@@ -227,7 +227,7 @@ def test_refreshed_config_is_rekeyed_again(tmp_path: Path, monkeypatch: pytest.M
     assert f"[hooks.state.'{home / 'hooks.json'}:stop:0:0']" in (home / "config.toml").read_text()
 
 
-_EXAMPLE_RETRIEVAL_REPO = '[mcp_servers.example_retrieval_repo]\nurl = "http://127.0.0.1:8767/mcp"\n\n[mcp_servers.example_retrieval_repo.env]\nA = "1"\n'
+_PROJECT_RAG = '[mcp_servers.project_rag]\nurl = "http://127.0.0.1:8767/mcp"\n\n[mcp_servers.project_rag.env]\nA = "1"\n'
 
 
 def test_newer_isolated_config_gains_real_mcp_servers_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,13 +235,13 @@ def test_newer_isolated_config_gains_real_mcp_servers_table(tmp_path: Path, monk
     real, hooks, _ = _real_home(tmp_path)
     home, _ = _isolated(tmp_path, real)
     cfg = real / "config.toml"
-    cfg.write_text(cfg.read_text() + "\n" + _EXAMPLE_RETRIEVAL_REPO)
+    cfg.write_text(cfg.read_text() + "\n" + _PROJECT_RAG)
     old = (home / "config.toml").stat().st_mtime - 10
     os.utime(cfg, (old, old))
     _isolated(tmp_path, real)
     text = (home / "config.toml").read_text()
-    assert _EXAMPLE_RETRIEVAL_REPO in text
-    assert text.count("[mcp_servers.example_retrieval_repo]") == 1
+    assert _PROJECT_RAG in text
+    assert text.count("[mcp_servers.project_rag]") == 1
     assert f"[hooks.state.'{home / 'hooks.json'}:pre_tool_use:0:0']" in text
     assert str(hooks) not in text
     before = text
@@ -253,7 +253,7 @@ def test_isolated_mcp_server_changed_or_removed_follows_real_profile(tmp_path: P
     monkeypatch.setattr(sandbox_preflight, "_is_windows", lambda: False)
     real, _, _ = _real_home(tmp_path)
     cfg = real / "config.toml"
-    cfg.write_text(_EXAMPLE_RETRIEVAL_REPO + "\n" + cfg.read_text())
+    cfg.write_text(_PROJECT_RAG + "\n" + cfg.read_text())
     home, _ = _isolated(tmp_path, real)
     assert "8767" in (home / "config.toml").read_text()
     cfg.write_text(cfg.read_text().replace("8767", "9999"))
@@ -261,7 +261,7 @@ def test_isolated_mcp_server_changed_or_removed_follows_real_profile(tmp_path: P
     os.utime(cfg, (older, older))
     _isolated(tmp_path, real)
     assert "9999" in (home / "config.toml").read_text()
-    cfg.write_text(cfg.read_text().replace(_EXAMPLE_RETRIEVAL_REPO.replace("8767", "9999"), ""))
+    cfg.write_text(cfg.read_text().replace(_PROJECT_RAG.replace("8767", "9999"), ""))
     os.utime(cfg, (older, older))
     _isolated(tmp_path, real)
     text = (home / "config.toml").read_text()

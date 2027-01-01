@@ -88,8 +88,6 @@ DIRECT_SITES: frozenset[str] = frozenset(
         "coordinator_core/engine_root.py::coordinator_engine_root",
         "coordinator_core/ops/repo_bootstrap.py::_machine_local_registry_get",
         "coordinator_core/ops/repo_bootstrap.py::_machine_local_set",
-        "scripts/cloud_setup.py::register_machine_local_repo_keys",
-        "scripts/cloud_setup.py::register_publish_mirror_keys",
     }
 )
 

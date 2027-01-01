@@ -183,7 +183,6 @@ _KNOWN_LITERAL_SITES = frozenset({
     "ops/propagate_body.py",
     "ops/queue_scaffold_baton.py",
     "ops/read_sizing_object_fields.py",
-    "ops/reap_in_progress_memos.py",
     "ops/reap_orphaned_agent_dirs.py",
     "ops/records_query.py",
     "ops/refresh_roadmap_callout.py",

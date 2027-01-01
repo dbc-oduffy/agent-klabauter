@@ -51,7 +51,7 @@ _COORDINATOR_CORE_ROOT = Path(__file__).resolve().parents[1]
 #:
 #: The four ids once listed here (`d-add-lesson`, `d-queue-append-lesson`,
 #: `d-flip-memo-status`, `d-freeze-and-dispatch-review-partition`) were ALL
-#: live defects, reported by example-retrieval-repo-em 2026-07-28 after a captured lesson
+#: live defects, reported by project-rag-em 2026-07-28 after a captured lesson
 #: silently failed to reach disk while `apply` still reported success. Each
 #: judgment point now receives the exact suffixed ids from the same builder
 #: that emits the directives (`*_resolves_ids()` helpers), so there is nothing

@@ -53,7 +53,6 @@ READ_ONLY_OR_PATH_ONLY = {
     "coordinator_core/session/scratch_citations.py": "read-only citation check",
     "coordinator_core/warm/recovery_roots.py": "path check only",
     "coordinator_core/write_guards/_drive_root.py": "guard: names the roots a refused write may go to",
-    "scripts/cloud_setup.py": "creates and registers the roots themselves, no entry in them",
 }
 
 

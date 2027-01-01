@@ -49,7 +49,7 @@ def split_login(argv: list[str]) -> tuple[Optional[str], list[str]]:
 def _run(*args: str) -> dict:
     exe = program.find()
     if exe is None:
-        raise LoginRefused(f"the {program.NAME} program is not there for this platform; run scripts/setup.py")
+        raise LoginRefused(f"the {program.NAME} program is not there for this platform; run `agent-klabauter install`")
     try:
         done = subprocess.run([str(exe), *args], capture_output=True, encoding="utf-8", errors="replace",
                               stdin=subprocess.DEVNULL, timeout=_TIMEOUT_S, **no_console_creationflags())

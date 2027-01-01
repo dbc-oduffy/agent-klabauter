@@ -135,7 +135,7 @@ coordinator/bin/percolate-mirror.py
 # the call site's own comment in `percolate-round.py` for the full
 # rationale.
 coordinator/bin/percolate-round.py
-coordinator/bin/probe-cwd-example-retrieval-repo-relevance.py
+coordinator/bin/probe-cwd-project-rag-relevance.py
 # `query-commit-closures.py` (added 2026-08-25): same "porter trampoline"
 # shape as `query-goals.py`/`query-completion-rollups.py`/`query-routine-
 # signals.py` -- it porters `sections/commit_closures.py:collect(ctx)`, an

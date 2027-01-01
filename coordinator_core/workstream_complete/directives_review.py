@@ -139,7 +139,7 @@ class ReviewScaleDecision(NamedTuple):
     #: `False` could not tell a genuinely small diff from an unmeasured
     #: 976-LOC/26-commit one, and the arm is silent (rc=0), so the gate the
     #: skill body calls mandatory failed open. Reported by
-    #: example-retrieval-repo-ue-addon-em, 2026-08-31. `None` is falsy, so every
+    #: project-rag-ue-addon-em, 2026-08-31. `None` is falsy, so every
     #: truthiness test downstream is unchanged; only a reader that
     #: distinguishes it — or a JSON consumer, which now sees `null` beside
     #: `scale: "unresolved"` — sees any difference.
@@ -230,7 +230,7 @@ def _decide_review_scale_core(
         schema or seam.
       - `baton_count` — SESSION-scoped (2026-08-04 sizing,
         `state/sizings/2026-08-04-mise-run-record-should-carry-baton-count.yaml`;
-        source memo `cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-
+        source memo `cross-repo/inbox/2026-08-04-project-rag-em-brightline-
         partition-mandatory-does-not-halt.md`). How many top-level batons
         `/mise-en-place` executed in the closing run. A resolved value
         `>= 2` MULTIPLIES the row-4 brightline's session-scoped metrics
@@ -341,7 +341,7 @@ def _decide_review_scale_core(
     )
     effective_surface_count = surface_count if surface_count is None else surface_count * baton_multiplier
 
-    # 2026-08-20 (cross-repo/inbox/2026-08-20-example-retrieval-repo-em-review-gate-doc-
+    # 2026-08-20 (cross-repo/inbox/2026-08-20-project-rag-em-review-gate-doc-
     # only-em-discretion.md, PM-endorsed): a RESOLVED `code_loc == 0` means
     # the reviewable-LOC oracle measured this session and found nothing to
     # review. The commit-count and surface-count arms are PROXIES for

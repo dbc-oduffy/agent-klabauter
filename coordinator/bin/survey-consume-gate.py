@@ -147,9 +147,9 @@ def _invoke_op(agent_klabauter_root: str, op: str, params: dict[str, Any]) -> tu
 
 
 def _rag_registration(repo_root: str) -> dict[str, Any]:
-    """`rag_registered` plus an unregistered-repo `defect` when example-retrieval-repo is on
+    """`rag_registered` plus an unregistered-repo `defect` when project-rag is on
     the box and `repo_root` is absent from its registry; `{}` (no keys) when
-    example-retrieval-repo is absent. A failed check never raises: it returns
+    project-rag is absent. A failed check never raises: it returns
     `rag_registration_error` naming why, read by whoever reads the gate
     manifest (`rag_predicate`). One JSON read, no subprocess.
     """
@@ -160,7 +160,7 @@ def _rag_registration(repo_root: str) -> dict[str, Any]:
         require_colocated_engine_on_path(__file__)
         from coordinator_core.install import rag_fleet_registration as reg
 
-        rag = reg.detect_example_retrieval_repo()
+        rag = reg.detect_project_rag()
         if rag is None:
             return {}
         root = reg._canon(repo_root)
@@ -179,7 +179,7 @@ def _rag_registration(repo_root: str) -> dict[str, Any]:
 def _rag_predicate(repo_root: str) -> dict[str, Any]:
     """Single-authority RAG-present predicate — a disk check, no subprocess.
 
-    Adds the `_rag_registration` keys, none when example-retrieval-repo is absent.
+    Adds the `_rag_registration` keys, none when project-rag is absent.
     """
     return {**_rag_index_state(repo_root), **_rag_registration(repo_root)}
 

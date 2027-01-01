@@ -895,7 +895,7 @@ def test_check_door_provenance_mismatch_exits_one_with_remediation(monkeypatch, 
     assert rc == 1
     assert "[door-provenance] FAIL" in captured.err
     assert "hash mismatch detail" in captured.err
-    assert "python scripts/setup.py" in captured.err
+    assert "agent-klabauter install" in captured.err
 
 
 def test_check_door_provenance_unrecorded_exits_zero_with_note(monkeypatch, capsys):
@@ -1148,7 +1148,7 @@ def test_check_door_route_divergence_and_warmth_expected_exits_one(monkeypatch, 
     assert rc == 1
     assert "[door-route] FAIL" in captured.err
     assert "age-sweep-lessons" in captured.err
-    assert "python scripts/setup.py" in captured.err
+    assert "agent-klabauter install" in captured.err
 
 
 def test_check_door_route_divergence_and_warmth_not_expected_exits_zero_with_note(monkeypatch, capsys):

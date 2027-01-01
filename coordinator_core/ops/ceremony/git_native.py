@@ -9,9 +9,7 @@ them across with none of these flags present (the portability gap this chunk
 closes).
 
 NOT the sole native-git spawn path for `ceremony.scoped_git_commit` as a whole:
-`_handler`'s push-drain leg (`commit_pipeline._drain_pending_push_after_sync` ->
-`auto_push.drain_pending_push` -> `coordinator_core/hooks/auto_push.py`'s
-`_run_git`/`push_once`/`_is_ancestor`/`_invoke_cockpit_publish`), claim release
+claim release
 (`coordinator_core/session/scope.py :: _git_run`), `coordinator_core/git/
 divergence.py :: _run_git`, and `coordinator_core/git/repo_root.py ::
 _spawn_rev_parse` all spawn `git` without going through this module's `_git()`.
@@ -67,7 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
-from coordinator_core.git.push_stall import PUSH_STALL_MARKER  # re-exported: auto_push reads it from the leaf
+from coordinator_core.git.push_stall import PUSH_STALL_MARKER  # re-exported from the leaf
 from coordinator_core.git.agent_provenance import (
     caller_warning,
     resolve_caller_provenance,
@@ -1336,7 +1334,7 @@ def directory_pathspec_diagnostic(path: str) -> str:
 
 # The sole-publisher
 # suppression axis is gravestoned. `_AUTO_PUSH_SUPPRESS_ENV`'s only reader
-# was `auto_push.main()` (deleted, Finding 4); `git_hook_install.
+# was the auto-push hook's `main()` (deleted); `git_hook_install.
 # ensure_post_commit_hook` stopped passing `skip_env` for post-commit once
 # C7 made its body `exit 0`, so the write-side env var reached no consumer
 # either way. `deferred_publisher_span()`/`_deferred_publisher_active` had
@@ -1746,7 +1744,7 @@ def _trailer_value(msg_text: str, prefix: str) -> Optional[str]:
     `_check_deliverable_id_precedence` raise a conflict against a value no
     consumer could ever read, and let `commit_authored_new_file` accept a
     message whose asserted trailer was unjoinable. Spec: cross-repo/inbox/
-    2026-08-26-example-retrieval-repo-em-chunk-trailer-misplacement-defeats-presence-
+    2026-08-26-project-rag-em-chunk-trailer-misplacement-defeats-presence-
     check.md.
     """
     for line in _extract_trailer_block(msg_text):
@@ -4023,8 +4021,8 @@ def _commit_scoped_unfolded(
     # immediately above does not cover: `compute_missing_trailer_args` treats
     # an already-present `Deliverable-Id:` as settled and resolves nothing,
     # so a value the caller typed into `msg_file` itself reaches the commit
-    # object unread. Reported by example-retrieval-repo-em (cross-repo/inbox/2026-08-20-
-    # example-retrieval-repo-em-wave-commit-deliverable-id-is-per-session.md): a wave
+    # object unread. Reported by project-rag-em (cross-repo/inbox/2026-08-20-
+    # project-rag-em-wave-commit-deliverable-id-is-per-session.md): a wave
     # commit agent wrote the BRANCH NAME `work/machine-a/2026-08-16to18` into
     # this trailer and the commit exited 0, and `close-out-and-stamp`'s
     # trailer join then silently could not reach the chunk.

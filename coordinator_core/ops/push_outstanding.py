@@ -29,7 +29,7 @@ THE DECISION COSTS ZERO SPAWNS, by construction:
        zero spawns.
     4. Shas differ (or no upstream ref exists at all -- see below) ->
        delegates to `push_with_retry(worktree_root, **kwargs)`, which
-       resolves the branch itself, consults `auto_push.branch_gate()` as
+       resolves the branch itself, consults `push_policy.branch_gate()` as
        a read-only oracle, declines `main` and an unresolvable HEAD, and
        treats a missing remote as a skip rather than a failure. None of
        that is re-implemented here.
@@ -178,6 +178,7 @@ this.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Optional, Sequence, Union
@@ -204,14 +205,127 @@ from coordinator_core.ops.ceremony.push_ceiling import (
 
 #: Legacy name `test_push_outstanding.py` imports.
 _gitattributes_declares_lfs_filter = gitattributes_declares_lfs_filter
-from coordinator_core.hooks.auto_push import (
-    _cockpit_publish_script,
-    _maybe_publish_cockpit_contract,
-)
+from coordinator_core.git.push_policy import _run_git as _run_git_text, _subprocess
 from coordinator_core.push_hold import read_hold
 from coordinator_core.session.core import session_dir
+from coordinator_core.win_portability import no_console_creationflags
 
 __all__ = ["push_outstanding"]
+
+# ---------------------------------------------------------------------------
+# cockpit-contract release publish -- runs after a successful push. Scoped by a
+# file only the publishing repo tracks, never a repo-name allowlist, so it is a
+# no-op in every other repo.
+# ---------------------------------------------------------------------------
+
+CONTRACT_PUBLISH_TIMEOUT_SECS = 300
+"""Wall-clock bound for the cockpit-contract publish child. Its failure is
+advisory, so expiry takes the same never-block path."""
+
+_COCKPIT_PUBLISH_SCRIPT_RELPATH = Path(".github") / "scripts" / "publish_cockpit_contract.py"
+_COCKPIT_SCHEMA_PATH = "coordinator/cockpit-contract/schema"
+# git's empty-tree object: the diff base for a branch with no prior remote ref.
+_EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _resolve_python_exe() -> str | None:
+    """The interpreter `_invoke_cockpit_publish` runs the publish script with."""
+    import shutil
+
+    return sys.executable or shutil.which("python3") or shutil.which("python")
+
+
+def _cockpit_publish_script(repo_root: str) -> Path | None:
+    """The publish script if THIS repo tracks it, else None. A single stat, so
+    it is cheap enough to run unconditionally."""
+    try:
+        candidate = Path(repo_root) / _COCKPIT_PUBLISH_SCRIPT_RELPATH
+        return candidate if candidate.is_file() else None
+    except OSError:
+        return None
+
+
+def _schema_touched(repo_root: str, old_remote_sha: str | None, local_sha: str) -> bool:
+    """True if the FULL pushed range touched the cockpit-contract schema dir,
+    not merely the latest commit."""
+    base = old_remote_sha or _EMPTY_TREE_SHA
+    out = _run_git_text(
+        repo_root,
+        ["diff", "--name-only", f"{base}..{local_sha}", "--", _COCKPIT_SCHEMA_PATH],
+    )
+    return bool(out)
+
+
+def _invoke_cockpit_publish(
+    repo_root: str,
+    script: Path,
+    *,
+    timeout_secs: float = CONTRACT_PUBLISH_TIMEOUT_SECS,
+) -> None:
+    """Run the publish script at the repo root and let its own gates decide.
+
+    Never raises; a non-zero exit is one stderr line naming the remediation
+    command, never a failure of the push.
+    """
+    python_exe = _resolve_python_exe() or "python3"
+    subprocess = _subprocess()
+    try:
+        result = subprocess.run(
+            [python_exe, str(script)],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout_secs,
+            **no_console_creationflags(),
+        )
+    except Exception as exc:
+        print(
+            f"[coordinator] cockpit-contract publish could not be started "
+            f"({type(exc).__name__}: {exc}). Run it yourself: "
+            "python3 .github/scripts/publish_cockpit_contract.py "
+            "(EXPLAIN_ONLY=1 for a dry run).",
+            file=sys.stderr,
+        )
+        return
+    if result.returncode != 0:
+        print(
+            f"[coordinator] cockpit-contract publish declined or failed "
+            f"(exit {result.returncode}). Run it yourself: "
+            "python3 .github/scripts/publish_cockpit_contract.py "
+            "(EXPLAIN_ONLY=1 for a dry run).",
+            file=sys.stderr,
+        )
+
+
+def _maybe_publish_cockpit_contract(
+    repo_root: str,
+    script: Path,
+    old_remote_sha: str | None,
+    local_sha: str | None,
+    *,
+    timeout_secs: float = CONTRACT_PUBLISH_TIMEOUT_SECS,
+) -> None:
+    """Fire the publish script after a successful push if the pushed range
+    touched the schema dir. Never raises: the commit is already pushed."""
+    try:
+        if not local_sha:
+            return
+        if not _schema_touched(repo_root, old_remote_sha, local_sha):
+            return
+        _invoke_cockpit_publish(repo_root, script, timeout_secs=timeout_secs)
+    except Exception as exc:
+        print(
+            f"[coordinator] cockpit-contract publish check failed unexpectedly "
+            f"({type(exc).__name__}: {exc}). Run it yourself if a schema commit "
+            "just landed: python3 .github/scripts/publish_cockpit_contract.py "
+            "(EXPLAIN_ONLY=1 for a dry run).",
+            file=sys.stderr,
+        )
+
 
 #: C2 -- the wire op name `push.outstanding` is NOT renamed (four DoE-owned
 #: surfaces reach it by memo; renaming would break every historical census
@@ -882,7 +996,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     that is not a gap to be closed by widening them: the lists above already
     carry the answer.
 
-    THE INCIDENT (2026-08-30, example-retrieval-repo-em). A caller read `pushed_range:
+    THE INCIDENT (2026-08-30, project-rag-em). A caller read `pushed_range:
     null, pushed_count: null` on both a timeout and a subsequent success, judged
     that both "read as nothing happened", and fell back to `git merge-base
     --is-ancestor` against the remote to tell them apart. That out-of-band check

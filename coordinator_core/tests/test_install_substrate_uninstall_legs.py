@@ -361,7 +361,7 @@ def test_remove_shim_strips_matching_legacy_block(tmp_path: Path, monkeypatch: p
 
 def test_register_hardware_concern_inline_array(tmp_path: Path) -> None:
     registry = tmp_path / "registry.toml"
-    registry.write_text('concerns = ["example_retrieval_repo", "unreal"]\n', encoding="utf-8")
+    registry.write_text('concerns = ["project_rag", "unreal"]\n', encoding="utf-8")
     substrate._register_hardware_concern(registry)
     import tomllib
 
@@ -1097,7 +1097,7 @@ def test_resolve_coordinator_root_content_root_pointer_rung_uses_userprofile(tmp
 #
 # `_install_bin_resolvers` no longer accepts a `compat_bin_dst` parameter and
 # no longer writes anything under ``~/.claude/bin/`` — every consumer
-# (example-retrieval-repo, example-game-repo, example-retrieval-repo-ue-addon, cockpit, and agent-klabauter's own
+# (project-rag, example-game-repo, project-rag-ue-addon, cockpit, and agent-klabauter's own
 # resolvers) was repointed to try settings-home FIRST, with ``~/.claude/bin``
 # only as a fallback, before this producer was deleted; on a fresh install
 # after this chunk that fallback path is simply never triggered.

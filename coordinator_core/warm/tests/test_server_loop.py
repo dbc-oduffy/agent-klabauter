@@ -770,7 +770,7 @@ def test_ctx_shutdown_does_not_clear_a_successors_breadcrumb(tmp_path: Path) -> 
 
 def test_idle_demotion_survives_token_rotation_after_serving(tmp_path: Path) -> None:
     """Composed regression for the leak's actual field shape (EM's
-    addendum, example-retrieval-repo-f7's finding): rotation MINTS an orphan (a new
+    addendum, project-rag-f7's finding): rotation MINTS an orphan (a new
     engine-stamp fingerprint -> a new `compute_client_token` -> a new pipe
     name, binding a successor without contesting the predecessor's
     still-listening pipe -- `election.py`'s own docstring), and dead

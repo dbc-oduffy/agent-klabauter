@@ -1,4 +1,4 @@
-"""code_intel.freshness through the real dispatch path, against a synthetic example-retrieval-repo store."""
+"""code_intel.freshness through the real dispatch path, against a synthetic project-rag store."""
 
 from __future__ import annotations
 

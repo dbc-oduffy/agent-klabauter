@@ -252,7 +252,7 @@ class EmitContext:
                                False — cheap tier: the two most expensive enrichments
                                  (``envelope._stamp_docs_staleness`` and the
                                  ``file_attribution`` section) are skipped and satisfied from
-                                 last-known values per ``skipped_stage``'s one invariant.
+                                 last-known values instead of computed.
                              DEFAULT-FULL IS THE SAFE DEFAULT, AND IT IS A DELIBERATE
                              REVERSAL (2026-07-29, PM decision). This field shipped hours
                              earlier defaulting to False, on the reasoning that a new or

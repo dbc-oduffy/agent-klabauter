@@ -779,7 +779,7 @@ def backfill_gaps(
             min(today, through). Absent: bounded by today alone.
         dry_run: when True, compute the same {backfilled, skipped} result WITHOUT
             writing anything to disk (no `_atomic_write`, no `declare_write`).
-            Added for cross-repo/inbox/2026-08-11-example-retrieval-repo-em-backfill-
+            Added for cross-repo/inbox/2026-08-11-project-rag-em-backfill-
             changelog-cli-three-defects.md item 1 -- there was previously no
             way to ask this op what it would do before it did it.
 
@@ -1323,7 +1323,7 @@ def _commit_range(hashes: List[str]) -> Tuple[str, str, str]:
 
 #: Reviewer/checker sidecars land in docs/plans/ and match the `docs/plans/*.md`
 #: pathspec, but they are not plans and carry no plan status — filter them out
-#: rather than asserting a status about them (example-retrieval-repo memo 2026-07-20, item 3).
+#: rather than asserting a status about them (project-rag memo 2026-07-20, item 3).
 #:
 #: STRUCTURAL, not an enumeration: a plan filename is `YYYY-MM-DD-slug.md` with no
 #: internal dots, so a sidecar is exactly a basename carrying a dotted segment
@@ -1353,7 +1353,7 @@ def _as_of_sha(worktree: Path, date: str, commit_span: Optional[str] = None) -> 
 
     - commit_span (`BASE..TIP`) → the span's TIP.
     - date window → the last commit at or before `{date}T23:59:59`, the same
-      `git rev-list -1 --before=…` probe example-retrieval-repo's forensic audit used.
+      `git rev-list -1 --before=…` probe project-rag's forensic audit used.
 
     Returns None when the revision cannot be resolved (empty history, or a day
     preceding the first commit); callers fall back to the worktree read.
@@ -1404,8 +1404,8 @@ def _plans_touched(worktree: Path, date: str, commit_span: Optional[str] = None)
     literal. The predecessor bash hardcoded "in-progress" ("status detection is
     out of scope") and the hardcode survived the 2026-07-19 bash→Python port
     verbatim, making every plan in every daily block read as in-progress and the
-    weekly prior-week digest unusable. Fixed per example-retrieval-repo-em memo 2026-07-20
-    (`cross-repo/archive/2026-07-20-example-retrieval-repo-em-changelog-plans-touched-hardcoded-status.md`).
+    weekly prior-week digest unusable. Fixed per project-rag-em memo 2026-07-20
+    (`cross-repo/archive/2026-07-20-project-rag-em-changelog-plans-touched-hardcoded-status.md`).
     Status is POINT-IN-TIME (resolved at the day's tip via `_as_of_sha`), matching
     every other field in the block; a day backfilled later reports what the plan's
     status WAS then, not what it is at compose time. Checker sidecars are filtered
@@ -2954,7 +2954,7 @@ def main(argv: List[str]) -> int:
           facade's pre-existing Check at this same failure point.
 
     Host resolution note (byte-parity target RETIRED 2026-08-11, see
-    cross-repo/inbox/2026-08-11-example-retrieval-repo-em-backfill-changelog-cli-three-
+    cross-repo/inbox/2026-08-11-project-rag-em-backfill-changelog-cli-three-
     defects.md item 2): the retired facade computed `host` via
     `hostname -s || hostname` UNCONDITIONALLY, and this CLI used to reproduce
     that exactly — `_get_hostname()` unconditionally, `COORDINATOR_MACHINE`

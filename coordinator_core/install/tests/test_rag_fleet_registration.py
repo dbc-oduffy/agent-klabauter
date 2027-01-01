@@ -1,16 +1,21 @@
-"""Tests for the disk-only example-retrieval-repo fleet registration detector."""
+"""Tests for the disk-only project-rag fleet registration detector and its detached worker."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import sysconfig
+import venv
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.install import rag_fleet_registration as rfr
 from coordinator_core.install.provisioned_interpreter import ProvisionedInterpreter
+
+_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 
 
 @pytest.fixture
@@ -48,7 +53,7 @@ def test_detect_none_when_unset(monkeypatch, capsys):
         "coordinator_core.install.provisioned_interpreter.resolve_provisioned_interpreter",
         lambda *a, **k: ProvisionedInterpreter(None, "repos.project_rag unset or missing"),
     )
-    assert rfr.detect_example_retrieval_repo() is None
+    assert rfr.detect_project_rag() is None
     out = capsys.readouterr()
     assert out.out == "" and out.err == ""
 
@@ -60,7 +65,7 @@ def test_detect_returns_install(monkeypatch, tmp_path):
         "coordinator_core.install.provisioned_interpreter.resolve_provisioned_interpreter",
         lambda *a, **k: ProvisionedInterpreter("/pin/python", "", str(root)),
     )
-    assert rfr.detect_example_retrieval_repo() == rfr.RagInstall(root=root, interpreter="/pin/python")
+    assert rfr.detect_project_rag() == rfr.RagInstall(root=root, interpreter="/pin/python")
 
 
 def test_detect_none_when_root_missing(monkeypatch, tmp_path):
@@ -68,7 +73,7 @@ def test_detect_none_when_root_missing(monkeypatch, tmp_path):
         "coordinator_core.install.provisioned_interpreter.resolve_provisioned_interpreter",
         lambda *a, **k: ProvisionedInterpreter("/pin/python", "", str(tmp_path / "gone")),
     )
-    assert rfr.detect_example_retrieval_repo() is None
+    assert rfr.detect_project_rag() is None
 
 
 def test_fleet_roots_dedupe_skip_empty_and_missing(monkeypatch, tmp_path, no_spawn):
@@ -138,9 +143,10 @@ def test_default_registry_is_under_settings_home_not_the_old_file(monkeypatch, t
     assert rfr.registered_roots(_rag(tmp_path)) == {stale.resolve()}
 
 
-def test_remedy_line_is_runnable_script():
+def test_remedy_line_names_the_installer():
     line = rfr.remedy_line("foo")
-    assert line == "unregistered with example-retrieval-repo: foo — fix: python scripts/setup.py"
+    assert line.startswith("unregistered with project-rag: foo — fix: ")
+    assert line.endswith("agent-klabauter install")
 
 
 def test_fleet_languages_depth_capped(tmp_path):
@@ -320,3 +326,120 @@ def test_release_leaves_a_foreign_lock(tmp_path):
     _write_lock(work, os.getpid() + 1, None)
     rfr.release_runner_lock(work)
     assert (work / "runner.lock").exists()
+
+
+def _load_worker(name: str):
+    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / "rag_fleet_register.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _plan(tmp_path, extractor=None, index_host=None):
+    argv = lambda tag: [sys.executable, "-c", "import sys;sys.exit(0)", tag]  # noqa: E731
+    plan = {
+        "rag_root": str(tmp_path),
+        "interpreter": sys.executable,
+        "roots": {"a": str(tmp_path / "a"), "b": str(tmp_path / "b")},
+        "register_argv": {"a": argv("ra"), "b": argv("rb")},
+        "index_argv": {"a": argv("ia"), "b": argv("ib")},
+        "index_needs_kind": False,
+        "extractor_argvs": extractor,
+        "status_path": str(tmp_path / "status.json"),
+        "log_path": str(tmp_path / "worker.log"),
+    }
+    if index_host is not None:
+        plan["index_host"] = index_host
+    return plan
+
+
+def _stand_in(tmp_path, name, *, has_package):
+    """A real, pip-less venv interpreter under tmp_path, with or without `symbol_extract`."""
+    root = tmp_path / name
+    venv.create(root, with_pip=False, symlinks=os.name != "nt")
+    if has_package:
+        site = sysconfig.get_path("purelib", "venv", {"base": str(root), "platbase": str(root)})
+        Path(site, "symbol_extract.py").write_text("", encoding="utf-8")
+    return str(root / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+
+
+@pytest.mark.complete
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("coordinator_has_it", [False, True])
+def test_worker_process_installs_only_into_interpreters_lacking_the_package(tmp_path, monkeypatch, coordinator_has_it):
+    rag_pin = _stand_in(tmp_path, "rag-venv", has_package=False)
+    coordinator_pin = _stand_in(tmp_path, "coordinator-venv", has_package=coordinator_has_it)
+    rag_root, repo, caller = tmp_path / "project-rag", tmp_path / "repo", tmp_path / "caller"
+    for d in (rag_root, repo, caller):
+        d.mkdir()
+    (rag_root / "project_rag_cli.py").write_text("", encoding="utf-8")
+    (repo / "app.ts").write_text("export {}\n", encoding="utf-8")
+    (caller / "symbol_extract.py").write_text("", encoding="utf-8")
+    _fleet(monkeypatch, {"repos.alpha": str(repo)})
+    monkeypatch.setenv("COORDINATOR_PYTHON", coordinator_pin)
+    plan = rfr.registration_plan(rfr.RagInstall(rag_root, rag_pin))
+    plan["status_path"] = str(tmp_path / "status.json")
+    plan["log_path"] = str(tmp_path / "worker.log")
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    subprocess.run(
+        [sys.executable, str(_SCRIPTS / "rag_fleet_register.py"), str(plan_path)],
+        cwd=caller, env={**os.environ, "PYTHONPATH": str(caller)}, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    lacking = [rag_pin] if coordinator_has_it else [rag_pin, coordinator_pin]
+    log = (tmp_path / "worker.log").read_text(encoding="utf-8")
+    installs = [ln for ln in log.splitlines() if " -m pip install " in ln]
+    assert [ln.split(" -m pip ")[0] for ln in installs] == [f"$ {pin}" for pin in lacking]
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert status["targets"]["alpha"]["state"] == "unpublished"  # not an index host, and no bundle to pull
+    assert status["verdict"] == "not_ready"  # the stand-ins have no pip, so each install fails
+    assert status["extractor"]["targets"][coordinator_pin]["state"] == ("present" if coordinator_has_it else "failed")
+
+
+@pytest.mark.complete
+def test_worker_registers_indexes_and_reports_ready(tmp_path, monkeypatch):
+    worker = _load_worker("_rag_fleet_worker_under_test")
+    monkeypatch.setattr(worker, "has_symbol_extract", lambda interpreter: False)
+    plan = _plan(tmp_path, extractor=[[sys.executable, "-c", "pass"]], index_host=True)
+    status = worker.run(plan)
+    assert status["verdict"] == "ready"
+    assert {t["state"] for t in status["targets"].values()} == {"ready"}
+    assert json.loads(Path(plan["status_path"]).read_text(encoding="utf-8"))["verdict"] == "ready"
+
+
+@pytest.mark.complete
+def test_worker_register_failure_skips_index_and_is_not_ready(tmp_path):
+    worker = _load_worker("_rag_fleet_worker_fail_under_test")
+    plan = _plan(tmp_path, index_host=True)
+    plan["register_argv"]["a"] = [sys.executable, "-c", "import sys;sys.exit(3)"]
+    status = worker.run(plan)
+    assert status["targets"]["a"]["state"] == "failed" and status["targets"]["a"]["rc"] == 3
+    assert status["targets"]["b"]["state"] == "ready"
+    assert status["verdict"] == "not_ready"
+
+
+@pytest.mark.complete
+def test_worker_extractor_failure_is_not_ready(tmp_path, monkeypatch):
+    worker = _load_worker("_rag_fleet_worker_ext_under_test")
+    monkeypatch.setattr(worker, "has_symbol_extract", lambda interpreter: False)
+    failing, passing = [sys.executable, "-c", "import sys;sys.exit(1)"], [sys.executable, "-c", "pass"]
+    status = worker.run(_plan(tmp_path, extractor=[failing, passing]))
+    assert status["verdict"] == "not_ready" and status["extractor"]["rc"] == 1
+
+
+@pytest.mark.complete
+def test_unprobeable_interpreter_counts_as_lacking(tmp_path):
+    worker = _load_worker("_rag_fleet_worker_probe_under_test")
+    assert worker.has_symbol_extract(str(tmp_path / "no-such-python")) is False
+
+
+@pytest.mark.complete
+def test_worker_main_rejects_missing_plan(tmp_path, capsys):
+    worker = _load_worker("_rag_fleet_worker_main_under_test")
+    assert worker.main([str(tmp_path / "nope.json")]) == 2
+    assert worker.main([]) == 2

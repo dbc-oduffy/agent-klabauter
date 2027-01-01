@@ -2701,30 +2701,6 @@ def test_derive_live_copy_session_start_prunes_retired_live_rules(tmp_path, monk
     assert [p.name for p in live_rules.iterdir()] == ["keep.md"]
 
 
-def test_setup_install_global_doctrine_files_prunes_retired_rules(tmp_path, monkeypatch):
-    import importlib.util
-
-    repo_root = Path(__file__).resolve().parents[2]
-    spec = importlib.util.spec_from_file_location("agent_klabauter_setup_under_test", repo_root / "scripts" / "setup.py")
-    setup_mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = setup_mod
-    spec.loader.exec_module(setup_mod)
-    coord = tmp_path / "coord"
-    _make_doctrine_source(coord, "# doctrine\n", {})
-    home = tmp_path / "home"
-    rules = home / ".claude" / "rules"
-    rules.mkdir(parents=True)
-    for name in _RETIRED:
-        (rules / name).write_text("x\n", encoding="utf-8")
-    monkeypatch.setattr(setup_mod, "_resolve_coordinator_claude_root", lambda r, a: (coord, type("R", (), {"is_unresolved": False, "display": "t"})()))
-    monkeypatch.setattr(setup_mod, "_looks_like_coordinator_claude_source", lambda p: True)
-    monkeypatch.setattr(_shared_module, "require_home", lambda *_a, **_k: str(home))
-
-    setup_mod.install_global_doctrine_files(repo_root, repo_root, None)
-
-    assert list(rules.iterdir()) == []
-
-
 def test_install_global_doctrine_never_prunes_a_rule_absent_from_source(tmp_path):
     coord_root = tmp_path / "coord"
     home = tmp_path / "home"

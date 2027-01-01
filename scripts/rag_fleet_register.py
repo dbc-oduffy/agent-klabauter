@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Detached worker: register every fleet repo with example-retrieval-repo, start its index, install the
+"""Detached worker: register every fleet repo with project-rag, start its index, install the
 symbol extractor into each target interpreter that lacks it.
 
 Usage: rag_fleet_register.py <plan.json>
 
 The plan is `coordinator_core.install.rag_fleet_registration.registration_plan(...)` plus
-`status_path` and `log_path`. Every example-retrieval-repo call goes through example-retrieval-repo's own CLI under its
+`status_path` and `log_path`. Every project-rag call goes through project-rag's own CLI under its
 pinned interpreter; this worker never writes rag's store. Progress lands in the readiness JSON at
 `status_path` (verdict: indexing | ready | not_ready). Only a box whose plan says `index_host`
-indexes; any other pulls published bundles. Bulk background work, started only by setup.py.
+indexes; any other pulls published bundles. Bulk background work, started by repo induction.
 """
 
 from __future__ import annotations
@@ -161,7 +161,7 @@ def _owner_repo(root: str) -> str | None:
 
 
 def pull_argv(plan: dict, root: str, owner_repo: str) -> list[str]:
-    """`pull-repo-bundle` argv for `root` under the plan's pinned example-retrieval-repo interpreter."""
+    """`pull-repo-bundle` argv for `root` under the plan's pinned project-rag interpreter."""
     return [plan["interpreter"], str(Path(plan["rag_root"]) / "project_rag_cli.py"), "pull-repo-bundle",
             "--project-root", root, "--repo", owner_repo, "--no-scratch"]
 

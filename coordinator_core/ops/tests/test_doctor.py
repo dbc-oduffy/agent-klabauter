@@ -766,7 +766,7 @@ def test_shim_freshness_content_differs_is_broken_with_remediation(tmp_path: Pat
     assert len(layer.findings) == 1
     msg = layer.findings[0].message
     assert "content-differs" in msg
-    assert f"{source_root}/scripts/setup.py" in msg
+    assert "agent-klabauter install" in msg
 
 
 def test_shim_freshness_no_installed_shim_is_unknown(tmp_path: Path, monkeypatch):

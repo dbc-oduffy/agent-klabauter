@@ -406,7 +406,7 @@ def literal_split(top: int = 10) -> dict:
     Composed under the suite's quarantine: no ambient `CLAUDE_PLUGIN_ROOT` or `COORDINATOR_SETTINGS_HOME`, and `HOME` a
     fresh dir holding only a legacy `.coordinator-claude-settings` (no `.agent-coordinator-settings`), so the roadmap arm stays unembedded and the settings
     path text matches the test. `total` equals the test's `in-run-commit split (literal_text) bytes` to within the
-    length of the throwaway home path the script quotes in its example-retrieval-repo degraded line.
+    length of the throwaway home path the script quotes in its project-rag degraded line.
     Returns `{total, components, repeated_blocks, repeated_lines}`."""
     from coordinator_core.temp_layout import managed_temp_dir
 

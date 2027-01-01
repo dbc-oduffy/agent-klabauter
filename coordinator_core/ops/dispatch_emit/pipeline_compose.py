@@ -1,7 +1,7 @@
 """Pure composer for the dispatch.emit pipeline route: a validated manifest and schedule to one Workflow script.
 
 `compose_pipeline_script(manifest, inputs, schedule, *, run_id, agent_type_host, agent_types=None)` spawns nothing and does
-no I/O beyond the example-retrieval-repo-serving check on a given `repo_root`. Every stage becomes exactly one literal `agent(` call site inside its own
+no I/O beyond the project-rag-serving check on a given `repo_root`. Every stage becomes exactly one literal `agent(` call site inside its own
 `phase()`, so the foreign-emission hook sees real agentType literals. Prompts and outputs are
 filled at compose time, one `re.sub` pass per string, and a substituted value is never re-scanned.
 Pre-loop and post-loop stages run once; per-subject stages run in a sequential `for` loop with a
@@ -156,13 +156,13 @@ def _revisions_decl(
 ) -> str:
     """The script's one `REVISIONS` const: the stage-start read of the run's revisions file, spliced after `RELAY`.
 
-    Carries the example-retrieval-repo-first line when example-retrieval-repo serves `rag_root`, so every worker prompt
+    Carries the project-rag-first line when project-rag serves `rag_root`, so every worker prompt
     (all of which splice `REVISIONS`) states it; an unserved or absent root adds nothing. A given
     `scratch_dir` adds the one `Working scratch:` binding and the run-id line; when it is not the run's
     own dir the revisions line also says it is the run's own file, not the working scratch.
     An engine-corpus-only `code_lookup` states its own line instead, served or not.
     """
-    from coordinator_core.ops.dispatch_emit.emit import _example_retrieval_repo_brief_line
+    from coordinator_core.ops.dispatch_emit.emit import _project_rag_brief_line
     from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_citation_clause
 
     own = " (the run's own file, not the working scratch)" if _apart_from_run_dir(name, scratch_dir) else ""
@@ -176,7 +176,7 @@ def _revisions_decl(
             "scratch; never derive a path from the run id."
             f"\n\nRun id: {name} (this run's own files: revisions.md, finished.md under {_anchored_rel(repo_root, f'{RUN_DIR_ROOT}/{name}')}/)."
         )
-    rag_line = brief_line(code_lookup) if _engine_only(code_lookup) else _example_retrieval_repo_brief_line(rag_root)
+    rag_line = brief_line(code_lookup) if _engine_only(code_lookup) else _project_rag_brief_line(rag_root)
     if rag_line:
         revisions += f"\n\n{rag_line}"
     if rag_root:
@@ -1467,7 +1467,7 @@ def _close_agent_options(agent_type_host: str | None) -> str:
     ])
 
 
-#: Turns a close reply's pre-commit example-retrieval-repo halt (`halted_by.halted` one of the four rag kinds) into the
+#: Turns a close reply's pre-commit project-rag halt (`halted_by.halted` one of the four rag kinds) into the
 #: run's `halted_by`, carrying the reply's `rag_use` and `next_action`; the close committed nothing.
 _RAG_HALT_JS = (
     f"const _ragHaltKinds = {json.dumps(list(_RAG_HALT_KINDS))};\n"
@@ -1704,8 +1704,8 @@ def compose_chain_script(
     leg. A one-segment script without `legs` returns at the halt, byte-identical to the plain script.
     `nest_scratch=False` takes each segment's `scratch_dir` as final (split parts). `repo_root` (POSIX)
     anchors the run's revisions and finished-marker paths, which are repo-relative by contract.
-    `rag_root` names the repo example-retrieval-repo may serve: when it does, every worker prompt carries the
-    example-retrieval-repo-first line. A caller that omits it spawns workers without the line.
+    `rag_root` names the repo project-rag may serve: when it does, every worker prompt carries the
+    project-rag-first line. A caller that omits it spawns workers without the line.
     `agent_types` is what the emitting session can spawn; omitted, a lean stage type stays as named for the emission-time rewrite.
     `belts` carries the resolved research-belt providers: the pre-planning leg runs before the first stage
     and its blocks ride every stage prompt, the end-of-run leg runs before the close, and a halt returns
@@ -1713,7 +1713,7 @@ def compose_chain_script(
     `rerun_labels` (None = every agent runs) spawns only the listed fan-out agents; in a chain a label
     names its segment as `<segment>/<label>` and a bare label is the root segment's. `rerun_nested` names the
     segments that sit under their own `<scratch>/<name>/` dir when the caller split the chain (default: by chain position).
-    An engine-corpus-only `code_lookup` replaces the example-retrieval-repo line and drops the prefetch and both belt legs.
+    An engine-corpus-only `code_lookup` replaces the project-rag line and drops the prefetch and both belt legs.
     """
     if not segments:
         raise PipelineEmitRefused(["a chain needs at least one segment"])

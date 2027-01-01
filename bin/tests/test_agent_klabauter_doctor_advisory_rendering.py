@@ -186,8 +186,8 @@ class TestSeverityLegend:
         assert "No REQUIRED probe failed" not in err
 
     def test_writes_only_to_stderr(self, capsys) -> None:
-        """scripts/setup.py concatenates our stderr onto our stdout before rendering —
-        a stdout write here would corrupt a machine consumer's parse."""
+        """stdout is a machine consumer's channel, so a stdout write here would
+        corrupt its parse."""
         _mod._emit_severity_legend([_result("p.a", "DEGRADED", required=False)])
         assert capsys.readouterr().out == ""
 

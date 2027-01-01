@@ -246,17 +246,11 @@ Mach-O/PE headers."""
 # Minimum remedy (AC5, repointed): `install.substrate` is no longer the
 # remedy — its sweep deleted 31 live forwarders (the 71-73 spin-off record),
 # so pointing an operator at it again would recommend the same deletion.
-# `scripts/setup.py --i-am-agent`, named relative to the engine root, is the
-# command the record names as the one that restored the 31 forwarders the
-# substrate sweep deleted. /coordinator:install
-# (coordinator/scripts/install-maximalist.py) remains the guided superset,
-# not the only named option. Note for whoever reads this: `--check-only`
-# stops at the FIRST divergence and never reaches the forwarder step, so it
-# cannot preview this drift.
+# `agent-klabauter install` is the minimum remedy. /coordinator:install remains the
+# guided superset, not the only named option.
 _REMEDY = (
-    "run `scripts/setup.py --i-am-agent` (from the engine root) as the minimum remedy, or "
-    "/coordinator:install (coordinator/scripts/install-maximalist.py) as the guided superset, "
-    "to regenerate forwarders"
+    "run `agent-klabauter install` as the minimum remedy, or /coordinator:install as the "
+    "guided superset, to regenerate forwarders"
 )
 
 # Corrected 2026-08-14 (percolate-push memo — 10 real forwarders, including

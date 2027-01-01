@@ -3,11 +3,11 @@
 > **What this is.** The FROZEN producer-side contract of the git commit-trailer set that the
 > coordinator control-plane engine (**agent-klabauter**) derives and emits via the `commit.anchors` op.
 > It defines the trailer key set, per-key source, grain, cardinality, and durable-join semantics,
-> so that **example-retrieval-repo** can build its typed ingest and **example-cockpit-repo** can build its
+> so that **project-rag** can build its typed ingest and **example-cockpit-repo** can build its
 > intent→reality display against a stable schema — without further co-design on the agent-klabauter side.
 > agent-klabauter *derives and stamps*; rag *ingests and serves*; cockpit *displays over rag's surface*.
 >
-> **Who consumes this.** A context-less example-retrieval-repo EM building the commit-edge ingest path, and
+> **Who consumes this.** A context-less project-rag EM building the commit-edge ingest path, and
 > a context-less example-cockpit-repo EM building the intent→reality display. Everything needed to
 > build against the trailer schema is in this file: the key table with grain and join semantics,
 > the `Nature:` enum, the dual-legibility extraction pattern, the producer precision guarantee,
@@ -112,8 +112,8 @@
 >   and serves*". Prose-only; no key, grain, enum, cardinality, or extraction pattern changed, so
 >   it is outside the § 5.2 bump protocol and does **not** reopen the FROZEN v1.0 gate. Rationale:
 >   an ownership sentence silently reads as a residency sentence, and this contract's stated reader
->   is "a context-less example-retrieval-repo EM" — precisely who would take "stores" as a residency licence
->   (PM-ratified at example-store-repo 2026-07-25: example-retrieval-repo owns capability code, not custody of data).
+>   is "a context-less project-rag EM" — precisely who would take "stores" as a residency licence
+>   (PM-ratified at example-store-repo 2026-07-25: project-rag owns capability code, not custody of data).
 >   The narrower statements at § "Who owns what" and § 4 remain accurate as written: they scope
 >   storage to the trailer stream specifically, which is in-fleet work-state the rule permits.
 >   Source: `cross-repo/inbox/2026-07-25-example-cockpit-repo-em-commit-trailer-contract-residency-phrasing.md`.
@@ -162,7 +162,7 @@ A **seventh key, `Closes:`**, is documented in § 1.1 alongside these six for re
 completeness, but it is architecturally distinct: it is **not derived or stamped by
 `commit.anchors`** — it is a pre-existing author-supplied convention (the commit author writes
 `Closes: <ID>` themselves) that agent-klabauter's *emit-time* `commit_closures` section porter reads via
-a git-native trailer scan (see `example-retrieval-repo-producer-contract.md § 2.5`). It is included here so
+a git-native trailer scan (see `project-rag-producer-contract.md § 2.5`). It is included here so
 this table remains the single source of truth for every commit trailer agent-klabauter's tooling
 recognizes, derived or not.
 
@@ -175,7 +175,7 @@ workstream-complete / ship-handoff completion event only (gated on a staged
 
 **Three planes, three roles:**
 - **agent-klabauter** — derives anchors from its live read-model; stamps trailers; owns this contract.
-- **example-retrieval-repo** — ingests the trailer stream from git history into its typed store; owns the query surface.
+- **project-rag** — ingests the trailer stream from git history into its typed store; owns the query surface.
 - **example-cockpit-repo** — displays the intent→reality graph over **rag's** `workstate-query` surface,
   not directly from agent-klabauter.
 
@@ -246,7 +246,7 @@ own resolution of the same FK because it cannot rely on `coordinator-prepare-com
 All three spell the key the same way today (`Deliverable-Id:`), same `dlv-…` value space, same
 commit→deliverable edge. `Deliverable-Id:` wins on three counts: every consumer already reads it
 (agent-klabauter's `coverage.py` DAG attribution and `execute_plan_assemble/close_out_and_stamp.py`,
-Example-retrieval-repo's `workstate_store` ingest), it is 84-commits-to-4 in live history, and it matches the
+project-rag's `workstate_store` ingest), it is 84-commits-to-4 in live history, and it matches the
 `-Id`-suffix convention the sibling id-valued keys follow (`Plan-Id:`, `Session-Id:` — bare
 `Plan:` is the path, not an id).
 
@@ -345,7 +345,7 @@ single source of truth, but its producer/consumer wiring is distinct:
   --format=%(trailers:key=Closes,valueonly)` scan (house precedent: this contract's own §2.1
   extraction pattern; also `coverage.py`'s `Session-Id:` extraction) and stamps
   default-branch reachability alongside each row.
-- **Emitted shape:** `coordinator_core/contract/example-retrieval-repo-producer-contract.md § 2.5`
+- **Emitted shape:** `coordinator_core/contract/project-rag-producer-contract.md § 2.5`
   (`commit_closures` array, `CommitClosure` entity) — not this contract's `commit.anchors`
   op output.
 
@@ -423,14 +423,14 @@ them answers *"is this value mine?"* — and a wrong `Deliverable-Id:` is well-f
 construction, so all of them pass cleanly on a commit carrying someone else's id, or a branch
 name, or a chunk id.
 
-This distinction is not academic. Example-retrieval-repo-em circulated
+This distinction is not academic. project-rag-em circulated
 
 ```bash
 git log -1 --format='%B' <sha> | git interpret-trailers --parse | grep -i deliverable
 ```
 
 to three sessions as a post-commit verification step, and it passed on both of the malformed
-commits it was meant to catch (`cross-repo/inbox/2026-08-20-example-retrieval-repo-em-wave-commit-
+commits it was meant to catch (`cross-repo/inbox/2026-08-20-project-rag-em-wave-commit-
 deliverable-id-is-per-session.md`). A half-check in circulation is worse than no check: it
 converts an unexamined risk into a believed-examined one.
 
@@ -498,7 +498,7 @@ both read *only* that last paragraph, so a block split by a blank line silently 
 above the split while leaving them perfectly legible in the raw message.
 
 This is a quiet wrong answer, not a visible break, and no consumer detects it (both confirmed
-2026-08-08, `cross-repo/inbox/2026-08-08-example-retrieval-repo-em-commit-token-trailer-no-closed-key-set.md`
+2026-08-08, `cross-repo/inbox/2026-08-08-project-rag-em-commit-token-trailer-no-closed-key-set.md`
 and `...-example-cockpit-repo-em-commit-token-trailer-no-key-enumeration-here.md`):
 
 - **rag** — `_GIT_LOG_FORMAT` / `_parse_commit_block` return the empty string per slot; `Plan-Id:`
@@ -552,7 +552,7 @@ producers to parity with it.
 
 ## 4. Consumer notes
 
-### 4.1 example-retrieval-repo (ingest)
+### 4.1 project-rag (ingest)
 
 rag ingests the trailer set from git history into its typed store. Agent-Klabauter's producer side is agnostic
 to rag's ingest mechanics — the following are **rag-internal** and are NOT part of this contract:
@@ -561,7 +561,7 @@ to rag's ingest mechanics — the following are **rag-internal** and are NOT par
   choice — rag's own design.
 - The watermark-incremental `git log` walk driver — rag's own ingest driver.
 - The `(source_path, content_hash)` cache-invalidation key for rag's projection cache — specified
-  in `coordinator_core/contract/example-retrieval-repo-producer-contract.md § 3` (the R5 change-signal).
+  in `coordinator_core/contract/project-rag-producer-contract.md § 3` (the R5 change-signal).
 
 **`source_kind: git_commit` (freeze-gate item 2).** rag requires a new provenance `source_kind`
 value for the commit stream. The `source_kind` enum is coordinator-owned (lives in the
@@ -588,7 +588,7 @@ the freeze flag but does not own or constrain the surface shape.
 
 ### 4.2 example-cockpit-repo (display)
 
-Cockpit displays the intent→reality graph over **example-retrieval-repo's `workstate-query` surface** — NOT
+Cockpit displays the intent→reality graph over **project-rag's `workstate-query` surface** — NOT
 directly from agent-klabauter or from raw git history. The tri-plane boundary is load-bearing here:
 Agent-klabauter emits authoritative disk-truth; rag is the durable system-of-record and query surface.
 Cockpit queries rag, not agent-klabauter.
@@ -677,9 +677,9 @@ To keep the producer/consumer boundary unambiguous, the following are **explicit
 this contract**:
 
 - **rag's ingest implementation** — temporal model, watermark driver, `git log` walk mechanics,
-  `(source_path, content_hash)` cache-invalidation implementation. Example-retrieval-repo's own design surface.
+  `(source_path, content_hash)` cache-invalidation implementation. project-rag's own design surface.
 - **rag's `workstate-query` HTTP projection shapes** — the v8 surface shape, query endpoint design,
-  SSE/pull mechanics. Example-retrieval-repo's output, not agent-klabauter's.
+  SSE/pull mechanics. project-rag's output, not agent-klabauter's.
 - **cockpit's display UI and query-mapping entries** — filter facets, intent→reality graph rendering,
   the single query-mapping entry cockpit adds to join rag's workstate-query surface. Example-cockpit-repo's
   own design surface.

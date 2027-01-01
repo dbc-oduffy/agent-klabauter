@@ -107,7 +107,7 @@ def test_a_marked_worker_on_a_box_with_no_code_index_server_is_refused(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_user_mcp_servers({"github": _RAG_ENTRY})
     monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
-    with pytest.raises(headless_agents.AgentFailed, match="granted MCP server 'example-retrieval-repo' has no launch entry"):
+    with pytest.raises(headless_agents.AgentFailed, match="granted MCP server 'project-rag' has no launch entry"):
         headless_agents.run_agent(MARKED, {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
 
 

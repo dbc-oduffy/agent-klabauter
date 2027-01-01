@@ -457,8 +457,7 @@ def _refresh_drifted_door(bin_dst: Path, door_root: Path, names: "list[str]", na
     still = launcher_engine_stamp_drift(bin_dst, door_root)
     if still:
         print(
-            f"[ADVISORY] door still {still} after one refresh -- replace with: "
-            f"{sys.executable} {Path(door_root) / 'scripts' / 'setup.py'}",
+            f"[ADVISORY] door still {still} after one refresh -- replace with: agent-klabauter install",
             file=sys.__stderr__ or sys.stderr,
         )
 

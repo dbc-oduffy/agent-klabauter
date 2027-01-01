@@ -186,7 +186,7 @@ def _iter_maxdepth(root: Path, maxdepth: int) -> Iterator[Path]:
 def _find_doctor_md(plugin_dir: Path, plugin: str) -> Optional[Path]:
     """First `commands/doctor.md` or `commands/<plugin>:doctor.md` within 4 levels.
 
-    Matches the flat (`<plugin>/commands/doctor.md`), example-retrieval-repo
+    Matches the flat (`<plugin>/commands/doctor.md`), project-rag
     (`<plugin>/plugin/commands/doctor.md`), and namespaced
     (`<plugin>/**/commands/<plugin>:doctor.md`) declaration shapes.
     """
@@ -455,7 +455,7 @@ def scan_missing_hook_scripts(plugins_root: Path) -> List[str]:
     """Pass 3 — SessionStart hooks.json entries whose referenced script is absent.
 
     PLUGINS_ROOT-scoped by design — see module docstring. Matches both the flat
-    (`<plugin>/hooks/hooks.json`) and example-retrieval-repo-shape nested
+    (`<plugin>/hooks/hooks.json`) and project-rag-shape nested
     (`<plugin>/plugin/hooks/hooks.json`) layouts.
     """
     lines: List[str] = []

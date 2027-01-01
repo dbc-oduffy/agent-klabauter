@@ -124,7 +124,7 @@ def test_symbol_key_is_null_when_the_resolver_has_no_answer_or_is_absent(repo: P
     assert by_qual_line[9] is None and by_qual_line[4] == SCIP
 
     def down(path: str, qual: str):
-        raise RuntimeError("example-retrieval-repo down")
+        raise RuntimeError("project-rag down")
 
     out = ws.workstate_index(repo, resolver=down)
     assert out["scip_resolved"] == 0 or out["scip_calls"] == 0

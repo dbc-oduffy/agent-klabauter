@@ -11,9 +11,8 @@ imported from; resolve via the machine-local repo registry, not a hardcoded
 path) per `docs/plans/2026-08-30-group-em-entry-fires-one-warm-op.md` chunk
 C1, layered over the already-live `session.peer_roster` read (chunk C6) in
 place of a second `claude agents --json` enumeration. The one required
-behaviour change from the source: the reader leg no longer imports
-`coordinator.lib.receiver_state_reader` (a cross-plane import into
-Coordinator-content-repo) — it calls agent-klabauter's own `read_receiver_state(sid, cwd)` instead.
+behaviour change from the source: the reader leg imports nothing from
+Coordinator-content-repo — it calls agent-klabauter's own `read_receiver_state(sid, cwd)` instead.
 
 ENUMERATION SOURCE (chunk C6). `fetch_live_agents` used to spawn `claude
 agents --json` as a child process on every call — measured 856-1536ms wall,

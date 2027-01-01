@@ -535,7 +535,7 @@ def _growth_advisory(
     try:
         if not repo_root:
             return None
-        from coordinator_core._content_root_primitive import content_root_for
+        from coordinator_core.data_root import content_root_for
 
         content = content_root_for(repo_root)
         if content is None:

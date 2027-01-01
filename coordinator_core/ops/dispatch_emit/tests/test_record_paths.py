@@ -32,7 +32,7 @@ def test_record_paths_accepted(rel):
     "rel",
     [
         "coordinator_core/ops/x.py",
-        "scripts/setup.py",
+        "scripts/tool.py",
         "statex/a.py",
         "state",
         "docs",

@@ -1,4 +1,4 @@
-"""Optional code-structure provider: example-retrieval-repo when it answers for this repo, pure Python otherwise.
+"""Optional code-structure provider: project-rag when it answers for this repo, pure Python otherwise.
 
 `facts_for` is the one interface the update-docs and distill ops consume. It never raises on an
 unavailable rag: the answer then carries `covered: False` and a reason, with symbols still filled

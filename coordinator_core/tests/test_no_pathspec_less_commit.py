@@ -427,11 +427,6 @@ _KNOWN_BARE_COMMIT_SITES: frozenset[tuple[str, str, str]] = frozenset(
             "add_small_packs_and_loose",
             "run_git",
         ),
-        # SELF-CREATED REPOS. Three one-shot landing benchmarks, each committing into a repo its own fixture just
-        # made under a caller's temp dir. RETIRES if a fixture stages a real pathspec.
-        ("coordinator_core/benchmarks/land_gate_reach_profile.py", "build_land_clone", "run_git"),
-        ("coordinator_core/benchmarks/landing_render_spike.py", "build_fixture", "run_git"),
-        ("coordinator_core/benchmarks/run_landing_spike.py", "build_fixture", "run_git"),
         # WHOLE-HOME COMMIT BY DESIGN. The Group EM home is its own repo, and this leg stages everything its
         # ignore list lets through before it commits, so a pathspec would name the same set. RETIRES if the
         # home ever holds a second writer's work.

@@ -916,7 +916,7 @@ def _call_land_params(params: dict, root: Path) -> dict:
 def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None) -> dict:
     """Drive `dispatch.land_run` at default params to a mismatch verdict.
 
-    `spawn` is the reverify launch (`reverify_park_probe.replay`'s shape). The default returns
+    `spawn` is the reverify launch. The default returns
     success and starts nothing, so the step parks in-process. The reply's park fields and the
     land-legs record's `outcome` are what the row reports. `halted_json_on_park` is whether this
     call created a `halted.json` (the product park path, not a later warp commit stage).

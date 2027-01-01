@@ -1,7 +1,7 @@
 """hooks.* answer under 500 ms while every heavy slot is held by an I/O-blocked op; the heavy pool is sized from headroom.
 
 Drives the real `_ServerContext._serve_queued` -> `_pool_dispatch` admission path with thread-backed
-pool stand-ins (the process-pool rig is `coordinator_core.benchmarks.hook_lane_full_pool`). A held heavy op
+pool stand-ins. A held heavy op
 is a body parked on an event, the shape of a worker blocked in a file create/open.
 """
 

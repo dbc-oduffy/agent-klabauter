@@ -24,16 +24,17 @@ What survives, and why — each has a live caller outside this package:
     resolve_coordinator_root,     root resolution for the above
     _resolve_central_state_root,
     _registry_coordinator_root
-    DEFAULT_OUTPUT_NAME           `ops/emit/skipped_stage.py` (in-package; its only
-                                  out-of-package consumer, tracker_tier_a.py, was retired)
+    DEFAULT_OUTPUT_NAME           the emission artifact's file name
 
-The twenty-one section porters under `sections/` were deliberately NOT removed. Seven have
+The twenty section porters under `sections/` were deliberately NOT removed. Seven have
 live callers behind the `query-*` surface (goals, rollups, routine_signals, trackers,
 initiatives, review_trail, handoff_columns) and `commit_closures` is the source for a query
 surface currently being built for example-cockpit-repo. The rest are producer libraries with no
 aggregate caller: the artifact was the defect, not the producers, and cockpit's
 section-by-section migration is what consumes them next. Do not delete one because
 `build()` no longer calls it — check for a `query-*` consumer first.
+That look was taken for `branch`, `decision_guides`, `exec_summary` and `session_hierarchy`:
+they had none, example-cockpit-repo imports none, and they were deleted on 2026-12-30.
 
 One loose end, named rather than silently left: `sections/initiatives.py` still stages a
 transient `_goal_ids` key that `_stamp_initiative_goals` used to pop. Nothing pops it now.
@@ -95,7 +96,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core._settings_home import machine_local_dir, normalize_native_path
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 from coordinator_core.content_root import read_content_root
 from coordinator_core.machine_resolver import expand_keyref, registry_get
 from coordinator_core.git.run import (

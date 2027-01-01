@@ -2527,7 +2527,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
             checkpoint()
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
         if record.get('mcp_isolation') is not None:
-            journal({'type': 'mcp-isolation', 'url': record['mcp_isolation']['example_retrieval_repo_url']})
+            journal({'type': 'mcp-isolation', 'url': record['mcp_isolation']['project_rag_url']})
         if bound is not None:
             bound.remaining_ns()
         private_flag = ['--private-cli'] if private is not None else []

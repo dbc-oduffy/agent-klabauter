@@ -15,7 +15,7 @@ MISS_EMPTY = (
     "project-rag returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
     "EMPTY result ({\"results\": []}). This does NOT abort the task: retry the call once (pass repo=<the "
     "repo's registry key> if it was omitted), then Grep for literal text, and report the fallback to "
-    "example-retrieval-repo as a gap."
+    "project-rag as a gap."
 )
 SEMANTIC_FAILED = (
     "project-rag semantic search is unavailable: mcp__project-rag__project_semantic_search FAILED (boom). "
@@ -37,7 +37,7 @@ TIMEOUT_FIRST = (
     "(stage: graph; source: unknown). This is NOT an outage and NOT warming. Back off 3 seconds and retry "
     "this exact call ONCE: Call: mcp__project-rag__project_symbol({\"name\": \"x\"})\nOutput: "
     "{\"verdict\": \"timeout\", \"stalled_stage\": \"graph\", \"retry_after\": 3}\nIf the retry also times "
-    "out, cite the call and output in your report as a gap and continue with another example-retrieval-repo layer or "
+    "out, cite the call and output in your report as a gap and continue with another project-rag layer or "
     "tool; never answer an Unreal Engine fact from memory or training data."
 )
 TIMEOUT_REPEAT = (
@@ -185,7 +185,7 @@ def _text(answer):
     ("mcp__this-repo__relations", {"name": "x", "query": "semantic"}, "project-rag returned no data for a non-Unreal"),
     ("mcp__this-repo__search", {"query": "q"}, "project-rag semantic search is unavailable"),
     ("mcp__reference-library__search", {"query": "q", "source": "unreal"}, "project-rag semantic search is unavailable"),
-    ("mcp__reference-library__symbol", {"name": "x", "source": "unreal"}, "EXAMPLE-RETRIEVAL-REPO GAP"),
+    ("mcp__reference-library__symbol", {"name": "x", "source": "unreal"}, "PROJECT-RAG GAP"),
     ("mcp__reference-library__symbol", {"name": "x", "source": "openusd"}, "project-rag returned no data for a non-Unreal"),
 ])
 def test_an_empty_answer_from_a_split_lookup_is_named(env, tmp_path, tool, tool_input, opening):

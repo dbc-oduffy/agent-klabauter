@@ -93,7 +93,7 @@ def test_tracked_live_worker_pid_without_summary_is_excluded(tmp_path, monkeypat
         holder.communicate(timeout=5)
 
 
-_INSTALL_CMD = "python scripts/setup.py --i-am-agent"
+_INSTALL_CMD = "agent-klabauter install"
 
 
 def _load_install():

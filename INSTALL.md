@@ -1,115 +1,129 @@
 # Install
 
-## What agent-klabauter is
+Agent-klabauter is the control-plane engine for repositories whose engineering work is done by AI agents: one program,
+`agent-klabauter`. It needs no interpreter and no package manager, and its installer is part of it.
 
-Agent-klabauter is the **control-plane engine** for a fleet of repositories whose engineering
-work is executed by AI agents — the `coordinator_core` Python package, a JSON-RPC 2.0 operation
-registry. It is **not a plugin and not usable standalone**: it owns mechanism, and its counterpart
-owns the doctrine, skills and artifact-shape contract it controls.
+**It is not a plugin, and not usable alone.** Its counterpart is
+[agent-coordinator](https://github.com/dbc-oduffy/agent-coordinator), which has the doctrine and the skills. Most of the
+plugin's operations fail without this engine, and this engine has nothing to control without the plugin.
 
-**The counterpart is [agent-coordinator](https://github.com/dbc-oduffy/agent-coordinator), and it
-is a hard prerequisite: most mutating coordinator operations fail without this engine, and this
-engine has nothing to control without it.** The two install as one chain. From a session of any
-supported agent family (`claude`, `codex`, `agy`, `grok`, `muse`, `vibe`) with agent-coordinator
-present, its install playbook walks the chain and delegates here for this leg. agent-coordinator's
-`INSTALL.md` (§ Pick your agent) holds one playbook per family and an all-hosts path that wires
-every CLI on the box in one pass.
+## What you need
+
+| | Needed for |
+|---|---|
+| Linux x64 (glibc 2.28 or newer), macOS 15 or newer on Apple silicon, or Windows x64 | the program. There is none for Intel Macs, ARM Linux or Alpine |
+| A clone of agent-coordinator | doctrine, skills and hook wiring. Without it `install` leaves those parts out, says so and ends with status 1 |
+| git | both clones; your own hooks and signing. On a new Mac: `xcode-select --install` |
+| One or more agent hosts: Claude Code, Codex, Agy, Vibe, Muse, Grok | the sessions. `install` sets up each one that it finds, and installs none |
+
+On Windows, Smart App Control refuses programs that are not signed; `install` warns where it is on.
 
 ## Release channels
 
 - **`main`** — the release channel. A plain clone lands on it; install from it.
-- **`candidate`** — public, and our nightly: the makers run it themselves for dogfooding before
-  changes reach `main`. Open to anyone to track; most users should stay on `main`.
+- **`candidate`** — public, and our nightly. Anyone may follow it; most users should stay on `main`.
 
-## Agent or human
+## Before you install: what it changes and deletes
 
-**An AI agent** runs the non-interactive path (`--i-am-agent`), verifies with **Verify**, and
-reports back; do not improvise beyond this file and `AGENTS.md`. **A human** runs the interactive
-path, which prompts where a decision is needed. Both install the same engine.
+**It deletes none of your files by age unless you ask for it.** Automatic tidying is off until the setting `native.tidy` is `yes`, and
+even then it works only on a machine set up to develop the engine or the plugin, and in a repository only if the settings name it. What the engine
+removes without that is its own: copies of the program that nobody runs, temporary files, tokens and locks of runs that are over, and
+compiled output in build folders that it manages, once they are above their size limit.
+
+**It writes private text into your repositories:** what you type goes into `.coordinator-local/` of the repository, and in a
+repository that our settings name as `repos.<name>`, Claude's memory files beyond the fifth move from `~/.claude` into its `state/lessons/`.
+git does not ignore either. Before you commit with
+`git add -A` or push, look for both, or put `.coordinator-local/` and `state/lessons/` into `.gitignore`.
+
+`install --check` lists every change that `install` makes, and makes none. That is several hundred lines, most of them commands in
+one folder. These reach beyond this program:
+
+| What | Change |
+|---|---|
+| git, for all your repositories (`~/.gitconfig`) | `core.autocrlf` false where it was true or not set; `core.checkStat` minimal, whatever it was; `init.defaultBranch` main, if you have none. On Windows also `core.longpaths`, and `git help` no longer opens a browser |
+| Your shell files | our folder on the PATH. In bash and zsh no single file above 8 GB; in bash a pattern that matches nothing is an error (`failglob`) |
+| Claude Code, for every session | rules in `~/.claude/CLAUDE.md` and `~/.claude/rules`, if you have none; a `rules/context7.md` is taken out; our status line, with yours inside it; agent teams and Claude in Chrome off; messages from your other sessions accepted |
+| Codex, Agy, Grok, Vibe, Muse, each where it is | our hooks and rules; in Agy and Grok our status line; in Agy leave to run some of our commands without asking. Codex, Agy and Vibe also get the address of a search server that is not released yet and that they cannot reach |
+| Muse, also when you start plain `muse` | high reasoning effort, workflows and helpers by themselves; and where our hooks for it are written, **it asks nothing any more**, unless you have set a permission profile |
+
+`install` changes none of your repositories, unless you name one in our settings as `repos.<name>`: that one gets settings for git's
+upkeep, and the claude.ai connectors are off in it. `uninstall` takes these changes back.
 
 ## Install
 
-**Prerequisite:** Python 3.11+. On Windows, first disable the App Execution Alias stubs —
-Settings › Apps › App execution aliases › turn off `python` / `python3` — or `python3` resolves to
-a Microsoft Store shim and every later diagnostic misleads.
+1. **Clone both repositories** side by side, into a folder that stays: agent-coordinator is used from there.
 
-```
-python3 scripts/setup.py --i-am-agent      # agent path, non-interactive
-python3 scripts/setup.py                   # human path, interactive prompts where needed
-python3 scripts/setup.py --check           # verifies the install, one PASS/FAIL line per item; exit 1 on any FAIL
-```
+   ```
+   git clone https://github.com/dbc-oduffy/agent-klabauter
+   git clone https://github.com/dbc-oduffy/agent-coordinator
+   ```
+2. **Find the program** of your system, seen from that folder:
 
-Windows: `python scripts\setup.py` with the same flags. The machine-readable declaration behind
-these commands — dependencies, entry points, override flags — is
-[`docs/install/agent-install-manifest.json`](docs/install/agent-install-manifest.json); the chain
-walk is in [`docs/reference/install-chain-walk.md`](docs/reference/install-chain-walk.md).
+   | System | `<program>` |
+   |---|---|
+   | Linux | `agent-klabauter/coordinator_core/native/linux-x64/engine` |
+   | macOS | `agent-klabauter/coordinator_core/native/macos-arm64/engine` |
+   | Windows | `agent-klabauter\coordinator_core\native\windows-x64\engine.exe` |
+3. **Look first:** `<program> install --check --content agent-coordinator`. Status 1 means that there is something to do.
+4. **Your Claude Code sessions stay.** `install` deletes none and leaves `cleanupPeriodDays` as you have it; without one, Claude
+   Code itself deletes them after 30 days. An earlier installer of ours set it to 2 days; `install` tells you if it is still so. The plugin's `/cruft-sweep` deletes sessions when you run it: those of 48 hours, or
+   above 250 MB.
+5. **Install:** `<program> install --content agent-coordinator`. It puts the program into `<settings home>/bin` as
+   `agent-klabauter` and sets up every host on the machine. The settings home is `.agent-coordinator-settings` in your home folder.
 
-**An older clone does not replace a newer engine.** `scripts/setup.py` installs what the clone
-holds. Where the installed engine is newer, it stops with exit 99 before it changes anything and
-names both source commits. After an `agent-klabauter install` that left no record, it says the
-installed commit is unknown. A first install is not affected. Update the clone (`git pull`) and run
-the installer again, or pass `--replace-newer-engine` to go back to the older engine on purpose.
+   **At a terminal it asks one question,** whether sessions may start with the permission checks of the agent programs off, and
+   waits a minute and a half. The Enter key alone says no. `--handbrake no` or `--handbrake yes` answers it beforehand.
+6. **Open a new terminal and check:** `agent-klabauter install --check`, then `agent-klabauter doctor`. Both end with status 0.
 
-**Where the installer looks for agent-coordinator:** a directory named `agent-coordinator` next to
-this clone — so clone agent-coordinator into a sibling directory of that name — or the path given
-by `--coordinator-root <path>`, or by `COORDINATOR_CLAUDE_ROOT`. Those are the flag and the
-environment variable the installer reads; the variable keeps its old name.
-Without it the dependency check fails loud. The documented degraded path is the explicit pair
-`--skip-dep-check --accept-missing-deps-risk` (both together; one alone is an error).
+`install` writes the hooks of Codex, Agy, Grok, Vibe and Muse for every one that is on the machine.
+**After you add one of them, run `install` again before you use `vibe-coordinator` or `muse-coordinator`:** both start their host
+so that it asks nothing, and without hooks nothing stands between it and your machine.
 
-**Cloning is not installing, and the order matters.** agent-coordinator's repo ships
-`bin/machine-local` as a forwarder; the real resolver is deposited only once its own
-install has run, which includes a restart. Until then the forwarder exits 127 with
-`resolver not installed`. That is not circular: one side needs the other's clone, the other needs
-its install. On a fresh machine:
+**A shell other than bash or zsh:** put `<settings home>/bin` on its PATH yourself. On Windows open a new window.
 
-1. **Clone both repos**, side by side. Clone only; neither installer runs yet.
-2. **Register `repos.agent_klabauter`** at this clone — `machine-local set repos.agent_klabauter
-   <path>`. Never auto-discovered; the Requirements section of agent-coordinator's playbook for your
-   host gives the exact invocation.
-3. **Run agent-coordinator's install** from its `INSTALL.md`: follow the playbook for the agent
-   you are running as (Claude Code, Codex, agy, Grok, Muse Code or Mistral Vibe), or its all-hosts
-   path. Claude Code's `/coordinator:install` is that playbook's Claude form, not the only
-   entry. Restart, and confirm `machine-local` resolves. Operator identity and engagement posture
-   are captured here, once.
-4. **Run this repo's installer.**
+**A host that comes later:** `install` sets up what is there when it runs. After you have installed Claude Code or another host,
+run `agent-klabauter install` once more. Moved the clone of agent-coordinator? Then with `--content <its new folder>`.
 
-Running step 4 before step 3 produces the 127 above. If this installer asks for your name or
-engagement posture, you have re-entered agent-coordinator's setup; this engine's leg asks neither.
-It prompts for two things only: a Homebrew-uninstall offer on macOS and the warm-engine opt-in.
+**An agent** does the same, with `--handbrake` only if the person has said which; without a terminal nothing is asked, and a line
+that begins with `sessions:` says that the answer is missing. `--json` gives the result as data. If something asks for your name
+or how you like to work, that is agent-coordinator's own install, not this one.
 
-**Warm engine.** The installer offers an optional resident engine that answers ops without a fresh
-interpreter start. It is on by default for non-interactive installs and on at Enter for interactive
-ones; nothing starts until a session begins, an idle server shuts down after 15 minutes, and
-`COORDINATOR_WARM=0` always turns it off. With it off, every op falls back to a cold call.
+**Reading its lines:** `add`, `change`, `remove`; `theirs` is something of yours that stays; `in-the-way` is something of
+somebody else's where ours should be; `broken` comes with its reason; `left as it is, because …` was left out. The last line counts
+them. Status 0: all is as it should be. 1: something is in the way, broken or left out. 2: the command was not understood, or
+`--content` is not the plugin. A second run changes nothing, and a run that was cut short is mended by running it again.
 
-## Verify
+## Start a session
 
-"Installed" and "verified working" are not the same claim. Run:
+Sign in to your host first, as its maker says. Then, in the folder of a git repository of yours: `claude-coordinator`,
+`codex-coordinator`, `agy-coordinator`, `vibe-coordinator`, `muse-coordinator` or `grok-coordinator`.
 
-```
-python3 -c "import coordinator_core; print(coordinator_core.__name__)"
-python3 -m pip install '.[test]'
-python3 -m pytest coordinator_core
-```
+| Your answer in step 5 | What such a session asks |
+|---|---|
+| `no`, or none | The host goes on by itself and still asks or refuses where a step looks risky. Vibe and Muse cannot do that and ask nothing |
+| `yes` | Nothing. Only the hooks judge each call |
 
-The suite is marker-tiered and the tiers are not equal; read
-[`docs/reference/test-tiers.md`](docs/reference/test-tiers.md) before treating a raw pass/fail
-count as a verdict.
+A permission option that you type yourself wins. A Codex session that you resume keeps the permissions it had. Workers that the engine starts ask nothing either way.
 
-## Shared environment
+`claude-coordinator` brings the plugin along; plain `claude` starts without it. Plain `codex` and the others start as before, but
+with what `install` gave them.
 
-On a fleet machine the shared Python environment is `.fleet-env` under this repo's root, not
-`.venv` and not the system interpreter; not finding either is no evidence it is unprovisioned. Its
-location is authoritative in the machine-local key `fleet_env.root`:
+A server of the engine starts with the first call of the installed program and answers calls faster. It goes a day after the last
+one, and `COORDINATOR_WARM=0` keeps it from starting; every call works without it.
 
-```
-machine-local get fleet_env.root
-```
+## Update, repair, remove
+
+- **Something is wrong:** `agent-klabauter doctor` names it and what mends it. Everything that this page does not cover
+  starts there.
+- **Update:** by itself. While its server runs, the engine asks this repository every ten minutes for its newest release and
+  moves there, and runs the new one's `install`; the clone of agent-klabauter is not needed for that. At once: `agent-klabauter engine-roll --newest`. Not now:
+  `agent-klabauter engine-roll --hold "<reason>"`. agent-coordinator is yours to pull.
+- **Remove:** `agent-klabauter uninstall --check`, then `agent-klabauter uninstall`. What was there before `install` comes
+  back; what you have changed since stays and is named. What sessions have written since
+  stays too, in `~/.agent-coordinator-settings` and `~/.coordinator`: delete both, and the two clones, if you want nothing left.
 
 ## Licence
 
-**Source-available, not open source.** Apache-2.0 with a Commons Clause rider — the rider bars
-resale of the software itself, not internal use, modification, or redistribution of derivative
-works. See [`LICENSE`](LICENSE) and [`COMMERCIAL.md`](COMMERCIAL.md); the licence file is
-authoritative over this summary.
+**Source-available, not open source.** Apache-2.0 with a Commons Clause rider: it bars resale of the software itself, not
+internal use, modification or redistribution of derivative works. [`LICENSE`](LICENSE) is authoritative over this summary;
+see also [`COMMERCIAL.md`](COMMERCIAL.md).

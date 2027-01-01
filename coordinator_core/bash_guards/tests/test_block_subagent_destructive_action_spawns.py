@@ -357,7 +357,7 @@ _URL = "https://github.com/o/r.git"
 
 _COMMIT_V2_ROUTE = (
     '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke" '
-    "ceremony.commit_v2 --repo E:/example-retrieval-repo "
+    "ceremony.commit_v2 --repo E:/project-rag "
     '\'{"paths":["a.py"],"skip_missing":true,"gone_tracked_as_deleted":true,"message":"wave 1"}\''
 )
 

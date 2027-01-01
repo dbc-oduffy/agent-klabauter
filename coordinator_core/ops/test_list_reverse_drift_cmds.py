@@ -81,7 +81,7 @@ def test_no_scope_emits_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_consumer_repo_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reg_dir = tmp_path / "regdir"
     _example_game_repo_registry(reg_dir)
-    out, _err, rc = _run_lister(monkeypatch, reg_dir, tmp_path, ["--scope-repo", "C:/example-retrieval-repo"])
+    out, _err, rc = _run_lister(monkeypatch, reg_dir, tmp_path, ["--scope-repo", "C:/project-rag"])
     assert rc == 0
     assert out == ""
 
@@ -125,7 +125,7 @@ def test_consumer_scopes_out_cmdless_plugin_no_misconfig(
 ) -> None:
     reg_dir = tmp_path / "regdir"
     _example_game_repo_registry_cmdless(reg_dir)
-    out, _err, rc = _run_lister(monkeypatch, reg_dir, tmp_path, ["--scope-repo", "C:/example-retrieval-repo"])
+    out, _err, rc = _run_lister(monkeypatch, reg_dir, tmp_path, ["--scope-repo", "C:/project-rag"])
     assert rc == 0
 
 
@@ -197,7 +197,7 @@ def test_non_copy_install_plugin_excluded(tmp_path: Path, monkeypatch: pytest.Mo
     (reg_dir / "registry.local.toml").write_text(
         "[plugin.mirrors.project-rag]\n"
         'propagation_mode = "editable_sibling_venv"\n'
-        'source_path = "/src/example-retrieval-repo"\n'
+        'source_path = "/src/project-rag"\n'
         'reverse_drift_cmd = "bash bin/check-reverse-drift.sh"\n',
         encoding="utf-8",
     )
@@ -248,7 +248,7 @@ def test_norm_path_trailing_separator_stripped() -> None:
 
 
 def test_norm_path_posix_case_preserved() -> None:
-    assert _norm_path("/Users/alice/X/example-retrieval-repo") == "/Users/alice/X/example-retrieval-repo"
+    assert _norm_path("/Users/alice/X/project-rag") == "/Users/alice/X/project-rag"
 
 
 def test_row_only_in_tracked_registry_visible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

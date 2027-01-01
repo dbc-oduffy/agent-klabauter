@@ -725,7 +725,7 @@ def _trigger_block_push_pr_non_owned_remote() -> Optional[Dict[str, Any]]:
 
 
 def _trigger_rewrite_repo_root_search() -> Optional[Dict[str, Any]]:
-    """A scratch repo root carries no example-retrieval-repo index, so the guard takes its `git grep` rewrite leg."""
+    """A scratch repo root carries no project-rag index, so the guard takes its `git grep` rewrite leg."""
     with _scratch_git_repo() as repo:
         return rewrite_repo_root_search.check(_payload('grep -rn "hello" .', agent_id=None, cwd=repo))
 

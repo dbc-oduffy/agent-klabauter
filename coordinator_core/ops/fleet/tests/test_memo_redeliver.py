@@ -27,7 +27,7 @@ _FILENAME = "2026-11-10-agent-klabauter-em-stranded-topic.md"
 _SOURCE_SENT_BY = "11111111-2222-3333-4444-555555555555"
 
 
-def _write_stranded(tmp_path: Path, *, to: str = "example-retrieval-repo-em", body: str = "Stranded body.\n") -> Path:
+def _write_stranded(tmp_path: Path, *, to: str = "project-rag-em", body: str = "Stranded body.\n") -> Path:
     """A memo as authored by another EM, sitting in a clone that does not own it."""
     stranded = tmp_path / "stranded-clone" / "state" / "cross-repo" / "inbox"
     stranded.mkdir(parents=True, exist_ok=True)
@@ -137,7 +137,7 @@ class TestPreservedDelivery:
 class TestRefusals:
     def test_owner_with_no_registered_clone_is_refused_by_class_and_writes_nothing(self, tmp_path: Path, world) -> None:
         sender, receiver = world
-        source = _write_stranded(tmp_path, to="example-retrieval-repo-blender-addon-em")
+        source = _write_stranded(tmp_path, to="project-rag-blender-addon-em")
         before = _repo_state(receiver)
 
         result = _memo_redeliver({"dry_run": False, "path": str(source)}, repo_root=sender)
@@ -163,7 +163,7 @@ class TestRefusals:
         sender, receiver = world
         inbox = receiver / "cross-repo" / "inbox"
         (inbox / _FILENAME).write_text(
-            "---\ntitle: \"Other\"\nfrom: \"someone-em\"\nto: \"example-retrieval-repo-em\"\nkind: \"fyi\"\n---\n\nOther body.\n",
+            "---\ntitle: \"Other\"\nfrom: \"someone-em\"\nto: \"project-rag-em\"\nkind: \"fyi\"\n---\n\nOther body.\n",
             encoding="utf-8", newline="\n",
         )
         _git(receiver, "add", "-A")

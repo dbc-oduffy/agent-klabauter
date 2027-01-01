@@ -183,13 +183,13 @@ def depth_reduction_env(family: str, profile: str, tier: int) -> tuple[tuple[str
     return _DEPTH_ENV.get(_depth_key(family, profile, tier), ())
 
 
-def agy_omits_mcp(profile: str, *, has_example_retrieval_repo: bool) -> bool:
+def agy_omits_mcp(profile: str, *, has_project_rag: bool) -> bool:
     """Whether an Agy worker's lean scratch HOME omits `mcp_config.json` for `profile` and repo `.project-rag` presence.
 
     Pure lookup, zero IO/spawn; validates `profile` via `_key("agy", profile)` and raises `ValueError` on unknown profile.
     """
     _, canonical_profile = _key("agy", profile)
-    return canonical_profile == "relay" or not has_example_retrieval_repo
+    return canonical_profile == "relay" or not has_project_rag
 
 
 def vibe_omits_mcp(profile: str, *, withheld: bool = False) -> bool:

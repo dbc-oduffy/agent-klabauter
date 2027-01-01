@@ -33,7 +33,7 @@ CODEX_CAP_BYTES = 32768
 AGY_CAP_BYTES = 24000
 MANAGED_SUFFIX = ".coordinator-managed"
 CORE_SKILLS_LIST = "codex-core-skills.txt"
-PROJECT_STEER = "<!-- EXAMPLE-RETRIEVAL-REPO-STEER: wording owned by example-retrieval-repo; placeholder until its surface supplies it -->"
+PROJECT_STEER = "<!-- PROJECT-RAG-STEER: wording owned by project-rag; placeholder until its surface supplies it -->"
 PER_PROJECT_STEER = "Project-specific rules belong in that repo's own AGENTS.md, never in this global file."
 SEND_STATES = (
     "Send states, furthest observed: `handed to`, `queued, not seen`, `seen at hook` (needs a receiver-written receipt), "

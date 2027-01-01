@@ -615,7 +615,7 @@ def test_stamp_superseded_refuses_terminal_source_status(tmp_path: Path, capsys:
 
 # ---------------------------------------------------------------------------
 # stamp-implemented — AC-table-open-rows advisory warning (cross-repo memo
-# 2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-without-reading-
+# 2026-08-10-project-rag-em-close-out-stamps-implemented-without-reading-
 # the-ac-table.md)
 # ---------------------------------------------------------------------------
 
@@ -726,7 +726,7 @@ def test_stamp_superseded_by_flag_still_works(tmp_path: Path, capsys: pytest.Cap
 
 # ---------------------------------------------------------------------------
 # stamp-implemented — --override-reason (completeness-verdict override,
-# cross-repo memo 2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-
+# cross-repo memo 2026-08-10-project-rag-em-close-out-stamps-implemented-
 # without-reading-the-ac-table.md)
 # ---------------------------------------------------------------------------
 

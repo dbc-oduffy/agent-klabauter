@@ -1,6 +1,7 @@
 """One private ticket and one checkout receipt for a native Workflow handoff.
 
-A ticket permits inspection of one run only. It never registers a repository.
+A ticket permits inspection of one run only. It never registers a repository. An owner that may still be there
+is told to start its run; nothing is started for it.
 """
 from __future__ import annotations
 
@@ -149,10 +150,25 @@ def _pair(root: Path, run_id: str, rd: Path) -> tuple[dict | None, dict | None]:
     return _read(rd / handoff_start.READY), _read(ticket(root, run_id))
 
 
+def _may_be_there(root: Path, owner: str) -> bool:
+    """Whether the start is the owner's: a Claude Code session that lives, or of which only a time is known, which
+    proves no end. What cannot be read stands for "do not start"."""
+    from coordinator_core.agent_pipe import roster
+    from coordinator_core.session import liveness
+
+    try:
+        live, basis = liveness.session_live_with_basis(owner, cwd=str(root))
+        if not live and basis not in ("recency-window", "recency-window-mtime"):
+            return False
+        return ((roster.resolve(owner) or {}).get("kind") or "claude") == "claude"
+    except Exception:  # noqa: BLE001 - an unreadable witness is no death verdict
+        return True
+
+
 def _valid(root: Path, run_id: str, marker: dict, entry: dict, stage: dict) -> bool:
     from coordinator_core.ops.dispatch_emit import run_token
 
-    entry = {k: v for k, v in entry.items() if k != "held_seconds"}
+    entry = {k: v for k, v in entry.items() if k not in ("held_seconds", "told")}
     if not (marker and entry and not entry.get("notify_only")
             and _folder(entry.get("root")) == _folder(root) and entry == dict(marker, root=entry["root"])
             and marker.get("run_id") == run_id and marker.get("owner")
@@ -250,6 +266,13 @@ def check(root: Path, run_id: str, stage: dict, now: float, *, deliver: bool = T
             text = f"The handoff for {run_id} {why}. Check the run before using {minted_start_command(run_id)}."
             if handoff_start.notify(root, run_id, owner, "unverified", text) or expired:
                 _retire(root, run_id, rd)
+        return {}
+    if _may_be_there(root, marker["owner"]):
+        if deliver and not entry.get("told") and _read(ticket(root, run_id)) == entry:
+            text = (f"Run {run_id} waits for its session, and the engine does not start it while that session lives. "
+                    f"Start it with {minted_start_command(run_id)}.")
+            if handoff_start.notify(root, run_id, owner, "kept", text):
+                _write(ticket(root, run_id), dict(entry, told=now))
         return {}
     return marker
 

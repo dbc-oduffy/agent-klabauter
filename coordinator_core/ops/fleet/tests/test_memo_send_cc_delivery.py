@@ -44,7 +44,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 def _write_draft_with_cc(
     sender_repo: Path, topic: str, *,
-    to: str = "example-retrieval-repo-em", cc=None, title: str = "A cc'd memo",
+    to: str = "project-rag-em", cc=None, title: str = "A cc'd memo",
     summary: str = "a one-line summary", kind: str = "fyi",
     sent_by: str = "d218a65c-2c5b-472e-879c-ae9ed1747030",
     body: str = "Body prose.\n",
@@ -111,7 +111,7 @@ class TestCcActuallyDelivers:
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft_with_cc(
-            sender_repo, "cc-topic", to="example-retrieval-repo-em", cc="example-cockpit-repo-em",
+            sender_repo, "cc-topic", to="project-rag-em", cc="example-cockpit-repo-em",
         )
 
         result = _memo_send({"dry_run": False, "topic": "cc-topic"}, repo_root=sender_repo)
@@ -163,7 +163,7 @@ class TestCcActuallyDelivers:
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft_with_cc(
-            sender_repo, "cc-multi-topic", to="example-retrieval-repo-em",
+            sender_repo, "cc-multi-topic", to="project-rag-em",
             cc=["example-cockpit-repo-em", "example-store-repo-em"],
         )
 
@@ -186,7 +186,7 @@ class TestUnresolvableCcRefusesTheWholeSendBeforeAnyWrite:
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft_with_cc(
             sender_repo, "cc-unresolvable-topic",
-            to="example-retrieval-repo-em", cc="nobody-registered-em",
+            to="project-rag-em", cc="nobody-registered-em",
         )
 
         result = _memo_send(
@@ -210,7 +210,7 @@ class TestUnresolvableCcRefusesTheWholeSendBeforeAnyWrite:
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft_with_cc(
             sender_repo, "cc-unresolvable-topic-2",
-            to="example-retrieval-repo-em", cc="also-nobody-em",
+            to="project-rag-em", cc="also-nobody-em",
         )
 
         result = _memo_send(
@@ -236,7 +236,7 @@ class TestCcDeliveryFailureAfterToLandedIsPartialNotSilent:
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft_with_cc(
             sender_repo, "cc-collision-topic",
-            to="example-retrieval-repo-em", cc="example-cockpit-repo-em",
+            to="project-rag-em", cc="example-cockpit-repo-em",
         )
 
         # Pre-seed the exact filename memo.send will derive in the cc
@@ -281,7 +281,7 @@ class TestCcNeverReachesAPublishMirror:
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft_with_cc(
             sender_repo, "cc-mirror-topic",
-            to="example-retrieval-repo-em", cc="coordinator-claude-em",
+            to="project-rag-em", cc="coordinator-claude-em",
         )
 
         result = _memo_send(
@@ -330,7 +330,7 @@ class TestPublishMirrorAddressesRouteToTheOwner:
         self._home_with_mirror(
             tmp_path, monkeypatch, owner_repo, mirror_repo, extra={"project_rag": to_repo},
         )
-        _write_draft_with_cc(sender_repo, "mirror-cc", to="example-retrieval-repo-em", cc="agent-klabauter-em")
+        _write_draft_with_cc(sender_repo, "mirror-cc", to="project-rag-em", cc="agent-klabauter-em")
 
         result = _memo_send({"dry_run": False, "topic": "mirror-cc"}, repo_root=sender_repo)
 

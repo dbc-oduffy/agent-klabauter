@@ -87,7 +87,7 @@ def populate(ctx):
     }))
     (agents / "com.project-rag.daemon.plist").write_bytes(plistlib.dumps({
         "Label": "com.project-rag.daemon",
-        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/example-retrieval-repo/serve; exec \"$S\" --flag"],
+        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/project-rag/serve; exec \"$S\" --flag"],
     }))
     ssh = base / ".ssh"
     ssh.mkdir()
@@ -244,11 +244,11 @@ def test_plist_sh_c_argument_shape_is_rewritten_by_component():
     old = f"/Users/u/{OLD_NAME}"
     data = plistlib.dumps({
         "Label": "lan-gate-code",
-        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/example-retrieval-repo/serve; exec \"$S\" --keep {old}-bak"],
+        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/project-rag/serve; exec \"$S\" --keep {old}-bak"],
     })
     out_data = plistlib.loads(cut._transform("plist", data))
     arg = out_data["ProgramArguments"][2]
-    assert arg.startswith(f"S=/Users/u/{NEW_NAME}/example-retrieval-repo/serve;")
+    assert arg.startswith(f"S=/Users/u/{NEW_NAME}/project-rag/serve;")
     assert f"{old}-bak" in arg
 
 
@@ -483,7 +483,7 @@ def _gipsy_codex_config(old):
         '\n'
         '# launchers\n'
         '[mcp_servers."project-rag"]\n'
-        f'command = "/home/example-operator/{OLD_NAME}/example-retrieval-repo/mcp-launcher/project-rag-mcp"\n'
+        f'command = "/home/example-operator/{OLD_NAME}/project-rag/mcp-launcher/project-rag-mcp"\n'
         'args = []\n'
         'tool_timeout_sec = 120\n'
         '\n'
@@ -1152,7 +1152,7 @@ def test_cwd_pinned_process_is_read_in_process_on_darwin_and_only_for_apply(tmp_
 
     def fake_cwds(deadline_s=10.0, reader=None):
         reads.append(deadline_s)
-        return {91: f"{ctx.old}/example-retrieval-repo", 92: "/tmp"}
+        return {91: f"{ctx.old}/project-rag", 92: "/tmp"}
 
     monkeypatch.setattr(cut.proc_read, "cwds", fake_cwds)
     monkeypatch.setattr(cut.proc_read, "spawn_abandoned", lambda argv, timeout: spawns.append(argv))

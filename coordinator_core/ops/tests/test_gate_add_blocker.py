@@ -5,7 +5,7 @@ Purpose: `handoff_transition._gate_add_blocker`, the inverse of
 gate-cascade-clear. Adding a blocker was the only leg of the gate lifecycle with
 no op behind it, so it was done by hand — and by hand it costs three edits for
 one semantic change, each refused by a cross-field rule the PREVIOUS edit's
-remedy created (example-retrieval-repo, 2026-09-11). The property under test is that the
+remedy created (project-rag, 2026-09-11). The property under test is that the
 co-required set lands together or not at all.
 
 This module-local fixture spawns real git explicitly (one `git init` per test,

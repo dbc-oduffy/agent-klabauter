@@ -3244,9 +3244,9 @@ def test_pytest_directory_args_glob_covering_a_directory_is_returned(repo_with_t
 # Dynamic prefilter leg (2026-08-10): a repo whose configured test command
 # invokes a runner ``_RUNNER_PREFILTER_RE`` has never heard of must still be
 # gated, without a per-repo hand-patch to the static regex. Pins the real
-# fleet shapes named in the incident report (example-retrieval-repo-ue-addon's
+# fleet shapes named in the incident report (project-rag-ue-addon's
 # ``bin/run-fast-tests.py``/``bin/run-full-test-suite.py --yes``, and
-# example-retrieval-repo's ``run_tier_tests.py``, whose static-regex token was removed
+# project-rag's ``run_tier_tests.py``, whose static-regex token was removed
 # by this fix).
 # ---------------------------------------------------------------------------
 
@@ -3254,7 +3254,7 @@ class TestDynamicPrefilterLeg:
 
     @pytest.fixture
     def ue_addon_repo(self, tmp_path, monkeypatch):
-        """example-retrieval-repo-ue-addon's real ``coordinator.local.md`` shape."""
+        """project-rag-ue-addon's real ``coordinator.local.md`` shape."""
         (tmp_path / ".git").mkdir()
         (tmp_path / "coordinator.local.md").write_text(
             "---\n"
@@ -3297,9 +3297,9 @@ class TestDynamicPrefilterLeg:
         reason = _reason(_enveloped(guard.check)(_payload(command, ue_addon_repo)))
         assert "authorization grant" in reason
 
-    def test_example_retrieval_repo_run_tier_tests_denies_without_static_token(
+    def test_project_rag_run_tier_tests_denies_without_static_token(
             self, tmp_path, monkeypatch, free_mutex):
-        """example-retrieval-repo's shape, with the hand-added ``run_tier_tests`` static
+        """project-rag's shape, with the hand-added ``run_tier_tests`` static
         token removed -- the dynamic leg alone must reach the same deny."""
         assert not guard._RUNNER_PREFILTER_RE.search(
             "python project_rag_scripts/run_tier_tests.py --tier sufficient"

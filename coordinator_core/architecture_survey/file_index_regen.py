@@ -164,7 +164,7 @@ def _block(existing: str, counts: Counts, commit: str) -> str:
             "needs": {"file-index": {"covered": True, "payload": rows}},
             "index": {
                 "state": "unmeasured",
-                "reason": f"the file list is the tracked files at commit {commit}; example-retrieval-repo was not asked",
+                "reason": f"the file list is the tracked files at commit {commit}; project-rag was not asked",
             },
         },
         line_counts=counts.lines,

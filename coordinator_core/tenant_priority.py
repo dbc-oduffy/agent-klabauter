@@ -1,4 +1,4 @@
-"""Prime-tenant background priority: lower batch legs on a box that serves example-retrieval-repo first.
+"""Prime-tenant background priority: lower batch legs on a box that serves project-rag first.
 
 Prime tenancy is the machine-local key `project_rag_prime_tenant` (truthy string); absent or
 unreadable means not prime. Off-prime boxes, win32 and serve-lineage argv are never touched; the engine itself is never lowered.
@@ -40,7 +40,7 @@ _DARWIN_SETPRIORITY = _resolve_darwin_setpriority()
 
 
 def is_prime_tenant() -> bool:
-    """True when this box's machine-local config marks example-retrieval-repo as the prime tenant; memoised per process, any failure is False."""
+    """True when this box's machine-local config marks project-rag as the prime tenant; memoised per process, any failure is False."""
     global _PRIME
     if _PRIME is _UNSET:
         try:
@@ -123,7 +123,7 @@ def lowering_failure() -> "dict | None":
 
 
 def is_serve_lineage(cmdline) -> bool:
-    """True when a process cmdline (string or argv sequence) names a example-retrieval-repo serve marker; the bounce selector excludes these and their descendants."""
+    """True when a process cmdline (string or argv sequence) names a project-rag serve marker; the bounce selector excludes these and their descendants."""
     if isinstance(cmdline, str):
         return _text_names_serve(cmdline)
     return _names_serve(cmdline)

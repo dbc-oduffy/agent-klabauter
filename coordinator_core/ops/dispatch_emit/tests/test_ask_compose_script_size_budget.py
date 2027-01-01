@@ -91,7 +91,7 @@ def _root_spellings(root: Path) -> list[str]:
     return sorted(spellings, key=len, reverse=True)
 
 
-#: The composed script embeds the settings-home path of a failed example-retrieval-repo health read; the test home lives under
+#: The composed script embeds the settings-home path of a failed project-rag health read; the test home lives under
 #: pytest's temp root, so its length follows the temp root, not the script.
 _SETTINGS_HOME_PATH = re.compile(r"(?<=directory: \\')[^']*?(?=[/\\]\.coordinator-claude-settings)")
 

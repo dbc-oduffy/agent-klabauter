@@ -206,7 +206,7 @@ def _rag(monkeypatch, found=True):
     import coordinator_core.install.rag_fleet_registration as reg
 
     monkeypatch.setattr(
-        reg, "detect_example_retrieval_repo", lambda: SimpleNamespace(root=Path("/opt/rag"), interpreter="/opt/rag/py") if found else None
+        reg, "detect_project_rag", lambda: SimpleNamespace(root=Path("/opt/rag"), interpreter="/opt/rag/py") if found else None
     )
     monkeypatch.setattr(rf, "_slugs_for", lambda root: ["repo_stale"])
 

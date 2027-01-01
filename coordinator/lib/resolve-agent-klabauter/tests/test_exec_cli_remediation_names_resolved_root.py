@@ -73,7 +73,8 @@ def test_missing_target_under_resolved_engine_names_resolved_root(
     assert excinfo.value.code == 127
     err = capsys.readouterr().err
     assert "<engine-clone>" not in err
-    assert f"{published_root.as_posix()}/scripts/setup.py" in err
+    assert f"root ('{published_root.as_posix()}')" in err
+    assert "`agent-klabauter install`" in err
 
 
 def test_unresolvable_root_names_bootstrap_remedies_not_a_path(

@@ -22,7 +22,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -415,25 +414,3 @@ def test_a_wedged_engine_is_bounded_by_the_hook_deadline_and_still_yields_the_re
     body = json.loads(other.stdout.decode("utf-8"))
     assert "updatedInput" not in body.get("hookSpecificOutput", {})
     assert "did not run" in json.dumps(body)
-
-
-def _load_setup(monkeypatch):
-    import importlib.util
-
-    root = Path(__file__).resolve().parents[4]
-    spec = importlib.util.spec_from_file_location("_setup_under_test", root / "scripts" / "setup.py")
-    mod = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, mod)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-@pytest.mark.parametrize("legacy_only, expect_legacy", [(True, True), (False, False)])
-def test_state_dir_pointer_follows_the_directory_that_exists(tmp_path, monkeypatch, legacy_only, expect_legacy):
-    monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    own = tmp_path / ".renamed-checkout" / "state"
-    legacy = tmp_path / ".project-rag" / "state"
-    (legacy if legacy_only else own).mkdir(parents=True)
-    pointer = _load_setup(monkeypatch).write_rag_state_dir_pointer(tmp_path / "renamed-checkout", tmp_path / "sh")
-    assert pointer.read_text(encoding="utf-8").strip() == str(legacy if expect_legacy else own)

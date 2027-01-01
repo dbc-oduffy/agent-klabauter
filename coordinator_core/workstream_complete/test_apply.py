@@ -1949,7 +1949,7 @@ def test_degraded_entry_error_carries_captured_stderr(
 def test_best_effort_dispatch_exception_lands_in_degraded_not_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression (cross-repo/inbox/2026-08-10-example-retrieval-repo-em-emit-cadence-
+    """Regression (cross-repo/inbox/2026-08-10-project-rag-em-emit-cadence-
     30s-timeout.md): `_dispatch_directive` raising — an IPC timeout, a
     transport error, anything that never reaches the `exit_code != 0`
     branch — must route through the SAME `best_effort` gate as a non-zero
@@ -2146,7 +2146,7 @@ def test_execute_directives_repro_from_plan_dispatch_message(
 
 
 # ---------------------------------------------------------------------------
-# Per-directive progress signal (cross-repo memo, example-retrieval-repo-em 2026-08-15,
+# Per-directive progress signal (cross-repo memo, project-rag-em 2026-08-15,
 # "why EMs don't cap the wsc ceremony", Finding 3): `_dispatch_directive`
 # captures each CLI's streams for the whole call, so without these lines a
 # slow directive is indistinguishable from a hang from outside the process.

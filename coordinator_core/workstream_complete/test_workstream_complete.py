@@ -816,7 +816,7 @@ def test_brief_omits_commit_slices_key_when_measurement_unresolvable(monkeypatch
 
 
 def test_review_scale_judgment_point_unresolved_carries_no_recommendation(monkeypatch, tmp_path):
-    """(e) example-retrieval-repo-em memo (cross-repo/inbox/2026-08-04-example-retrieval-repo-em-
+    """(e) project-rag-em memo (cross-repo/inbox/2026-08-04-project-rag-em-
     brightline-partition-mandatory-does-not-halt.md, "mechanism 3"): an
     unresolved chain-terminal review-scale decision must NOT come with a
     `proceed-unresolved` recommendation -- that recommendation is what let
@@ -841,7 +841,7 @@ def test_review_scale_judgment_point_unresolved_carries_no_recommendation(monkey
 
 
 def test_review_scale_judgment_point_unresolved_enum_is_never_a_singleton(monkeypatch, tmp_path):
-    """(e2) example-retrieval-repo-em memo (cross-repo/inbox/2026-08-10-example-retrieval-repo-em-
+    """(e2) project-rag-em memo (cross-repo/inbox/2026-08-10-project-rag-em-
     jp-review-scale-null-is-blocked-computation.md, defect 2): dropping the
     recommendation in (e) left `proceed-unresolved` as the enum's SOLE
     value, so the only recordable answer was the one this point's own
@@ -923,7 +923,7 @@ def test_review_scale_judgment_point_resolved_non_trivial_row_keeps_acknowledge_
 
 # ---------------------------------------------------------------------------
 # chain_partition_verdict_store fallback (2026-08-04, root-cause fix for
-# cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-partition-mandatory-
+# cross-repo/inbox/2026-08-04-project-rag-em-brightline-partition-mandatory-
 # does-not-halt.md "mechanism 2"): brief() reads the persisted verdict from
 # disk when `decisions` omits `chain_partition_verdict`, but an explicit
 # `decisions` value always wins, and any record that cannot be positively
@@ -1978,7 +1978,7 @@ def test_consumed_handoff_completeness_fires_on_single_session_disposition_with_
 #: By modelling satisfiability more loosely than the code it guards, this
 #: guard reported PASS on four genuinely-broken families (`d-add-lesson`,
 #: `d-queue-append-lesson`, `d-flip-memo-status`, `d-freeze-and-dispatch-
-#: review-partition`). Example-retrieval-repo-em hit the first one live on 2026-07-28:
+#: review-partition`). project-rag-em hit the first one live on 2026-07-28:
 #: `apply` exited 0, no directive reported an error, and the captured lesson
 #: was simply never written to disk.
 #:
@@ -4766,7 +4766,7 @@ def test_landed_reconciliation_gate_no_ac_heading_never_blocks_the_implemented_s
     """The wall, pinned shut. A `status: landed` plan with no AC grammar
     must reach `d-stamp-plan-implemented` ungated: no judgment point, no
     `depends_on` edge, and `_directive_gate_open` open. Regression guard
-    for cross-repo memo `2026-08-30-example-retrieval-repo-em-landed-reconciliation-
+    for cross-repo memo `2026-08-30-project-rag-em-landed-reconciliation-
     gate-blind-to-gated-exit-criteria.md`, where this shape (the ordinary
     spec-dispatch plan, criteria in frontmatter rather than a body table)
     took the `indeterminate` arm and blocked the terminal stamp with a

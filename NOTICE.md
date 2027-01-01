@@ -25,7 +25,13 @@ or substantially from it — is what the rider bars. See `COMMERCIAL.md`, which 
 describes a **free written internal-use grant** available on request for organisations
 whose policy blocks non-OSI licences.
 
-## Third-party dependencies
+## Third-party software in the program
+
+The program is built with open-source libraries, each under its own licence. Their names, versions and licence texts are in
+[`coordinator_core/native/THIRD-PARTY.txt`](coordinator_core/native/THIRD-PARTY.txt), which is made anew whenever one of
+them changes. Nothing else has to be installed for the program to run.
+
+## Third-party dependencies of the Python files
 
 Nothing in this list is vendored into this repository. Each is a declared runtime
 dependency resolved by your package manager at install time, distributed under its own

@@ -129,10 +129,10 @@ def _rag_halt(closed):
 
 
 def test_a_pre_commit_close_halt_returns_as_halted_by_and_other_replies_do_not() -> None:
-    action = "re-run stage r1 with example-retrieval-repo (workers made 0 calls)"
+    action = "re-run stage r1 with project-rag (workers made 0 calls)"
     agents = [{"agent_id": "a1", "agent_type": "coordinator:sizing-scout", "label": "size", "rag_calls": 0}]
     rag_use = {"verdict": "rag_not_used", "tier": "rag"}
-    for kind in ("example_retrieval_repo_not_serving", "ue_corpus_gap"):
+    for kind in ("project_rag_not_serving", "ue_corpus_gap"):
         closed = {
             "exit_code": 0, "committed": False, "halted": kind, "rag_use": rag_use, "next_action": action,
             "halted_by": {"halted": kind, "agents": agents},

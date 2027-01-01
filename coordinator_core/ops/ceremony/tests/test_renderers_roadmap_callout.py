@@ -259,3 +259,22 @@ class TestSkipAndGuardBehavior:
         assert result == {
             "acted": [], "skipped": ["renderers:refresh_roadmap_callout:no-query-callout"], "failed": [],
         }
+
+
+class TestFinishedRoadmapKeepsItsRows:
+    def test_all_archived_batons_are_listed(self, tmp_path: Path):
+        _write(
+            tmp_path / "archive/handoffs/2026-12/done.md",
+            "---\ntitle: Done\nstatus: closed\ndeployment_state: shipped\nroadmap_id: r1\n---\n",
+        )
+        result = refresh_roadmap_callout(tmp_path, "r1")
+        text = (tmp_path / "state/roadmap/r1/STUB-INDEX.md").read_text(encoding="utf-8")
+        assert "- [Done](../../../archive/handoffs/2026-12/done.md) — shipped\n" in text
+        assert result["failed"] == []
+
+    def test_rows_with_nothing_to_replace_them_are_kept_and_reported(self, tmp_path: Path):
+        body = "<!-- BEGIN query: handoff where=roadmap_id=r1 -->\n- old row\n<!-- END query -->\n"
+        stub_index = _write(tmp_path / "state/roadmap/r1/STUB-INDEX.md", body)
+        result = refresh_roadmap_callout(tmp_path, "r1")
+        assert stub_index.read_text(encoding="utf-8") == body
+        assert result["failed"] == ["renderers:refresh_roadmap_callout:1-callout-error(s)"]

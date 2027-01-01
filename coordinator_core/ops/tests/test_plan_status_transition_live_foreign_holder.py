@@ -2,7 +2,7 @@
 holder` — the Leg 2 defence-in-depth guard closing the incident where a
 session-shape misdetection resolved a LIVE PEER's plan as the closing
 session's own governing plan and stamped it `implemented` (cross-repo memo
-`2026-08-10-example-retrieval-repo-em-wsc-misdetection-wrote-to-a-live-peers-plan.md`).
+`2026-08-10-project-rag-em-wsc-misdetection-wrote-to-a-live-peers-plan.md`).
 
 Purpose: pins the guard fires ONLY on a positively-established live foreign
 claim holder, and is terminal-safe (proceeds) on every ambiguity — see

@@ -77,9 +77,10 @@ def _write_catalog(home, models, stamp=1):
 
 
 def _em_alias():
-    from coordinator_core.agent_pipe.model_tiers import resolve
+    """This launcher resolves its own zai-glm model, not the table's."""
+    from coordinator_core.agent_pipe.model_tiers import resolve_mistral_model
 
-    engine_id = resolve("mistral", 3)[1]
+    engine_id = resolve_mistral_model()
     return vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
 
 
@@ -159,7 +160,7 @@ def test_interactive_argv_sets_coordinator_defaults():
     assert argv.count("--auto-approve") == 1
     assert argv[-1] == "--trust"
     assert argv[argv.index("--model") + 1] == _em_alias() == "zai-glm-5-3"
-    assert argv[argv.index("--thinking") + 1] == "high"  # mistral em effort (PM ruling 2026-12-02)
+    assert argv[argv.index("--thinking") + 1] == "high"
 
 
 def test_interactive_argv_respects_caller_overrides():

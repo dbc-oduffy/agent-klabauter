@@ -15,7 +15,7 @@ factored out of memo_send.py for the same reason).
 
 Spec backlink:
     docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md § C5 (AC5)
-    Footgun #4 source: cross-repo/inbox/2026-07-17-example-retrieval-repo-em-cross-repo-
+    Footgun #4 source: cross-repo/inbox/2026-07-17-project-rag-em-cross-repo-
         memo-cli-footguns.md
 
 Negative-spec:

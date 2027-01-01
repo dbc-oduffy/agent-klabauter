@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from coordinator_core._settings_home import claude_config_dir
-from coordinator_core.install.example_retrieval_repo_mcp_timeout import (
-    EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS,
+from coordinator_core.install.project_rag_mcp_timeout import (
+    PROJECT_RAG_MCP_TOOL_TIMEOUT_MS,
     timeout_in_range,
     user_claude_json_path,
 )
@@ -79,7 +79,7 @@ def fenced_entry(name: str, entry: dict[str, Any]) -> dict[str, Any]:
         return entry
     if timeout_in_range(entry.get("timeout")):
         return entry
-    return {**entry, "timeout": EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS}
+    return {**entry, "timeout": PROJECT_RAG_MCP_TOOL_TIMEOUT_MS}
 
 
 def _launch_entry(name: str, user: dict[str, Any]) -> dict[str, Any] | None:
@@ -90,7 +90,7 @@ def _launch_entry(name: str, user: dict[str, Any]) -> dict[str, Any] | None:
 def served_tools(allowed_tools: Iterable[str]) -> tuple[str, ...]:
     """``allowed_tools`` without the code-index servers this box has no launch entry for.
 
-    A box serves example-retrieval-repo, the servers it is split into, or both. With none of them the example-retrieval-repo tools stay,
+    A box serves project-rag, the servers it is split into, or both. With none of them the project-rag tools stay,
     so ``servers_for`` refuses by that name.
     """
     tools = tuple(allowed_tools)

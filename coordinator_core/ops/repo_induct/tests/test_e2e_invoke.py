@@ -39,7 +39,7 @@ def box(tmp_path, monkeypatch):
     (root / "src" / "main.py").write_text("print('hi')\n", encoding="utf-8")
 
     rag = reg.RagInstall(root=tmp_path / "rag-checkout", interpreter="python")
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: rag)
+    monkeypatch.setattr(reg, "detect_project_rag", lambda: rag)
     monkeypatch.setattr(reg, "extractor_install_argv", lambda *_a, **_k: [])
 
     spawns = []

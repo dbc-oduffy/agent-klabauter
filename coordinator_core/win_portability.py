@@ -430,7 +430,7 @@ def leaf_spawn_creationflags() -> dict:
     the windowless console propagates down the whole subtree.
 
     NAMED SITES THAT MUST NEVER MIGRATE onto this primitive:
-    ``spawn-hidden.py :: _NO_WINDOW`` and ``auto_push.py ::
+    ``spawn-hidden.py :: _NO_WINDOW`` and ``detached_spawn.py ::
     _windows_detached_flags`` -- both already carry their own, deliberately
     different, hand-tuned creation-flag composition for reasons specific to
     each site (see each site's own docstring), and neither is a "just use

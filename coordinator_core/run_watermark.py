@@ -2,14 +2,14 @@
 learn-lessons run reads its delta against.
 
 Purpose: one JSON per run kind at ``state/run-watermarks/<kind>.json`` holds a pass base
-(git sha plus, when example-retrieval-repo's read-contract view is present, an ``index_generation``),
+(git sha plus, when project-rag's read-contract view is present, an ``index_generation``),
 a cursor through the sorted backlog, the changed files still owed (``deferred``) and content
 fingerprints of files already scanned (``scanned``). A run scopes a file budget drawn from the
 owed changed files and the next backlog slice, stages a proposed watermark in its run dir
 (``stage``), and only the run's own commit point calls ``promote``, so an uncommitted run never
 advances coverage.
 
-Delta source, in order: the example-retrieval-repo ``doc_files`` view (settings key
+Delta source, in order: the project-rag ``doc_files`` view (settings key
 ``paths.project_rag_doc_files_db``, opened ``mode=ro``, no process spawn); when the key is
 unset or the db unreadable, ONE ``git diff --name-only <base_sha>`` through the shared git
 runner. Never an MCP or CLI spawn.

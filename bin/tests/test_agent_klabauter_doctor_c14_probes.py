@@ -150,10 +150,8 @@ class TestRootPointerProbe:
             "agent-klabauter.root.pointer must carry required=False (WARN, not hard FAIL)"
         )
         assert isinstance(result.remediation, str) and len(result.remediation) > 0
-        setup = Path(__file__).resolve().parents[2] / "scripts" / "setup.py"
-        assert setup.is_file()
-        assert f'"{setup}" --register-only' in result.remediation, (
-            f"Remediation should name the cold-path-valid writer first, got: {result.remediation!r}"
+        assert str(tmp_path / "machine-local" / ".agent-klabauter-root") in result.remediation, (
+            f"Remediation should name the pointer file to write, got: {result.remediation!r}"
         )
 
     def test_pointer_present_and_matches_is_pass(
@@ -262,8 +260,7 @@ class TestRootPointerProbe:
             f"got {result.status!r}; detail: {result.detail!r}"
         )
         assert result.required is False
-        setup = Path(__file__).resolve().parents[2] / "scripts" / "setup.py"
-        assert f'"{setup}" --register-only' in result.remediation
+        assert str(pointer_dir / ".agent-klabauter-root") in result.remediation
         assert str(missing) in result.detail
 
     def test_pointer_none_root_absent_pointer_is_degraded(

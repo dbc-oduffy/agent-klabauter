@@ -713,7 +713,7 @@ def _range_touched_paths(
 #
 # Spec backlink:
 #   docs/plans/2026-07-12-wsc-concurrent-tree-safety-hardening.md § Tasks C1
-#   cross-repo/archive/2026-07-12-example-retrieval-repo-em-wsc-concurrent-tree-race.md
+#   cross-repo/archive/2026-07-12-project-rag-em-wsc-concurrent-tree-race.md
 # ---------------------------------------------------------------------------
 
 #: scoping_method enum values — mirrors the C2 receipt_schema additive field.

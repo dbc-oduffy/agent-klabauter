@@ -131,14 +131,14 @@ def policy(rig, monkeypatch, tmp_path):
     return path
 
 
-def test_policy_restricted_planner_gets_the_example_retrieval_repo_url_after_the_blank(rig, policy):
+def test_policy_restricted_planner_gets_the_project_rag_url_after_the_blank(rig, policy):
     argv = _run(rig, "codex", PLANNER)["argv"]
     blank = argv.index("mcp_servers={}")
     url = argv.index("mcp_servers.project-rag.url=" + json.dumps("http://127.0.0.1:8767/mcp"))
     assert blank < url < len(argv) - 1 and argv[-1] == "-" and argv[url - 1] == "-c"
 
 
-def test_policy_restricted_planner_url_follows_the_example_retrieval_repo_env(rig, policy, monkeypatch):
+def test_policy_restricted_planner_url_follows_the_project_rag_env(rig, policy, monkeypatch):
     monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "9123")
     argv = _run(rig, "codex", PLANNER)["argv"]
     assert "mcp_servers.project-rag.url=" + json.dumps("http://127.0.0.1:9123/mcp") in argv
@@ -150,7 +150,7 @@ def test_policy_restricted_executor_argv_is_unchanged(rig, policy):
     assert not any(part.startswith("mcp_servers.project-rag") for part in argv)
 
 
-def test_read_only_planner_gets_the_example_retrieval_repo_url(rig):
+def test_read_only_planner_gets_the_project_rag_url(rig):
     argv = _run(rig, "codex", {**PLANNER, "read_only": True})["argv"]
     assert argv.count("mcp_servers={}") == 1
     assert any(part.startswith("mcp_servers.project-rag.url=") for part in argv)
