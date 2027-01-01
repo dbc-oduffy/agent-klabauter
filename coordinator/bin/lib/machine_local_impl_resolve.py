@@ -102,6 +102,12 @@ resolution depend on ``sys.path`` state, so two otherwise-identical boxes
 could silently resolve differently with no signal. ``registry_get``/
 ``registry_dir`` therefore reimplement the direct-``tomllib`` read rather
 than delegating to ``coordinator_core.machine_resolver``.
+
+``read_key()`` is the in-process form of ``machine-local get``: unlike
+``registry_get`` it asks the reader's own ``resolve_one``, so it keeps the
+``repos.*`` ladder and ``${other.key}`` expansion, and it tells a broken
+registry apart from an unset key. ``write_key()`` is the in-process form of
+``machine-local set``, through the reader's own writer and write lock.
 """
 from __future__ import annotations
 
@@ -188,7 +194,7 @@ def machine_local_impl_path(env_override: "str | None" = "MACHINE_LOCAL_IMPL") -
     return os.path.join(claude_home(), "bin", "_machine_local.py")
 
 
-def _load_reader(reader: str) -> "object | None":
+def _load_resolver(reader: str) -> "object | None":
     """A fresh module of the reader file, or None when it cannot be loaded or has no `resolve_one`."""
     import importlib.util
 
@@ -212,7 +218,7 @@ def read_registry_key(key, reader, exe, timeout, run, **run_kwargs) -> "tuple[in
     ``timeout`` bounds only a started reader; in-process, the reader's ``_SCAN_BUDGET_S`` bounds its
     repo scan and nothing bounds a stalled file read.
     """
-    module = _load_reader(str(reader))
+    module = _load_resolver(str(reader))
     if module is None:
         done = run([exe(), str(reader), "get", key], capture_output=True, text=True, timeout=timeout,
                    **run_kwargs)
@@ -400,6 +406,193 @@ def registry_get(key: str) -> "str | None":
     if found is None:
         found = _non_empty(_flatten_registry_table(registry), key)
     return _native_path_form(found) if found is not None else None
+
+
+def _load_reader(home: "str | None", impl: "str | None", name: str):
+    """The reader module, loaded fresh: ``impl``, else ``<home>``'s, else the resolved one."""
+    import importlib.util
+
+    if impl is None:
+        impl = machine_local_impl_path() if home is None else os.path.join(home, "bin", "_machine_local.py")
+    spec = importlib.util.spec_from_file_location(name, impl)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def write_key(key: str, value: str, home: "str | None" = None, impl: "str | None" = None) -> "tuple[int, str]":
+    """``machine-local set <key> <value>`` in-process, as ``(rc, error)``.
+
+    Loads ``impl`` when given, else the reader ``read_key`` would load, and runs
+    its ``cmd_set`` under its own registry write lock. rc 0 is written (error
+    ""); any other rc is not, with a non-empty error. rc 2 covers a held lock, a
+    malformed registry, a reader that cannot load, and no ``tomllib``. Never
+    raises, never spawns the reader, never redirects stdout or stderr.
+    """
+    said: "list[str]" = []
+
+    def _capture(*args, **_kwargs) -> None:
+        said.append(" ".join(str(a) for a in args))
+
+    try:
+        try:
+            import tomllib  # noqa: F401
+        except ImportError:
+            return 2, f"writing {key!r} needs Python 3.11+"
+
+        import argparse
+
+        mod = _load_reader(home, impl, "_machine_local_write_key")
+        mod.print = _capture
+        with mod._registry_write_lock():
+            rc = mod.cmd_set(argparse.Namespace(
+                key=key, value=value, concern=None, write_global=False, dry_run=False))
+    except SystemExit as exc:
+        said.append(str(exc.code))
+        return 2, "\n".join(said)
+    except Exception as exc:  # noqa: BLE001 - the contract is "never raises"
+        said.append(f"{type(exc).__name__}: {exc}")
+        return 2, "\n".join(said)
+    if rc == 0:
+        return 0, ""
+    return rc, "\n".join(said) or f"writing {key!r}: reader returned {rc!r}"
+
+
+def read_key(key: str, home: "str | None" = None) -> "tuple[int, str, str]":
+    """``machine-local get <key>`` in-process, as ``(rc, value, error)``.
+
+    Loads ``<home>/bin/_machine_local.py`` when ``home`` is given, else
+    ``machine_local_impl_path()``, fresh on each call, and asks its
+    ``resolve_one``. The registry dir comes from the environment. rc 0 is a hit
+    (value stripped); rc 1 is unset (error "") or a ``repos.*`` directory that is
+    gone (error non-empty); rc 2 or higher means the reader could not answer and
+    must never be treated as unset. Never raises, never spawns the reader, never
+    redirects stdout or stderr. Without ``tomllib`` the reader cannot load, and
+    ``_scan_key`` answers from the registry files instead.
+    """
+    try:
+        try:
+            import tomllib  # noqa: F401
+        except ImportError:
+            return _scan_key(key)
+
+        mod = _load_reader(home, None, "_machine_local_read_key")
+        rc, val = mod.resolve_one(key, layers=None)
+        if rc == mod.EXIT_NOT_FOUND:
+            return 1, "", ""
+        if rc != mod.EXIT_OK:
+            return rc, "", str(val)
+        # An installed reader older than the check has no such function; its `get` answers the hit.
+        dead = getattr(mod, "_dead_repo_path", None)
+        if dead is not None and dead(key, val):
+            return 1, "", f"{key} is registered as {val!r}, which is not a directory"
+        return 0, str(val).strip(), ""
+    except SystemExit as exc:
+        code = exc.code
+        rc = code if isinstance(code, int) and code >= 2 else 2
+        return rc, "", f"reading {key!r} from {registry_dir()}: reader exited with code {code!r}"
+    except Exception as exc:  # noqa: BLE001 - the contract is "never raises"
+        return 2, "", f"{type(exc).__name__}: {exc}"
+
+
+_TOML_KEY_PART = r"""(?:"[^"\\]*"|'[^']*'|[A-Za-z0-9_-]+)"""
+_TOML_KEY = rf"{_TOML_KEY_PART}(?:\s*\.\s*{_TOML_KEY_PART})*"
+_TOML_HEADER_RE = re.compile(rf"^\s*\[\[?\s*({_TOML_KEY})\s*\]\]?\s*(?:#.*)?$")
+_TOML_ASSIGN_RE = re.compile(rf"^\s*({_TOML_KEY})\s*=\s*(.*?)\s*$")
+_TOML_STRING_RE = re.compile(r"""^(?:"((?:[^"\\]|\\["\\])*)"|'([^']*)')\s*(?:#.*)?$""")
+
+
+def _toml_key_parts(expr: str) -> "list[str]":
+    return [p[1:-1] if p[0] in "\"'" else p for p in re.findall(_TOML_KEY_PART, expr)]
+
+
+def _scan_toml_string(lines: "list[str]", key: str) -> "tuple[int, str, str] | None":
+    """``key``'s answer from one file's lines: None when absent, rc 2 on a shape the scan cannot read."""
+    table: "list[str]" = []
+    open_quote = ""
+    for line in lines:
+        if open_quote:
+            if line.count(open_quote) % 2:
+                open_quote = ""
+            continue
+        header = _TOML_HEADER_RE.match(line)
+        if header:
+            table = _toml_key_parts(header.group(1))
+            continue
+        assign = _TOML_ASSIGN_RE.match(line)
+        if not assign:
+            continue
+        parts = _toml_key_parts(assign.group(1))
+        full = ".".join(table + parts)
+        value = assign.group(2)
+        for quote in ('"""', "'''"):
+            if value.count(quote) % 2:
+                open_quote = quote
+        if full != key:
+            if key.startswith(full + ".") and value.startswith("{"):
+                return 2, "", f"{key}: defined inside an inline table; needs Python 3.11+"
+            continue
+        string = _TOML_STRING_RE.match(value)
+        if len(parts) != 1 or value.startswith(('"""', "'''")) or not string:
+            return 2, "", f"{key}: not a one-line string scalar; needs Python 3.11+"
+        basic, literal = string.group(1), string.group(2)
+        found = literal if basic is None else re.sub(r'\\(["\\])', r"\1", basic)
+        if "${" in found:
+            return 2, "", f"{key}: a key reference needs Python 3.11+"
+        return 0, found.strip(), ""
+    return None
+
+
+def _scan_key(key: str) -> "tuple[int, str, str]":
+    """``read_key`` for an interpreter without ``tomllib``, where the reader exits at import."""
+    first_seg = key.split(".")[0]
+    if first_seg == "repos":
+        return 2, "", f"{key}: repos.* keys need Python 3.11+"
+
+    def _lines(name: str) -> "list[str]":
+        try:
+            with open(os.path.join(registry_dir(), name), encoding="utf-8") as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    registry = _lines("registry.toml")
+    top: "list[str]" = []
+    for line in registry:
+        if _TOML_HEADER_RE.match(line):
+            break
+        if not line.lstrip().startswith("#"):
+            top.append(line)
+    text = "\n".join(top)
+    if re.search(r"(?m)^\s*concerns\s*=", text):
+        listed = re.search(r"(?m)^\s*concerns\s*=\s*\[([^\]]*)\]", text)
+        if not listed:
+            return 2, "", f"{key}: cannot read `concerns` in registry.toml; needs Python 3.11+"
+        concerns = {a.lower() or b.lower() for a, b in re.findall(r""""([^"]*)"|'([^']*)'""", listed.group(1))}
+        if first_seg.lower() in concerns:
+            return 2, "", f"{key}: concern keys need Python 3.11+"
+
+    for lines in (_lines("registry.local.toml"), registry):
+        answer = _scan_toml_string(lines, key)
+        if answer is not None:
+            return answer
+    if not os.environ.get("MACHINE_LOCAL_REGISTRY_DIR"):
+        base = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")
+        for name in (".agent-coordinator-settings", ".coordinator-claude-settings"):
+            other = os.path.join(base, name, "machine-local")
+            if os.path.realpath(other) == os.path.realpath(registry_dir()):
+                continue
+            for file_name in ("registry.local.toml", "registry.toml"):
+                path = os.path.join(other, file_name)
+                if not os.path.isfile(path):
+                    continue
+                with open(path, encoding="utf-8") as fh:
+                    if _scan_toml_string(fh.read().splitlines(), key) is not None:
+                        return 2, "", f"{key}: set only in {other}; needs Python 3.11+"
+    value = os.environ.get(_env_override_key(key))
+    if value is not None:
+        return 0, value.strip(), ""
+    return 1, "", ""
 
 
 _CONTENT_ROOT_POINTER = ".coordinator-content-root"

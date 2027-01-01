@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -34,7 +35,7 @@ publish = _load_publish_module()
 
 
 def _git(*args, cwd):
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True
     )
     return result.stdout.strip()

@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.plan_tasks_mutate import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 import pytest
@@ -45,7 +46,7 @@ status: draft
 def _repo(tmp_path: Path, register_rows: str) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     (repo / "docs" / "plans").mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"],
         cwd=str(repo), capture_output=True, check=True, **no_console_creationflags(),
     )

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.process_time import in_process_time_ms
+from coordinator_core.testing import git_setup
 from coordinator_core.workday_start.local_ahead import local_ahead
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -15,7 +16,7 @@ BRANCH = "work/test/2026-10-15"
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=cwd, check=True, capture_output=True, creationflags=_FLAGS,
     )

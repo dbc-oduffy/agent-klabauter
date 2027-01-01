@@ -105,7 +105,7 @@ WORKER_ARGV_SOURCE: dict[str, str] = {
     "codex": "verified: `codex --help` on codex-cli 0.167.0 (-s/--sandbox, -a/--ask-for-approval never, -m/--model, --add-dir <DIR> additional writable directory)",
     "grok": "grok --help and grok models 2026-11-23: --always-approve, --model, --reasoning-effort; execute role is grok-4.7-build-fast at medium",
     "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-helium, whose slug has no 4; gemini-4-hydrogen and gemini-4-neon are explicit choices), checked on agy 1.6.3 (2026-12-23)",
-    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"; execute role is zai-glm-5-3 at thinking high (PM ruling 2026-12-02: zai-glm levels are low/high/max, never -flash)",
+    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"; execute role is mistral-5-0-flash at thinking high (its levels are low/high/max)",
     "muse": "verified: `muse --help` (muse 1.4.25): --model, --reasoning-effort; execute role is muse-wonder-1.0 at medium",
 }
 

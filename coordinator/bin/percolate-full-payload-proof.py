@@ -53,7 +53,7 @@ DIRTY TREE IS NOT A GATE
     are retired no-ops, accepted only so existing invocations keep running.
 
 TWO-PASS CONVERGENCE PROOF
-    Pass 1 publishes into a freshly created (via `tempfile.mkdtemp`), truly
+    Pass 1 publishes into a freshly created (via `mkdtemp_for_clone`), truly
     EMPTY scratch destination -- the "wiped destination" the workstream's
     Next Step 5 names. Pass 2 immediately re-runs the identical `main([])`
     invocation over that now-populated destination -- no wipe, no reset,
@@ -194,7 +194,6 @@ import io
 import re
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -633,10 +632,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     head_movement_notes: List[str] = []
 
-    from coordinator_core.temp_layout import managed_tempdir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch_dest_root = Path(
-        tempfile.mkdtemp(prefix="klabauter-full-payload-proof-", dir=managed_tempdir())
+    scratch_dest_root = mkdtemp_for_clone(
+        Path(__file__).resolve().parents[2], prefix="klabauter-full-payload-proof-"
     )
     print(f"percolate-full-payload-proof: scratch destination: {scratch_dest_root}")
     _git_init_scratch_dest(scratch_dest_root)

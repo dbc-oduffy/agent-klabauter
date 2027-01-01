@@ -109,6 +109,7 @@ def test_budget_overrun_omits_deliverable_id_and_keeps_session_id(
     assert "proceeds without a Deliverable-Id trailer" in capsys.readouterr().err
 
 
+@pytest.mark.deliberate_wall_clock(reason="the resolution stands still; the next commit must not wait for it")
 def test_a_stalled_resolution_does_not_make_the_next_commit_wait(
     tmp_path: Path, stalled_ladder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -127,6 +128,7 @@ def test_a_stalled_resolution_does_not_make_the_next_commit_wait(
     assert not [arg for arg in args if arg.startswith("Deliverable-Id:")]
 
 
+@pytest.mark.deliberate_wall_clock(reason="no time is left; the slow ladder must not be started")
 def test_no_budget_left_in_the_dispatch_skips_the_ladder(
     tmp_path: Path, stalled_ladder: Path
 ) -> None:

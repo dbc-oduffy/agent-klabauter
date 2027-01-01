@@ -1,5 +1,6 @@
-"""`import_closure_gate` finds importers with one `git grep -l` and reads their HEAD blobs in-process.
+"""`import_closure_gate` finds importers with one `git grep -l` and reads their HEAD blobs.
 
+Small candidate sets are read in-process, larger ones by one `git cat-file --batch`.
 Pins a constant git spawn count over tree size, HEAD (not worktree) bytes, fail-closed on a failed read,
 and the end-to-end gate cost on a 10,414-`.py` / 85,527-entry tree.
 """
@@ -14,6 +15,7 @@ from typing import Dict, List
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_gates
 from coordinator_core.ops.ceremony.commit_gates import import_closure_gate
 from coordinator_core.win_portability import no_console_creationflags
@@ -26,7 +28,7 @@ IMPORTER = "from pkg.x import name\n"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(root), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     ).stdout
@@ -202,7 +204,7 @@ def test_a_malformed_grep_record_refuses(tmp_path, monkeypatch, bad):
 
 
 def _stdin_git(root: Path, args: List[str], data: bytes) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(root), input=data,
         check=True, capture_output=True, **no_console_creationflags(),
     ).stdout.decode().strip()
@@ -252,6 +254,7 @@ def test_a_clean_head_with_no_dangling_importer_still_passes(tmp_path):
     assert import_closure_gate(root, ["pkg/x.py"], _landed_reader(landed)).passed
 
 
+@pytest.mark.deliberate_wall_clock(reason="the cost is that of one git grep on several cores, and its caller waits for it")
 def test_gate_cost_on_the_10k_py_tree_is_one_spawn_under_500ms(tmp_path, spawns):
     root = build_repo(tmp_path, n_py=10414, n_other=85527 - 10414 - 3, importer_every=2000)
     entries = _git(root, "ls-tree", "-r", "--full-tree", "HEAD").count("\n")

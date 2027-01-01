@@ -14,8 +14,8 @@ emits/validates NEW vocabulary only (``HandoffStatus = Literal["open", "claimed"
 BEFORE the pydantic model, never after. What's restored is the P1/P3 old->new coerce shim at
 ingest, because the "corpus migration already re-expressed every live/archived record" premise
 that justified retiring it (commit 5372260e) held only for agent-klabauter's OWN corpus — this section
-also runs against consumer repos' `state/handoffs/` + `archive/handoffs/` trees (example-retrieval-repo,
-Example-cockpit-repo, etc.), which were verified un-migrated on 2026-07-23 (example-retrieval-repo: 100% old
+also runs against consumer repos' `state/handoffs/` + `archive/handoffs/` trees (project-rag,
+Example-cockpit-repo, etc.), which were verified un-migrated on 2026-07-23 (project-rag: 100% old
 vocabulary; example-cockpit-repo: majority old vocabulary, including ``deployment_state: abandoned``
 records).
 
@@ -31,9 +31,9 @@ records).
     reader repeat it.
 
     MEASUREMENT SUPERSEDED IN FULL, 2026-08-11 — the rag half above is stale too.
-    example-retrieval-repo-em re-measured their own ``state/handoffs/`` + ``archive/handoffs/`` trees on
+    project-rag-em re-measured their own ``state/handoffs/`` + ``archive/handoffs/`` trees on
     request: ``claimed`` 245, ``open`` 104, ``superseded`` 16, ``active``/``consumed`` **zero**.
-    Their corpus is uniformly NEW vocabulary; "example-retrieval-repo: 100% old vocabulary" describes
+    Their corpus is uniformly NEW vocabulary; "project-rag: 100% old vocabulary" describes
     2026-07-23 and nothing since. The only divergence this shim would produce against rag today
     is the 16 ``superseded`` rows folding to ``claimed`` — which is the separate,
     permanently-grandfathered axis below, not the transitional tolerance.
@@ -268,7 +268,7 @@ def _derive_handoff_id(repo: str, path: Optional[str]) -> tuple[str, str]:
     handoff eventually makes), which would silently re-point this key mid-life — a join key
     that mutates out from under its consumers on a routine housekeeping move is worse than no
     key. The basename survives that move untouched. ``repo`` qualifies the pair because the
-    cockpit corpus aggregates records across repos (agent-klabauter, coordinator-content-repo, example-retrieval-repo,
+    cockpit corpus aggregates records across repos (agent-klabauter, coordinator-content-repo, project-rag,
     example-cockpit-repo, …) and a timestamp-prefixed basename (``2026-07-19-foo.md``) is exactly the
     shape that can collide between two repos emitting on the same day.
 

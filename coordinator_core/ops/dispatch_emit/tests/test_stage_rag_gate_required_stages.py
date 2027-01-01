@@ -1,4 +1,4 @@
-"""The composed default run aborts, with no terminal commit, on zero example-retrieval-repo calls at sizing, plan and review."""
+"""The composed default run aborts, with no terminal commit, on zero project-rag calls at sizing, plan and review."""
 
 from __future__ import annotations
 
@@ -10,13 +10,14 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.tests.conftest import patch_readable_compose
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 
 pytestmark = pytest.mark.complete
 
 REQUIRED_STAGES = ("sizing", "plan", "review")
 _UNUSED = (
-    "{ verdict: 'rag_not_used', tier: 'rag', rag_calls: 0, per_worker: [], halted_by: { halted: 'example_retrieval_repo_unused', "
+    "{ verdict: 'rag_not_used', tier: 'rag', rag_calls: 0, per_worker: [], halted_by: { halted: 'project_rag_unused', "
     "agents: [{ agent_id: 'a1', agent_type: 'coordinator:scout', label: 'scout-A', rag_calls: 0 }] } }"
 )
 _USED = "{ verdict: 'ok', tier: 'rag', rag_calls: 3, per_worker: [] }"
@@ -29,6 +30,7 @@ def _run_gate(stage, reply):
     harness = (
         "(async () => {\n  let _halted = null; const _runId = 'r1', _SESSION_ID = 's', _sizingRel = 'z.yaml'; const log = () => {};\n"
         f"  const engineOp = async (op, p) => {{ if (op !== 'dispatch.stage_rag_gate' || p.stage !== {json.dumps(stage)}) throw new Error(op); return {reply}; }};\n"
+        + ask_compose._STAGE_RAG_GATE_DECL_JS
         + ask_compose._stage_rag_gate_js(stage)
         + "\n  console.log(JSON.stringify(_halted));\n})();"
     )
@@ -45,7 +47,9 @@ def _flat(text):
 
 @pytest.fixture(scope="module")
 def default_run():
-    return _flat(_compose(in_run_commit=True))
+    with pytest.MonkeyPatch.context() as mp:
+        patch_readable_compose(mp)
+        return _flat(_compose(in_run_commit=True))
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
@@ -54,16 +58,16 @@ def test_the_default_run_carries_each_required_stage_gate_once(default_run, stag
 
 
 def test_required_stage_gates_run_in_pipeline_order_before_the_next_stage(default_run):
-    stages = re.findall(r"stage: '(\w+)' \}\); \}\ncatch \(e\) \{ log\('stage rag gate threw", default_run)
+    stages = re.findall(r"await _ragGate\('(\w+)'\);", default_run)
     assert [s for s in stages if s in REQUIRED_STAGES] == list(REQUIRED_STAGES)
-    assert default_run.index("phase('gate')") > default_run.index("stage: 'sizing'")
-    assert default_run.index("stage: 'plan'") < default_run.index("stage: 'build'") < default_run.index("stage: 'review'")
+    assert default_run.index("phase('gate')") > default_run.index("await _ragGate('sizing')")
+    assert default_run.index("await _ragGate('plan')") < default_run.index("await _ragGate('build')") < default_run.index("await _ragGate('review')")
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
-def test_zero_example_retrieval_repo_calls_halt_the_run_at_the_stage(stage):
+def test_zero_project_rag_calls_halt_the_run_at_the_stage(stage):
     halted = _run_gate(stage, _UNUSED)
-    assert halted["halted"] == "example_retrieval_repo_unused"
+    assert halted["halted"] == "project_rag_unused"
     assert halted["reason"].startswith(f"{stage} stage:")
     assert stage in halted["next_action"]
     assert halted["agents"][0]["rag_calls"] == 0
@@ -71,7 +75,7 @@ def test_zero_example_retrieval_repo_calls_halt_the_run_at_the_stage(stage):
 
 
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
-def test_a_stage_whose_agents_called_example_retrieval_repo_does_not_halt(stage):
+def test_a_stage_whose_agents_called_project_rag_does_not_halt(stage):
     assert _run_gate(stage, _USED) is None
 
 

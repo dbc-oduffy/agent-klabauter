@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_gates, commit_v2
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ _UNC = "\\\\" + "fileserver01" + "\\" + "projects" + "\\" + "dir"
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core import consolidate_assemble as ca
+from coordinator_core.testing import git_setup
 from coordinator_core.consolidate_assemble import apply as apply_mod
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -123,7 +124,7 @@ def test_old_branch_with_commits_merges_and_deletes() -> None:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

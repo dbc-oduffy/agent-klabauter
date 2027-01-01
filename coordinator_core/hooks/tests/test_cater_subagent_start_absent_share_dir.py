@@ -12,6 +12,7 @@ from coordinator_core.hooks.cater_subagent_start import (
     SIDECAR_PATH_MARKER_PREFIX,
     compose_catering,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -23,7 +24,7 @@ AGENT_TYPE = "coordinator:code-reviewer"
 def bare_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs()
     )
     for var in ("SUBAGENT_SANDBOX_POLICY", "CLAUDE_PLUGIN_ROOT"):
@@ -42,7 +43,7 @@ def _payload(repo: Path) -> dict:
 def test_no_share_dir_and_no_policy_env_still_provisions_a_sidecar(
     bare_repo: Path, tmp_path: Path
 ) -> None:
-    content = tmp_path / "claude-config" / "plugins" / "coordinator-claude" / "coordinator"
+    content = tmp_path / "claude-config" / "plugins" / "agent-coordinator" / "coordinator"
     (content / "snippets").mkdir(parents=True)
     (content / "subagent-sandbox-policy.yaml").write_text(
         f"report_sidecar:\n  - {AGENT_TYPE}\n", encoding="utf-8"
@@ -76,7 +77,7 @@ def test_unresolvable_policy_emits_a_miss_notice_not_silence(bare_repo: Path) ->
 def test_a_loaded_policy_that_omits_the_type_stays_silent(
     bare_repo: Path, tmp_path: Path
 ) -> None:
-    content = tmp_path / "claude-config" / "plugins" / "coordinator-claude" / "coordinator"
+    content = tmp_path / "claude-config" / "plugins" / "agent-coordinator" / "coordinator"
     (content / "snippets").mkdir(parents=True)
     (content / "subagent-sandbox-policy.yaml").write_text(
         "report_sidecar:\n  - coordinator:executor\n", encoding="utf-8"

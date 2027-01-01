@@ -137,7 +137,7 @@ def registration_check(repo_root: Any, *, roots: Optional[Iterable[Any]] = None,
 def ROUTING_CLAUSE(route: Mapping[str, Any]) -> str:  # noqa: N802 - named constant-style by contract
     """The one register line that sends a research leg to `route["agent_type"]` over the UE corpus."""
     return (
-        f"Unreal Engine repo: research goes to {route['agent_type']} via project_semantic_search "
+        f"Unreal Engine repo: research goes to {route['agent_type']} via semantic search "
         f"source={route.get('source', UE_SOURCE)} and the UE corpus tools; no WebSearch or WebFetch for an Unreal fact."
     )
 

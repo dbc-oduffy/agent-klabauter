@@ -149,7 +149,7 @@ def test_single_over_cap_row_says_no_supported_split_exists(tmp_path, monkeypatc
     assert all(len(c) == 2 for c in calls)
 
 
-def test_direct_plan_emit_over_cap_names_the_inventory_route(tmp_path, monkeypatch, capsys):
+def test_direct_plan_emit_over_cap_names_the_engine_ask(tmp_path, monkeypatch, capsys):
     (tmp_path / ".git").mkdir()
     plan = tmp_path / "p.md"
     plan.write_text(
@@ -163,7 +163,8 @@ def test_direct_plan_emit_over_cap_names_the_inventory_route(tmp_path, monkeypat
 
     assert rc == cli_module.EXIT_DATA_ERROR
     err = capsys.readouterr().err
-    assert "no supported split exists for a direct plan emit" in err and "--inventory" in err
+    assert "coordinator:engine-ask" in err and "{sizing: <path>}" in err
+    assert "--inventory" not in err
 
 
 def test_every_split_refusal_starts_no_supported_split_exists():

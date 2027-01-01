@@ -3417,7 +3417,7 @@ def do_override(session_id: str, args: "Args", cs_core, cs_liveness) -> None:
     hatch — audit-trail-degraded, logs to overrides.log, then
     Sentinel-1/Sentinel-2 commit.
 
-    2026-07-25 fix (real incident, example-retrieval-repo same-day): staging is now
+    2026-07-25 fix (real incident, project-rag same-day): staging is now
     CONDITIONAL, not unconditionally blanket. If the caller already staged
     an explicit-path index (`git add -- <paths>`) before invoking this
     helper, that pre-staged index is committed AS-IS — `_git_add_all_blanket`
@@ -3445,7 +3445,7 @@ def do_override(session_id: str, args: "Args", cs_core, cs_liveness) -> None:
     dispatch, so it needs its own dry-run gate; it does not inherit one from
     any other `do_*` function.
 
-    Third fix (real incident #3, example-retrieval-repo 8 live sessions: a 10-file
+    Third fix (real incident #3, project-rag 8 live sessions: a 10-file
     staged index produced an ~83-file commit), two parts:
 
     (a) The commit carries exactly the index as snapshotted by `git

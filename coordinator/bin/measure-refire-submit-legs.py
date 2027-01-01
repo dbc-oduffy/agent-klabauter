@@ -22,8 +22,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 THREAD_CAP_VARS = (
     "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -100,13 +98,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", type=int, default=DEFAULT_RUNS)
     args = parser.parse_args(argv)
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
     for var in THREAD_CAP_VARS:
         os.environ.setdefault(var, THREAD_CAP)
     from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 
     declare_benchmark_origin()
     with contextlib.ExitStack() as stack:
-        parent = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="refire-legs-", ignore_cleanup_errors=True)))
+        from coordinator_core.temp_layout import managed_tempdir  # noqa: PLC0415
+
+        parent = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="refire-legs-", dir=managed_tempdir(), ignore_cleanup_errors=True)))
         stack.enter_context(fixture_settings_home(parent))
         for index in range(args.runs):
             row = measure_once(parent / f"run{index}", f"legs{index:02d}")

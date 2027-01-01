@@ -49,8 +49,8 @@ NEGATIVE SPEC:
     the second-ladder regression this module's F3 finding closes.
   - Imports of `coordinator_core.engine_root` and `coordinator_core.warm.
     engine_root` (which pulls in `warm.skew`) are deferred into the function
-    body, not module-level — `scripts/setup.py` imports some
-    `coordinator_core.install` modules before dependency install, and this
+    body, not module-level — some `coordinator_core.install` modules are
+    imported before dependency install, and this
     module must not force those deferred deps to resolve at import time
     (eng-director F11).
 """

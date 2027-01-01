@@ -5,6 +5,7 @@ import importlib.util
 import json
 import sys
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -14,6 +15,12 @@ BIN = Path(__file__).resolve().parents[1] / "muse-coordinator.py"
 spec = importlib.util.spec_from_file_location("muse_coordinator", BIN)
 mc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mc)
+
+
+@pytest.fixture(autouse=True)
+def _no_default_flags(monkeypatch):
+    """The cases here are about the binary and the contributor flag; `test_launch_defaults.py` covers the defaults."""
+    monkeypatch.setattr(mc, "_launch_flags", lambda extra: [])
 
 NAMES = ("muse", "muse.exe", "muse.cmd")
 
@@ -236,9 +243,10 @@ def test_missing_counts_or_rates_are_unknown_not_zero(usage):
 
 
 def _registry(monkeypatch, rows):
-    from coordinator_core.session import host_session_registry
+    from coordinator_core.session import external_registry, host_session_registry
 
-    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, *_a, **_k: rows.get(sid))
+    for module in (external_registry, host_session_registry):
+        monkeypatch.setattr(module, "lookup", lambda sid, *_a, **_k: rows.get(sid))
 
 
 def _row(name="repo-muse-ab-1"):
@@ -308,9 +316,11 @@ def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch)
 
 
 def test_without_the_muse_provider_the_address_and_dollars_show_unknown(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    monkeypatch.setattr(external_registry, "PROVIDERS", ("codex", "agy", "grok", "mistral"))
+    _registry_row(tmp_path, monkeypatch, start_epoch=None)
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown · wf idle"
+    monkeypatch.setattr(host_session_registry, "PROVIDERS", ("codex", "agy", "grok", "mistral"))
     assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · wf idle"
 
 
@@ -1154,7 +1164,7 @@ print("CODE", pty_bar.run_with_bar([sys.executable, "-c", sys.argv[2]], lambda p
 """
 
 
-def _drive_pty(child, typed=b"", until=b"CODE", limit=20.0):
+def _drive_pty(child, typed=b"", until=rb"CODE \S+\s", limit=20.0):
     import fcntl
     import pty
     import select
@@ -1170,7 +1180,7 @@ def _drive_pty(child, typed=b"", until=b"CODE", limit=20.0):
     os.close(slave)
     seen, end = b"", time.monotonic() + limit
     try:
-        while time.monotonic() < end and until not in seen:
+        while time.monotonic() < end and not re.search(until, seen):
             if select.select([master], [], [], 0.2)[0]:
                 try:
                     seen += os.read(master, 65536)
@@ -1298,9 +1308,9 @@ def test_windows_batch_shim_keeps_the_session_start_follower_path(tmp_path, monk
     command = _touch(tmp_path / "Programs" / "muse" / "muse.cmd")
     monkeypatch.setattr(conpty_bar, "run_with_bar", lambda *a, **k: pytest.fail("batch shim passed to CreateProcessW"))
     seen = []
-    monkeypatch.setattr(mc.subprocess, "call", lambda argv: seen.append(argv[0]) or 4)
+    monkeypatch.setattr(mc.subprocess, "call", lambda argv, **kw: seen.append((argv[0], kw)) or 4)
     assert mc.main([], {"LOCALAPPDATA": str(tmp_path), "PATH": ""}, "win32") == 4
-    assert seen == [command]
+    assert seen == [(command, {"creationflags": 0})]
 
 
 def test_the_follower_is_suppressed_under_either_relay(tmp_path, monkeypatch):

@@ -12,10 +12,12 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, land_run_halt, owed_leg_queue
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -29,7 +31,7 @@ HALT = {"halted": "criterion_not_met", "plan": PLAN, "items": [{"id": "R1", "sta
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -106,8 +108,8 @@ def test_a_blocking_row_an_unfinished_code_row_serves_still_parks_the_product(re
 
     out = land_run_halt.land(repo, repo, params)
 
-    assert out["committed"] is True, out
-    assert DONE_PY not in _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    sha = records_commit_sha(out)
+    assert DONE_PY not in _git(repo, "show", "--name-only", "--format=", sha).split()
     assert out["withheld"][DONE_PY] in {land_run_halt.HALT_RECORD_ONLY, "evicted-parked"}
     assert "owed_post_land_proofs" not in out
     assert not [r for r in owed_leg_queue.open_owed_legs(repo) if r.get("kind") == "post_land_proof"]
@@ -119,7 +121,8 @@ def test_a_red_review_parks_the_product_even_when_only_the_proof_row_is_unmet(re
 
     out = land_run_halt.land(repo, repo, params)
 
-    assert DONE_PY not in _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    sha = records_commit_sha(out)
+    assert DONE_PY not in _git(repo, "show", "--name-only", "--format=", sha).split()
     assert "owed_post_land_proofs" not in out
 
 
@@ -133,5 +136,5 @@ def test_the_composed_halt_commit_params_carry_run_outcome_for_a_criterion_halt(
     )
     fn = script[script.index("async function _commitHaltRecord()"):].split("\n", 1)[0]
     assert "_haltRunOutcome" in fn and "'criterion_not_met'" in fn
-    decl = script.index("const _haltRunOutcome =")
-    assert decl < script.index("_haltCommit = await _commitHaltRecord()")
+    decl = script.index("const _haltRunOutcome=")
+    assert decl < script.index("_haltCommit=await _commitHaltRecord()")

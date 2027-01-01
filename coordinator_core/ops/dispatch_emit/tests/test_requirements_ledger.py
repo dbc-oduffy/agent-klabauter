@@ -395,6 +395,37 @@ def test_not_met_defaults_to_essential(run):
     assert not rl.judge(_ledger(run), _verdict(("R1", "met"), ("R2", "not_met"), ("R3", "met")))["pass"]
 
 
+@pytest.mark.parametrize(
+    "row,expected",
+    [
+        ({"status": "not_met"}, True),
+        ({"status": "not_met", "remaining": []}, True),
+        ({"status": "not_met", "remaining": ["", " "]}, True),
+        ({"status": "not_met", "remaining": ["tests ran zero tests"]}, False),
+        ({"status": "met", "remaining": []}, False),
+    ],
+)
+def test_not_met_without_remaining_reads_the_remaining_line(row, expected):
+    assert rl.not_met_without_remaining(row) is expected
+
+
+def test_not_met_with_no_remaining_and_evidence_reads_met(run):
+    row = ("R2", "not_met", {"evidence": "scoped tests pass-with-skips", "remaining": []})
+    assert rl.judge(_ledger(run), _verdict(("R1", "met"), row, ("R3", "met")))["pass"]
+
+
+def test_not_met_with_no_remaining_and_no_evidence_blocks_with_the_reason(run):
+    out = rl.judge(_ledger(run), _verdict(("R1", "met"), ("R2", "not_met", {"remaining": []}), ("R3", "met")))
+    assert not out["pass"]
+    assert out["failures"][0]["reason"].startswith(rl.NOT_MET_NO_REMAINING_REASON + " and no evidence recorded")
+
+
+def test_not_met_with_a_remaining_line_still_refuses_despite_evidence(run):
+    row = ("R2", "not_met", {"evidence": "scoped tests fail", "remaining": ["scoped tests fail"]})
+    out = rl.judge(_ledger(run), _verdict(("R1", "met"), row, ("R3", "met")))
+    assert not out["pass"] and out["failures"][0]["reason"].startswith("not met")
+
+
 @pytest.mark.parametrize("all_of", [False, True])
 def test_a_gated_pm_row_stays_open_and_prevents_completion(run, all_of):
     if all_of:

@@ -137,7 +137,7 @@ def measure_sentinels(
     """
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
     from coordinator_core.ceremony_common.run import runner
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
     from coordinator_core.workday_start import manifest
 
     day = today or _dt.date.today()
@@ -157,7 +157,7 @@ def measure_sentinels(
         return dispatch
 
     table = {kind: timed(kind, fn) for kind, fn in runner.default_dispatch().items() if kind != "rule-child"}
-    run_dir = make_managed_temp_dir("wsl-profile-", repo_root)
+    run_dir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="wsl-profile-")
     real_flush = runner.flush_composition_record
     runner.flush_composition_record = lambda *a, **k: None
     try:
@@ -225,4 +225,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

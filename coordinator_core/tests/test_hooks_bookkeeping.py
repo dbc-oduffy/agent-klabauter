@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -1549,7 +1550,7 @@ _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _git_init_lenient(path: Path) -> None:
     """Run git init in path — required for locked_rmw (needs git_common_dir to succeed)."""
-    subprocess.run(
+    git_setup.run(
         ["git", "init", str(path)],
         capture_output=True,
         creationflags=_NO_WIN,

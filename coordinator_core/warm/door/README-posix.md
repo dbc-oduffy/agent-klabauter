@@ -463,6 +463,10 @@ anything:
 5. **`posix_spawnp` finding the wrong `python3`.** The Makefile's default
    bakes the bare name `python3` and lets PATH resolve it. `build_posix.py`
    bakes an absolute path instead, which is why it is the recommended route.
+   An install and `build_posix.py` called alone both bake the pinned
+   interpreter (`COORDINATOR_PYTHON`, then `coordinator.python`) and record it
+   in `door.python.txt` beside the output; with no usable pin they use the
+   running interpreter. `--python` overrides it.
 
 6. **Compile errors I cannot see from here.** `door_posix.c` has never been
    through a compiler. Expect ordinary portability friction — a missing

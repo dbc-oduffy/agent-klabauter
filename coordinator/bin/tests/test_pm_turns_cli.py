@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -20,7 +21,7 @@ TRICKY = 'say "hi"\nline two sep é中文\n'
 
 @pytest.fixture
 def repo(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True,
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (hub_for_common(tmp_path / ".git") / SID).mkdir(parents=True)
     return tmp_path

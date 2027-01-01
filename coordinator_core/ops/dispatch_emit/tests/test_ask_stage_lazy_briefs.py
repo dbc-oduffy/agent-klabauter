@@ -57,7 +57,13 @@ def test_materialising_each_wave_writes_that_waves_files_with_the_eager_bytes(tm
     eager_root, eager_run, _ = _stage(tmp_path, monkeypatch, "eager", threshold=ROWS)
     lazy_root, lazy_run, _ = _stage(tmp_path, monkeypatch, "lazy", threshold=ROWS - 1)
     assert eager_run == lazy_run
-    eager = _briefs(eager_root, eager_run)
+    # Each brief names its own repo root; every other byte must match.
+    eager = {
+        name: text.replace(str(eager_root).encode(), str(lazy_root).encode()).replace(
+            eager_root.as_posix().encode(), lazy_root.as_posix().encode()
+        )
+        for name, text in _briefs(eager_root, eager_run).items()
+    }
     by_wave: dict[int, set[str]] = {}
     for rec in _batch(lazy_root, lazy_run):
         by_wave.setdefault(rec["wave"], set()).add(Path(rec["path"]).name)

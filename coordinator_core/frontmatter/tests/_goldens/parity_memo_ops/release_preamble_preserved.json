@@ -1,4 +1,4 @@
 {
-  "content": "<!-- example_retrieval_repo_setup baton v2 -->\n<!-- generated: 2026-01-01 -->\n---\nkind: fyi\nstatus: open\nfrom: sender-session\nsummary: A preamble memo for parity testing.\ncreated: 2026-06-01\n---\n",
+  "content": "<!-- project_rag_setup baton v2 -->\n<!-- generated: 2026-01-01 -->\n---\nkind: fyi\nstatus: open\nfrom: sender-session\nsummary: A preamble memo for parity testing.\ncreated: 2026-06-01\n---\n",
   "rc": 0
 }

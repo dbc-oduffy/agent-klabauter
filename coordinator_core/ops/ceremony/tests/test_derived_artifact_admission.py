@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import write_object
 from coordinator_core.ops.ceremony import commit_admission, commit_v2, git_native
 from coordinator_core.provenance.resolve import inputs_digest, rebuild_argv_digest
@@ -37,8 +38,8 @@ def _write(root: Path, rel: str, data: bytes | str) -> None:
 
 
 def _commit_all(root: Path) -> None:
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True, **no_console_creationflags())
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "-A"], cwd=root, check=True, **no_console_creationflags())
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_creationflags())
 
 
 def _manifest(inputs: list[dict], consumes: list[dict] | None = None) -> dict:

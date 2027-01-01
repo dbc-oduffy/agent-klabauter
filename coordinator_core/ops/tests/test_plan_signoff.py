@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 from coordinator_core.frontmatter.schema_validate import parse_frontmatter
 from coordinator_core.frontmatter.body_blocks import locate_fenced_block
@@ -58,7 +59,7 @@ RULING = "Angelique ruled the rows may proceed"
 
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True, **no_console_creationflags())
     (tmp_path / "docs/plans").mkdir(parents=True)
     (tmp_path / "docs/plans/p.md").write_text(PLAN, encoding="utf-8")
     monkeypatch.setattr(mod, "main_worktree_root", lambda r: r)

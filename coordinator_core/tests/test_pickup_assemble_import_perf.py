@@ -192,6 +192,8 @@ def test_pickup_assemble_import_modules() -> None:
         for name in top_level
         if name != "coordinator_core"
         and name not in sys.stdlib_module_names
+        # Interpreter artifacts that are not listed stdlib names and are not packages.
+        and name not in {"__mp_main__", "_missing_stdlib_info"}
         and name not in _THIRD_PARTY_ALLOWED
     }
     assert not third_party, (

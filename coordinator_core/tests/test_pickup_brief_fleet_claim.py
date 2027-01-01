@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core import pickup_brief as pb
+from coordinator_core.testing import git_setup
 from coordinator_core.group_em import box_registry
 from coordinator_core.session import fleet_memo_claim
 
@@ -14,7 +15,7 @@ MEMO = "2026-12-04-some-memo.md"
 
 
 def _git(cwd, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,
@@ -27,6 +28,7 @@ def _git(cwd, *args):
             "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@t",
         },
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

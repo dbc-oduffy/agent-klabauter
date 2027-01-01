@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import own_delta_live, reverify_delivery
 from coordinator_core.ops.dispatch_emit import source_only_contract as soc
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
@@ -21,7 +22,7 @@ SHARED = "src/shared.py"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
 

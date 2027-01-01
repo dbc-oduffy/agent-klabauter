@@ -4,7 +4,7 @@ Purpose: thin shell over ``symbol_knowledge.contract.workstate_index``: map symb
 plans, DRs, lessons and logs that mention them, in one ``state/symbol-knowledge/`` file.
 
 Negative-spec:
-  - Writes exactly one state file; never writes into example-retrieval-repo's store.
+  - Writes exactly one state file; never writes into project-rag's store.
   - Holds no logic; the body lives in ``symbol_knowledge.workstate_index``.
 """
 

@@ -101,14 +101,14 @@ def _addon_health(repo_root: Path) -> Result:
     return directives, []
 
 
-# rag-staleness (REQ-W8): is example-retrieval-repo state older than 24h on an author box? One stat.
+# rag-staleness (REQ-W8): is project-RAG state older than 24h on an author box? One stat.
 def _rag_staleness(repo_root: Path) -> Result:
     if not _author_profile():
         return [], []
     try:
         age_s = time.time() - (repo_root / REPOMAP_RELPATH).stat().st_mtime
     except OSError:
-        detail = f"{REPOMAP_RELPATH.as_posix()} is missing; example-retrieval-repo state is unknown"
+        detail = f"{REPOMAP_RELPATH.as_posix()} is missing; project-RAG state is unknown"
     else:
         if age_s <= REPOMAP_MAX_AGE_S:
             return [], []
@@ -165,7 +165,11 @@ def _agent_worktrees_reader(repo_root: Path) -> Result:
             build_judgment_point(
                 None,
                 id=f"j-worktree-dirty-{n}",
-                question=f"Agent worktree {root} holds uncommitted changes; what happens to it?",
+                question=(
+                    f"Git did not answer for agent worktree {root}; what happens to it?"
+                    if verdict.state == "unreadable"
+                    else f"Agent worktree {root} holds uncommitted changes; what happens to it?"
+                ),
                 dispositions=[build_disposition("pm_reviews_manually"), build_disposition("leave_for_now")],
                 evidence=f"{verdict.dirty_count} dirty path(s), {verdict.commits_ahead} commit(s) ahead of {branch}",
                 reason="recommendation-forbidden",

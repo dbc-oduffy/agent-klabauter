@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 
 import pytest
 
@@ -27,8 +28,17 @@ def env(monkeypatch):
     fake = FakeFcntl()
     monkeypatch.setattr(inject_posix, "fcntl", fake)
     monkeypatch.setattr(inject_posix, "resolve_tty", lambda pid: "/dev/pts/7")
-    monkeypatch.setattr(inject_posix.os, "open", lambda path, flags: events.append(("open", path)) or 99)
-    monkeypatch.setattr(inject_posix.os, "close", lambda fd: events.append(("close", fd)))
+    real_open, real_close = os.open, os.close
+
+    # trap: `os` is process-wide, so another test's directory cleanup can call these stubs; only the tty is faked.
+    def fake_open(path, flags, *args, **kwargs):
+        if path != "/dev/pts/7":
+            return real_open(path, flags, *args, **kwargs)
+        events.append(("open", path))
+        return 99
+
+    monkeypatch.setattr(inject_posix.os, "open", fake_open)
+    monkeypatch.setattr(inject_posix.os, "close", lambda fd: events.append(("close", fd)) if fd == 99 else real_close(fd))
     return fake, events
 
 

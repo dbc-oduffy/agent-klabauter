@@ -13,6 +13,7 @@ from coordinator_core.ops.dispatch_emit.reply_sidecar import read_reply
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL
 from coordinator_core.ops.dispatch_emit.tests.test_refire_after_ledger_halt_resumes_incident import _git
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -97,7 +98,7 @@ def test_a_done_row_whose_withheld_writes_were_never_landed_is_kept_and_the_refi
     _seed(repo)
     _write(repo, "some/x.py", "v = 1\n")
     out = _halt(repo, ["some/x.py"])
-    assert out["committed"] is True, out
+    records_commit_sha(out)
     kept = kept_work.read(repo / RECORD_DIR_ROOT / HALTED_RUN)["chunks"]
     assert set(kept["X"]["paths"]) == {"some/x.py"}
     _assert_kept_and_staged(repo)
@@ -118,5 +119,5 @@ def test_a_done_row_whose_only_path_a_peer_chunk_declares_first_is_kept(repo):  
     _write(repo, "some/x.py", "v = 1\n")
     _write(repo, "peer/p.py", "v = 1\n")
     out = _halt(repo, ["some/x.py"], others={"P": ["some/x.py", "peer/p.py"]})
-    assert out["committed"] is True, out
+    records_commit_sha(out)
     _assert_kept_and_staged(repo)

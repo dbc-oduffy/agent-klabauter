@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, UNCHANGED_SINCE_HALT_REASON
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_pre_halt_credit_satisfies_since_halt import (  # noqa: F401
@@ -21,7 +22,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(root, *a):
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *a], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return out.stdout.strip()

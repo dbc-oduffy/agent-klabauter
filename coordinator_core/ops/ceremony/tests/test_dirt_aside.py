@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import dirt_aside
+from coordinator_core.testing import git_setup
 from coordinator_core.session import claim_index, scope, touch_record
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -17,7 +18,7 @@ _PLAN = "plan.md"
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

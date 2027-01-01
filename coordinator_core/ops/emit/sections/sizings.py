@@ -2,8 +2,9 @@
 
 Section porter — SizingSummary (envelope key: ``sizings``; served by ``sizings.summary``).
 
-One row per ``state/sizings/*.yaml``, read in-process through the ceremony ``sizing-object``
-record query (its content-keyed parse memo and per-worktree record cache). Emits nothing
+One row per sizing under ``state/sizings/``, flat or in a ``YYYY-MM/`` folder, newest first, read
+in-process through the ceremony ``sizing-object`` record query (its content-keyed parse memo and
+per-worktree record cache). ``newest`` reads only as many files as it serves. Emits nothing
 while the vendored schema pin lacks ``sizing-summary.schema.json``, so emit never fails
 validation before the pin is re-vendored. A sizing missing a required field is returned in
 the malformed list, which ``sizings.summary`` reports as ``{path, reason}``.
@@ -12,11 +13,12 @@ the malformed list, which ``sizings.summary`` reports as ``{path, reason}``.
 from __future__ import annotations
 
 import re
+from contextlib import closing
 
 from pydantic import ValidationError
 
 from coordinator_core.contract.cockpit_schema.entities.sizing_summary import SizingSummary
-from coordinator_core.ops.ceremony.records_query import query_records
+from coordinator_core.ops.ceremony.records_query import newest_records
 from coordinator_core.ops.emit.context import EmitContext
 from coordinator_core.ops.emit.validate import _entity_schema_path
 
@@ -58,33 +60,38 @@ def _project(path: str, fm: dict) -> dict:
     }
 
 
-def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
+def newest(ctx: EmitContext, limit: int | None) -> tuple[list[dict], list[dict], int]:
+    """``(records, malformed, total)``: the newest ``limit`` rows (all when None), the malformed
+    sizings met on the way to them, and the sizing files on disk less those malformed ones."""
     if not _entity_schema_path(ENTITY).exists():
-        return [], []
+        return [], [], 0
     root = ctx.subprocess_root if ctx.subprocess_root is not None else ctx.repo_root
-    try:
-        raw = query_records("sizing-object", root, limit=0)
-    except (ValueError, SystemExit, OSError):
-        return [], []
+    files, loaded = newest_records("sizing-object", root)
 
     records: list[dict] = []
     malformed: list[dict] = []
-    for rec in raw if isinstance(raw, list) else []:
-        fm = rec.get("frontmatter") if isinstance(rec, dict) else None
-        if not isinstance(fm, dict):
-            continue
-        path = rec["path"]
-        row = _project(path, fm)
-        try:
-            SizingSummary.model_validate(row)
-        except ValidationError as exc:
-            malformed.append(
-                {
-                    "path": path,
-                    "reason": f"fails SizingSummary: {exc.error_count()} violation(s)",
-                    "frontmatter_keys": sorted(fm.keys()),
-                }
-            )
-            continue
-        records.append(row)
-    return records, malformed
+    with closing(loaded):
+        for rec in loaded:
+            path, fm = rec["path"], rec["frontmatter"]
+            row = _project(path, fm)
+            try:
+                SizingSummary.model_validate(row)
+            except ValidationError as exc:
+                malformed.append(
+                    {
+                        "path": path,
+                        "reason": f"fails SizingSummary: {exc.error_count()} violation(s)",
+                        "frontmatter_keys": sorted(fm.keys()),
+                    }
+                )
+                continue
+            records.append(row)
+            if limit is not None and len(records) >= limit:
+                break
+        else:
+            return records, malformed, len(records)
+    return records, malformed, files - len(malformed)
+
+
+def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
+    return newest(ctx, None)[:2]

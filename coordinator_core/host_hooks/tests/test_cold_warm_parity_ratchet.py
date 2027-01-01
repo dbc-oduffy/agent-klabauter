@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import deny_registry
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.host_hooks import backstop, cold_chain, shim
 from coordinator_core.ops.warm_guard_evaluate import _warm_guard_evaluate
@@ -61,7 +62,7 @@ def test_every_irreversible_guard_outside_the_bash_chain_is_a_patch_or_hook_guar
 
     write_modules = {p.stem.replace("_", "-") for p in Path(write_guards.__file__).parent.glob("*.py")}
     hook_modules = {p.stem.replace("_", "-") for p in Path(hooks.__file__).parent.glob("*.py")}
-    outside = _irreversible_registry() - _bash_dispatch_guard_names()
+    outside = _irreversible_registry() - _bash_dispatch_guard_names() - set(deny_registry.RUST_ONLY_GUARDS)
     assert outside <= write_modules | hook_modules, outside - (write_modules | hook_modules)
     assert outside & write_modules == set(cold_chain.PATCH_DENY_GUARDS)
 
@@ -74,7 +75,7 @@ def test_every_cold_table_guard_is_irreversible_class_and_a_registered_bash_guar
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=n", "-c", "commit.gpgsign=false", *args],
+    git_setup.run(["git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=n", "-c", "commit.gpgsign=false", *args],
                    check=True, capture_output=True, creationflags=_NO_WINDOW)
 
 

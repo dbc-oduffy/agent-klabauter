@@ -158,7 +158,9 @@ class _Refused(Exception):
 
 def _main_clone_per_run(cmd: list, parsed, source_root) -> int:
     root = Path(source_root) if source_root is not None else Path(__file__).resolve().parents[2]
-    placeholder = root / "scratch" / "benchmark-clones" / "pending" / "clone"
+    from coordinator_core.temp_layout import throwaway_dir
+
+    placeholder = throwaway_dir(root) / "pending" / "clone"
     leaked = _targets_working_repo(_substitute(cmd, placeholder), placeholder, root)
     if leaked:
         print(f"measure: refused: {leaked!r} names the working repo outside the clone", file=sys.stderr)

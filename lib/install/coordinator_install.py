@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -132,6 +133,16 @@ STATUS_LINE_CMD = f"~/{SETTINGS_DIR_NAME}/bin/{STATUS_LINE_SLOT}"
 
 
 _LEGACY_FALLBACK_WARNED: set[str] = set()
+
+
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    lib_dir = str(plugin_root() / "bin" / "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
 
 
 def default_settings_home(base: Path) -> Path:
@@ -635,6 +646,14 @@ class Extra:
     presumed: bool = False  # a permission-mode default of `accept` counts as the operator's consent
 
 
+HANDBRAKE_QUESTION = "Take off the handbrake (YOLO mode)? We recommend yes."
+HANDBRAKE_WHY = (
+    "yes: the coordinator launchers start every agent program (Claude, Codex, Grok, Agy, Muse, Vibe) with its permission "
+    "checks off, so it stops asking before it runs a command. no: auto-approve, which is fine for most people; the program "
+    "still asks or refuses when a step looks risky. Vibe has no middle setting and approves everything either way. "
+    "A permission flag you type yourself always wins."
+)
+
 OPTIONAL_EXTRAS: tuple[Extra, ...] = (
     Extra("track_claude_home", "Git-track the coordinator config home (~/.claude) so your configuration is versioned and backed up locally?",
           "the config home stays untracked: no versioned backup of your configuration, and the identity file has no git repository to sit in.",
@@ -716,9 +735,7 @@ def _profile_default(track: str | None = None) -> str:
         if track is None:
             present, _, market = _installed_coordinator()
             doctrine = doctrine_root()
-            if present and market == LEGACY_MARKETPLACE:
-                author_box = doctrine is not None or doe_tree_from_evidence() is not None or _manifest_bearing_content_root() is not None
-                present = not _legacy_install_needs_replacement(present, market, author_box)
+            present = present and market != LEGACY_MARKETPLACE
             track = "update" if present or doctrine is not None else "fresh"
         if track in ("update", "repair"):
             return recorded
@@ -768,6 +785,7 @@ def build_decisions(permission_mode: str | None = None, *, track: str | None = N
             "Rendered into the Owner section of your seeded CLAUDE.md. Blank keeps a placeholder for you and the EM to fill in during the tour.",
             ("<free text>",), "", "optional",
         ),
+        Decision("launch_handbrake", HANDBRAKE_QUESTION, HANDBRAKE_WHY, ("no", "yes"), "no", "recommended"),
         Decision(
             "machine_profile",
             "Is this a consumer box or an author box?",
@@ -816,7 +834,7 @@ def build_decisions(permission_mode: str | None = None, *, track: str | None = N
         ),
         Decision(
             "agy_runtime", extra_prompt("agy_runtime"),
-            "enrol seeds the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and example-retrieval-repo MCP; no binary is downloaded. Running the install is the consent; skip records the host as an operator skip.",
+            "enrol seeds the installed Antigravity (agy) CLI with owned hooks, strict-valid agy-plugin, status line, and project-rag MCP; no binary is downloaded. Running the install is the consent; skip records the host as an operator skip.",
             ("enrol", "skip"), "enrol", "optional",
         ),
         Decision(
@@ -857,7 +875,7 @@ def decision_json(d: Decision) -> dict:
 #: Decisions a step reads beyond its STEP_DECISION entry (the identity/seed steps take the name and profile;
 #: the device and engine_setup steps read every runtime host answer; execute reads `orientation` for the tour block).
 _STEP_EXTRA_DECISIONS = {
-    "posture": ("operator_name",),
+    "posture": ("operator_name", "launch_handbrake"),
     "claude_md_seed": ("operator_name", "owner_profile"),
     "unimatrix_device": tuple(RUNTIME_HOSTS),
     "engine_setup": tuple(RUNTIME_HOSTS),
@@ -916,6 +934,11 @@ def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: boo
             continue
         if did in raw:
             value = raw[did]
+        elif did == "launch_handbrake":
+            # invariant: only a human's answer is recorded; an unanswered run leaves the setting absent.
+            if (recorded_handbrake := _identity_handbrake()) is None:
+                continue
+            value = recorded_handbrake
         elif did == "guard_level":
             value = default_guard_level(profile)
         else:
@@ -1094,7 +1117,7 @@ def _step_host_runtime(ctx: Ctx, key: str, label: str) -> StepResult:
         return _fail("artifact", why)
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), "--host", host, "--enroll-runtime"],
+            [_python(), str(script), "--host", host, "--enroll-runtime"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
             timeout=60, creationflags=_no_console())
@@ -1132,7 +1155,7 @@ def step_unimatrix_device(ctx: Ctx) -> StepResult:
         return _fail("artifact", f"unimatrix-install.py not found under engine root {root or '(unresolved)'}")
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), "--enroll-device", *_skip_hosts_args(ctx.answers)],
+            [_python(), str(script), "--enroll-device", *_skip_hosts_args(ctx.answers)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
             errors="replace", env=_child_env(CLAUDE_PLUGIN_ROOT=str(plugin_root())),
             timeout=180, creationflags=_no_console())
@@ -1169,22 +1192,53 @@ def _write_json(path: Path, obj: dict) -> None:
     os.replace(tmp, path)
 
 
-def _machine_local_set(key: str, value: str) -> StepResult:
-    """Set `key` through the machine-local forwarder: the installer's interpreter cannot import coordinator_core.
+def _installer_helper(name: str) -> types.ModuleType:
+    """Both published installers use their own tree, independent of the plugin and sys.path."""
+    root = Path(__file__).resolve().parents[2]
+    relative = Path("bin") / "lib" / f"{name}.py"
+    paths = (root / relative, root / "coordinator" / relative)
+    for candidate in paths:
+        try:
+            helper = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not helper.is_relative_to(root) or not helper.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location(f"_installer_{name}", helper)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    raise FileNotFoundError(f"No installer helper in this tree. Checked {paths[0]} and {paths[1]}")
 
-    The forwarder resolves the engine itself, so the write does not need the engine on sys.path.
-    A registry-file value already equal to `value` is INHERITED with no write.
+
+def _ml_helper():
+    return _installer_helper("machine_local_impl_resolve")
+
+
+def _recorded_value(key: str) -> str | None:
+    """This box's registry value for `key`, read in process; None when unset, unreadable or the helper cannot load."""
+    try:
+        rc, current, _error = _ml_helper().read_key(key, home=str(settings_home()))
+    except Exception:  # noqa: BLE001 - an unanswered read-back falls through to the write
+        return None
+    return current if rc == 0 else None
+
+
+def _machine_local_set(key: str, value: str) -> StepResult:
+    """Set `key` in the machine-local registry in process: the installer's interpreter cannot import coordinator_core.
+
+    A registry value already equal to `value` is INHERITED with no write. The substrate step's forwarder must be
+    present. A refused or impossible write is a retryable failure carrying the reader's reason.
     """
-    fwd = forwarder("machine-local")
-    if not fwd:
+    if not forwarder("machine-local"):
         return _fail("artifact", "machine-local forwarder absent (run the substrate step first)")
-    current = _registry_flat().get(key)
-    if current is not None and str(current).strip() == value:
+    if _recorded_value(key) == value:
         return StepResult(INHERITED, f"{key} already {value}")
-    rc, out = run([fwd, "set", key, value], timeout=60)
-    if isinstance(rc, SpawnFailure):
-        return _fail_run("load", rc, f"machine-local set {key} could not launch or outlived its ceiling: {out}")
-    return StepResult(RAN, f"{key}={value}") if rc == 0 else _fail_run("load", rc, out)
+    try:
+        rc, error = _ml_helper().write_key(key, value, home=str(settings_home()))
+    except Exception as exc:  # noqa: BLE001 - a helper that cannot load is a failed write
+        rc, error = 2, f"{type(exc).__name__}: {exc}"
+    return StepResult(RAN, f"{key}={value}") if rc == 0 else _fail_run("load", rc, error)
 
 
 def step_forwarder_route(ctx: Ctx) -> StepResult:
@@ -1316,7 +1370,13 @@ def step_substrate(ctx: Ctx) -> StepResult:
             return _fail("artifact", f"{name} exited {proc.returncode}: {_proc_text(proc)[-300:]}",
                          retryable=True)
         notes.append(name)
-    return StepResult(RAN, "ran " + ", ".join(notes))
+    try:
+        with _engine_on_path(engine):
+            seed = importlib.import_module("coordinator_core.bash_guards._heavy_admission_seed")
+            note = seed.setup_report()
+    except Exception as exc:
+        note = f"[ADVISORY] heavy_admission seed unavailable ({type(exc).__name__})"
+    return StepResult(RAN, "ran " + ", ".join(notes) + (f"\n{note}" if note else ""))
 
 
 def _claude_home_repo_inherited() -> str:
@@ -1341,6 +1401,15 @@ def step_claude_home_repo(ctx: Ctx) -> StepResult:
     return StepResult(RAN, f"git init {home}; no remote created, nothing pushed")
 
 
+def _handbrake_follow_up(answers: dict) -> str:
+    """The line for a run nobody answered the handbrake question in; '' once it is answered, or on an author box."""
+    if "launch_handbrake" in answers or (answers.get("machine_profile") or detect_profile()) == "author":
+        return ""
+    return ("launch_handbrake has no answer, so the coordinator launchers start agents in auto-approve and you may see "
+            "permission prompts again. To stop them (YOLO, recommended), re-run with "
+            "--answers '{\"launch_handbrake\": \"yes\"}' --only posture; \"no\" keeps auto-approve and ends this line")
+
+
 def step_posture(ctx: Ctx) -> StepResult:
     blocked = _deps_blocked(ctx)
     if blocked:
@@ -1351,8 +1420,12 @@ def step_posture(ctx: Ctx) -> StepResult:
     home = str(claude_dir().parent) if ctx.sandbox else os.environ.get("CLAUDE_HOME") or str(Path.home())
     argv = [fwd, "--claude-home", home, "--operator-name", str(ctx.answers["operator_name"]),
             "--engagement-posture", str(ctx.answers["posture"])]
+    detail = f"posture={ctx.answers['posture']}"
+    if handbrake := ctx.answers.get("launch_handbrake"):
+        argv += ["--launch-handbrake", handbrake]
+        detail += f" launch_handbrake={handbrake}"
     rc, out = run(argv, timeout=60)
-    return StepResult(RAN, f"posture={ctx.answers['posture']}") if rc == 0 else _fail_run("load", rc, out)
+    return StepResult(RAN, detail, _handbrake_follow_up(ctx.answers)) if rc == 0 else _fail_run("load", rc, out)
 
 
 _DISPATCH_BY_MODE = {
@@ -1399,7 +1472,7 @@ def unresolved_placeholders(text: str) -> list[str]:
 _DOE_EVIDENCE_REGISTRY_KEYS = (
     "repos.content_root",
     "engine.working_repos.content_root",
-    "plugin.mirrors.coordinator-claude.live_path",
+    "plugin.mirrors.agent-coordinator.live_path",
 )
 _CONTENT_ROOT_POINTER_NAMES = (".coordinator-content-root", ".coordinator-content-root")  # private-name-ok: compat-fallback
 _DEV_CLONE_DISTINCTIVE_MARKERS = (
@@ -1445,7 +1518,23 @@ def _registry_flat() -> dict:
             merged.update(flatten(tomllib.loads(read_registry(reg_dir / name))))
         except (OSError, ValueError):
             continue
-    return merged
+    return {k: _expand_keyref(v, merged) if isinstance(v, str) else v for k, v in merged.items()}
+
+
+def _expand_keyref(value: str, flat: dict) -> str:
+    """`${repos.x}/tail` with the key's value put in; an unset or circular reference stays as written.
+    Own copy of `machine_resolver.expand_keyref`: the installer can run before an engine is importable."""
+    raw, tail = value, ""
+    for _ in range(8):
+        m = re.match(r"^\$\{([\w.\-]+)\}((?:[/\\].*)?)$", value, re.DOTALL)
+        if m is None:
+            return value.rstrip("/\\") + tail if tail else value
+        if m.group(2):
+            tail = "/" + m.group(2).lstrip("/\\") + tail
+        value = str(flat.get(m.group(1)) or "").strip()
+        if not value:
+            break
+    return raw
 
 
 def doe_evidence_values() -> list[str]:
@@ -1693,8 +1782,13 @@ def _missing_mcp_paths(spec: dict) -> list[str]:
     return missing
 
 
+def _is_rag_server(name: str) -> bool:
+    """True for a project-rag registration or one of the servers it is split into."""
+    return "project-rag" in name or "project_rag" in name or name in ("this-repo", "reference-library", "index-builder")
+
+
 def dangling_rag_mcp() -> list[str]:
-    """One line per example-retrieval-repo MCP registration whose command or absolute argument path is absent
+    """One line per project-rag MCP registration whose command or absolute argument path is absent
     on this box (a bare command is resolved on PATH). Covers Claude's JSON configs and Grok's
     `config.toml` (user and cwd). Reads config files only: no spawn, no network."""
     home = Path(os.environ.get("CLAUDE_HOME") or Path.home())
@@ -1706,14 +1800,14 @@ def dangling_rag_mcp() -> list[str]:
         for scope in scopes:
             servers = scope.get("mcpServers")
             for name, spec in (servers.items() if isinstance(servers, dict) else []):
-                if "project-rag" not in name and "project_rag" not in name or not isinstance(spec, dict):
+                if not _is_rag_server(name) or not isinstance(spec, dict):
                     continue
                 missing = _missing_mcp_paths(spec)
                 if missing:
                     found.append(f"{path}: {name} -> {', '.join(missing)}")
     for path in (Path.home() / ".grok" / "config.toml", Path.cwd() / ".grok" / "config.toml"):
         for name, spec in _toml_mcp_servers(path):
-            if "project-rag" not in name and "project_rag" not in name:
+            if not _is_rag_server(name):
                 continue
             missing = _missing_mcp_paths(spec)
             if missing:
@@ -1751,8 +1845,11 @@ def _author_plugin_dir_box() -> bool:
 
 def _legacy_coordinator_claude_registrations() -> list[str]:
     """Legacy `coordinator@coordinator-claude` registrations present on a `--plugin-dir` author box."""
-    if not _author_plugin_dir_box():
-        return []
+    return _registered_legacy_plugin() if _author_plugin_dir_box() else []
+
+
+def _registered_legacy_plugin() -> list[str]:
+    """Every place Claude Code still lists the retired plugin."""
     found: list[str] = []
     settings_path = claude_dir() / "settings.json"
     settings = _read_json(settings_path)
@@ -1817,12 +1914,12 @@ def step_registry_hygiene(ctx: Ctx) -> StepResult:
     if retired:
         notes.append("retired legacy plugin registrations: " + "; ".join(retired))
     if rag:
-        notes.append("dangling example-retrieval-repo MCP: " + "; ".join(rag))
+        notes.append("dangling project-rag MCP: " + "; ".join(rag))
     if absent and not _authoring_tree_exists():
         notes.append("no authoring tree on this box")
-    follow_up = "remove or repair the dangling example-retrieval-repo MCP registration" if rag else ""
+    follow_up = "remove or repair the dangling project-rag MCP registration" if rag else ""
     if not notes:
-        return StepResult(INHERITED, "registry paths and example-retrieval-repo MCP registration resolve")
+        return StepResult(INHERITED, "registry paths and project-rag MCP registration resolve")
     return StepResult(RAN if repointed or pruned or pointers or retired else INHERITED, "; ".join(notes), follow_up)
 
 
@@ -2057,8 +2154,7 @@ def step_currency(ctx: Ctx) -> StepResult:
 def _bundled_engine_root() -> Path | None:
     return next(
         (parent for parent in Path(__file__).resolve().parents
-         if (parent / "coordinator_core" / "__init__.py").is_file()
-         and (parent / "scripts" / "setup.py").is_file()),
+         if (parent / "coordinator_core" / "__init__.py").is_file()),
         None,
     )
 
@@ -2293,8 +2389,7 @@ LEGACY_MARKETPLACE = "coordinator-claude"
 _PLUGIN_KEY = "coordinator@"
 _LEGACY_PLUGIN_KEY = f"{_PLUGIN_KEY}{LEGACY_MARKETPLACE}"
 _UNKNOWN_FLAG_RE = re.compile(r"unrecognized arguments|unknown option|unknown flag")
-# 60s base + fleet_test_env.FLEET_COLLECT_TOTAL_BUDGET_S (mirrored literally: this module does
-# not import coordinator_core); drift is pinned by test_engine_check_timeout_covers_fleet_collect_budget.
+# 60s base + 240s for the fleet collection walk an older engine's `--check` still runs.
 _ENGINE_CHECK_TIMEOUT = 60 + 240
 # The --plan probe skips the fleet collection walk, so it carries only the base budget.
 _PLAN_ENGINE_CHECK_TIMEOUT = 60
@@ -2328,6 +2423,9 @@ def _installed_coordinator() -> tuple[bool, str | None, str | None]:
     project scope containing cwd): the stalest copy the harness may load is what an
     update must reach. Never the highest across scopes -- a newer install for some
     other project says nothing about this one.
+
+    The retired marketplace never supplies a version: beside a current install it is skipped, and alone it
+    reports `(True, None, LEGACY_MARKETPLACE)`.
     """
     installed = _read_json(claude_dir() / "plugins" / "installed_plugins.json")
     plugins = installed.get("plugins")
@@ -2339,8 +2437,10 @@ def _installed_coordinator() -> tuple[bool, str | None, str | None]:
             continue
         present = True
         k_market = key.split("@", 1)[1]
-        if market is None or (market == LEGACY_MARKETPLACE and k_market != LEGACY_MARKETPLACE):
+        if market is None or market == LEGACY_MARKETPLACE:
             market = k_market
+        if k_market == LEGACY_MARKETPLACE:
+            continue
         for e in entries if isinstance(entries, list) else []:
             if not (isinstance(e, dict) and _entry_applies(e, cwd)):
                 continue
@@ -2386,7 +2486,7 @@ def _find_claude() -> str | None:
     found = shutil.which("claude")
     if found:
         return found
-    return next((str(c) for c in _claude_candidates() if c.is_file() and os.access(c, os.X_OK)), None)
+    return next((str(c) for c in _claude_candidates() if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), None)
 
 
 def _refresh_marketplace(market: str) -> str:
@@ -2445,14 +2545,16 @@ def _verify_plugin_update(market: str) -> str:
 
 
 def _engine_setup_script() -> tuple[Path | None, str]:
-    """The engine's `scripts/setup.py`; a sandbox build runs this checkout's own (the pinned mirror can predate `--agent-klabauter-live-root`)."""
+    """The engine's `scripts/setup.py`, where it has one; a sandbox build prefers this checkout's own (the pinned mirror can predate `--agent-klabauter-live-root`)."""
     bundled = _bundled_engine_root() if _SANDBOX_ENGINE_ROOT else None
+    if bundled and not (bundled / "scripts" / "setup.py").is_file():
+        bundled = None
     ok, root = (True, str(bundled)) if bundled else _engine_root()
     if not ok:
         return None, "engine root does not resolve"
     script = Path(root) / "scripts" / "setup.py"
     if not script.is_file():
-        return None, f"{script} not found"
+        return None, "this engine is installed with `agent-klabauter install`"
     return script, ""
 
 
@@ -2566,7 +2668,7 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
     """Plugin copies under `<claude_dir>/plugins` the Codex projection could read that are older than
     the live root: every `cache/<market>/coordinator/<version>` dir and every `marketplaces/<market>` copy
     carrying a codex-core-skills list. With the live version unreadable every such copy counts as older;
-    a copy whose own version cannot be read never does. Empty when no live root exists."""
+    a copy whose own version cannot be read never does. The retired marketplace is left out: it is named, never pruned. Empty when no live root exists."""
     if live is None:
         return []
     plugins = claude_dir() / "plugins"
@@ -2574,13 +2676,13 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
     candidates: list[tuple[Path, str]] = []
     cache = plugins / "cache"
     if cache.is_dir():
-        for market in sorted(p for p in cache.iterdir() if p.is_dir()):
+        for market in sorted(p for p in cache.iterdir() if p.is_dir() and p.name != LEGACY_MARKETPLACE):
             base = market / "coordinator"
             if base.is_dir():
                 candidates += [(d, d.name) for d in sorted(base.iterdir()) if d.is_dir()]
     mkts = plugins / "marketplaces"
     if mkts.is_dir():
-        for d in sorted(p for p in mkts.iterdir() if p.is_dir()):
+        for d in sorted(p for p in mkts.iterdir() if p.is_dir() and p.name != LEGACY_MARKETPLACE):
             for root in (d / "coordinator", d):
                 if (root / "skills" / "codex-core-skills.txt").is_file():
                     candidates.append((root, _plugin_json_version(root)))
@@ -2593,12 +2695,6 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
         if live_ver is None or (have is not None and have < live_ver):
             older.append(path)
     return older
-
-
-def _legacy_install_needs_replacement(present: bool, market: str | None, author_box: bool) -> bool:
-    return bool(present and market == LEGACY_MARKETPLACE and (
-        author_box or not (claude_dir() / "plugins" / "marketplaces" / LEGACY_MARKETPLACE).is_dir()
-    ))
 
 
 def detect_track(*, plan: bool = False) -> dict:
@@ -2628,8 +2724,9 @@ def detect_track(*, plan: bool = False) -> dict:
     doctrine = doctrine_root()
     doe_box = doe_tree_from_evidence() is not None
     author_box = doctrine is not None or doe_box or _manifest_bearing_content_root() is not None
+    legacy_only = present and market == LEGACY_MARKETPLACE
     legacy_regs = _legacy_coordinator_claude_registrations() if author_box else []
-    legacy_only = _legacy_install_needs_replacement(present, market, author_box)
+    leftover = [] if legacy_regs else _registered_legacy_plugin()
     if (not present or legacy_only) and doctrine is not None:
         ok, detail = engine_check()
         track = "update" if ok else "repair"
@@ -2639,7 +2736,7 @@ def detect_track(*, plan: bool = False) -> dict:
     elif not present or legacy_only:
         track, reason, steps = "fresh", "no coordinator plugin installed", ["plugin_install", *configure]
         if present:
-            reason = (f"legacy {_LEGACY_PLUGIN_KEY} plugin is registered but its marketplace is gone; "
+            reason = (f"legacy {_LEGACY_PLUGIN_KEY} plugin is not used any more; "
                       f"reinstall as coordinator@{DEFAULT_MARKETPLACE}")
         if doe_box:
             reason += "; DoE box: coordinator is delivered by the DoE checkout, so no plugin is registered by design"
@@ -2683,6 +2780,9 @@ def detect_track(*, plan: bool = False) -> dict:
             steps = [*steps[:at], "plugin_cache_prune", *steps[at:]]
     if legacy_regs:
         reason += f"; legacy {_LEGACY_PLUGIN_KEY} registration pending retirement"
+    elif leftover:
+        reason += (f"; the old {_LEGACY_PLUGIN_KEY} plugin is still registered and must be removed: "
+                   f"claude plugin uninstall {_LEGACY_PLUGIN_KEY}")
     return {"track": track, "track_reason": reason, "track_steps": steps,
             "doe_box": doe_box, "plugin_drift": drift, "stale_plugin_cache": stale}
 
@@ -2969,6 +3069,7 @@ def answers_shape() -> dict:
     risky = [s.id for s in STEPS if s.risky]
     return {
         "decision_ids": "one key per entry of `decisions`, valued as that decision's options allow",
+        "launch_handbrake": "ask the human; with no answer leave the key out: the box then stays unrecorded and the run's follow-ups say so",
         "consent": {
             "type": "object of booleans keyed by risky step id",
             **{key: {
@@ -3089,7 +3190,7 @@ SHARED_PROFILE_EFFECTS = [
     "a dot-claude link created beside the dev root on Windows",
 ]
 _WINDOWS_ONLY_EFFECTS = frozenset({SHARED_PROFILE_EFFECTS[2]})
-"""Shared-profile writes the engine refresh (scripts/setup.py) can make even on an already-current engine; listed by --plan before any apply. Hand-maintained mirror of setup.py's git-config, merge-driver and dot-claude-link steps: add an entry when setup.py gains another shared-profile write."""
+"""Shared-profile writes the engine refresh can make even on an already-current engine; listed by --plan before any apply. Hand-maintained list of an older engine's git-config, merge-driver and dot-claude-link steps."""
 
 
 def shared_profile_effects() -> list[str]:
@@ -3188,7 +3289,7 @@ def record_concluded(results: list[dict], optional_ids: set[str], ctx: Ctx) -> d
 
     A SKIPPED required step does not withhold it (maximalist's mandatory-skip gate has no analogue here).
 
-    The one place this installer imports coordinator_core: after every step has run, from the engine root.
+    Like the substrate step, import coordinator_core from the resolved engine root.
     """
     blocking = [r["id"] for r in results if r["status"] in (FAILED, BLOCKED) and r["id"] not in optional_ids]
     if blocking:
@@ -3279,7 +3380,7 @@ def _receipt_after_only_run(results: list[dict], ctx: Ctx) -> dict:
     return record_concluded(results, set(), ctx)
 
 
-#: The command the closing NEXT line names; the same command scripts/setup.py closes with.
+#: The command the closing NEXT line names.
 UNIMATRIX_INSTALL_COMMAND = "python3 coordinator/bin/unimatrix-install.py --install"
 
 
@@ -3325,8 +3426,10 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
             probe = _INHERITED_PROBES.get(step.id)
             if (step.id == "posture" and "posture" in (answers.get("inherited") or {})
                     and answers.get("operator_name") == _identity_operator_name()
+                    and answers.get("launch_handbrake") == _identity_handbrake()
                     and STEP_PRESENCE["posture"]()):
-                res = StepResult(INHERITED, "posture already recorded by an earlier install; identity file not rewritten")
+                res = StepResult(INHERITED, "posture already recorded by an earlier install; identity file not rewritten",
+                                 _handbrake_follow_up(answers))
             elif step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in RUNTIME_STEP_IDS:
                 res = StepResult(SKIPPED, "consent required", f"re-run with consent.{step.id}=true")
             else:
@@ -3416,6 +3519,16 @@ def _identity_posture() -> str | None:
         return None
     m = re.search(r"^engagement_posture:\s*['\"]?([\w-]+)", text, re.MULTILINE)
     return m.group(1) if m and m.group(1) in POSTURE_OPTIONS else None
+
+
+def _identity_handbrake() -> str | None:
+    """The `launch_handbrake` answer (`yes`/`no`) in the identity file, read as the launchers' `_launch_defaults` reads it."""
+    try:
+        text = (claude_dir() / "coordinator-identity.yaml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    m = re.search(r"^launch_handbrake:[ \t]*['\"]?([^'\"\s#]*)", text, re.MULTILINE)
+    return {"yes": "yes", "true": "yes", "no": "no", "false": "no"}.get(m.group(1).lower()) if m else None
 
 
 def _orientation_recorded() -> str:
@@ -3518,6 +3631,8 @@ def _recorded_answers() -> dict[str, dict]:
         answers["posture"] = {"value": posture, "source": "coordinator-identity.yaml"}
     if name := _identity_operator_name():
         answers["operator_name"] = {"value": name, "source": "coordinator-identity.yaml"}
+    if handbrake := _identity_handbrake():
+        answers["launch_handbrake"] = {"value": handbrake, "source": "coordinator-identity.yaml"}
     if _orientation_recorded():
         answers["orientation"] = {"value": "later", "source": "coordinator-setup-state.yaml"}
     if _claude_home_repo_inherited():
@@ -3583,9 +3698,22 @@ def ask_extras(permission_mode: str | None, stdin, stdout) -> tuple[dict, dict]:
     return answers, consent
 
 
+def _ask_handbrake(stdin, stdout) -> str | None:
+    """`yes`, `no` (Enter included), or None at end of input: no human answered, so nothing is recorded."""
+    stdout.write(f"\n{HANDBRAKE_QUESTION}\n{HANDBRAKE_WHY}\n")
+    while (reply := _ask("> [y/N]: ", stdin, stdout)) is not None:
+        if reply.lower() in ("", "n", "no"):
+            return "no"
+        if reply.lower() in ("y", "yes"):
+            return "yes"
+        stdout.write("  answer y or n\n")
+    return None
+
+
 def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> dict:
     """Ask on `stdin` in plain language: posture first, then the questions with no default
-    (express) or every other decision (custom), then the extras questionnaire."""
+    (express) or every other decision (custom), then the extras questionnaire, then the handbrake
+    unless its answer is recorded."""
     recorded = _recorded_answers()
     if "orientation" not in recorded:
         stdout.write(ORIENTATION + "\n\n")
@@ -3601,7 +3729,7 @@ def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> 
     for d in decisions:
         if d.id in recorded and d.id not in ("posture", "orientation"):
             raw[d.id] = recorded[d.id]["value"]
-        if d.id == "posture" or d.id in extra_ids or d.id in recorded:
+        if d.id in ("posture", "launch_handbrake") or d.id in extra_ids or d.id in recorded:
             continue
         free_text = list(d.options) == ["<free text>"]
         if not custom and (d.default is not None or not free_text):
@@ -3611,6 +3739,8 @@ def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> 
             raw[d.id] = picked
     extra_answers, consent = ask_extras(permission_mode, stdin, stdout)
     raw.update(extra_answers)
+    if "launch_handbrake" not in raw and (handbrake := _ask_handbrake(stdin, stdout)):
+        raw["launch_handbrake"] = handbrake
     if consent:
         raw["consent"] = consent
     return raw
@@ -3759,12 +3889,11 @@ def _main(argv: list[str] | None = None) -> int:
         try:
             written = register_engine(engine_root_arg, args.engine_target)
         except (OSError, ValueError, ImportError) as exc:
-            bin_lib = str(Path(__file__).resolve().parents[2] / "bin" / "lib")
-            if bin_lib not in sys.path:
-                sys.path.insert(0, bin_lib)
-            import engine_failure
-
-            if engine_failure.is_engine_failure(exc):
+            try:
+                engine_failure = _installer_helper("engine_failure")
+            except (OSError, ImportError):
+                engine_failure = None
+            if engine_failure is not None and engine_failure.is_engine_failure(exc):
                 text = engine_failure.message("coordinator_install", exc, effect=engine_failure.EFFECT_NOT_RUN)
             else:
                 text = f"engine registration failed: {exc}"

@@ -49,7 +49,7 @@ _RUNNER_REL = ("coordinator_core", "run_engine_module.py")
 
 # A bare `pytest` command word (line start, after a backtick, `&&`, `;` or `|`, followed by a flag or a test path)
 # resolves from PATH to whatever interpreter owns it; it is always bound to `<stamped python> -m pytest`.
-_BARE_PYTEST = re.compile(r"(?:(?<=^)|(?<=`)|(?<=&& )|(?<=; )|(?<=\| ))pytest(?=[ 	]+(?:-|[^\s`'\"<>|;&]*\.py|[\w.]+/))", re.MULTILINE)
+_BARE_PYTEST = re.compile(r"(?:(?<=^)|(?<=`)|(?<=&& )|(?<=; )|(?<=\| ))pytest(?=[ 	]+(?:-|[^\s`'\"<>|;&]*\.py\b|[\w.]+/))", re.MULTILINE)
 
 
 def _engine_command_runtime() -> tuple[str, Path]:

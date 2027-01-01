@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_gates as _cg
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony.commit_gates import (
     GateOutcome,
     ParsedBlocks,
@@ -24,7 +25,7 @@ _EM_DASH = " — "
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -47,7 +48,7 @@ def _make_conflicted_repo(tmp_path: Path) -> Path:
     _seed_file(repo, "conflict.md", "base\n")
     _git(["add", "--", "conflict.md"], repo)
     _git(["commit", "-q", "-m", "seed"], repo)
-    base_branch = subprocess.run(
+    base_branch = git_setup.run(
         ["git", "branch", "--show-current"],
         cwd=str(repo), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
@@ -798,7 +799,7 @@ def _old_deletion_block_gate(
 
 
 def _git_stdout(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

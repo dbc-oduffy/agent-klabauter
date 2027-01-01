@@ -33,6 +33,7 @@ def sleeper():
         proc.wait()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the other process lives on; the child must leave at its first poll")
 def test_a_live_pid_with_a_mismatched_birth_is_exited_within_one_poll(tmp_path, sleeper):
     started = time.monotonic()
     assert detached_emit._wait_for_hook_exit(tmp_path, RUN, sleeper.pid, 30.0, 0.05, hook_birth=1.0) == "exited"
@@ -98,6 +99,7 @@ def test_a_dead_carried_caller_pid_has_no_identity(monkeypatch):
         assert detached_emit.hook_holder_identity() == (None, None)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the other process lives on; the child must not wait out its cap")
 def test_the_child_script_exits_fast_for_a_live_pid_with_a_mismatched_birth(tmp_path, sleeper):
     (tmp_path / ".git").mkdir()
     params = tmp_path / "p.json"

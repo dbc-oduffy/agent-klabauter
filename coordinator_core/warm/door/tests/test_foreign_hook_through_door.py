@@ -481,6 +481,7 @@ def test_after_a_held_answer_the_rest_start_directly_without_asking(box):
     assert len(engine.requests) == 1 and box.ran() == 2
 
 
+@pytest.mark.deliberate_wall_clock(reason="the slow guard sleeps on; a refusal must end the call")
 def test_a_refusal_ends_a_slow_direct_guard_and_names_it(box):
     slow = _named(box, "slow.py", "import time\ntime.sleep(30)\n")
     started = time.monotonic()

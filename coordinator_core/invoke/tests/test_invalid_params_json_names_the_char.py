@@ -19,7 +19,7 @@ _PLAN = "docs/plans/2026-11/2026-11-20-hnd-fresh-unregistered-store-paths-bd1fa3
 BS = chr(92)
 _TEXT = (
     f"Overlay verified at C:{BS}Users{BS}example-operator{BS}Temp{BS}ovl{BS} and "
-    f"C:{BS}dev{BS}example-retrieval-repo{BS}scratch{BS}ovl{BS}, sha256 DA74A9A8 matches."
+    f"C:{BS}dev{BS}project-rag{BS}scratch{BS}ovl{BS}, sha256 DA74A9A8 matches."
 )
 
 

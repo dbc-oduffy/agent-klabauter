@@ -39,8 +39,8 @@ of which caused real silent row-drops on 2026-07-11.
 
 Not a JSON-RPC op: no ``@register_op`` call here — pure read + compute,
 the same "plain module, direct import" shape as
-``coordinator_core.ops.coordinator_render_rollup`` and
-``coordinator_core.hooks.auto_push``. Callers import and call directly.
+``coordinator_core.ops.coordinator_render_rollup``. Callers import and call
+directly.
 
 Closed-set scope decision (C9, executor judgment call — recorded here
 since the plan's row body left it open): D5's ORDERING rule ("closed rows

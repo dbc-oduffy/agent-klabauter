@@ -35,7 +35,10 @@ from coordinator_core.ops.dispatch_emit.tests.test_run_dir_committed_at_terminal
     repo,
 )
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [
+    pytest.mark.spawns_process, pytest.mark.cadence,
+    pytest.mark.usefixtures("no_ambient_session"),
+]
 
 RUN_DIR = f"{RECORD_DIR_ROOT}/{RUN}"
 SCRATCH_DIR = f"{RUN_DIR_ROOT}/{RUN}"
@@ -90,9 +93,14 @@ def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "repo") -
 
 
 def _the_run_writes(root: Path) -> None:
+    manifest = json.loads((root / RUN_DIR / "manifest.json").read_text(encoding="utf-8"))
+    manifest["head_sha"] = _git(root, "rev-parse", "HEAD").strip()
+    manifest["write_baseline"] = {TRACKED_RECORD: _git(root, "rev-parse", f"HEAD:{TRACKED_RECORD}").strip()}
+    _write(root, f"{RUN_DIR}/manifest.json", json.dumps(manifest))
     _write(root, PROMPT, "prompt\n")
     _write(root, NEW_RECORD, "evidence\n")
     _write(root, TRACKED_RECORD, "edited by the run\n")
+    own_edit_journal.append(root / RUN_DIR, TRACKED_RECORD, "edit", "seed\n", "edited by the run\n", run_id=RUN)
     prints = {NEW_RECORD: blob_sha(b"evidence\n"), TRACKED_RECORD: blob_sha(b"edited by the run\n")}
     _write(root, f"{RUN_DIR}/write_prints.json", json.dumps(prints))
 
@@ -119,8 +127,9 @@ def test_the_landing_commit_carries_the_whole_run_record_set(tmp_path, monkeypat
     out = _land(root)
 
     assert out.get("committed") is True, {k: out.get(k) for k in ("refused", "error", "withheld")}
-    assert {PROMPT, NEW_RECORD, TRACKED_RECORD} <= _landed(root)
-    assert _git(root, "ls-files", "--others", "--exclude-standard", "--", RUN_DIR, NEW_RECORD).split() == []
+    assert {NEW_RECORD, TRACKED_RECORD} <= _landed(root)
+    assert PROMPT not in _landed(root)  # a nested run-dir file is box-local
+    assert _git(root, "ls-files", "--others", "--exclude-standard", "--", NEW_RECORD).split() == []
     assert _git(root, "diff", "--name-only", "--", TRACKED_RECORD).split() == []
 
 
@@ -149,7 +158,7 @@ def test_a_peer_held_record_write_stays_out_of_the_commit(tmp_path, monkeypatch)
     assert out.get("committed") is True, out
     landed = _landed(root)
     assert NEW_RECORD not in landed
-    assert {PROMPT, TRACKED_RECORD} <= landed
+    assert {TRACKED_RECORD} <= landed
 
 
 def _landed_at(root: Path, sha: str) -> set:
@@ -163,14 +172,13 @@ def test_the_stamps_written_after_the_landing_commit_are_named_under_record_comm
 
     assert out.get("committed") is True, {k: out.get(k) for k in ("refused", "error")}
     landing = _landed_at(repo, out["sha"])
-    assert {PROMPT, NEW_RECORD, TRACKED_RECORD} <= landing
+    assert {NEW_RECORD, TRACKED_RECORD} <= landing
     record = out.get("record_commit")
     assert record and record.get("sha") and "error" not in record, record
     assert f"{RUN_DIR}/run-outcome.json" in record["paths"]
-    assert f"{RUN_DIR}/run-stage.json" in record["paths"]
-    assert not (set(record["paths"]) & landing) - {f"{RUN_DIR}/run-stage.json"}
+    assert f"{RUN_DIR}/run-stage.json" not in record["paths"]  # no cross-box reader
+    assert not set(record["paths"]) & landing
     assert f"{RUN_DIR}/run-outcome.json" not in _git(repo, "ls-files", "--others", "--exclude-standard").split()
-    assert not (set(record["paths"]) & landing) - {f"{RUN_DIR}/run-stage.json"}
 
 
 def test_no_record_commit_when_the_landing_left_no_record_file_owed(tmp_path, monkeypatch) -> None:
@@ -202,9 +210,10 @@ def test_a_refused_landing_commits_the_run_record_and_never_the_product(repo) ->
     assert out.get("committed") is not True and out.get("refused"), {k: out.get(k) for k in ("committed", "refused", "error")}
     record = out.get("record_commit")
     assert record and record.get("sha") and "error" not in record, record
-    assert {PROMPT, NEW_RECORD} <= set(record["paths"])
+    assert {NEW_RECORD} <= set(record["paths"])
     assert UNLANDED_BY_RUN not in record["paths"]
-    assert _git(repo, "ls-files", "--others", "--exclude-standard", "--", RUN_DIR, NEW_RECORD).split() == []
+    assert PROMPT not in record["paths"]
+    assert _git(repo, "ls-files", "--others", "--exclude-standard", "--", NEW_RECORD).split() == []
 
 
 def test_a_refusal_under_a_wrong_token_commits_no_record(repo) -> None:

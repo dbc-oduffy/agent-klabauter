@@ -43,8 +43,10 @@ def write_touched_json(root: object, run_id: object) -> Optional[str]:
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         home = record_dir(Path(str(root)), run_id)
+        # invariant: checked before the index read, which seeds (and so creates) the record dir.
+        if not home.is_dir():
+            return None
         paths = clean_overlay_verify.own_touched_paths(Path(str(root)), run_id)
-        home.mkdir(parents=True, exist_ok=True)
         target = home / TOUCHED_FILE
         doc = {"run_id": run_id, "paths": paths}
         atomic_write_bytes(target, (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8"))

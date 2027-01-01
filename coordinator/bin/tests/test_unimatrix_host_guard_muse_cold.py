@@ -14,6 +14,7 @@ REPO = Path(__file__).resolve().parents[3]
 GUARD = REPO / "coordinator" / "bin" / "unimatrix-host-guard.py"
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+from coordinator_core.testing import git_setup
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -23,8 +24,8 @@ def _sandbox_repo(tmp_path):
     sandbox = tmp_path / "sandbox-repo"
     if not (sandbox / ".git").exists():
         (sandbox / "coordinator_core").mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "init", "-q", str(sandbox)], check=True, creationflags=NO_WINDOW)
-        subprocess.run(["git", "-C", str(sandbox), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+        git_setup.run(["git", "init", "-q", str(sandbox)], check=True, creationflags=NO_WINDOW)
+        git_setup.run(["git", "-C", str(sandbox), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "init"], check=True, creationflags=NO_WINDOW)
     return sandbox
 

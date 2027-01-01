@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops.migrate_completion_log_legacy import main
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [
@@ -19,7 +20,7 @@ pytestmark = [
 
 
 def _git(args, cwd):
-    result = subprocess.run(
+    result = git_setup.run(
         ["git"] + args,
         cwd=str(cwd),
         capture_output=True,
@@ -60,11 +61,9 @@ def test_three_monoliths_produce_three_moves(tmp_path: Path, capsys: pytest.Capt
     out = capsys.readouterr().out
     assert "Moved:  3" in out
 
-    staged = _git(["diff", "--cached", "--name-only"], repo).stdout
-    staged_legacy = [
-        line for line in staged.splitlines() if "archive/completed/legacy/" in line
-    ]
-    assert len(staged_legacy) == 3
+    committed = _git(["show", "--name-only", "--no-renames", "--format=", "HEAD"], repo).stdout
+    assert len([p for p in committed.splitlines() if "archive/completed/legacy/" in p]) == 3
+    assert _git(["diff", "--cached", "--name-only"], repo).stdout.strip() == ""
 
     for m in ("01", "02", "03"):
         assert not (repo / "archive" / "completed" / f"2026-{m}.md").exists()
@@ -74,7 +73,6 @@ def test_three_monoliths_produce_three_moves(tmp_path: Path, capsys: pytest.Capt
 def test_rerun_after_commit_is_idempotent_noop(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = _make_fixture_repo(tmp_path, n=3)
     main(["--root", str(repo)])
-    _git(["commit", "-q", "-m", "migrate: move monoliths to legacy/"], repo)
 
     capsys.readouterr()
     rc = main(["--root", str(repo)])

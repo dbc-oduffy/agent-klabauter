@@ -188,7 +188,8 @@ def _build(sha: str, work: Path) -> Path:
         with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
             archive.extractall(dest, filter="data")
         stamp = sha
-    (dest / "coordinator_core" / "_engine_stamp").write_text(f"sha:{stamp}\n", encoding="utf-8")
+    for name in ("_engine_stamp", "_engine_source_head"):
+        (dest / "coordinator_core" / name).write_text(f"sha:{stamp}\n", encoding="utf-8")
     # core.longpaths: a deep `tmp_path` plus a vendored corpus path exceeds MAX_PATH under a quarantined HOME.
     from coordinator_core.git.run import run_git
 

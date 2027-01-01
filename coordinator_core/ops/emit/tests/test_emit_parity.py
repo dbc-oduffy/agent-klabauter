@@ -84,6 +84,7 @@ from coordinator_core.ops.emit.normalizers import (  # noqa: E402
     _normalize,
     _relativize_abs_fixture_path,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.emit.resolvers import resolve_coordinator_root  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
@@ -203,36 +204,8 @@ _LIVE_COORDINATOR_STATE_ROUTINE_SIGNAL_KINDS = frozenset(
 )
 _LIVE_STATE_SENTINEL = "__LIVE_COORDINATOR_STATE_NORMALIZED__"
 
-# ``exec_summary.docs_staleness`` (C6, envelope._stamp_docs_staleness) is a post-collect
-# enrichment that reads LIVE git history on the emitting repo (commits_since/days_since
-# move every day and every commit) — it cannot be frozen into a golden captured at a
-# point in time, and has no bash-oracle equivalent at all (the golden predates the field
-# entirely — see entities/exec_summary.py's C6 spec backlink). Same shape as
-# ``content_hash`` (_SECTION_DROP_KEYS above) rather than the routine_signals sentinel
-# shape: the golden slice carries NO key at all (not merely a different value), so this
-# must be a symmetric POP on both sides, not a sentinel substitution (which would compare
-# key-present-with-sentinel against key-absent and still fail).
-_EXEC_SUMMARY_LIVE_KEYS = frozenset({"docs_staleness"})
-
-
-def _neutralize_live_coordinator_state_exec_summary(records: list) -> list:
-    """Drop ``docs_staleness`` from exec_summary records before golden comparison.
-
-    Applied to BOTH the collect()-derived candidate and the golden slice, mirroring
-    ``_neutralize_live_coordinator_state_routine_signals``'s per-key neutralization
-    pattern one section up — but as a pop (golden has no key at all), not a sentinel swap.
-    """
-    out = []
-    for record in records:
-        if isinstance(record, dict):
-            record = {k: v for k, v in record.items() if k not in _EXEC_SUMMARY_LIVE_KEYS}
-        out.append(record)
-    return out
-
-
 # ``handoffs.baton_class`` (cockpit contract 3.9.0) postdates the golden capture and the bash
-# oracle never emitted it, so the golden slice carries NO key at all — identical shape to
-# ``exec_summary.docs_staleness`` above, and handled the same way: a symmetric pop on both
+# oracle never emitted it, so the golden slice carries NO key at all: a symmetric pop on both
 # sides, not a sentinel swap.
 #
 # Why this exists IN ADDITION to the ``baton_class`` entry in ``_SECTION_DROP_KEYS``: the two
@@ -259,8 +232,7 @@ _HANDOFF_POST_GOLDEN_KEYS = frozenset({"baton_class", "producer"})
 def _neutralize_post_golden_handoff_fields(records: list) -> list:
     """Drop ``baton_class`` and ``producer`` from handoff records before golden comparison.
 
-    Applied to BOTH the emitted candidate and the golden slice, mirroring
-    ``_neutralize_live_coordinator_state_exec_summary`` above.
+    Applied to BOTH the emitted candidate and the golden slice.
     """
     out = []
     for record in records:
@@ -305,6 +277,19 @@ def _neutralize_pre_fix_rollup_review_legs(records: list) -> list:
             record["deterministic_facts"] = facts
         out.append(record)
     return out
+
+
+@pytest.fixture(autouse=True)
+def _pin_arch_audit_verdict(monkeypatch) -> None:
+    """``arch-audit`` reads the live checkout's health ledger; pin the verdict the golden was captured
+    under so its ``overdue`` derivation stays compared."""
+    from coordinator_core.ops.emit.sections import routine_signals
+
+    def _stale(argv) -> int:
+        print("STALE")
+        return 0
+
+    monkeypatch.setattr(routine_signals, "_arch_staleness_main", _stale)
 
 
 def _neutralize_live_coordinator_state_routine_signals(records: list) -> list:
@@ -485,9 +470,6 @@ def assert_full_parity(emission: dict) -> None:
         if name == "routine_signals":
             exp_records = _neutralize_live_coordinator_state_routine_signals(exp_records)
             got_records = _neutralize_live_coordinator_state_routine_signals(got_records)
-        if name == "exec_summary":
-            exp_records = _neutralize_live_coordinator_state_exec_summary(exp_records)
-            got_records = _neutralize_live_coordinator_state_exec_summary(got_records)
         if name == "handoffs":
             exp_records = _neutralize_post_golden_handoff_fields(exp_records)
             got_records = _neutralize_post_golden_handoff_fields(got_records)
@@ -594,7 +576,7 @@ _DISCOVERED = [
 # section_envelope_map.json (minus _NO_GOLDEN_ORACLE_SECTIONS) must have a live discovered
 # porter, and the discovered count itself is pinned so a narrowing shows up even if the
 # map was (wrongly) edited to match.
-_EXPECTED_DISCOVERED_COUNT = 19
+_EXPECTED_DISCOVERED_COUNT = 15
 
 assert len(_DISCOVERED) == _EXPECTED_DISCOVERED_COUNT, (
     f"discovered section porter count changed ({len(_DISCOVERED)} != "
@@ -654,6 +636,10 @@ def test_golden_fixture_is_present_and_shaped():
     assert isinstance(golden["routine_signals"], list) and len(golden["routine_signals"]) == 7
 
 
+# The golden is a frozen capture and still has the arrays of the sections deleted on 2026-12-30.
+_RETIRED_ARRAYS = frozenset({"branches", "decision_guides", "exec_summaries", "session_hierarchies"})
+
+
 def test_map_covers_every_envelope_array_and_malformed_bucket():
     """The section->envelope map must partition every emitted array + malformed bucket.
 
@@ -678,6 +664,7 @@ def test_map_covers_every_envelope_array_and_malformed_bucket():
 
     # Every malformed bucket in the golden is owned by exactly one section.
     golden_malformed = set(golden["malformed_records"].keys())
+    golden_malformed -= _RETIRED_ARRAYS
     assert mapped_malformed == golden_malformed, (
         f"malformed-bucket coverage gap: "
         f"unmapped={golden_malformed - mapped_malformed}, "
@@ -689,6 +676,8 @@ def test_map_covers_every_envelope_array_and_malformed_bucket():
         k for k, v in golden.items() if isinstance(v, list) and k != "malformed_records"
     }
     mapped_heads = {p.split(".")[0] for p in mapped_record_paths}
+    assert _RETIRED_ARRAYS <= array_top_keys and not _RETIRED_ARRAYS & mapped_heads
+    array_top_keys -= _RETIRED_ARRAYS
     assert array_top_keys <= mapped_heads, (
         f"uncovered top-level arrays: {array_top_keys - mapped_heads}"
     )
@@ -718,7 +707,7 @@ def test_map_covers_every_envelope_array_and_malformed_bucket():
 # § C3/C4, AC3, AC4, AC5.
 
 def _run_git_or_raise(repo_root: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo_root), *args],
         capture_output=True,
         text=True,

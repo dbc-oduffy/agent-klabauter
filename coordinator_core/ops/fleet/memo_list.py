@@ -6,7 +6,7 @@ target, resolve it (footgun #1's no-write `--dry-run`/`--check` verb) WITHOUT
 writing or committing anything — the sender-side "am I about to write into
 the right place?" check that the DoE bash CLI never had, which is exactly how
 a bare `--title` test probe wrote-and-committed a live memo into a sibling
-repo (2026-07-17, example-retrieval-repo-em). Registered as "memo.list" via @register_op;
+repo (2026-07-17, project-rag-em). Registered as "memo.list" via @register_op;
 classification (OpClass.COMPUTE_ONLY) and the `_OP_KEY_SCOPE` entry are wired
 in C7, mirroring memo_send.py's own C2/C3 split.
 

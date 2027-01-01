@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.engine_root import ENGINE_CHECKOUT_ROOT
+from coordinator_core.testing import git_setup
 from coordinator_core.git import repo_root as repo_root_mod
 from coordinator_core.ops.doc_registry import resolve_doc_registry_config
 from coordinator_core.win_portability import no_console_creationflags
@@ -19,7 +20,7 @@ _README = "# Title\n\nSee `nonexistent/missing_file.py` and `coordinator_core/en
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,

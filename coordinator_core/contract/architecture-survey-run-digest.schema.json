@@ -5,7 +5,7 @@
   "x-schema-version": "1.0.0",
   "x-bump-class": "initial",
   "title": "Architecture survey run digest, structure and agent results",
-  "description": "The three documents the architecture survey runner exchanges with its workflow template. `digest` is what `launch` writes. `structure` is the run's structure.json, read from example-retrieval-repo on source `rag`. `agent_results` is what the template's last phase hands `finish`. Source `rag` has no agent decision but `clarity`; source `cartography` agents return `scope`, `refresh-set` and `clarity`, and `scope` is required there only.",
+  "description": "The three documents the architecture survey runner exchanges with its workflow template. `digest` is what `launch` writes. `structure` is the run's structure.json, read from project-rag on source `rag`. `agent_results` is what the template's last phase hands `finish`. Source `rag` has no agent decision but `clarity`; source `cartography` agents return `scope`, `refresh-set` and `clarity`, and `scope` is required there only.",
   "type": "object",
   "required": ["digest", "structure", "agent_results"],
   "allOf": [
@@ -107,11 +107,12 @@
           "additionalProperties": false,
           "required": ["commit", "commits_behind", "state", "dropped_paths", "unindexed"],
           "properties": {
-            "commit": {"type": "string"},
-            "commits_behind": {"type": "integer", "minimum": 0},
-            "state": {"type": "string", "enum": ["current", "behind"]},
-            "dropped_paths": {"type": "integer", "minimum": 0},
-            "unindexed": {"type": "array", "items": {"type": "string"}}
+            "commit": {"type": ["string", "null"]},
+            "commits_behind": {"type": ["integer", "null"], "minimum": 0},
+            "state": {"type": "string", "enum": ["current", "behind", "unmeasured"]},
+            "dropped_paths": {"type": ["integer", "null"], "minimum": 0},
+            "unindexed": {"type": ["array", "null"], "items": {"type": "string"}},
+            "reason": {"type": ["string", "null"]}
           }
         },
         "needs": {

@@ -92,6 +92,7 @@ from typing import Optional, Tuple
 import pytest
 
 from coordinator_core.testing.content_root import resolve_content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.testing.golden import assert_matches_golden, is_capturing, load_golden
 
 # Real-git spawn is load-bearing: fixtures build a real git repo
@@ -206,7 +207,7 @@ Body text for parity testing.
 # Basic fixture with an HTML comment preamble (installer-seeded baton shape).
 # Tests that preamble+HTML-comment blocks are preserved verbatim through all ops.
 _PREAMBLE_FIXTURE = """\
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 title: Parity Preamble Handoff
@@ -283,7 +284,7 @@ Body text.
 def _init_git_repo(path: Path) -> None:
     """Initialise a minimal git repo at path (silent, no initial commit needed)."""
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main", str(path)],
         capture_output=True, check=True,
         creationflags=_CFLAGS,  # popup-safe-env-suppressed
@@ -293,7 +294,7 @@ def _init_git_repo(path: Path) -> None:
         ["user.name", "Parity Test"],
         ["commit.gpgsign", "false"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "config"] + cfg_args,
             cwd=str(path), capture_output=True, check=True,
             creationflags=_CFLAGS,  # popup-safe-env-suppressed
@@ -736,7 +737,7 @@ class TestConsumeParity:
             "consume preamble: golden mismatch.\n"
             f"golden:\n{expected!r}\n\nPython:\n{py_content!r}"
         )
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
         assert "<!-- generated: 2026-01-01 -->" in py_content
 
 
@@ -905,7 +906,7 @@ class TestShipParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         assert py_content == expected
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
 
 
 # ---------------------------------------------------------------------------

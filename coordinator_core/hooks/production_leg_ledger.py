@@ -104,15 +104,30 @@ class RecordedDivergence:
 
 RECORDED_DIVERGENCES: Tuple[RecordedDivergence, ...] = (
     RecordedDivergence(
+        leg="guard-runaway-spawn",
+        event="PreToolUse",
+        tool_regex="Bash",
+        marker="OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 ",
+        native_marker=None,
+        reason="The production-only leg adds missing thread caps to a python launch; it gates the engine's own spawns, so no op hosts it.",
+        rewrites=((r"^(?:(?:OMP|MKL|OPENBLAS|NUMEXPR)_NUM_THREADS=4 |VECLIB_MAXIMUM_THREADS=4 )+", ""),),
+    ),
+    RecordedDivergence(
+        leg="guard-runaway-spawn",
+        event="PreToolUse",
+        tool_regex="PowerShell",
+        marker="$env:OMP_NUM_THREADS='4'; ",
+        native_marker=None,
+        reason="The production-only leg adds missing thread caps to a python launch; it gates the engine's own spawns, so no op hosts it.",
+        rewrites=((r"\$env:(?:(?:OMP|MKL|OPENBLAS|NUMEXPR)_NUM_THREADS|VECLIB_MAXIMUM_THREADS)='4'; ", ""),),
+    ),
+    RecordedDivergence(
         leg="guard-home-root-write",
         event="PreToolUse",
         tool_regex="Write|Edit|MultiEdit|NotebookEdit",
         marker="AN-AGENT-WRITE-TO-THE-HOME-ROOT-IS-REFUSED",
-        native_marker="DENY: file created directly in the home dir",
-        reason=(
-            "deny_registry ADVISORY_BY_RULING lists block-home-root-write as recoverable clutter at "
-            "the home root, so the engine answers its own advisory where production denies."
-        ),
+        native_marker=None,
+        reason="The plugin refuses writes to the home root. The engine has no corresponding write guard.",
     ),
     RecordedDivergence(
         leg="guard-loop-arming-cadence",
@@ -214,9 +229,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "Its deny is the script's own: the deny registry admits only irreversible-class engine "
         "entries, so no engine guard carries it.",
     ),
-    "guard-home-root-write": _op(
-        "bash_guards.block_home_root_bash_write+write_guards.block_home_root_write"
-    ),
+    "guard-home-root-write": _why("The plugin enforces its own home-root write policy."),
     "guard-runaway-spawn": _hosted(
         "guard-runaway-spawn",
         "It gates launches of the engine's own processes, so it is judged in a host process, not in "
@@ -275,7 +288,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
         "generator, which the engine does not carry.",
     ),
     "postuse-declaration-gate": _op("hooks.postuse_declaration_gate"),
-    "example_retrieval_repo_abort_banner": _op("hooks.example_retrieval_repo_abort_banner"),
+    "project_rag_abort_banner": _op("hooks.project_rag_abort_banner"),
     "postuse-stop-family-dispatch": _op("hooks.postuse_stop_family_dispatch"),
     "postuse-agent-dispatch": _op("hooks.agent_postuse_dispatch"),
     # --- PostToolUseFailure ---
@@ -285,7 +298,7 @@ PRODUCTION_LEG_LEDGER: Mapping[str, LegEntry] = {
     "sessionstart-dispatch": _op("hooks.sessionstart_dispatch"),
     "assert-em-role": _op("hooks.assert_em_role"),
     "session-start-group-em-autoenter": _op("hooks.session_start_group_em_autoenter"),
-    "example-retrieval-repo-detect": _op("hooks.example_retrieval_repo_detect"),
+    "project-rag-detect": _op("hooks.project_rag_detect"),
     "sessionstart-async-dispatch": _op("hooks.sessionstart_async_dispatch"),
     "session-start-thread-caps": _op("hooks.session_start_thread_caps"),
     "session-start-codex-windowsapps-heal": _op("hooks.session_start_codex_windowsapps_heal"),
@@ -390,8 +403,14 @@ RETIRED_HOOK_OPS: Mapping[str, str] = {
         "em_submit_injection",
         "guard_doctrine_surface_bash_write",
         "guard_em_prefire_survey",
+        "guard_host_subagent_bash_ban",
+        "guard_host_subagent_bash_spawn_shapes",
         "guard_kira_verdict_routed",
+        "guard_manufactured_blocker",
+        "guard_python_syntax_on_write",
+        "guard_repo_setup_claude_home_refusal",
         "guard_review_integrator_sidecar_intake",
+        "guard_terminal_review",
         "nudge_em_code_dispatch",
         "nudge_em_turn_budget",
         "nudge_harness_directive_dispatch",

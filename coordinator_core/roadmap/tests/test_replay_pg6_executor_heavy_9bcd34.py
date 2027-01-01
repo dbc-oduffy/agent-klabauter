@@ -16,7 +16,7 @@ _EXEC_ROW = """- id: C1
 """
 _V_ROW = """- id: V1
   title: Verify
-  change_kind: verification
+  change_kind: config-edit
   surface: src/a.py
   writes: []
   agent_type: coordinator:test-runner
@@ -52,6 +52,12 @@ def test_broad_suite_moved_to_test_runner_row_still_pulls(tmp_path: Path, monkey
     _agents(tmp_path, monkeypatch, {"executor": "", "test-runner": ""})
     result = _gate(tmp_path, _V_ROW.format(cmd="pnpm vitest run"))
     assert result["classes"]["TEST_RUNNER_OUT_OF_ROLE"]["status"] == "DEFECT"
+
+
+def test_a_writes_empty_verification_row_is_em_performed_not_test_runners(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _agents(tmp_path, monkeypatch, {"executor": "", "test-runner": ""})
+    spine = _V_ROW.format(cmd="cargo build --release").replace("config-edit", "verification")
+    assert _gate(tmp_path, spine)["classes"]["TEST_RUNNER_OUT_OF_ROLE"]["status"] == "PASS"
 
 
 def test_scoped_test_on_test_runner_row_still_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_prep as rp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.record_paths import record_prefix_js_regex
 from coordinator_core.ops.review_mint import execute_review
 from coordinator_core.win_portability import no_console_creationflags
@@ -19,7 +20,7 @@ RECORD_JSON = "state/run-evidence/ask-x/family-stage-result.json"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

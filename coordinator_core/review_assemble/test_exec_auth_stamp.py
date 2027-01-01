@@ -20,6 +20,7 @@ from coordinator_core.review_assemble.exec_auth_stamp import (
     stamp_execution_authorization,
     stamp_invocation_authorization,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.pickup_assemble.stamp_check import stamp_check
 
 import pytest
@@ -35,7 +36,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -555,7 +556,7 @@ def test_invocation_mint_appends_into_a_block_scalar_note(tmp_path: Path) -> Non
     through `replace_fm_field`, whose block-scalar guard refuses. The refusal
     was total — no flag got past it, and its own advice ("Fix the frontmatter
     manually") is the unattributable hand-stamp the mint exists to prevent.
-    Reported cross-repo by example-retrieval-repo-em, 2026-08-20.
+    Reported cross-repo by project-rag-em, 2026-08-20.
     """
     _init_repo(tmp_path)
     plan_dir = tmp_path / "docs" / "plans"

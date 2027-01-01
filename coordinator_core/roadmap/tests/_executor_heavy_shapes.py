@@ -60,7 +60,7 @@ _NON_HEAVY = """- id: A1
 """
 _RETYPE = """- id: P1
   title: Verify the scoped suite
-  change_kind: verification
+  change_kind: config-edit
   surface: src/a.py
   writes: []
   disposition: open
@@ -87,7 +87,7 @@ _WRITES_SCOPED = """- id: W2
 """
 _BUILD = """- id: B1
   title: Build the bundle
-  change_kind: verification
+  change_kind: config-edit
   surface: src/a.py
   writes: []
   disposition: open

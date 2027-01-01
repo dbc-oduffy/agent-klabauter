@@ -1,6 +1,6 @@
-"""Drift pin and vector check for the vendored example-retrieval-repo unknown-revision v1 contract.
+"""Drift pin and vector check for the vendored project-rag unknown-revision v1 contract.
 
-The two vendored files are byte copies of example-retrieval-repo ``contracts/unknown-revision/v1``
+The two vendored files are byte copies of project-rag ``contracts/unknown-revision/v1``
 at PINNED_SHA. The sha256 constants hold the pin with no sibling checkout; when the
 checkout is present the blobs at PINNED_SHA are compared too.
 """
@@ -71,7 +71,7 @@ def test_vendored_bytes_match_sibling_blobs_at_pinned_sha() -> None:
     )
     blobs = {name: got.get(path) for name, path in SOURCE_PATHS.items()}
     if any(blob is None for blob in blobs.values()):
-        pytest.skip(f"example-retrieval-repo checkout or commit {PINNED_SHA} absent; sha256 pin covers the bytes")
+        pytest.skip(f"project-rag checkout or commit {PINNED_SHA} absent; sha256 pin covers the bytes")
     for name, blob in blobs.items():
         assert (_VENDORED / name).read_bytes() == blob.encode("utf-8"), name
 

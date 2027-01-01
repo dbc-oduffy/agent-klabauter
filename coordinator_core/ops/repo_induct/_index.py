@@ -1,4 +1,4 @@
-"""repo.induct index step: verify the repo is in example-retrieval-repo's registry, else launch the detached build for that repo alone."""
+"""repo.induct index step: verify the repo is in project-rag's registry, else launch the detached build for that repo alone."""
 from __future__ import annotations
 
 import json
@@ -41,7 +41,7 @@ def _narrow_plan(rag, slug: str, root: Path, extractor_install_argv, fleet_langu
             slug: cli + ["--project-root", str(root), "--non-interactive", f"--producers={lite_producers}"]
         },
         "index_needs_kind": True,
-        "extractor_argv": extractor_install_argv(rag, fleet_languages([root])),
+        "extractor_argvs": extractor_install_argv(rag, fleet_languages([root])),
     }
 
 
@@ -56,9 +56,9 @@ def index_step(
     from coordinator_core._settings_home import settings_home
     from coordinator_core.install import rag_fleet_registration as reg
 
-    rag = reg.detect_example_retrieval_repo()
+    rag = reg.detect_project_rag()
     if rag is None:
-        return make_step(STEP, "failed", "state=example_retrieval_repo_not_detected: set repos.project_rag")
+        return make_step(STEP, "failed", "state=project_rag_not_detected: set repos.project_rag")
     canon_root = _canon(root)
     if canon_root in reg.registered_roots(rag):
         return make_step(STEP, "skipped", "state=registered")

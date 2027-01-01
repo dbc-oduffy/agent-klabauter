@@ -8,13 +8,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.authoring_leaks import HeadView, import_closure
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )

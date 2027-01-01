@@ -11,6 +11,7 @@ import pytest
 
 from coordinator_core.ops.fleet import _decision_citations as dc
 from coordinator_core.ops.fleet._decision_citations import CitationTarget, live_citations
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -32,7 +33,7 @@ def _repo(tmp_path: Path, files: dict) -> Path:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8", newline="\n")
     for args in (["init", "-q"], ["add", "-A"]):
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(repo), env=_GIT_ENV, check=True,
             stdin=subprocess.DEVNULL, **no_console_creationflags(),
         )

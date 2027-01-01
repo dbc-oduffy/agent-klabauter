@@ -5049,28 +5049,109 @@ def test_native_host_control_and_inbound_require_a_confirmed_receipt(tmp_path, v
 @portable
 @pytest.mark.parametrize("accepted", [True, False])
 def test_relayed_inbound_to_a_muse_whose_cli_accepts_returns_a_delivered_native_row(tmp_path, monkeypatch, accepted):
+    # Preserve the historical node IDs for both hypothetical native CLI outcomes.
     sid = "01a2319b-0000-4000-8000-000000000001"
     muse = pr._core_module("adapters.muse")
+    status = pr._core_module("message_status")
+    observed = pr._core_module("observed_state")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID",
+                "MUSE_SESSION_ID", "MUSE_THREAD_ID"):
+        monkeypatch.delenv(key, raising=False)
+    pid = os.getpid()
+    birth = pr._core_module("proc").proc_start(pid)
+    generation = f"pid={pid};start={birth}"
+    record = muse._native_record(sid)
+    record.parent.mkdir(parents=True)
+    native = {"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
+              "process_generation_hint": f"pid={pid}"}
+    legs = tmp_path / "unimatrix" / "muse-legs"
+    legs.mkdir(parents=True)
+    leg = legs / f"{sid}.json"
+    owner = {"session_id": sid, "pid": pid, "proc_start": birth, "native_record": str(record)}
+    queue = legs / f"{sid}.queue"
     calls = []
 
-    def run_cli(argv, **kwargs):
-        calls.append((argv, kwargs))
-        status = "accepted" if accepted else "refused"
-        return subprocess.CompletedProcess(argv, 0 if accepted else 1, json.dumps(
-            {"status": status, "target_verification": "verified_linux_registered_process"}))
+    def native_send(peer, text):
+        calls.append((peer, text))
+        return {"written": True, "delivery_state": "delivered-native"} if accepted else "native send refused"
 
-    monkeypatch.setenv("MUSE_BIN", sys.executable)
-    monkeypatch.setattr(muse.subprocess, "run", run_cli)
-    r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": sid}], sessions_dir=tmp_path,
-                  state_dir=tmp_path / "state")
-    frame = pr._contract().build_frame("/origin", "external", "ping")
-    row, failed = _native_inbound_after_ack(r, "muse-root", frame)
-    assert row == {"ok": True}
-    assert calls and calls[0][0][1:5] == ["session-message", "send", "--target", sid]
-    assert len(failed) == (0 if accepted else 1)
-    assert "delivered-native" not in json.dumps(failed)
+    monkeypatch.setattr(muse, "_native_send", native_send)
+    sender, box = "group-em-7", "synthetic-far"
+    endpoint = str(tmp_path / "origin.sock")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "origin.json").write_text(json.dumps({
+        "name": f"{sender}.{box}", "unimatrixFarName": sender, "sessionId": "far-session",
+        "macSocketPath": endpoint, "unimatrixRemote": box, "unimatrixBox": box,
+        "unimatrixSenderRole": "group-em", "unimatrixFarSeen": int(time.time() * 1000),
+    }), encoding="utf-8")
+    r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": sid}], sessions_dir=sessions,
+                  state_dir=tmp_path / "state", endpoint_dir=tmp_path / "eps",
+                  codex_locks_dir=tmp_path / "codex" / "locks")
+
+    def ingress():
+        frame = pr._contract().build_frame(endpoint, sender, "ping", from_box=box)
+        frame = pr.routable_from(frame, f"{sender}.{box}")
+        frame = pr._sender_role().annotate(frame, {"role": "group-em", "status": "verified", "box": box})
+        ack, failed = _native_inbound_after_ack(r, "muse-root", frame)
+        assert ack == {"ok": True}
+        assert not calls
+        mid = frame["msg_id"]
+        journal = status.after_ack_outcomes_path()
+        entries = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        entry, = [entry for entry in entries if entry["msg_id"] == mid]
+        assert (entry["peer"], entry["vendor"], entry["target"]) == ("muse-root", "muse", sid)
+        assert not observed.seen_rows(mid)
+        return mid, failed, entry
+
+    # An unenrolled native root and an enrolled leg whose receiver is missing both refuse.
+    if accepted:
+        record.write_text(json.dumps(native), encoding="utf-8")
+        reason = "Muse root is not enrolled"
+    else:
+        leg.write_text(json.dumps(owner), encoding="utf-8")
+        reason = "Muse root is not live and enrolled"
+    mid, failed, entry = ingress()
+    error = f"not handed off: not-receiving: {reason}"
+    assert entry["event"] == "turn-failed" and entry["error"] == error
+    assert failed == [("TURN-FAILED-AFTER-ACK", "msg_id", mid, "peer", "muse-root", "error", error)]
+    assert status.delivery_verdict(mid)[0] == "lost"
+    assert not queue.exists() and not list((legs / "custody").glob("*"))
+    assert not observed.seen_path().exists()
+
+    record.write_text(json.dumps(native), encoding="utf-8")
+    leg.write_text(json.dumps(owner), encoding="utf-8")
+    wire_id, failed, entry = ingress()
+    assert not failed and entry["event"] == "turn-ok" and "error" not in entry
+    message, = [json.loads(line) for line in queue.read_text(encoding="utf-8").splitlines()]
+    receiver_id = message["id"]
+    assert pr._core_module("protocol").canonical_session_uuid(receiver_id)
+    assert receiver_id not in (mid, wire_id)
+    assert (message["session"], message["pid"], message["proc_start"], message["generation"]) == (sid, pid, birth, generation)
+    assert message["from"] == sender
+    assert message["text"].startswith(f"[Unimatrix sender role: group-em, verified]\n[{sender}] ping\n")
+    custody = status.muse_custody(receiver_id)
+    assert custody["state"] == "queued" and json.loads(Path(custody["path"]).read_text(encoding="utf-8")) == message
+    assert status.muse_custody(wire_id) is None and not observed.seen_rows(receiver_id)
+    assert status.delivery_verdict(wire_id)[0] == status.delivery_verdict(receiver_id)[0] == "pending"
+
+    monkeypatch.setenv("MUSE_SESSION_ID", sid)
+    monkeypatch.setenv("MUSE_THREAD_ID", sid)
+    emissions = []
+    payload = {"hook_event_name": "PostToolUse", "session_id": sid}
+    muse.handle_hook(payload, emissions.append)
+    muse.handle_hook(payload, emissions.append)
+    emission, = emissions
+    assert emission["hookSpecificOutput"]["additionalContext"] == (
+        f"[unimatrix receipt {receiver_id} {generation}]\n[unimatrix from {sender}] {message['text']}")
+    assert not queue.exists() and not calls
+    receipt, = observed.seen_rows(receiver_id)
+    assert (receipt["msg_id"], receipt["session"], receipt["generation"], receipt["stage"]) == (
+        receiver_id, sid, generation, observed.MUSE_HANDED_TO_ADAPTER)
+    assert not observed.seen_rows(wire_id) and not observed.seen_rows(mid)
+    assert status.delivery_verdict(wire_id)[0] == status.delivery_verdict(receiver_id)[0] == "pending"
 
 
 @portable

@@ -141,9 +141,9 @@ def test_top_level_sender_reaches_the_fanout(tmp_path):
         seen.append(params)
         return {"error": "stop here"}
 
-    args = {"sender": "example-retrieval-repo-d1", "asks": [{"ask": "a"}, {"ask": "b", "context": ["why"]}]}
+    args = {"sender": "project-rag-d1", "asks": [{"ask": "a"}, {"ask": "b", "context": ["why"]}]}
     mod.evaluate(_payload(tmp_path, args), fanout=fanout)
-    assert seen[0]["sender"] == "example-retrieval-repo-d1"
+    assert seen[0]["sender"] == "project-rag-d1"
     assert seen[0]["asks"][1]["context"] == ["why"]
 
 
@@ -227,5 +227,5 @@ def test_top_level_sender_beside_a_one_element_asks_still_reaches_the_fanout(tmp
         seen.append(params)
         return {"error": "stop here"}
 
-    mod.evaluate(_payload(tmp_path, {"sender": "example-retrieval-repo-d1", "asks": [{"ask": "a"}]}), emit=_boom, fanout=fanout)
-    assert seen[0]["sender"] == "example-retrieval-repo-d1"
+    mod.evaluate(_payload(tmp_path, {"sender": "project-rag-d1", "asks": [{"ask": "a"}]}), emit=_boom, fanout=fanout)
+    assert seen[0]["sender"] == "project-rag-d1"

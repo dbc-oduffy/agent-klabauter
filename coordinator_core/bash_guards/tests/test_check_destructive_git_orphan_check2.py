@@ -366,7 +366,7 @@ class TestCheck2SpawningBodyOverBlocksProseInSameBody:
             "python3 - <<'PY'\n"
             "import subprocess\n"
             "subprocess.run(['ls'])\n"
-            "open('a.md', 'w').write('...git push origin main --force...')\n"
+            "open('a.md', 'w').write('... git push origin main --force ...')\n"
             "PY"
         )
         result = _enveloped(check_destructive_git_orphan)(cmd)
@@ -596,8 +596,8 @@ class TestCheck2ConfirmedNonGitLeafCommand:
 
 
 class TestCheck2WrapperOwnFlagsAreNotGitsFlags:
-    """Fifth bug in this lineage (2026-09-01), reported by example-retrieval-repo-em in
-    `cross-repo/inbox/2026-09-01-example-retrieval-repo-em-push-cadence-cap-below-noop-
+    """Fifth bug in this lineage (2026-09-01), reported by project-rag-em in
+    `cross-repo/inbox/2026-09-01-project-rag-em-push-cadence-cap-below-noop-
     floor.md` and reproduced here on the first attempt to measure a push.
 
     Same shape as the four above, one seam further out. CHECK 2 resolves the

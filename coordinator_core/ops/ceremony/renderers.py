@@ -21,18 +21,8 @@ writing the canonical empty-callout template and expanding it in the same call �
 see that function's own docstring for the exact contract.
 
 Negative-spec (C8c, refresh_roadmap_callout):
-  - Does NOT implement the full ``refresh-queries.js`` CLI surface (``--check``,
-    unscoped ``--root`` full-tree walk, the self-claim shim). Only the
-    ``--files <single-path>`` shape the roadmap-callout wrapper actually invokes
-    — the wrapper is the sole production caller of this regen logic.
-  - Does NOT implement query types beyond ``handoff`` / ``handoff-archived`` /
-    ``cross-repo-memo`` — the same bounded set C8a's ``records_query`` helper
-    serves; an unrecognized query type in a callout's BEGIN line degrades to a
-    per-callout warning + error count (mirrors the node original's behavior),
-    never a hard crash.
-  - Does NOT implement the full ``query-records.js`` ``--where`` engine (``<``,
-    ``>``, ``in``, ``!=``, ``<=``, ``>=``, ``--since``) — reuses C8a's
-    ``query_records``, which is equality-AND-only (same bounded scope).
+  - Does NOT expand callouts itself: ``coordinator_core.text.refresh_queries``
+    is the one implementation.
   - Does NOT let the roadmap_id allowlist regex exist in more than one place —
     this module owns the single canonical ``_ROADMAP_ID_ALLOWLIST_RE`` copy;
     ``tail_ops.py`` (the only other consumer) imports it from here instead of
@@ -62,7 +52,7 @@ GENERATES = []
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Optional, Set
+from typing import Any, Optional, Set
 
 from coordinator_core.dag import (
     _read_meta,
@@ -130,342 +120,26 @@ class _GitHistoryCacheProvider:
 _OP_ROADMAP_CALLOUT = "renderers:refresh_roadmap_callout"
 
 _BEGIN_PREFIX = "<!-- BEGIN query:"
-_END_MARKER = "<!-- END query -->"
 
 
 # ---------------------------------------------------------------------------
-# Per-type markdown-list display functions (port of query-records.js's
-# TYPE_DISPLAY, bounded to the three types records_query.py (C8a) serves).
+# Callout expansion is ``coordinator_core.text.refresh_queries``' alone.
 # ---------------------------------------------------------------------------
 
 
-def _display_handoff(link_path: str, fm: dict) -> str:
-    title = fm.get("title") or os.path.basename(link_path)
-    state = fm.get("deployment_state") or fm.get("status") or "unknown"
-    return f"- [{title}]({link_path}) — {state}"
+def _process_file(file_path: Path, root: Path) -> dict[str, Any]:
+    """Expand every query callout in ``file_path`` in place.
 
-
-def _display_handoff_archived(link_path: str, fm: dict) -> str:
-    title = fm.get("title") or os.path.basename(link_path)
-    status = fm.get("status") or "unknown"
-    shipped_in = fm.get("shipped_in")
-    suffix = f" (shipped: {shipped_in})" if shipped_in else ""
-    return f"- [{title}]({link_path}) — {status}{suffix}"
-
-
-def _display_cross_repo_memo(link_path: str, fm: dict) -> str:
-    title = fm.get("title") or os.path.basename(link_path)
-    status = fm.get("status") or "unknown"
-    from_repo = fm.get("from") or "?"
-    return f"- [{title}]({link_path}) — {status} (from {from_repo})"
-
-
-_TYPE_DISPLAY: dict[str, Callable[[str, dict], str]] = {
-    "handoff": _display_handoff,
-    "handoff-archived": _display_handoff_archived,
-    "cross-repo-memo": _display_cross_repo_memo,
-}
-
-
-# ---------------------------------------------------------------------------
-# Query spec parser — parses "<!-- BEGIN query: type [key=value ...] -->"
-# ---------------------------------------------------------------------------
-
-
-def _parse_query_spec(begin_marker: str) -> dict[str, Any]:
-    """Parse a BEGIN-query marker line into ``{type, where, sort, limit}``.
-
-    Mirrors ``refresh-queries.js``'s ``parseQuerySpec`` — strips the
-    ``<!-- BEGIN query:`` prefix / `` -->`` suffix, tokenizes on whitespace,
-    and recognizes ``where=``/``sort=``/``limit=`` key=value tokens. Unknown
-    tokens are ignored (forward-compat), matching the node original.
+    Returns ``{"changed": bool, "error_count": int}``.
     """
-    inner = begin_marker
-    if inner.startswith("<!--"):
-        # Strip "<!--" + optional whitespace + "BEGIN query:" (allow whitespace variance).
-        stripped = inner[4:].lstrip()
-        prefix = "BEGIN query:"
-        if stripped.startswith(prefix):
-            inner = stripped[len(prefix):]
-        else:
-            inner = stripped
-    inner = inner.strip()
-    if inner.endswith("-->"):
-        inner = inner[: -len("-->")]
-    inner = inner.strip()
+    from coordinator_core.text import refresh_queries
 
-    tokens = inner.split()
-    if not tokens:
-        raise ValueError(f"Empty query spec in: {begin_marker}")
-
-    qtype = tokens[0]
-    opts: dict[str, Any] = {"type": qtype, "where": None, "sort": None, "limit": 50}
-
-    for tok in tokens[1:]:
-        if tok.startswith("where="):
-            opts["where"] = tok[len("where="):]
-        elif tok.startswith("sort="):
-            opts["sort"] = tok[len("sort="):]
-        elif tok.startswith("limit="):
-            try:
-                opts["limit"] = int(tok[len("limit="):])
-            except ValueError:
-                print(f"skip: _parse_query_spec: opts[\"limit\"] = int(tok[len(\"limit=\"):]) failed: {sys.exc_info()[1]}", file=sys.stderr)
-                pass
-        # Unknown tokens (e.g. format=) are ignored — forward compat, same as the node original.
-
-    return opts
-
-
-# ---------------------------------------------------------------------------
-# Sort — records_query.py (C8a) has no --sort; applied here as a post-query step,
-# mirroring query-records.js's queryRecords, which applies --sort after --where.
-# ---------------------------------------------------------------------------
-
-
-def _compare_values(a: str, b: str) -> int:
-    """Numeric compare when both coerce to float; else lexicographic string compare."""
     try:
-        na, nb = float(a), float(b)
-        return -1 if na < nb else (1 if na > nb else 0)
-    except (TypeError, ValueError):
-        print(f"skip: _compare_values: na, nb = float(a), float(b) failed: {sys.exc_info()[1]}", file=sys.stderr)
-        pass
-    if a < b:
-        return -1
-    if a > b:
-        return 1
-    return 0
-
-
-def _sort_records(records: list[dict], sort_spec: Optional[str]) -> list[dict]:
-    if not sort_spec:
-        return records
-    desc = sort_spec.startswith("-")
-    field = sort_spec[1:] if desc else sort_spec
-
-    def _key_str(rec: dict) -> str:
-        val = rec.get("frontmatter", {}).get(field, "")
-        return "" if val is None else str(val)
-
-    import functools
-
-    def _cmp(a: dict, b: dict) -> int:
-        c = _compare_values(_key_str(a), _key_str(b))
-        return -c if desc else c
-
-    return sorted(records, key=functools.cmp_to_key(_cmp))
-
-
-# ---------------------------------------------------------------------------
-# Sentinel-block replace — port of lib/sentinel-blocks.js's findMarkers/replaceBlock.
-# ---------------------------------------------------------------------------
-
-
-def _find_markers(content: str, begin_marker: str, end_marker: str) -> Optional[dict]:
-    bi = content.find(begin_marker)
-    if bi == -1:
-        return None
-    ei = content.find(end_marker, bi + len(begin_marker))
-    if ei == -1:
-        return None
-
-    begin_line_start = bi
-    while begin_line_start > 0 and content[begin_line_start - 1] != "\n":
-        begin_line_start -= 1
-    begin_line_end = bi + len(begin_marker)
-    if begin_line_end < len(content) and content[begin_line_end] == "\r":
-        begin_line_end += 1
-    if begin_line_end < len(content) and content[begin_line_end] == "\n":
-        begin_line_end += 1
-
-    end_line_start = ei
-    while end_line_start > 0 and content[end_line_start - 1] != "\n":
-        end_line_start -= 1
-    end_line_end = ei + len(end_marker)
-    if end_line_end < len(content) and content[end_line_end] == "\r":
-        end_line_end += 1
-    if end_line_end < len(content) and content[end_line_end] == "\n":
-        end_line_end += 1
-
-    text_before_begin = content[begin_line_start:bi]
-    text_before_end = content[end_line_start:ei]
-
-    begin_is_own_line = text_before_begin.strip() == ""
-    end_is_own_line = text_before_end.strip() == ""
-
-    return {
-        "begin_start": begin_line_start if begin_is_own_line else bi,
-        "begin_end": begin_line_end if begin_is_own_line else bi + len(begin_marker),
-        "end_start": end_line_start if end_is_own_line else ei,
-        "end_end": end_line_end if end_is_own_line else ei + len(end_marker),
-    }
-
-
-def _replace_block(content: str, begin_marker: str, end_marker: str, new_block: str) -> Optional[str]:
-    pos = _find_markers(content, begin_marker, end_marker)
-    if pos is None:
-        return None
-
-    head = content[: pos["begin_end"]]
-    tail = content[pos["end_start"]:]
-
-    body = new_block
-    if body and not body.endswith("\n"):
-        body += "\n"
-
-    return head + body + tail
-
-
-# ---------------------------------------------------------------------------
-# Fenced-code-block / inline-backtick detection — port of buildCodeBlockLineSet
-# + lineOfOffset + the inline-backtick-span check inline in processFile.
-# ---------------------------------------------------------------------------
-
-
-def _build_code_block_line_set(content: str) -> set[int]:
-    lines = content.split("\n")
-    in_code: set[int] = set()
-    inside = False
-    fence: Optional[str] = None
-    for i, raw_line in enumerate(lines):
-        trimmed = raw_line.lstrip()
-        if not inside:
-            if trimmed.startswith("```") or trimmed.startswith("~~~"):
-                inside = True
-                fence = trimmed[:3]
-        else:
-            in_code.add(i)
-            if fence is not None and trimmed.startswith(fence):
-                inside = False
-                fence = None
-    return in_code
-
-
-def _line_of_offset(content: str, offset: int) -> int:
-    return content.count("\n", 0, offset)
-
-
-# ---------------------------------------------------------------------------
-# formatRecords — markdown-list rendering with depth-correct link rewriting.
-# ---------------------------------------------------------------------------
-
-
-def _format_records(records: list[dict], query_opts: dict, root: Path, from_dir: Path) -> str:
-    display_fn = _TYPE_DISPLAY.get(query_opts["type"])
-    lines: list[str] = []
-    for rec in records:
-        fn = display_fn or (lambda p, fm: f"- [{fm.get('title') or p}]({p})")
-        rel_path = rec["path"]
-        hash_idx = rel_path.find("#")
-        path_part = rel_path if hash_idx == -1 else rel_path[:hash_idx]
-        fragment = "" if hash_idx == -1 else rel_path[hash_idx:]
-        link_path = os.path.relpath(str((root / path_part).resolve()), str(from_dir)).replace("\\", "/")
-        link_path += fragment
-        lines.append(fn(link_path, rec.get("frontmatter") or {}))
-    return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# processFile — port of refresh-queries.js's processFile, scoped to the single
-# explicit-path shape the roadmap-callout wrapper invokes (--files <one path>).
-# ---------------------------------------------------------------------------
-
-
-def _process_file(file_path: Path, root: Path, *, check_mode: bool = False) -> dict[str, Any]:
-    """Expand every ``<!-- BEGIN query: ... -->`` callout in ``file_path`` in place.
-
-    Returns ``{"changed": bool, "changed_count": int, "error_count": int}``.
-    """
-    try:
-        content = file_path.read_text(encoding="utf-8")
-    except OSError:
-        print(f"skip: _process_file: content = file_path.read_text(encoding=\"utf-8\") failed: {sys.exc_info()[1]}", file=sys.stderr)
-        return {"changed": False, "changed_count": 0, "error_count": 0}
-
-    if _BEGIN_PREFIX not in content:
-        return {"changed": False, "changed_count": 0, "error_count": 0}
-
-    working = content
-    changed_count = 0
-    error_count = 0
-    offset = 0
-
-    while True:
-        idx = working.find(_BEGIN_PREFIX, offset)
-        if idx == -1:
-            break
-
-        code_lines = _build_code_block_line_set(working)
-        marker_line = _line_of_offset(working, idx)
-        if marker_line in code_lines:
-            offset = idx + len(_BEGIN_PREFIX)
-            continue
-
-        line_start_idx = idx
-        while line_start_idx > 0 and working[line_start_idx - 1] != "\n":
-            line_start_idx -= 1
-        text_before_marker = working[line_start_idx:idx]
-        backticks_before = text_before_marker.count("`")
-        if backticks_before % 2 == 1:
-            offset = idx + len(_BEGIN_PREFIX)
-            continue
-
-        line_end = working.find("\n", idx)
-        if line_end == -1:
-            break
-        begin_marker = working[idx:line_end].strip()
-
-        if _END_MARKER not in working[line_end:]:
-            error_count += 1
-            offset = line_end + 1
-            continue
-
-        try:
-            query_opts = _parse_query_spec(begin_marker)
-        except ValueError:
-            print(f"skip: _process_file: query_opts = _parse_query_spec(begin_marker) failed: {sys.exc_info()[1]}", file=sys.stderr)
-            error_count += 1
-            offset = line_end + 1
-            continue
-
-        qtype = query_opts["type"]
-        try:
-            records = query_records(qtype, root, where=query_opts["where"], limit=0)
-        except (ValueError, SystemExit):
-            print(f"skip: _process_file: records = query_records(qtype, root, where=query_opts[\"where\"], limit= failed: {sys.exc_info()[1]}", file=sys.stderr)
-            error_count += 1
-            offset = line_end + 1
-            continue
-
-        records = _sort_records(records, query_opts["sort"])
-        limit = query_opts.get("limit") or 0
-        if limit > 0:
-            records = records[:limit]
-
-        from_dir = file_path.parent
-        expansion = _format_records(records, query_opts, root, from_dir)
-
-        updated = _replace_block(
-            working, begin_marker, _END_MARKER, expansion + "\n" if expansion else ""
-        )
-        if updated is None:
-            error_count += 1
-            offset = line_end + 1
-            continue
-
-        if updated != working:
-            changed_count += 1
-        working = updated
-        offset = idx + len(begin_marker)
-        if offset >= len(working):
-            break
-
-    if changed_count > 0:
-        if not check_mode:
-            file_path.write_text(working, encoding="utf-8", newline="\n")
-        return {"changed": True, "changed_count": changed_count, "error_count": error_count}
-    return {"changed": False, "changed_count": 0, "error_count": error_count}
+        result = refresh_queries.process_file(str(file_path), str(root), False)
+    except refresh_queries.QueryRecordsTransportError as exc:
+        print(f"skip: _process_file: {file_path}: {exc}", file=sys.stderr)
+        return {"changed": False, "error_count": 1}
+    return {"changed": result["changed"], "error_count": result["errorCount"]}
 
 
 # ---------------------------------------------------------------------------

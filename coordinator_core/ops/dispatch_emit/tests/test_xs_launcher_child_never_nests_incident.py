@@ -17,7 +17,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import HOST_GATE_ONCE_JS, REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (  # noqa: F401  (stage_root is an autouse fixture)
     _BLITZ_FN,
     _LANDED,
@@ -42,6 +42,10 @@ _NESTING_REFUSING_PROGRAM = _NODE_PROGRAM.replace(
     "const workflow = makeWorkflow(cfg);",
     "const workflow = async (spec) => { workflowCalls.push(String(spec && spec.scriptPath)); "
     "throw new Error(cfg.nesting); };",
+).replace(
+    "  const label = opts && opts.label;\n",
+    "  const label = opts && opts.label;\n"
+    "  if (String(prompt).includes('dispatch.xs_verify_verdict ')) return { fast: true, verify: { ...cfg.verify, late_rows: [] } };\n",
 )
 
 
@@ -68,7 +72,7 @@ def _run(script: str, reply: dict, *, args: dict | None = None) -> dict:
         **({"args": args} if args is not None else {}),
     }
     proc = subprocess.run(
-        [node, "-"], input=_NESTING_REFUSING_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        [node, "-"], input=HOST_GATE_ONCE_JS + _NESTING_REFUSING_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
     )
     assert proc.returncode == 0, proc.stderr
@@ -97,7 +101,7 @@ def test_a_launcher_child_whose_slot_holds_the_staged_manifest_adopts_it_with_no
 
 def test_the_same_compose_without_launcher_child_still_reads_the_reader_through_workflow(monkeypatch):
     reply = stage_reply(big_manifest(3))
-    script = _script(monkeypatch)
+    script = _script(monkeypatch, xs_native=True)
     assert "workflow({ scriptPath: reader })" in script
     out = _run(script, reply)
     assert len(out["workflowCalls"]) == 1

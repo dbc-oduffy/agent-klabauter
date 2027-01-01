@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_stage, co_tenant_owner, halted_run, live_run_index, run_token, stage_wait
+from coordinator_core import warp_live
+from coordinator_core.ops.dispatch_emit import ask_stage, blocker_check, co_tenant_owner, halted_run, live_run_index, run_token, stage_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.tests.split_overlap_fixture import restamp_claim
 
 pytestmark = pytest.mark.complete
 
@@ -68,6 +72,35 @@ def test_a_halted_run_with_a_live_fire_still_parks(repo, monkeypatch) -> None:
 def test_a_plain_halt_is_not_terminal(repo) -> None:
     _mark(repo, status=halted_run.STATUS_HALTED, halted="review_blocked")
     assert ask_stage._refuse_live_write_overlap(repo, WAITER, ["a.py"]) is not None
+
+
+def _land(root: Path, *, age: float = 60.0) -> None:
+    """Move BLOCKER's token to a claim past its deadline, held by a live pid."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
+    (record_dir(root, BLOCKER) / "run-stage.json").write_text(
+        json.dumps({"stage": "staged", "session_id": "s1", "last_activity_at": stamp}), encoding="utf-8"
+    )
+    token = run_token.mint(root, BLOCKER, "ask.mjs", session_id=None)
+    assert run_token.redeem(root, BLOCKER, token, "ask.mjs", budget_secs=600.0)
+    restamp_claim(root, BLOCKER)
+
+
+def test_a_park_on_a_landing_blocker_stays_in_the_sweep(repo, resumed, monkeypatch) -> None:
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: True)
+    assert stage_wait.park(repo, WAITER, [BLOCKER], ["a.py"], sizing_rel=SIZING) is not None
+    _land(repo)
+    assert blocker_check._run_end(repo, BLOCKER).state == blocker_check.LIVE
+    assert stage_wait.sweep_terminal(repo) == []
+    assert resumed == []
+
+
+@pytest.mark.parametrize("dead_holder, age", [(True, 60.0), (False, live_run_index.STALE_RUN_SECONDS + 3600)])
+def test_a_dead_or_stale_claim_is_no_blocker(repo, monkeypatch, dead_holder, age) -> None:
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: True)
+    _land(repo, age=age)
+    if dead_holder:
+        monkeypatch.setattr(run_token, "_holder_alive", lambda pid: False)
+    assert blocker_check._run_end(repo, BLOCKER).state == blocker_check.CLEARED
 
 
 @pytest.fixture

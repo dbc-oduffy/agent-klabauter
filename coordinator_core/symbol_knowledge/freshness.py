@@ -1,9 +1,9 @@
 """
 coordinator_core.symbol_knowledge.freshness -- the body of ``contract.freshness`` (``code_intel.freshness``).
 
-Purpose: for one commit, name the files whose on-disk sha256 no longer matches the hash example-retrieval-repo
+Purpose: for one commit, name the files whose on-disk sha256 no longer matches the hash project-rag
 indexed (``rc_v1_files``) and the changed public symbols whose indexed docstring is empty
-(``rc_v1_symbols``), the tier-1 description queue. Reads example-retrieval-repo's structural store; derives
+(``rc_v1_symbols``), the tier-1 description queue. Reads project-rag's structural store; derives
 neither a hash index nor a docstring itself.
 
 Negative-spec:
@@ -12,7 +12,7 @@ Negative-spec:
   - A missing store or table returns the ``not_applicable`` shape naming the path and table.
   - A flagged symbol with no unique ``rc_v1_symbols`` row is not queued: it lands in
     ``tier0_unresolved`` (tier 1 never stands in for tier 0).
-  - Emits no ``symbol_key``: the path+qualname -> SCIP join is example-retrieval-repo's gap (``rc_v1_symbol_scip``).
+  - Emits no ``symbol_key``: the path+qualname -> SCIP join is project-rag's gap (``rc_v1_symbol_scip``).
   - One connection per call and one batched ``WHERE file IN (...)`` query per table.
 """
 
@@ -43,7 +43,7 @@ PathLike = Union[str, Path]
 
 
 def store_path(root: PathLike) -> Path:
-    """The example-retrieval-repo structural store of the repo at *root*."""
+    """The project-rag structural store of the repo at *root*."""
     return Path(root) / STORE_REL
 
 
@@ -96,7 +96,7 @@ def _indexed_hashes(db: sqlite3.Connection, paths: "List[str]") -> "Dict[str, Op
 
 
 def _stale_files(root: Path, db: sqlite3.Connection, paths: "List[str]") -> "List[str]":
-    """Changed paths whose on-disk sha256 differs from the indexed one, or that example-retrieval-repo has no
+    """Changed paths whose on-disk sha256 differs from the indexed one, or that project-rag has no
     row for. A path no longer readable on disk is skipped."""
     indexed = _indexed_hashes(db, paths)
     stale: "List[str]" = []

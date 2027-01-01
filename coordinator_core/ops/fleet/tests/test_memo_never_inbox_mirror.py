@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet._memo_resolver import mirror_source_owner
 from coordinator_core.ops.fleet.memo_send import _MODE, _memo_send
 
@@ -39,7 +40,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check,
         **no_console_creationflags(),
     )
@@ -105,7 +106,7 @@ def _write_draft(
     content = (
         "---\n"
         'title: "A test memo"\n'
-        'from: "example-retrieval-repo-em"\n'
+        'from: "project-rag-em"\n'
         f'to: "{to}"\n'
         f"{cc_line}"
         "created: 2026-09-23\n"
@@ -172,7 +173,7 @@ def test_cc_leg_refuses_mirror_regardless_of_registry_state(
     )
     monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
     draft_path = _write_draft(
-        sender_repo, "topic-cc-mirror", to="example-retrieval-repo-em", cc=cc_id,
+        sender_repo, "topic-cc-mirror", to="project-rag-em", cc=cc_id,
     )
 
     result = _memo_send({"dry_run": False, "topic": "topic-cc-mirror"}, repo_root=sender_repo)

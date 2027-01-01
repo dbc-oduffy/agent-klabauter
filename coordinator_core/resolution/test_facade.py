@@ -388,7 +388,7 @@ def test_probe_engine_reachability_unreachable_names_runnable_remediation_script
     assert verdict.rung is None
     assert verdict.root is None
     assert verdict.remediation is not None
-    assert "scripts/setup.py" in verdict.remediation
+    assert "agent-klabauter install" in verdict.remediation
     assert not verdict.remediation.lstrip().startswith("/")
     assert "/coordinator:" not in verdict.remediation
     assert "engine route:" in verdict.remediation

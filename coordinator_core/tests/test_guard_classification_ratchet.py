@@ -51,8 +51,12 @@ def _unclassified(names: dict[str, str], classified: set[str]) -> list[str]:
 
 
 def test_every_guard_name_is_classified() -> None:
-    names = {**_module_guard_names(), **_dynamic_guard_names()}
-    assert len(names) >= 100
+    modules = _module_guard_names()
+    dynamic = _dynamic_guard_names()
+    assert modules and dynamic
+    assert {"guard-engine-corpus-only", "block-worktree-tool"} <= modules.keys()
+    assert {"block-push-pr-non-owned-remote", "block-empty-source-push"} <= dynamic.keys()
+    names = {**modules, **dynamic}
     missing = _unclassified(names, _classified())
     assert not missing, f"guards in none of GUARD_DENY_CLASS, SUBAGENT_DENY_CLASS, ADVISORY_BY_RULING: {missing}"
 

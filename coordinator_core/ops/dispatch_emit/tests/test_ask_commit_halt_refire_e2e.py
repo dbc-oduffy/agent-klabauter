@@ -189,7 +189,7 @@ def test_a_closed_run_does_not_resume_again(halted, monkeypatch: pytest.MonkeyPa
     assert later.halt["kind"] == "refusal" and "'shipped'" in later.halt["reason"]
 
 
-_GATE_AGENT = re.compile(r"label: 'gate[^']*', phase: '[^']*', agentType: '([^']*)'")
+_GATE_AGENT = re.compile(r"label:\s*'gate[^']*',\s*phase:\s*'[^']*',\s*agentType:\s*'([^']*)'")
 
 
 def test_the_refired_commit_halted_runs_gate_leg_is_not_the_test_runner(halted, monkeypatch):

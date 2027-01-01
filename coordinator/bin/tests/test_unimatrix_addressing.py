@@ -369,7 +369,7 @@ def test_suggest_transposed_letter_and_missing_suffix_are_close():
 
 
 def test_suggest_cutoff_pins_both_sides():
-    rows = [_row("agent-klabauter-7g5"), _row("agent-klabauter-9a77"), _row("example-retrieval-repo-7f44"), _row("project-mak")]
+    rows = [_row("agent-klabauter-7g5"), _row("agent-klabauter-9a77"), _row("project-rag-7f44"), _row("project-mak")]
     assert addressing.suggest("agent-klabauter-7f44", rows) == ["agent-klabauter-7g5"]
 
 

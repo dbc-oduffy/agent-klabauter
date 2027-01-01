@@ -1,4 +1,4 @@
-"""The real-tree fallback never runs a peer's uncommitted test bytes: an unclaimed dirty test seed stays at its candidate blob and rides on the verdict as a note."""
+"""The test leg runs in the working tree: a red from a peer's uncommitted test bytes is `pre_existing`, never the run's failure."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -32,7 +33,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 def _repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     (root / "coordinator_core").mkdir()
     _write(root, LIB, "def committed():\n    return 1\n")
     _write(root, NEEDS_PEER, _NEEDS_PEER)
@@ -46,18 +47,15 @@ def _repo(tmp_path):
     return root, head
 
 
-def test_an_unclaimed_dirty_test_seed_is_not_run_in_the_real_tree_and_is_named(tmp_path, monkeypatch):
+def test_an_unclaimed_dirty_test_seed_red_is_attributed_to_the_peer_never_to_the_run(tmp_path, monkeypatch):
     root, head = _repo(tmp_path)
     monkeypatch.setattr(cov, "_own_write_set", lambda _root, _run: frozenset({OWN}))
 
     out = cov.verify(root, "run1", head, [NEEDS_PEER, DIRTY])
 
-    assert out.verdict == "green", out
-    assert "real-tree run" in out.detail and f"{DIRTY};" in out.detail
-    assert "unclaimed dirty test file(s)" in out.detail
-    real_tree_argv = out.argv[-1]
-    assert NEEDS_PEER in real_tree_argv
-    assert DIRTY not in real_tree_argv
+    assert out.verdict == "pre_existing", out
+    assert "attributed to a live peer's uncommitted dirt" in out.detail and DIRTY in out.detail
+    assert (root / DIRTY).read_text(encoding="utf-8") == _DIRTY_EDIT
 
 
 def test_the_runs_own_dirty_test_seed_still_runs_in_the_real_tree(tmp_path, monkeypatch):

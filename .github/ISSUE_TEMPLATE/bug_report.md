@@ -27,5 +27,6 @@ paste commands and output
 ## Environment
 
 - OS and version:
-- Python version:
-- Engine version:
+- Program (`linux-x64`, `macos-arm64` or `windows-x64`):
+- Release (`tag` in `~/.agent-coordinator-settings/machine-local/engine-release.json`;
+  no such file yet: the commit of your clone, `git log -1`):

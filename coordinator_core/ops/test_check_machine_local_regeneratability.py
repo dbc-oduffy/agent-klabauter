@@ -88,7 +88,7 @@ schema = 1
 """
     )
     (ml_dir / "registry.local.toml").write_text(
-        'schema = 1\n"repos.project_rag" = "/home/user/example-retrieval-repo"\n'
+        'schema = 1\n"repos.project_rag" = "/home/user/project-rag"\n'
     )
 
     rc, out, err = _run(claude_dir, capsys, monkeypatch=monkeypatch, ml_dir=ml_dir)
@@ -134,7 +134,7 @@ schema = 1
 """
     )
     (ml_dir / "registry.local.toml").write_text(
-        'schema = 1\n"repos.project_rag" = "/home/user/example-retrieval-repo"\n'
+        'schema = 1\n"repos.project_rag" = "/home/user/project-rag"\n'
     )
 
     rc, out, err = _run(claude_dir, capsys, monkeypatch=monkeypatch, ml_dir=ml_dir)

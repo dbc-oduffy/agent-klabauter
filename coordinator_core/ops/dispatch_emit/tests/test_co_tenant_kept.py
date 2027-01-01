@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract, co_tenant_kept, halted_hold_release
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, check=True)
+    done = git_setup.run(["git", "-C", str(root), *args], input=data, capture_output=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout.decode().strip()
 
 

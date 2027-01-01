@@ -23,6 +23,7 @@ import pytest
 
 from coordinator_core.git import commit
 from coordinator_core.ops.dispatch_emit import land_run, measured_rev
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import (  # noqa: F401
     RUN2,
     halted,
@@ -93,7 +94,7 @@ def test_retry_still_refuses_a_genuine_difference_from_the_measured_blob(halted,
     resume, token = _stage(halted)
     measured_rev.measured_rev(RUN2, _PATHS, halted)
     _cut_first_call(halted, token, resume, monkeypatch)
-    _write(halted, C3_PATH, "a = 3  # edited after the measure\n")
+    journaled_write(halted, RUN2, C3_PATH, "a = 3  # edited after the measure\n")
 
     out = _terminal_with(halted, token, resume, _VERDICT)
 

@@ -3,13 +3,14 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 
 _ROUTE = "src/app/(ddct)/ddct/e/[type]/[id]/page.tsx"
 
 
 def _git(root, *args):
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+    return git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
 
 @pytest.fixture

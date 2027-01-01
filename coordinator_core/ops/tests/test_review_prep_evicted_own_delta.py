@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import write_object
 from coordinator_core.ops import review_prep as rp
 from coordinator_core.ops.dispatch_emit import halt_tree_evict, land_run, own_edit_journal
@@ -23,7 +24,7 @@ FILES = ["pkg/one.ts", "pkg/two.ts"]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
 

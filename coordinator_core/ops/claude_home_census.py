@@ -20,8 +20,8 @@ Defines the machine-local key names the retention rows consume:
 
 Entry-point contract for `retention_run`: a callable named in `ENTRY_POINT_NAMES`
 taking any of `claude_home`, `temp_root`, `live_session_ids`, `apply` by keyword; only
-the parameters it declares are passed. Never writes into `example-retrieval-repo/` (the rag
-store is example-retrieval-repo's to bound).
+the parameters it declares are passed. Never writes into `project-rag/` (the rag
+store is project-rag's to bound).
 """
 
 from __future__ import annotations
@@ -69,25 +69,25 @@ CLAUDE_HOME_FOLDERS = (
 REGENERABLE_CLAUDE_HOME = ("shell-snapshots", "debug", "todos", "paste-cache", "cache")
 
 # Settings-home top-level subdirs -> (writer, regenerable). Unlisted subdirs report
-# writer "unmapped" and are never capped. `example-retrieval-repo` is measured and never bounded
-# here: it is example-retrieval-repo's own per-repo index home.
+# writer "unmapped" and are never capped. `project-rag` is measured and never bounded
+# here: it is project-rag's own per-repo index home.
 SETTINGS_HOME_WRITERS: Dict[str, "tuple[str, bool]"] = {
-    "project-rag": ("example-retrieval-repo per-repo index/cache home (example-retrieval-repo repo)", False),
+    "project-rag": ("project-rag per-repo index/cache home (project-rag repo)", False),
     "state": ("agent-klabauter engine state (handoffs, queues, audits)", False),
     "machine-local": ("machine-local registry and per-box config", False),
     "group-em": ("group-em session records (coordinator_core.group_em)", False),
     "cache": ("coordinator caches (derived, rebuilt on demand)", True),
     "scratch": ("session scratch dirs", True),
     "telemetry": ("telemetry sinks (coordinator_core hooks)", False),
-    "install": ("scripts/setup.py install receipts and rendezvous", False),
+    "install": ("install ledger, receipts and rendezvous", False),
     "secrets": ("door-key and credentials", False),
-    "bin": ("installed shims (scripts/setup.py)", False),
+    "bin": ("installed programs and shims", False),
     "agent-klabauter": ("klabauter publish twin clone", False),
     "coordinator-claude": ("coordinator-claude settings clone", False),
     "heavy-admission": ("heavy-process admission tickets", True),
     "tier-t-slots": ("test-slot leases", True),
     "taskstop-reaper": ("taskstop reaper markers", True),
-    "retired-shims": ("shims retired by setup.py", False),
+    "retired-shims": ("shims retired by an earlier installer", False),
 }
 
 

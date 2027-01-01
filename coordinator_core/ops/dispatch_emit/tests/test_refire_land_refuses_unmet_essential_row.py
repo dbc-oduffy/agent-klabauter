@@ -48,15 +48,20 @@ def run(tmp_path: Path) -> tuple[Path, Path, list]:
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
     rl._handler({"run_id": RUN, "verbatim": "second thing"}, repo_root=tmp_path)
     run_dir = tmp_path / RECORD_DIR_ROOT / RUN
+    # Only a row that is not the PM's own ask can be judged non-essential.
+    bound = yaml.safe_load((tmp_path / REL).read_text(encoding="utf-8"))
+    rows = bound["requirement_register"]["rows"]
+    rows.append({**rows[0], "id": "R9", "anchor": "review:1", "source_text": "tidy the op"})
+    (tmp_path / REL).write_text(yaml.safe_dump(bound, sort_keys=False), encoding="utf-8")
     ledger = rl.read_ledger(tmp_path, run_dir)
-    # The judged row comes first: only a revised row of a run without PM words may be non-essential.
-    return tmp_path, run_dir, [i.id for i in reversed(ledger.items)]
+    # The non-PM row leads: it is the one each test judges not_met.
+    return tmp_path, run_dir, sorted((i.id for i in ledger.items), key=lambda i: i != "R9")
 
 
 def _verdict(ids: list, **extra) -> dict:
     """The first register row judged not_met with ``extra``; every other row met."""
     return {"items": [
-        {"id": i, "status": "not_met", **extra} if n == 0 else {"id": i, "status": "met", "evidence": "verified"}
+        {"id": i, "status": "not_met", "remaining": ["the op is absent"], **extra} if n == 0 else {"id": i, "status": "met", "evidence": "verified"}
         for n, i in enumerate(ids)
     ]}
 

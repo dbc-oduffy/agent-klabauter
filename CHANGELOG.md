@@ -111,10 +111,10 @@ watch can be run as a single blocking wait.
 
 ### Changed
 - **Setup fails closed on a disarmed PowerShell dialect guard.** Setup relaunches under the
-  example-retrieval-repo pinned interpreter, probes `tree_sitter` and `tree_sitter_pwsh` under it and
+  project-rag pinned interpreter, probes `tree_sitter` and `tree_sitter_pwsh` under it and
   under the engine interpreter, and exits 98 after its remaining steps when either is missing,
   naming the interpreter.
-- **Hooks resolve the example-retrieval-repo provisioned interpreter**, and the install pin reader gets the
+- **Hooks resolve the project-rag provisioned interpreter**, and the install pin reader gets the
   consumer root and prints exactly one stdout line.
 - **Terminal-commit pathspecs** honour sibling claims, halted-run release and run-touched prefix
   expansion; done and partial `chunk.paths` are respelled to tracked case, and a new file in an
@@ -235,7 +235,7 @@ watch can be run as a single blocking wait.
 - **Eight APM rulings** from a bug sweep are applied, and a bulk test-hygiene grind landed fixes
   across the guard, ceremony, dispatch-emit, roadmap and percolate test suites.
 - **Group EM tests** stub the claimant-session check package-wide.
-- **Percolate** protects the quoted `example_retrieval_repo_scripts` literal.
+- **Percolate** protects the quoted `project_rag_scripts` literal.
 - **terminal_commit stages what `git add` would.** CRLF content on an `autocrlf=true` checkout
   lands as LF blobs, and `allow_empty` from the params file is honoured, so a run whose content
   already landed can still close.

@@ -90,7 +90,7 @@ POPULATION: Mapping[str, tuple] = {
     "central-run-due": ("not_a_gate", "reports whether a central run is due"),
     "check-anchor-freshness": ("not_a_gate", "reports anchor freshness, advisory"),
     "check-auto-memory-drained": ("not_a_gate", "reports auto-memory drain state, advisory"),
-    "check-bin-forwarders": ("not_a_gate", "reports bin forwarder state, advisory"),
+    "check-bin-forwarders": ("not_a_gate", "reports DoE bin/lib mirror parity, advisory"),
     "check-deferral-orphan-memo": ("not_a_gate", "reports orphan deferral memos, advisory"),
     "check-deferral-partial-strangle": ("not_a_gate", "reports partial deferral strangles, advisory"),
     "check-engine-drift": ("not_a_gate", "reports engine drift, advisory"),
@@ -133,4 +133,4 @@ POPULATION: Mapping[str, tuple] = {
     "write-workday-start-marker": ("not_a_gate", "writes the workday-start marker"),
 }
 
-PENDING_REPLAY_CEILING = 18
+PENDING_REPLAY_CEILING = 17

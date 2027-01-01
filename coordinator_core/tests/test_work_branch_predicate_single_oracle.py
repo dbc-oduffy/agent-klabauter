@@ -1,7 +1,7 @@
 """Pins `is_work_branch` as the single work-branch-name oracle.
 
 Six sites read the `work/*` branch shape at runtime:
-`coordinator_core/hooks/auto_push.py`, `coordinator_core/hooks/day_branch_assert.py`,
+`coordinator_core/git/push_policy.py`, `coordinator_core/hooks/day_branch_assert.py`,
 `coordinator_core/hooks/runtime_tripwire_em_check.py`,
 `coordinator_core/pickup_assemble/__init__.py`,
 `coordinator_core/orientation/regenerate_cache.py`, and
@@ -23,7 +23,7 @@ _LITERAL_RE = re.compile(r'startswith\("work/"\)|re\.compile\(r"\^work/"\)')
 _ORACLE_MODULE = CORE_ROOT / "daily_branch.py"
 
 _SIX_SITES = [
-    CORE_ROOT / "hooks" / "auto_push.py",
+    CORE_ROOT / "git" / "push_policy.py",
     CORE_ROOT / "hooks" / "day_branch_assert.py",
     CORE_ROOT / "hooks" / "runtime_tripwire_em_check.py",
     CORE_ROOT / "pickup_assemble" / "__init__.py",

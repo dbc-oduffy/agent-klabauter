@@ -18,6 +18,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_halt_owed_proof_lands_code im
     _stage_run,
     repo,
 )
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_only_halt
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -49,8 +50,7 @@ def test_a_parked_code_write_stays_dirty_and_the_only_commit_is_the_record(repo)
 
     out = land_run_halt.land(repo, repo, params)
 
-    assert out["committed"] is True, out
-    names = _names(repo, out["sha"])
+    names = _names(repo, records_only_halt(out, DONE_PY))
     allowed = run_record_pathspec(RUN, REC, [outcome_rel(RUN), PLAN])
     assert names and all(allowed.allows(n) for n in names), names
     assert DONE_PY in out["withheld"]

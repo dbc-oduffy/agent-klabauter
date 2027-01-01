@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_dir, git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import own_edit_journal, own_hunk_stage
 
@@ -19,7 +20,7 @@ PATH = "coordinator/bin/unimatrix-send.py"
 
 
 def _git(root, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

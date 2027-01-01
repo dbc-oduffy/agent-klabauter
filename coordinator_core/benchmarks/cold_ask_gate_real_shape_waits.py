@@ -238,7 +238,7 @@ def measure(
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
     from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
     from coordinator_core.ops.workflow_fire import headless
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
     from coordinator_core.warm import skew
 
     home = resolve_settings_home()
@@ -247,7 +247,7 @@ def measure(
         params["run_id"] = run_id
     root = engine_root()
     carveout = needs_unstamped_carveout(root)
-    scratch = make_managed_temp_dir(prefix="cold-ask-gate-real-shape-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="cold-ask-gate-real-shape-")
     try:
         artifacts = scratch / "operations" / "1"
         artifacts.mkdir(parents=True)

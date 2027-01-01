@@ -34,7 +34,7 @@ not every conceivable shape, see "KNOWN OPEN GAP" -- and denies CREATION
 only; removing the sentinel is always safe and stays allowed.
 
 NOT IDENTITY-GATED -- fires for every caller, EM included, same posture as
-`check_raw_pid_liveness.py` and `block_worktree_creation.py`: the anti-
+`block_worktree_creation.py`: the anti-
 pattern (self-forging approval) is wrong regardless of who types it. An
 EM-only gate would defeat the guard's own purpose, since the EM is exactly
 who this sentinel exists to constrain.
@@ -534,9 +534,7 @@ class _ApprovalSentinelDetector(SentinelCreationDetector):
     only (2026-07-30 forge-closure fix).
 
     WHY A SUBCLASS, NOT AN EDIT TO THE SHARED ENGINE. `SentinelCreationDetector`
-    (`_sentinel_creation_guard.py`) is shared by three concrete guards --
-    this one, `block_worktree_sentinel_creation.py`, and
-    `block_disarm_marker_sentinel_creation.py`. The confirmed forge (an
+    (`_sentinel_creation_guard.py`) handles shell syntax. The confirmed forge (an
     allowlist of file-creating commands -- `touch`/`cp`/`mv`/`install`/`ln`/
     `tee`/`sed -i`/`python -c`/`dd of=` -- that a live probe walked straight
     around via `mkdir`, `curl -o`, `wget -O`, `rsync`, `git checkout HEAD --`,

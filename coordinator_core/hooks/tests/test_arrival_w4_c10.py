@@ -349,7 +349,7 @@ def test_assert_em_role_points_at_role_doc_without_inlining(monkeypatch: pytest.
     result = assert_em_role._handler({"payload": {"cwd": str(tmp_path)}})
     context = result["hookSpecificOutput"]["additionalContext"]
     assert "You are the EM" in context
-    assert "docs/wiki/em-resources.md" in context
+    assert "docs/wiki/em-operating-model.md" in context
     assert "ROLE BODY NOT INLINED" not in context
 
 

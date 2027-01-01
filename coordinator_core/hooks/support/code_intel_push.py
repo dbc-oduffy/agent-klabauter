@@ -1,6 +1,6 @@
 """The SubagentStart code-search duty, as the coordinator plugin's `push_text(include_nudge=False)` words it.
 
-Its text must stay byte-equal to the plugin's `hooks/scripts/_example_retrieval_repo_guard.py`.
+Its text must stay byte-equal to the plugin's `hooks/scripts/_project_rag_guard.py`.
 """
 
 from __future__ import annotations
@@ -20,9 +20,9 @@ _CODE_INTEL_HINTS = (
     "serena", "lsp", "scip", "tree-sitter", "treesitter", "ctags", "sourcegraph",
     "ast-grep", "code-index", "codebase", "code-graph", "repomix",
 )
-_LEAD = "CODE INTELLIGENCE FIRST: YOU MUST CALL EXAMPLE-RETRIEVAL-REPO BEFORE ANY GREP, GLOB OR FILE READ FOR A CODE QUESTION. "
+_LEAD = "CODE INTELLIGENCE FIRST: YOU MUST CALL PROJECT-RAG BEFORE ANY GREP, GLOB OR FILE READ FOR A CODE QUESTION. "
 _RAG_DUTY = (
-    "ZERO EXAMPLE-RETRIEVAL-REPO CALL ATTEMPTS ABORTS THE RUN; A FAILED CALL STILL COUNTS, SO REPORT IT AS A GAP AND CONTINUE."
+    "ZERO PROJECT-RAG CALL ATTEMPTS IS FLAGGED AGAINST YOU IN THE RUN'S VERDICT; A FAILED CALL STILL COUNTS, SO REPORT IT AS A GAP AND CONTINUE."
 )
 
 
@@ -65,7 +65,7 @@ def _agent_file_cannot_reach_code_intel(agent_type: str, plugin_root: Path) -> b
         return False
 
 
-# The plugin's rule: `example_retrieval_repo_detect` also demands an index file and does not stop at the git root or home.
+# The plugin's rule: `project_rag_detect` also demands an index file and does not stop at the git root or home.
 def _rag_present(cwd: str) -> bool:
     if not cwd:
         return False

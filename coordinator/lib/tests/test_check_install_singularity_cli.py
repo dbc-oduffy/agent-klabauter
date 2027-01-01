@@ -44,7 +44,7 @@ def _setup_base(fake_home: Path, flat_path: Path) -> None:
 @pytest.fixture
 def home(tmp_path):
     fake_home = tmp_path / "home"
-    flat_path = fake_home / ".claude" / "plugins" / "coordinator-claude"
+    flat_path = fake_home / ".claude" / "plugins" / "agent-coordinator"
     reg_file = fake_home / ".claude" / "machine-local" / "registry.local.toml"
     _setup_base(fake_home, flat_path)
     return fake_home, flat_path, reg_file
@@ -96,7 +96,7 @@ def test_t3_multiple_distinct_trees_no_override_fails(home, tmp_path):
     extra_tree = tmp_path / "extra" / "coordinator-claude"
     (extra_tree / "coordinator").mkdir(parents=True, exist_ok=True)
     reg_file.write_text(
-        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{extra_tree / "coordinator"}"\n',
+        f'[plugin.mirrors.agent-coordinator]\nlive_path = "{extra_tree / "coordinator"}"\n',
         encoding="utf-8",
     )
     rc, out = _run_sut(fake_home)
@@ -112,7 +112,7 @@ def test_t4_two_present_settings_disagree_fails(home, tmp_path):
         json.dumps(
             {
                 "extraKnownMarketplaces": {
-                    "coordinator-claude": {"source": {"source": "directory", "path": str(flat_path)}}
+                    "agent-coordinator": {"source": {"source": "directory", "path": str(flat_path)}}
                 }
             }
         ),
@@ -120,7 +120,7 @@ def test_t4_two_present_settings_disagree_fails(home, tmp_path):
     )
     (fake_home / ".claude" / "plugins" / "known_marketplaces.json").write_text(
         json.dumps(
-            {"coordinator-claude": {"source": {"source": "directory", "path": str(other_path)}}}
+            {"agent-coordinator": {"source": {"source": "directory", "path": str(other_path)}}}
         ),
         encoding="utf-8",
     )
@@ -133,7 +133,7 @@ def test_t5_registry_live_path_matches_flat_path_after_dedupe(home):
     fake_home, flat_path, reg_file = home
     (flat_path / "coordinator").mkdir(parents=True, exist_ok=True)
     reg_file.write_text(
-        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{flat_path / "coordinator"}"\n',
+        f'[plugin.mirrors.agent-coordinator]\nlive_path = "{flat_path / "coordinator"}"\n',
         encoding="utf-8",
     )
     rc, out = _run_sut(fake_home)
@@ -153,7 +153,7 @@ def test_t7_settings_local_absent_is_concordant(home):
         json.dumps(
             {
                 "extraKnownMarketplaces": {
-                    "coordinator-claude": {"source": {"source": "directory", "path": str(flat_path)}}
+                    "agent-coordinator": {"source": {"source": "directory", "path": str(flat_path)}}
                 }
             }
         ),
@@ -161,7 +161,7 @@ def test_t7_settings_local_absent_is_concordant(home):
     )
     (fake_home / ".claude" / "plugins" / "known_marketplaces.json").write_text(
         json.dumps(
-            {"coordinator-claude": {"source": {"source": "directory", "path": str(flat_path)}}}
+            {"agent-coordinator": {"source": {"source": "directory", "path": str(flat_path)}}}
         ),
         encoding="utf-8",
     )
@@ -239,7 +239,7 @@ def _cache_shape(fake_home: Path, tmp_path: Path, live_version: str, *, keep_fla
     import shutil
 
     if not keep_flat:
-        shutil.rmtree(fake_home / ".claude" / "plugins" / "coordinator-claude")
+        shutil.rmtree(fake_home / ".claude" / "plugins" / "agent-coordinator")
     cache_root = fake_home / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     live = _plugin_tree(cache_root / live_version)
     current = _plugin_tree(cache_root / "0.1.0")
@@ -250,7 +250,7 @@ def _cache_shape(fake_home: Path, tmp_path: Path, live_version: str, *, keep_fla
     settings_home = tmp_path / "settings-home"
     (settings_home / "machine-local").mkdir(parents=True)
     (settings_home / "machine-local" / "registry.local.toml").write_text(
-        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{live.as_posix()}"\n', encoding="utf-8"
+        f'[plugin.mirrors.agent-coordinator]\nlive_path = "{live.as_posix()}"\n', encoding="utf-8"
     )
     return {"COORDINATOR_SETTINGS_HOME": str(settings_home)}
 
@@ -276,7 +276,7 @@ def test_second_clone_beside_clone_plugin_root_fails(home, tmp_path):
     env = _cache_shape(fake_home, tmp_path, "0.1.0")
     other = _published_clone(tmp_path / "other-clone")
     (tmp_path / "settings-home" / "machine-local" / "registry.local.toml").write_text(
-        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{other.as_posix()}"\n', encoding="utf-8"
+        f'[plugin.mirrors.agent-coordinator]\nlive_path = "{other.as_posix()}"\n', encoding="utf-8"
     )
     env["CLAUDE_PLUGIN_ROOT"] = str(_published_clone(tmp_path / "agent-coordinator"))
     rc, out = _run_sut(fake_home, env)

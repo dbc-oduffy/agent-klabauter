@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process]
 
@@ -35,7 +37,7 @@ def test_no_tracked_run_dir_blob_store_paths() -> None:
 def test_pathspecs_match_tracked_blob_store_paths(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(root), check=True, **no_console_creationflags())
+    init_repo_from_template(root, branch="main")
     hit = [
         "state/warp/run-a/withheld-blobs/abc",
         "state/warp/run-b/stage-dirt-blobs/def",
@@ -45,5 +47,5 @@ def test_pathspecs_match_tracked_blob_store_paths(tmp_path: Path) -> None:
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("x\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-f", "."], cwd=str(root), check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "-f", "."], cwd=str(root), check=True, **no_console_creationflags())
     assert sorted(_ls_files(root, *BLOB_STORE_PATHSPECS)) == sorted(hit)

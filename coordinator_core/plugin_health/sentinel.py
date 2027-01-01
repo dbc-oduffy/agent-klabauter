@@ -41,11 +41,11 @@ implementation, not a trampoline over the bash — see that module's docstring).
 `_run_prereq_probe_function` now dispatches `func_name` to the corresponding
 `prereq_probe` module-level callable in-process; no bash spawn remains for
 P-15/P-17. Agent-klabauter does not delete or otherwise touch DoE's or
-Example-retrieval-repo-ue-addon's vendored bash copy — only agent-klabauter's own bridge is retired.
+project-rag-ue-addon's vendored bash copy — only agent-klabauter's own bridge is retired.
 
 P-5/P-6/P-6s (coordinator_whoami import + envelope probes) and the
 `coordinator_whoami.machine` registry-read are RETIRED — `coordinator_whoami` itself
-is RETIRED (scripts/setup.py declares it "no provisioning step creates it"), so a
+is RETIRED (no provisioning step creates it), so a
 probe asserting its importability was a permanent false RED with a remedy
 (`bin/ensure-coordinator-venv.sh`) that no longer exists in either tree. See
 `state/cross-repo/archive/2026-09-11-coordinator-content-repo-em-doctor-p5-probes-retired-whoami.md`.
@@ -120,6 +120,7 @@ from coordinator_core.machine_resolver import merged_flat_registry
 from coordinator_core.ops import probe_onboarding_currency, verify_templates_setup_sync, verify_ue_overrides
 from coordinator_core.plugin_health.probe_select import id_to_cluster, load_probes, resolve_active_probes
 from coordinator_core.pyresolve import PythonPinInvalid, resolve_python_bin
+from coordinator_core.rag_servers import RAG_SERVER, SERVERS
 from coordinator_core.win_portability import is_executable
 
 # Generator-provenance declaration (coordinator_core/ops/generator_census). This sentinel writes
@@ -683,8 +684,8 @@ def probe_p4(ml_cmd: Optional[str], sh_bin: Path) -> List[ProbeNote]:
 # GRAVESTONE — P-5 (coordinator_whoami import check), P-6 (per-plugin envelope
 # probe, plus _whoami_plugin_modules/_P6_BATCH_DRIVER_SOURCE/
 # _parse_p6_batch_output), and P-6s (session envelope probe) retired here.
-# `coordinator_whoami` is itself RETIRED (scripts/setup.py: "no provisioning
-# step creates it"), so these probes were a permanent false RED whose printed
+# `coordinator_whoami` is itself RETIRED (no provisioning
+# step creates it), so these probes were a permanent false RED whose printed
 # remedy (bin/ensure-coordinator-venv.sh) had already been deleted. Zero
 # non-doctor callers at removal. See
 # state/cross-repo/archive/2026-09-11-coordinator-content-repo-em-doctor-p5-probes-retired-whoami.md.
@@ -752,7 +753,8 @@ def probe_p7(claude_home: Path) -> List[ProbeNote]:
                 continue
             plugin_name = key.split("@", 1)[0]
             server_key = _MCP_SERVING_PLUGINS.get(plugin_name)
-            if server_key and server_key not in mcp_servers:
+            accepted = SERVERS if server_key == RAG_SERVER else (server_key,)
+            if server_key and mcp_servers.keys().isdisjoint(accepted):
                 missing.append((plugin_name, server_key))
 
         if missing:
@@ -1252,7 +1254,7 @@ def probe_p19(lib_dir: Optional[Path], coordinator_root: Optional[Path]) -> List
         return _absent
 
     root = str(coordinator_root) if coordinator_root else ""
-    plugin, repo = "coordinator", "dbc-oduffy/coordinator-claude"
+    plugin, repo = "coordinator", "dbc-oduffy/agent-coordinator"
     try:
         # Deferred import: an ImportError here (e.g. a corrupted/partial install)
         # maps to the existing _absent ProbeNote — the native "logic unavailable"

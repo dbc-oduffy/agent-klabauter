@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-from typing import Optional
 
 _SHARD_FAMILIES = {
     "dispatch": ("dispatch", "workflow"),
@@ -22,7 +21,7 @@ _SHARD_BY_FAMILY = {
 }
 
 
-def declared_param_keys(op: str) -> Optional[frozenset[str]]:
+def declared_param_keys(op: str) -> "frozenset[str] | None":
     """Return the keys op *op* declares, or None when it has no entry.
 
     Imports only the shard that owns the op's family.

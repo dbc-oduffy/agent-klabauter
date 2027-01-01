@@ -3,7 +3,7 @@ docs/plans/2026-08-12-message-text-stops-naming-an-unreachable-repo.md.
 
 Purpose: pin that `gen_settings_hooks.py` and `prereq_probe.py` no longer
 print prose naming an unreachable private repo (`coordinator-content-repo`,
-`example-retrieval-repo-ue-addon`) at a reader who cannot navigate to it on a
+`project-rag-ue-addon`) at a reader who cannot navigate to it on a
 published OSS mirror — while their functional identifiers (env var names,
 registry keys, `EXAMPLE_GAME_REPO_UE_ROOT`, etc.) are untouched.
 
@@ -31,7 +31,7 @@ def test_gen_settings_hooks_remediation_does_not_name_content_root(tmp_path: Pat
     else:
         raise AssertionError("expected GenSettingsHooksError for a nonexistent coordinator root")
 
-    assert "DoE-claude" not in message
+    assert "coordinator-content-repo" not in message
     assert "coordinator-claude repo is cloned" in message
 
 

@@ -49,6 +49,9 @@ def _foreign_marker(root, token: str = "tok-held") -> Path:
 
 def _arm_server(root, monkeypatch):
     monkeypatch.setattr(server, "_engine_clone_root", lambda: root)
+    # The boot's own process settings: applied here they would hold for the whole test process.
+    monkeypatch.setattr(server, "_raise_engine_priority", lambda: False)
+    monkeypatch.setattr(server.hang_restart, "apply_service_affinity", lambda: None)
     reached = []
 
     def stop_here(*a, **k):

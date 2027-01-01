@@ -126,3 +126,26 @@ def test_a_halt_of_another_kind_yields_no_structured_fields(tmp_path):
     assert halted_record_commit.executor_error_marker_fields(
         tmp_path, {"halted": "refusal", "reason": "r", "row": "C1"}, "r", RUN, SIZING, None
     ) == {}
+
+
+@pytest.mark.parametrize(
+    "reason, kind",
+    [
+        ("executor error on row C9: AgentFailed: agent exited 1", HALT_EXECUTOR_ERROR),
+        ("row C9 returned nothing", "executor_null_reply"),
+        ("cancelled: the driver was stopped", HALT_EXECUTOR_ERROR),
+        ("row C9 PARTIAL STOP-RULE-FIRED: rule_id=over-bar | observed=2", "stop_rule"),
+    ],
+)
+def test_a_text_halt_filed_as_stop_rule_lands_its_true_kind(repo, reason, kind):
+    marker = _marker(repo, {"halted": "stop_rule", "reason": reason, "stopped_rows": ["C9"]})
+
+    assert marker["halted"] == kind
+
+
+def test_a_provider_refusal_filed_as_a_text_stop_rule_still_goes_to_the_pm(repo):
+    line = json.dumps({"type": "turn.failed", "error": {"message": "blocked by the cyber safety filter"}})
+    error = "executor error on row C9: " + _agent(repo, 11, [line])
+    marker = _marker(repo, {"halted": "stop_rule", "reason": error, "stopped_rows": ["C9"]})
+
+    assert marker["halted"] == HALT_PROVIDER_REFUSAL and marker["row"] == "C9"

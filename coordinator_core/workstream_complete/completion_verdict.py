@@ -446,7 +446,7 @@ def compose_completion_verdict(readings: Mapping[str, GateReading]) -> dict[str,
     `clean` readings never reads `complete`, because the `elif` guard
     requires a `clean_count` of 1 or more. That guarantee is unchanged.
 
-    `not-applicable` (2026-08-31, cross-repo/inbox/2026-08-30-example-retrieval-repo-
+    `not-applicable` (2026-08-31, cross-repo/inbox/2026-08-30-project-rag-
     em-brightline-gate-discards-computed-scale-inputs.md follow-up) is the
     fourth headline value, and it is AC8's own distinction carried up to
     the rollup rather than a relaxation of it. An all-`not-applicable`

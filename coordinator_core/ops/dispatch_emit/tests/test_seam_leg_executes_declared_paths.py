@@ -56,7 +56,7 @@ def test_landed_python_test_files_ride_into_the_leg_behind_a_non_empty_guard() -
     step = leg.split("Step 2, only when tests are listed", 1)[1].split("Run no other command", 1)[0]
     assert "python -m pytest" not in step
     assert "Run Python as `python3`" in step
-    assert "same interpreter clause" in step
+    assert "nothing is re-run at the run base and no tree is copied" in step
     assert "tests.length ?" in leg
 
 

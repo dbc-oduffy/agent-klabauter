@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.roadmap import blitz_land as bl
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,7 +17,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args],
         capture_output=True, text=True, check=True, creationflags=_NO_WINDOW,
     ).stdout

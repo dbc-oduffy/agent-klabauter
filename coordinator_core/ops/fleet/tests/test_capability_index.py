@@ -436,7 +436,7 @@ def _candidate_repo_root(env_var: str, registry_resolver) -> Path | None:
 
 
 _CONTENT_ROOT = _candidate_repo_root("CONTENT_ROOT_ROOT", read_content_root)
-_EXAMPLE_RETRIEVAL_REPO_ROOT = _candidate_repo_root("EXAMPLE_RETRIEVAL_REPO_ROOT", lambda: registry_get("repos.project_rag"))
+_PROJECT_RAG_ROOT = _candidate_repo_root("PROJECT_RAG_ROOT", lambda: registry_get("repos.project_rag"))
 
 
 @pytest.mark.skipif(_CONTENT_ROOT is None, reason="coordinator-content-repo checkout not found — set CONTENT_ROOT_ROOT to pin it")
@@ -481,13 +481,13 @@ class TestDoeFixtures:
 
 
 @pytest.mark.skipif(
-    _EXAMPLE_RETRIEVAL_REPO_ROOT is None, reason="example-retrieval-repo checkout not found — set EXAMPLE_RETRIEVAL_REPO_ROOT to pin it",
+    _PROJECT_RAG_ROOT is None, reason="project-rag checkout not found — set PROJECT_RAG_ROOT to pin it",
 )
 class TestProjectRagRealExemplar:
-    def test_real_example_retrieval_repo_manifest_aggregates_cleanly(self, tmp_path: Path, monkeypatch) -> None:
-        real_manifest_path = _EXAMPLE_RETRIEVAL_REPO_ROOT / "state" / "capabilities" / "manifest.json"
+    def test_real_project_rag_manifest_aggregates_cleanly(self, tmp_path: Path, monkeypatch) -> None:
+        real_manifest_path = _PROJECT_RAG_ROOT / "state" / "capabilities" / "manifest.json"
         if not real_manifest_path.is_file():
-            pytest.skip("example-retrieval-repo checkout present but state/capabilities/manifest.json absent")
+            pytest.skip("project-rag checkout present but state/capabilities/manifest.json absent")
         manifest = json.loads(real_manifest_path.read_text(encoding="utf-8"))
         assert validate_frontmatter(manifest, cap_index._MANIFEST_SCHEMA_PATH) == []
 

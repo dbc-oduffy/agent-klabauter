@@ -658,17 +658,6 @@ _ALLOWLIST: dict[str, str] = {
     # C12, DR-365: the `.ps1` leg it gated is deleted with it). Its
     # exemption entry is removed, not left stale, per
     # `test_allowlist_has_no_stale_entries` below.
-    "coordinator_install_entry.py": (
-        "EXEMPT: pure delegation. Its one flagged call spawns the installer "
-        "declared in `docs/install/agent-install-manifest.json` "
-        "(`standalone_setup_script`) and does nothing else — it resolves the "
-        "script, appends the contract's own flags plus operator passthrough, "
-        "and returns the child's exit code. Every write belongs to the "
-        "declared installer, which is where the WRITE_SURFACE clause belongs; "
-        "declaring the spawner's writes here would duplicate the child's "
-        "surface at a site that cannot know what the child writes, and would "
-        "go stale the moment the manifest repoints at a different installer."
-    ),
     "path_resolution_report.py": (
         "EXEMPT: read-only probes. Both flagged spawns are PATH-resolution "
         "and exec-proof checks — `command -v <name>` under a login shell, "
@@ -698,6 +687,11 @@ _ALLOWLIST: dict[str, str] = {
         "parameterized entirely by caller-supplied bin_dst/src/dst paths — "
         "same caller-targeted mechanic class as _shared.py and junction.py; "
         "door_install selects the destination."
+    ),
+    "allowance_scheduler.py": (
+        "KNOWN GAP, taxonomy-blocked: same class as `pruner_scheduler.py` "
+        "below -- one OS scheduler entry, which no member of the frozen "
+        "`WRITE_SURFACE_KINDS` vocabulary describes."
     ),
     "pruner_scheduler.py": (
         "KNOWN GAP, taxonomy-blocked: same class as `host_sampler_scheduler.py` "
@@ -955,7 +949,8 @@ def test_allowlist_has_not_grown_past_fourteen_entries() -> None:
     # 14 -> 15: `pruner_scheduler.py` joined as a taxonomy-blocked KNOWN GAP
     # (same class as `host_sampler_scheduler.py`), NOT an open/fdopen false
     # positive — the failure mode AC4's ceiling guards against is untouched.
-    assert len(_ALLOWLIST) <= 17, (
+    # 17 -> 18: `allowance_scheduler.py`, the same class again.
+    assert len(_ALLOWLIST) <= 18, (
         f"_ALLOWLIST grew to {len(_ALLOWLIST)} entries — an open/fdopen "
         "false positive belongs in _READ_ONLY_OPENS (site-keyed, proof-"
         "gated), not _ALLOWLIST. Report any growth as a PM-facing result."

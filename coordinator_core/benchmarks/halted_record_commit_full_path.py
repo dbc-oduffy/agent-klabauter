@@ -167,6 +167,7 @@ def build_refire_fixture(parent: Path) -> tuple[Path, str]:
         },
         repo_root=repo / ".git",
     )
+    halt = _record_commit(halt)
     if halt.get("committed") is not True:
         raise RuntimeError(f"refire fixture: the halt did not land: {halt!r}")
     halt_sha = halt["sha"]
@@ -198,6 +199,11 @@ def build_refire_fixture(parent: Path) -> tuple[Path, str]:
     )
     (parent / "refire.json").write_text(json.dumps({"token": token}), encoding="utf-8")
     return repo, halt_sha
+
+
+def _record_commit(out: dict) -> dict:
+    """The run-record commit of a halt reply: under `halt_commit` when the reply says the product did not land."""
+    return out.get("halt_commit") or out
 
 
 def _refire_failure(out: dict) -> str:
@@ -419,7 +425,7 @@ def _scoped_main(argv: list[str], parent: Path) -> int:
     if "--setup-only" in argv:
         return 0
     params = land_params(incident)
-    expected = {f"{RECORD_DIR_ROOT}/{RUN_ID}/{n}" for n in (*RECORD_FILES, "halted.json", "run-stage.json")}
+    expected = {f"{RECORD_DIR_ROOT}/{RUN_ID}/{n}" for n in (*RECORD_FILES, "halted.json")}
     if not incident:
         expected.add(f"{RECORD_DIR_ROOT}/{RUN_ID}/kept.json")
     if "--legs" in argv:
@@ -433,7 +439,8 @@ def _scoped_main(argv: list[str], parent: Path) -> int:
     if not incident and (out.get("withheld") or {}).get("product.py") != "halt-record-only":
         print(f"halted-record commit did not withhold product.py: {out!r}", file=sys.stderr)
         return 1
-    if out.get("committed") is not True or set(out.get("paths") or []) != expected:
+    record = _record_commit(out)
+    if record.get("committed") is not True or set(record.get("paths") or []) != expected:
         print(f"halted-record commit did not complete: {out!r}", file=sys.stderr)
         return 1
     return 0
@@ -453,7 +460,7 @@ def _main_refire(parent: Path, setup_only: bool) -> int:
         {
             "script_path": REFIRE_SCRIPT, "run_id": REFIRE_RUN_ID, "run_token": token,
             "incomplete_chunks": [], "session_id": tcfp.SESSION_ID, "inline_review": tcfp.INLINE_REVIEW,
-            "ledger_verdict": {"items": [{"id": "R1", "status": "met"}]},
+            "ledger_verdict": {"items": [{"id": "R1", "status": "met", "evidence": "fixture"}]},
             "resume_ledger": {"run_id": tcfp.ASK_RUN, "halt_sha": halt_sha, "blocking": ["R1"]},
         },
         repo_root=repo / ".git",

@@ -187,7 +187,7 @@ def two_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A DoE root and an unrelated session repo, with the pointer resolved to
     the former and `_git_root()` to the latter. Clears the module's
     per-process content-root memo before and after."""
-    doe = tmp_path / "DoE-claude"
+    doe = tmp_path / "coordinator-content-repo"
     (doe / "coordinator" / "snippets").mkdir(parents=True)
     (doe / "global-doctrine").mkdir(parents=True)
     (doe / ".git").mkdir()
@@ -311,7 +311,7 @@ def shared_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from coordinator_core.write_guards import _doctrine_edit_sentinel as sentinel
     from coordinator_core.write_guards import _doctrine_surface_paths as dsp
 
-    doe = tmp_path / "DoE-claude"
+    doe = tmp_path / "coordinator-content-repo"
     cfg = tmp_path / "claude-home"
     repo = tmp_path / "project-peer"
     for d in (doe / ".git", cfg, repo / ".git"):
@@ -319,6 +319,7 @@ def shared_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     dsp._content_root_memo.clear()
     guard._content_root_memo.clear()
     monkeypatch.setattr(dsp, "read_content_root", lambda: str(doe))
+    monkeypatch.setattr("coordinator_core.machine_profile.doctrine_guard_level", lambda name: "strict")
     monkeypatch.setattr(dsp, "claude_config_dir", lambda: cfg)
     monkeypatch.setattr(sentinel, "read_content_root", lambda: str(doe))
     monkeypatch.setattr(guard, "read_content_root", lambda: str(doe))

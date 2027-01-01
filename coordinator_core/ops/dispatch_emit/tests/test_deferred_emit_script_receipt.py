@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import json
 
 import pytest
@@ -95,7 +96,7 @@ def _fold(result: dict, leg: str = "leg-x") -> object:
     import subprocess
 
     program = des.NESTED_HALT_JS + f"\nconsole.log(JSON.stringify(_nestedHalt(JSON.parse(process.argv[1]), {json.dumps(leg)})));\n"
-    out = subprocess.run(["node", "-e", program, json.dumps(result)], capture_output=True, text=True, check=True)
+    out = subprocess.run(["node", "-e", program, json.dumps(result)], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(out.stdout)
 
 

@@ -263,10 +263,11 @@ def _run_chain(params: dict) -> dict:
 
         def judged(result: object) -> None:
             if _is_deny(result) or not (lookup_unanswered() or records_unread()):
-                hold_verdict(result if isinstance(result, dict) else no_advisory())
+                hold_verdict(result if isinstance(result, dict) else no_advisory(), latest=True)
 
+        # The guards that can refuse answer first. From there on a late advisory guard costs its advice, not the verdict.
         out = evaluate_payload_json(
-            raw, policy_file=policy_file, resolution_class=resolution_class, on_verdict=judged,
+            raw, policy_file=policy_file, resolution_class=resolution_class, on_verdict=judged, on_refusers_done=judged,
         )
         unanswered = lookup_unanswered() and not _is_deny(out)
         records = records_unread() and not unanswered and not _is_deny(out)
@@ -283,7 +284,7 @@ def _run_chain(params: dict) -> dict:
         log_unjudged(params, "the search of a record folder did not finish", False)
     notice = NO_VERDICT_NOTICE if unanswered else RECORDS_NOTICE if records else None
     # A chain that finished without an objection has judged: a later leg running late is no missing verdict.
-    hold_verdict(_with_notice(out, notice) if notice else out if isinstance(out, dict) else no_advisory())
+    hold_verdict(_with_notice(out, notice) if notice else out if isinstance(out, dict) else no_advisory(), latest=True)
     with leg("render"):
         if _is_deny(out):
             return out

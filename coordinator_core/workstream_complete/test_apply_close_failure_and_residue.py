@@ -10,6 +10,7 @@ from typing import Any, Optional
 import pytest
 
 from coordinator_core.ceremony_common import apply_halt
+from coordinator_core.testing import git_setup
 from coordinator_core.session import scope
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ EXIT = ws_apply.WorkstreamApplyExitCode
 
 
 def _git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **no_console_creationflags())
 
 
 class _CommitResult:

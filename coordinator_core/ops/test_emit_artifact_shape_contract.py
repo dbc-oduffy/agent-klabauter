@@ -182,7 +182,7 @@ class TestSchemaToJsonSchema:
         state/bug-backlog/2026-07-28-artifact-shape-contract-emitter-silently-…):
         a top-level `allOf` (cross-field rule) and `additionalProperties` on a
         `.schema.json`-backed source must survive into the emitted $def — a
-        real consumer (example-retrieval-repo bin/validate-artifacts.py,
+        real consumer (project-rag bin/validate-artifacts.py,
         coordinator/tests/test_handoff_corpus_conformance.py) runs
         jsonschema.Draft202012Validator against these emitted $defs, so a
         dropped allOf/additionalProperties is a silently-unenforced constraint,
@@ -420,10 +420,10 @@ class TestRealTreeParity:
         # fresh from the emitter, so asserting against the constant that produced it
         # is a tautology that catches nothing. The literal is the pin: a version bump
         # must be an explicit two-place edit, never a silent side effect. Bumped to
-        # 12.2.0 alongside CONTRACT_VERSION (emit_artifact_shape_contract.py's history
-        # comment, 2026-11-03 flat-or-sharded applies_to widen) — this is the second
+        # 12.2.1 alongside CONTRACT_VERSION (emit_artifact_shape_contract.py's history
+        # comment, 2026-12-31 description wording) — this is the second
         # of the two places.
-        assert bundle["version"] == "12.2.0"
+        assert bundle["version"] == "12.2.1"
 
     def test_queue_grind_profile_registered(self, bundle):
         # DoE's queue-grind-profile.schema.json enters the bundle by directory

@@ -106,3 +106,13 @@ def test_unknown_kind_is_refused() -> None:
 def test_kinds_are_registered_in_the_remedy_class_table() -> None:
     assert HALT_REMEDY[eeh.HALT_EXECUTOR_ERROR][0] == MECHANICAL
     assert HALT_REMEDY[eeh.HALT_PROVIDER_REFUSAL] == (DECISION, None)
+
+
+@pytest.mark.parametrize("reason,kind", [
+    ("stop rule fired on C1: returned nothing", "executor_null_reply"),
+    ("stop rule fired on C1: returned nothing [rule_id=R; threshold=1; observed=2]", "stop_rule"),
+    ("stop rule fired on C1: STOP-RULE-FIRED: the leg returned nothing twice", "stop_rule"),
+    ("stop rule fired on C1: BLOCKED: the plan names a file that is gone", "stop_rule"),
+])
+def test_a_row_that_returned_nothing_is_no_fired_stop_rule(reason, kind) -> None:
+    assert eeh.true_stop_kind("stop_rule", reason) == kind

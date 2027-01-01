@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 
-from coordinator_core.ops.dispatch_emit import halted_record_eviction
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
 
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_halt_record import (  # noqa: F401
-    RUN, _call, _chunks, _git, _record, repo,
+    RUN, _call, _chunks, _git, _record, _sha, repo,
 )
 import pytest
 
@@ -28,8 +27,8 @@ def test_declared_path_the_run_left_untouched_is_not_withheld(repo):
 
     out = _call(repo, {"halted": "refusal", "reason": "x"})
 
-    assert out["withheld"] == {"ran.py": halted_record_eviction.EVICTED_PARKED}
-    assert "peer.py" not in _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    assert out["withheld"] == {"ran.py": "halt-record-only"}
+    assert "peer.py" not in _git(repo, "show", "--name-only", "--format=", _sha(out)).split()
 
 
 def test_declared_path_changed_since_the_baseline_is_still_withheld(repo):
@@ -42,7 +41,7 @@ def test_declared_path_changed_since_the_baseline_is_still_withheld(repo):
     out = _call(repo, {"halted": "refusal", "reason": "x"})
 
     assert out["withheld"] == {
-        "ran.py": halted_record_eviction.EVICTED_PARKED, "peer.py": "halt-record-only",
+        "ran.py": "halt-record-only", "peer.py": "halt-record-only",
     }
     assert {p: (repo / p).read_bytes() for p in before} == before
 

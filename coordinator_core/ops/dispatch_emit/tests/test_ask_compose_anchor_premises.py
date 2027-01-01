@@ -26,23 +26,23 @@ def _script() -> str:
     )
 
 
-def test_both_prompts_state_the_evaluator_grammar_and_refuse_pipes() -> None:
+def test_all_three_prompts_state_the_evaluator_grammar_and_refuse_pipes() -> None:
     from coordinator_core.ops._anchor_check import GRAMMAR
 
     script = _script()
-    assert script.count(GRAMMAR) == 2
-    assert script.count("no pipes, redirects or other shell operators") == 2
-    assert script.count("anchor-premise-no-verdict") == 2
+    assert script.count(GRAMMAR.replace("'", "\\'")) == 3
+    assert script.count("no pipes, redirects or other shell operators") == 3
+    assert script.count("anchor-premise-no-verdict") == 3
 
 
-def test_review_and_revise_prompts_carry_anchor_sentence_before_readiness_op() -> None:
+def test_review_revise_and_last_round_prompts_carry_anchor_sentence_before_readiness_op() -> None:
     script = _script()
     for needle in ("anchor_premises", "plan.premise_record", "anchor: <id>", ask_compose._ANCHOR_BRIEF_VERSION):
-        assert script.count(needle) >= 2, needle
+        assert script.count(needle) >= 3, needle
     from coordinator_core import ipc
     from coordinator_core.ops import plan_premise_carry  # noqa: F401  (registers the op)
 
     assert "plan.premise_record" in ipc._REGISTRY
-    assert script.count("Declare `anchor_premises:`") == 2
+    assert script.count("Declare `anchor_premises:`") == 3
     for chunk in script.split("Declare `anchor_premises:`")[1:]:
         assert chunk.index("plan.premise_record") < chunk.index("plan.readiness_verdict")

@@ -35,6 +35,12 @@ pytestmark = pytest.mark.complete
 _RECEIPT_KEYS = {"sha256", "session_id", "emitted_at", "plan", "findings", "landing_markers"}
 
 
+@pytest.fixture(autouse=True)
+def _no_emitting_host(monkeypatch):
+    """`emit_host` is written only when the calling session's host resolves; these tests pin the other keys."""
+    monkeypatch.setattr(emission_receipt_module, "_emitting_host", lambda: None)
+
+
 def _emit(tmp_path, **extra):
     plan_path = _write_fixture_plan(tmp_path)
     output_path = tmp_path / "emitted.mjs"

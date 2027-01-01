@@ -2,7 +2,7 @@
 
 Purpose: the model-free changelog-first pass over a repo's backlog. Walks every ISO week of
 the source repo's changelogs (`backlog.changelog_walk`), resolves each flagged change's cited
-artifacts through example-retrieval-repo's read contract (`backlog.rag_reads`, falling back to the
+artifacts through project-rag's read contract (`backlog.rag_reads`, falling back to the
 walker's own parse and recording a gap), opens only artifacts a flagged change cites,
 reduces each to a compact record (`backlog.extract`), and clusters the records into one
 digest per topic (`backlog.cluster`). Nothing is archived or deleted; fates are recorded only.

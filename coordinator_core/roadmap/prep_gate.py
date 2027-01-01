@@ -231,7 +231,7 @@ FLEET_REPOS = (
     "claude-unreal-holodeck",
     "example-cockpit-repo",
     "example-market-data-repo",
-    "DoE-claude",
+    "coordinator-content-repo",
     "project-rag-ue-addon",
 )
 
@@ -897,50 +897,62 @@ def _consumes_not_after_producer(waves: Sequence[Sequence[Any]]) -> List[str]:
     return found
 
 
-def _archive_writes_refused_in_wave(rows: List[Any]) -> Optional[Dict[str, Any]]:
-    """A dispatched row writing under ``archive/`` is BLOCKED in-wave: the
-    engine's ``block_subagent_archive_write`` refuses every subagent write
-    there outside its carve-outs, so the row's executor cannot land it.
+_ARCHIVE_RE = re.compile(r"(^|/)archive/")
 
-    Restated from coordinator-content-repo ``coordinator/bin/mise-prep-gate.py``'s
-    ``writes-archive-refused-in-wave`` leg (2026-09-11, reported by
-    example-store-repo-fb, whose mise run halted on a chunk writing
-    ``archive/specs/...``). The guard's own allow-predicates are CALLED, not
-    restated; operator rows never reach here, since ``read_spine`` excludes
-    them before this function's caller sees ``rows``.
+_DAILY_SUMMARY_RE = re.compile(
+    r"(^|/)archive/daily-summaries/[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(-[a-z0-9][a-z0-9-]*)?\.md$"
+)
 
-    Checks BOTH ``writes:`` (concrete paths) and ``writes_under:`` (prefixes,
-    for names chosen at run time — what archiving a resolved memo into a
-    dated directory does). The guard's carve-outs are file-shaped
-    (``.../<date>.md$``) and cannot be evaluated against a directory prefix,
-    which is not a gap in this check: a prefix declares the NAMES are chosen
-    later, so nothing here can know whether they will land inside a carve-out,
-    and the guard refuses in-wave whenever they do not.
-    """
-    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
-    from coordinator_core.write_guards.block_subagent_archive_write import (
-        refuses_path as _guard_refuses,
+_COMPLETED_RE = re.compile(
+    r"(^|/)archive/completed/[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-.+\.md$"
+)
+
+_WEEK_CHANGELOG_RE = re.compile(
+    r"(^|/)archive/week-changelogs/[0-9]{4}-[0-9]{2}-[0-9]{2}/"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}(-[A-Za-z0-9][A-Za-z0-9-]*)?"
+    r"|WEEK-SUMMARY(\.partial|\.observer)?)\.md$"
+)
+
+
+def _normalize_archive_path(file_path: str) -> str:
+    normalized = file_path.replace("\\", "/")
+    while "//" in normalized:
+        normalized = normalized.replace("//", "/")
+    return normalized
+
+
+def refuses_path(value: str) -> bool:
+    normalized = _normalize_archive_path(value)
+    return bool(_ARCHIVE_RE.search(normalized)) and not any(
+        carve_out.search(normalized)
+        for carve_out in (_DAILY_SUMMARY_RE, _COMPLETED_RE, _WEEK_CHANGELOG_RE)
     )
+
+
+def _archive_writes_refused_in_wave(rows: List[Any]) -> Optional[Dict[str, Any]]:
+    """Check declared files and prefixes against the dispatch archive policy."""
+    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
 
     archive_writes = [
         f"{row.id} ({value})"
         for row in rows
         if row.writes is not UNDECLARED
         for value in row.writes
-        if _guard_refuses(str(value))
+        if refuses_path(str(value))
     ]
     archive_writes += [
         f"{row.id} ({prefix}, writes_under)"
         for row in rows
         for prefix in getattr(row, "writes_under", ()) or ()
-        if _guard_refuses(str(prefix))
+        if refuses_path(str(prefix))
     ]
     if not archive_writes:
         return None
     return _defect(
         "writes-archive-refused-in-wave",
         f"rows writing under archive/: {', '.join(archive_writes)[:260]} — "
-        "block_subagent_archive_write refuses these to every dispatched executor. Fix: "
+        "These archive paths cannot be dispatched in a wave. Fix: "
         "mark the row `execution_mode: operator` so the EM applies it, or move the write "
         "out of archive/. A value tagged `writes_under` names a PREFIX, so the guard's "
         "file-shaped carve-outs cannot be checked against it — concretize into `writes:` "
@@ -1001,7 +1013,7 @@ def _writes_shape_refused_at_emit(
     pathspec would stage every unrelated dirty file beneath it. Every one of
     these refusals fires AFTER this bar has already stamped
     ``mise_prepped_*`` — moving the check here catches it before the stamp,
-    not after (example-retrieval-repo, 2026-09-07: 12 certified rows carried a
+    not after (project-rag, 2026-09-07: 12 certified rows carried a
     directory-shaped write; DR-*-terminal-test-phase-refuse-vs-omit.md
     carried a bare glob).
 
@@ -1182,9 +1194,9 @@ def _sibling_named(value: str, siblings: Sequence[str]) -> Optional[str]:
     """The fleet repo ``value`` begins with, or None.
 
     Backslashes fold to ``/`` and leading ``./`` / ``../`` segments drop, so
-    ``..\\example-retrieval-repo\\x`` reads as ``example-retrieval-repo/x``. The name must end at a
+    ``..\\project-rag\\x`` reads as ``project-rag/x``. The name must end at a
     separator or the end of the value; ``-`` and ``_`` are name characters, so
-    ``example-retrieval-repo-ue-addon`` is never ``example-retrieval-repo``.
+    ``project-rag-ue-addon`` is never ``project-rag``.
     """
     folded = value.strip().replace("\\", "/").casefold()
     while folded.startswith(("./", "../")):
@@ -1241,7 +1253,7 @@ def _path_leaves_repo(
     separator names one entry at THIS repo's root — the plan is creating it, and
     a plan is allowed to create a root-level file or directory. That was the
     false-positive shape this docstring previously named and dismissed as
-    unobserved; it has since been observed (example-retrieval-repo
+    unobserved; it has since been observed (project-rag
     ``docs/plans/2026-09-06-inbox-blitz-xs-s-bundle.md``, row T8, a new
     root-level ``ADOPTERS`` file), and the only way its author could pass the bar
     was to delete the declared write from ``writes:`` — the leg forced an
@@ -1533,7 +1545,7 @@ def _gate_covers_reason(value: str, siblings: Sequence[str], gates: List[Dict[st
 
     Finding 1 (code-reviewer, 2026-09-08-hoexec-close/mise-prep-gate.md): a row
     writing into ``agent-klabauter`` carrying an ``external_gate`` naming a
-    DIFFERENT sibling (``example-retrieval-repo``) used to silence the undeclared-path
+    DIFFERENT sibling (``project-rag``) used to silence the undeclared-path
     defect on the strength of gate PRESENCE alone. Attaching an unrelated gate
     must be no better than attaching none. Correlated by ``owner_repo``,
     case-folded, against the SIBLING-NAME match — the same identity
@@ -3083,7 +3095,7 @@ def _schema(
 ) -> Dict[str, Any]:
     """``plan.schema.json`` over the frontmatter this gate is about to certify.
 
-    example-retrieval-repo, 2026-09-11: a plan reached approved AND certified carrying
+    project-rag, 2026-09-11: a plan reached approved AND certified carrying
     ``prime_exit_criterion.derived_from`` with a paragraph of prose where the
     schema wants ``^state/sizings/.+\\.yaml$``. The prep gate passed it because
     its own predicates check PRESENCE and non-placeholder-ness, never SHAPE —
@@ -3759,7 +3771,7 @@ def _upgrade_fix_line() -> str:
     This message is emitted through `plan.prep_gate` into whatever repo is being
     gated, and the bare relative literal it used to carry —
     `coordinator/bin/mise-prep-upgrade.py` — resolves against THAT repo, where it
-    does not exist. Measured on example-retrieval-repo-ue-addon: every NOT-PREPPED verdict the
+    does not exist. Measured on project-rag-ue-addon: every NOT-PREPPED verdict the
     op returned named a file absent from the repo it was talking about.
 
     It is the same defect coordinator-claude's own `mise-prep-gate.py` was repaired
@@ -3941,7 +3953,7 @@ def refusal_message(
         # It cannot repair a value that is present and the wrong SHAPE, so for
         # a schema-only refusal it writes nothing and reports `0 would be
         # written` — a repair line pointing at a no-op, which costs the author
-        # the run it takes to discover that. (example-retrieval-repo, 2026-09-11: ran
+        # the run it takes to discover that. (project-rag, 2026-09-11: ran
         # `--upgrade` across the whole refused set and got exactly that.)
         lines.append(
             "  fix: correct the named field(s) in the plan's frontmatter by hand — "

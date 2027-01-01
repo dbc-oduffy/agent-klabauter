@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.invoke.__main__ import _dispatch_argv
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_stage_handle as handle
@@ -25,7 +26,7 @@ _RAW_CONTROL = re.compile("[\x00\x02-\x09\x0b-\x1f  ]")
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     monkeypatch.setattr(rl, "_parent_lists_run", lambda root, run_id: run_id == RUN)
     return tmp_path
 

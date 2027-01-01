@@ -9,7 +9,7 @@ that legitimately own, build, probe, or reclaim it.
 rename-swap while 50-70 concurrent LLM sessions run on this machine (see
 CLAUDE.md § Load norm). A site that quietly resolves its own dependencies
 through it re-creates exactly the coupling this plan's C1/C2 chunks remove
-from `scripts/setup.py` and `substrate.py::resolve_hook_python_bin` --
+from the installer and `substrate.py::resolve_hook_python_bin` --
 this test is what stops that coupling from silently reappearing once the
 people who know why have moved on.
 
@@ -105,14 +105,6 @@ _ALLOWLISTED_RELPATHS = {
     # bottoms out here by construction; this IS the resolver.
     "coordinator_core/install/ensure_venv.py":
         "owns and builds the venv",
-    # Purpose (c), consented-to by PM ruling 2026-08-14 (DR-307) and narrowed
-    # 2026-08-17 (DR-317, machine-first-install-surface plan, C2): the opt-in
-    # `--allow-venv-fallback` branch of `provision_deps`, now break-glass-only
-    # and PEP-668-excluded -- reaching the venv here requires an explicit
-    # install-time flag on every run, never an automatic degradation and
-    # never reached for a PEP-668 refusal.
-    "scripts/setup.py":
-        "provision_deps' opt-in --allow-venv-fallback branch (purpose c, C2)",
 }
 
 

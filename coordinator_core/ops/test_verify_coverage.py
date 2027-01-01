@@ -169,7 +169,7 @@ def test_subagent_builtin_harness_type_resolves(tmp_path: Path) -> None:
     # have no on-disk artifact by construction (harness-provided, not repo-authored)
     # and previously fell through resolve()'s bare-name agents lookup as orphans,
     # halting /update-docs in every consumer repo. See cross-repo/inbox/2026-08-06-
-    # example-retrieval-repo-em-verify-coverage-false-positive-orphans.md item 2.
+    # project-rag-em-verify-coverage-false-positive-orphans.md item 2.
     root = _scaffold(
         tmp_path,
         {"coordinator": {"skills": ["plan"]}},
@@ -327,7 +327,7 @@ def test_vendor_dir_excluded_from_sweep(tmp_path: Path) -> None:
 
 
 def test_docs_recovered_excluded_from_sweep(tmp_path: Path) -> None:
-    """cross-repo/archive/2026-08-16-example-retrieval-repo-em-ceremony-cli-defects-found-
+    """cross-repo/archive/2026-08-16-project-rag-em-ceremony-cli-defects-found-
     running-workweek-complete.md section 2: a recovered historical document
     names commands that genuinely existed when it was written, and rewriting it
     to name a live command falsifies the record. /update-docs Phase 11h2 HALTS
@@ -853,6 +853,39 @@ def test_genuine_dispatch_reference_still_flagged(tmp_path: Path) -> None:
     assert r["exit"] == 1, r["json"]
     refs = {v["ref"] for v in r["json"]["violations"]}
     assert "coordinator:totally-undocumented-worker" in refs
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<!-- coordinator:posture begin (managed) -->",
+        "<!-- coordinator:posture end -->",
+        "Invoke as `$name` or `coordinator:name`.",
+        "Or `/coordinator:name`.",
+    ],
+)
+def test_managed_block_marker_and_name_placeholder_not_flagged(tmp_path: Path, line: str) -> None:
+    root = _scaffold(tmp_path, {"coordinator": {}}, {"coordinator/docs/a.md": f"# doc\n\n{line}\n"})
+    r = _run(root, root)
+    assert r["exit"] == 0, r["json"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<!-- dispatch coordinator:ghost-worker here -->",
+        "<!-- coordinator:ghost-worker -->",
+        "Run `coordinator:ghost-worker` to begin -->",
+        "<!-- coordinator:posture begin --> then `coordinator:ghost-worker`",
+        "<!-- /coordinator:ghost-worker end -->",
+        "Dispatch `coordinator:names` now.",
+    ],
+)
+def test_marker_and_placeholder_exemptions_still_refuse_real_orphans(tmp_path: Path, line: str) -> None:
+    root = _scaffold(tmp_path, {"coordinator": {}}, {"coordinator/docs/a.md": f"# doc\n\n{line}\n"})
+    r = _run(root, root)
+    assert r["exit"] == 1, r["json"]
+    assert r["json"]["summary"]["violations"] == 1
 
 
 # ---------------------------------------------------------------------------

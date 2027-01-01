@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import repo_setup as mod
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -23,7 +24,7 @@ VERDICT_KEYS = {"created", "already_existed", "open", "needs_attention"}
 
 def _git_init(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(path)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return path
 
 
@@ -204,10 +205,38 @@ def test_good_answers_drive_the_render(tmp_path, sandbox):
 def test_claude_home_root_is_refused_and_untouched(tmp_path, sandbox):
     home = sandbox["claude_home"]
     _git_init(home)
-    before = _snapshot(home)
+    (home / "settings.json").write_bytes(b"{}\n")
+
+    def contents():
+        return {
+            p.relative_to(home): p.read_bytes() if p.is_file() else None
+            for p in home.rglob("*")
+        }
+
+    before = contents()
     verdict = mod.handle({"root": str(home)})
-    assert verdict["created"] == [] and verdict["needs_attention"][0]["step"] == "root"
-    assert _snapshot(home) == before
+    assert verdict["created"] == verdict["open"] == []
+    assert verdict["needs_attention"] == [{
+        "step": "root",
+        "key": "root",
+        "detail": "root resolves to the Claude home; repo-setup never targets it",
+    }]
+    assert contents() == before
+
+
+def test_claude_home_sibling_is_a_valid_setup_target(sandbox):
+    sibling = _git_init(sandbox["claude_home"].with_name(".claude-project"))
+    verdict = mod.handle({"root": str(sibling), "dry_run": True})
+    assert not any(item["step"] == "root" for item in verdict["needs_attention"])
+    assert any(item["step"] == "render" for item in verdict["created"])
+
+
+def test_claude_home_target_accepts_windows_spelling():
+    from coordinator_core.install.claude_home_target import resolves_to_claude_home
+
+    env = {"USERPROFILE": r"C:\Users\Example"}
+    assert resolves_to_claude_home("c:/users/EXAMPLE/.claude", env)
+    assert not resolves_to_claude_home(r"C:\Users\Example\.claude-project", env)
 
 
 @pytest.mark.parametrize("root", [None, "relative/dir", "missing"])

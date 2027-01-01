@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose, row_returns
 from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
 from coordinator_core.ops.dispatch_emit import kept_work as k
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.ops.dispatch_emit.tests._node_support import literal_script_text
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -20,11 +21,12 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _OPEN = "  let _stoppedRows = [];\n"
-_CLOSE = "stopped_rows: _stoppedRows }; }\n"
+_CLOSE = "_heldHolderRecord().fingerprints } : {}) }; }\n"
 
 
 def _script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    literal_script_text(monkeypatch)
     return compose_ask_script(
         repo_root="REPO",
         prompt=None,
@@ -54,6 +56,7 @@ def _run_wrap(wrap: str, stopped: list, halted, rows: dict, by_hold: bool = Fals
         f"let _halted = {json.dumps(halted)}; let _consumedReturns = {json.dumps(consumed or {})};\n"
         f"const _rows = {{}}; for (const [k, v] of Object.entries({json.dumps(rows)})) _rows[k] = Promise.resolve(v);\n"
         "const _sizingRel = 's.yaml', _runId = 'r';\n"
+        "const _heldHolderRecord = () => ({ fingerprints: {} });\n"
         + ask_compose._usage_limit_helper_js()
         + "\n"
         + wrap

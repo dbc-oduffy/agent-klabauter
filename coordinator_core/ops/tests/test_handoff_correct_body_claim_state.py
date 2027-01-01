@@ -23,6 +23,7 @@ Spec backlink: coordinator_core/ops/handoff_correct_body.py's ownership gate
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import asyncio
 import subprocess
@@ -60,7 +61,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.commit_request import (
 )
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git, seed_repo
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -74,7 +75,7 @@ def test_every_dirty_declared_path_of_the_landing_rows_reaches_the_commit(repo):
     baseline = _git(["rev-parse", "HEAD"], repo).strip()
     dirty = [names[0], *names[2:14:2]]
     for n in dirty:
-        (repo / n).write_text("v2\n", encoding="utf-8")
+        journaled_write(repo, "run1", n, "v2\n")
     out = _fire(repo, request, held=[{"chunk": "H", "reason": "dead"}])
     assert out["committed"] is True, out
     assert _landed(repo, baseline) == set(dirty)
@@ -85,7 +86,7 @@ def test_a_stranded_row_sharing_a_path_does_not_drop_the_landing_rows_dirty_path
     baseline = _git(["rev-parse", "HEAD"], repo).strip()
     dirty = [names[0], *names[1:8]]
     for n in dirty:
-        (repo / n).write_text("v2\n", encoding="utf-8")
+        journaled_write(repo, "run1", n, "v2\n")
     out = _fire(repo, request, held=[], incomplete_chunks=["H"])
     assert out.get("committed") is True, out
     assert set(dirty) <= _landed(repo, baseline)
@@ -96,11 +97,11 @@ def test_a_refire_after_a_partial_landing_commits_the_remaining_dirty_paths(repo
     baseline = _git(["rev-parse", "HEAD"], repo).strip()
     first, second = names[1:9], names[9:15]
     for n in first:
-        (repo / n).write_text("v2\n", encoding="utf-8")
+        journaled_write(repo, "run1", n, "v2\n")
     one = _fire(repo, request, held=[{"chunk": "H", "reason": "dead"}])
     assert one["committed"] is True, one
     for n in second:
-        (repo / n).write_text("v2\n", encoding="utf-8")
+        journaled_write(repo, "run1", n, "v2\n")
     two = _fire(repo, request, held=[{"chunk": "H", "reason": "dead"}])
     assert two["committed"] is True, two
     assert _landed(repo, baseline) == set(first) | set(second)

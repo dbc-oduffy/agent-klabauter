@@ -29,7 +29,8 @@ def test_a_refusal_stays_refused_and_lands_the_record_without_product(repo) -> N
     assert out.get("refused") == "ledger-unmet" and out.get("committed") is False, out
     record = out["record_commit"]
     assert record.get("sha"), record
-    assert {NEW_RECORD, TRACKED_RECORD, f"{RUN_DIR}/prompts/row-prompt.md"} <= set(record["paths"]), record
+    assert {NEW_RECORD, TRACKED_RECORD, "docs/wiki/note.md"} <= set(record["paths"]), record
+    assert not [p for p in record["paths"] if p.startswith(f"{RUN_DIR}/prompts/")], record  # prompts are local
     assert UNLANDED_BY_RUN not in record["paths"]
     assert _git(repo, "rev-parse", "HEAD").strip() == record["sha"] != head
     assert UNLANDED_BY_RUN in _git(repo, "ls-files", "--others", "--exclude-standard").split()

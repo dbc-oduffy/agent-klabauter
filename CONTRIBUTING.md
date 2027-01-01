@@ -32,7 +32,7 @@ but it means *your* machine is where the remaining rough edges get found.
 So: **if something does not work, patch it. Hotwire whatever you need to get running locally
 — you have our blessing.** Then send the fix back. Three ways, in rough order of preference:
 
-1. **Open a PR** with your patch.
+1. **Open a PR** with your patch, if it is a document or a text (see below).
 2. **Open an issue** describing what broke and what you changed.
 3. **Leave a note** — a paragraph pasted into an issue is plenty.
 
@@ -45,79 +45,28 @@ generalised from it. A rough patch you actually sent beats a clean one you did n
 If an agent did your install, it is well-placed to write this up: it has the error in
 context and made the fix. Ask it to draft the PR or issue for you.
 
+## What is here, and what is not
+
+This repository has the finished program for Windows, macOS and Linux, its documents and its installation. **The program's
+source, in Rust, is not here.** So a pull request can change a document or a text; for the program itself, an issue is the
+patch. A good one has:
+
+- what you called, what it answered, and what you expected;
+- your release (`tag` in `~/.agent-coordinator-settings/machine-local/engine-release.json`;
+  no such file yet: the commit of your clone), your system, and which agent host you use;
+- what `agent-klabauter doctor` and `agent-klabauter install --check` say;
+- how you got around it, if you did.
+
+Look through it before you send it: both answers name your folders and repositories.
+
 ## What we are looking for
 
-- **Portability fixes** — especially Windows. A `bash`-spawning code path on the commit,
-  session, or ceremony path is treated as a defect here, not a wart.
-- **New operations** — coordination rules that currently live in prose and could compute
-  their own answer instead.
-- **Bug fixes** — in ops, guards, resolution, or the install chain.
-- **Tests** — particularly for paths that are currently asserted only indirectly.
-- **Documentation** — clarifications, examples, worked walkthroughs.
-
-## Development setup
-
-**This is a contributor/test-harness setup, not the product install** — if you are
-installing this repo to *use* it rather than patch it, use [`INSTALL.md`](INSTALL.md)'s
-`scripts/setup.py` instead; it runs the dependency check and registration step this
-editable install deliberately skips.
-
-**Prerequisite:** Python 3.11+. No Node runtime is required, for anything.
-
-```
-python3 -m pip install -e '.[test]'
-```
-
-The `-e` (editable) install is what makes local edits to `coordinator_core` take effect
-without reinstalling, and `[test]` pulls in the test-only dependencies below — both are
-things a contributor needs and an end-user install has no reason to carry.
-
-Run an operation directly to check the install:
-
-```
-python3 -m coordinator_core.invoke <op> '<json>'
-```
-
-**Windows:** disable the App Execution Alias stubs first — Settings › Apps › App execution
-aliases › turn off `python` / `python3`. Otherwise `python3` resolves to a Store shim that
-does not run your interpreter.
-
-## Tests
-
-```
-python3 -m pytest coordinator_core
-```
-
-The suite is split by pytest marker, and **the tiers are not equal**: `cadence`,
-`pending_fix`, and `designed_red` each mean something specific about whether a failure is a
-real signal. `designed_red` in particular is red on purpose and must never be treated as a
-gate. Read [`docs/reference/test-tiers.md`](docs/reference/test-tiers.md) before you change
-either tier or interpret a red run.
-
-**On parallelism:** the suite runs under `pytest-xdist`, but **bare `-n auto` is unbounded
-and has killed a machine.** Cap the worker count for your own box —
-`min(physical_cores / 2, usable_RAM_GB * 1024 / 150MB)` is the rule of thumb used here.
-
-## Conventions
-
-These are the ones a first PR is most likely to trip over.
-
-- **New automation is naked Python (3.11+), not shell.** No new `.sh`, no shell wrapping
-  Python, interpreter resolution via shebang. The remaining shell-outs are a closed,
-  enumerated list — see
-  [`docs/reference/shell-out-carve-outs.md`](docs/reference/shell-out-carve-outs.md). A site
-  is sanctioned only if that document *names* it; satisfying a carve-out's rationale is not
-  membership in it.
-- **Windows is first-class**, not a port. Assume no `bash`, no POSIX-only binaries, and
-  backslash separators.
-- **No inline what-comments.** Do not explain what the code does or narrate the change.
-  Purpose docstrings, spec backlinks, and negative-space blocks ("this deliberately does
-  NOT…") are wanted — they are the difference between a reader trusting the code and
-  re-deriving it.
-- **Cite by enclosing function, not line number.** Hand-copied line numbers are stale on
-  arrival.
-- **No hardcoded absolute paths.** A path with a real username in it names one machine and
-  is wrong on every other.
+- **Portability** — especially Windows. A shell started on the commit, session, or ceremony path is treated as a defect
+  here, not a wart.
+- **Operations that are missing** — coordination rules that live in prose and could compute their own answer instead.
+- **Wrong answers and unclear refusals** — a refusal of legitimate work is a bug in the engine.
+- **Documentation** — clarifications, examples, worked walkthroughs. Name a function or a heading, not a line number, and no
+  path that exists on one machine only.
 
 ## Pull request policy
 
@@ -125,8 +74,6 @@ These are the ones a first PR is most likely to trip over.
 
 - **Maintainer approval required.** Every PR needs an approving review from @dbc-oduffy.
   Approvals are dismissed when new commits are pushed.
-- **Run the checks locally.** There is no CI; validate with
-  `python3 .github/scripts/run-all-checks.py` before opening a PR.
 - **No force pushes, no branch deletion, conversations must be resolved.**
 
 For substantial changes, open an issue first to discuss direction. Drive-by typo fixes and

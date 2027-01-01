@@ -11,7 +11,7 @@ from coordinator_core.git import git_dir, git_objects, git_state
 from coordinator_core.ops.dispatch_emit import co_declared_settle
 from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
-from coordinator_core.ops.dispatch_emit import kept_work, peer_hunk_gate
+from coordinator_core.ops.dispatch_emit import kept_work, own_edit_journal, peer_hunk_gate, sibling_claims
 from pathlib import Path
 
 PATH = "src/target.py"
@@ -53,8 +53,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (tmp_path / "src").mkdir()
     (tmp_path / PATH).write_bytes(_text({2: "FIRST", 8: "OWN"}))
 
+    unlanded: list = []
+    monkeypatch.setattr(sibling_claims, "_unlanded_run_ids", lambda *a, **k: list(unlanded))
+
     class World:
         root = tmp_path
+
+        @staticmethod
+        def wrote(run_id: str) -> None:
+            """`run_id` is unlanded and its own-edit journal records the line-2 hunk."""
+            own_edit_journal.append(tmp_path / "state" / "warp" / run_id, PATH, "edit", "line2\n", "FIRST\n")
+            unlanded.append(run_id)
 
         @staticmethod
         def run(run_id: str, **record) -> None:
@@ -77,6 +86,7 @@ def _refire(world) -> None:
 
 
 def test_first_fire_ask_bound_to_an_earlier_sizing_is_own(world) -> None:
+    world.wrote(FIRST_FIRE)
     _refire(world)
     world.run(FIRST_FIRE, sizing_rel=OLD_SIZING)
     world.kept(FIRST_FIRE, _text({2: "FIRST"}))
@@ -84,6 +94,7 @@ def test_first_fire_ask_bound_to_an_earlier_sizing_is_own(world) -> None:
 
 
 def test_first_fire_ask_with_no_recorded_sizing_is_own_by_its_hex(world) -> None:
+    world.wrote(FIRST_FIRE)
     _refire(world)
     world.run(FIRST_FIRE)
     world.kept(FIRST_FIRE, _text({2: "FIRST"}))
@@ -92,6 +103,7 @@ def test_first_fire_ask_with_no_recorded_sizing_is_own_by_its_hex(world) -> None
 
 def test_resumed_from_warp_id_with_its_own_sizing_is_own(world) -> None:
     prior = "warp-2026-11-15-something-else-aaaaaa-20261115T075000-aaaaaa"
+    world.wrote(prior)
     world.run(REFIRE, sizing_rel=NEW_SIZING, resumed_from=prior)
     world.run(prior, sizing_rel="state/sizings/2026-11/unrelated-name.yaml")
     world.kept(prior, _text({2: "FIRST"}))
@@ -99,6 +111,7 @@ def test_resumed_from_warp_id_with_its_own_sizing_is_own(world) -> None:
 
 
 def test_unrelated_ask_hunks_still_split(world) -> None:
+    world.wrote(UNRELATED)
     _refire(world)
     world.run(UNRELATED, sizing_rel="state/sizings/2026-11/2026-11-15-other-work-bbbbbb.yaml")
     world.kept(UNRELATED, _text({2: "FIRST"}))
@@ -107,6 +120,7 @@ def test_unrelated_ask_hunks_still_split(world) -> None:
 
 
 def test_unrecorded_ask_with_a_foreign_hex_is_not_kin(world) -> None:
+    world.wrote(UNRELATED)
     _refire(world)
     world.run(UNRELATED)
     world.kept(UNRELATED, _text({2: "FIRST"}))
@@ -115,6 +129,7 @@ def test_unrecorded_ask_with_a_foreign_hex_is_not_kin(world) -> None:
 
 
 def test_first_fire_hunks_split_without_the_lineage_record(world) -> None:
+    world.wrote(UNRELATED)
     _refire(world)
     split, unsettled = hp.peer_split(world.root, REFIRE, [PATH])
     assert set(split) | set(unsettled) == {PATH}

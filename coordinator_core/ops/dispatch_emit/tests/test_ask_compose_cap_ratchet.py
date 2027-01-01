@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
+from coordinator_core.ops.dispatch_emit import ask_compose, interpreter_pin, prompt_fragments
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.benchmarks.ask_script_bytes_probe import ALL_SHAPE_NAMES, all_shape_bytes
 from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES, cap_refusal
@@ -23,9 +23,12 @@ def ratchet_breaches(table: dict) -> dict[str, int]:
 
 
 @pytest.fixture(scope="module")
-def table() -> dict:
+def table(tmp_path_factory) -> dict:
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
-    return all_shape_bytes(_PLUGIN_ROOT)
+    with pytest.MonkeyPatch.context() as mp:
+        # trap: a module's fixture runs before each test gets a home of its own.
+        mp.setattr(interpreter_pin, "_capability_cache_path", lambda: tmp_path_factory.getbasetemp() / "capable.json")
+        return all_shape_bytes(_PLUGIN_ROOT)
 
 
 def test_table_names_every_shape_and_its_max(table: dict) -> None:

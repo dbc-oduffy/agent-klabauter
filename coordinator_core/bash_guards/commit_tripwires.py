@@ -556,6 +556,7 @@ def check_registration_quad_completeness(
     try:
         from coordinator_core.authz.registration_quad_static import (
             _ALL_SURFACE_FILES,
+            _HOOKS_INIT_FILE,
             _SURFACE_PATHS,
             registration_violations,
         )
@@ -567,7 +568,7 @@ def check_registration_quad_completeness(
         candidates = [f for f in staged if f.startswith("coordinator_core/") and f.endswith(".py")]
         if not candidates and not any(f in _SURFACE_PATHS for f in staged):
             return None
-        read = _index_reader(sorted(set(candidates) | set(_ALL_SURFACE_FILES)), cwd)
+        read = _index_reader(sorted({*candidates, *_ALL_SURFACE_FILES, _HOOKS_INIT_FILE}), cwd)
         verdict = registration_violations(read, staged)
     except Exception:
         return None

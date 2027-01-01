@@ -7,7 +7,6 @@ old copy it finds beside the forwarders.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
 
 HOOK = "coordinator-external-session"
 SCRIPT = HOOK + ".py"
@@ -32,23 +31,3 @@ def live_codex_sessions() -> int:
                    if row.get("provider") == "codex" and not row.get("ended_at") and not registry.host_gone(sid))
     except Exception:  # noqa: BLE001 -- unknown liveness keeps the old scripts
         return 1
-
-
-def retire_installed_trio(directories: "Iterable[Path]", live_sessions: "int | None" = None) -> "tuple[str, list[Path]]":
-    """Delete the old-name scripts in `directories` unless a live Codex session may still call them.
-
-    Returns `("absent" | "kept" | "removed", paths)`: the files found, or the ones deleted.
-    """
-    found = installed_trio(*directories)
-    if not found:
-        return "absent", []
-    if (live_codex_sessions() if live_sessions is None else live_sessions):
-        return "kept", found
-    removed = []
-    for path in found:
-        try:
-            path.unlink()
-            removed.append(path)
-        except OSError:
-            continue
-    return "removed", removed

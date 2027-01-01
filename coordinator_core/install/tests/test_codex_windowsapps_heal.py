@@ -50,7 +50,7 @@ def test_windows_rewrites_both_files_to_install_location(tmp_path: Path) -> None
     assert json.loads(mcp.read_text())["mcpServers"]["cua_repl"]["command"] == INSTALL + "\\app\\cua.exe"
 
 
-def test_foreign_example_retrieval_repo_entry_untouched(tmp_path: Path) -> None:
+def test_foreign_project_rag_entry_untouched(tmp_path: Path) -> None:
     cfg, _ = _plant(tmp_path)
     heal_mod.heal(tmp_path, _env(tmp_path), "win32", lambda: INSTALL)
     assert '[mcp_servers.project-rag]\nurl = "http://127.0.0.1:8767/mcp"\n' in cfg.read_text()

@@ -98,7 +98,7 @@ def _candidate_script_paths(repo_root: str) -> "list[str]":
         candidates.append(str(Path(agent_klabauter_root) / _SCRIPT_RELATIVE))
 
     candidates.append(
-        str(Path.home() / ".claude" / "plugins" / "coordinator-claude" / _SCRIPT_RELATIVE)
+        str(Path.home() / ".claude" / "plugins" / "agent-coordinator" / _SCRIPT_RELATIVE)
     )
     return candidates
 

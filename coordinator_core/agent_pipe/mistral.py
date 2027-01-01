@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from coordinator_core.agent_pipe.model_tiers import effort_for_role, model_for_agent
+from coordinator_core.agent_pipe.model_tiers import effort_for_role, model_for_agent, served_mistral_model
 from coordinator_core.agent_pipe.start_context import reduction
 
 _HEADLESS_FLAGS = ("--output", "streaming", "--auto-approve")
@@ -34,6 +34,7 @@ class MistralAdapter:
         if conversation:
             return self.resume_argv(conversation, prompt)
         model = self._model if self._model is not None else model_for_agent("mistral", self._role)
+        model = served_mistral_model(model)
         effort = effort_for_role("mistral", self._role)
         return ["vibe", "-p", prompt, *_HEADLESS_FLAGS, *reduction("mistral", profile), "--model", model, "--thinking", effort]
 

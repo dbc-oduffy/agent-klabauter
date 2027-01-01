@@ -381,7 +381,7 @@ PER-LEG PREDICATE (`_evaluate_gate_evidence_leg`):
       `expected` value to compare against. This is the class of REAL gate
       that can never be a `blocked_by` slug — e.g. the oaxis-01 shape,
       `blocked_by: []` with a prose gate "rag acl-principal axis co-design
-      reply reconciled": example-retrieval-repo is a sibling repo, not a baton, so
+      reply reconciled": project-rag is a sibling repo, not a baton, so
       `sibling-commitment-ref` (an FK to a local `state/cross-repo-
       commitments/*.yaml` record that itself attests the sibling's
       confirmation) is the witness — surfaces (indeterminate/unsatisfied)

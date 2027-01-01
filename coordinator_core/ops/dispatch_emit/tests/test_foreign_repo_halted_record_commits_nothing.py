@@ -13,6 +13,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import (
     abandoned_runs, process_artifact_policy, run_artifacts, run_token, terminal_commit,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -25,7 +26,7 @@ RECORD_FILES = ("ask.md", "run.json")
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -87,7 +88,8 @@ def test_halted_record_commit_lands_nothing_and_names_the_withheld_paths(repo):
     assert out.get("committed") is False and out.get("nothing_to_commit") is True, out
     assert _git(["rev-parse", "HEAD"], repo).strip() == head
     withheld = out["withheld"]
-    assert _record_paths() <= set(withheld)
+    assert {f"{RECORD_DIR_ROOT}/{RUN}/halted.json", SIZING} <= set(withheld)
+    assert not set(withheld) - _record_paths() - {f"{RECORD_DIR_ROOT}/{RUN}/halted.json", SIZING}
     assert set(withheld.values()) == {process_artifact_policy.WITHHELD_REASON}
     assert _git(["status", "--porcelain", "-uall"], repo) == ""
     assert "/" + f"{RECORD_DIR_ROOT}/{RUN}/" in _exclude_lines(repo)

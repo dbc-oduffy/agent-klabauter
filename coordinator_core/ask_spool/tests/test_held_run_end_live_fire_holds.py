@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -44,7 +45,7 @@ def test_a_live_fire_after_the_marker_holds_the_entry(tmp_path: Path) -> None:
 def test_a_live_fire_reserved_before_the_marker_holds_the_entry(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     header = _held_header(root)
-    _write_fire(root, reserved_at=1.0)
+    _write_fire(root, reserved_at=time.time() - 5)
     assert held.evaluate(root, header) == held.HELD
 
 

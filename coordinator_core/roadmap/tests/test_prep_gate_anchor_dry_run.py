@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.tests.test_plan_prep_gate import _FM, _gate, _plan, _repo
+from coordinator_core.testing import git_setup
 from coordinator_core.roadmap import prep_gate as pg
 
 _TEXT = '{"source_type": "plugin_buildcs"}\nplugin_buildcs_chunks: x --plugins-source-dir\n'
@@ -14,7 +15,7 @@ _TEXT = '{"source_type": "plugin_buildcs"}\nplugin_buildcs_chunks: x --plugins-s
 def _commit(root: Path, *paths: str) -> None:
     """Anchor checks read the base ref, so the checked file must be committed at HEAD."""
     for args in (("init", "-q"), ("add", *paths), ("commit", "-q", "-m", "base")):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
             check=True,
             capture_output=True,

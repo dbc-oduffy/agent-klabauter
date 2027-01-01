@@ -1,7 +1,7 @@
 """hooks.* answer under 500 ms while every heavy slot is held by an I/O-blocked op; the heavy pool is sized from headroom.
 
 Drives the real `_ServerContext._serve_queued` -> `_pool_dispatch` admission path with thread-backed
-pool stand-ins (the process-pool rig is `coordinator_core.benchmarks.hook_lane_full_pool`). A held heavy op
+pool stand-ins. A held heavy op
 is a body parked on an event, the shape of a worker blocked in a file create/open.
 """
 
@@ -382,6 +382,7 @@ def test_dispatch_event_resolves_to_the_reserved_lane_from_a_door_frame() -> Non
     assert server._is_claimless(eff)
 
 
+@pytest.mark.deliberate_wall_clock(reason="a landing holds the one slot; the hook must be answered inside its budget")
 def test_dispatch_event_is_served_within_budget_with_pool_size_one_and_land_run_holding_the_slot(
     headroom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

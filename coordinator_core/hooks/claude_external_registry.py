@@ -30,8 +30,9 @@ def run(payload: dict, directory=None) -> str:
 
 @register_op("hooks.claude_external_registry")
 def _handler(params: dict, repo_root=None) -> dict:
+    params = payload_of(params)
     try:
-        run(payload_of(params))
+        run(params)
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"claude-external-registry: {type(exc).__name__}: {exc}\n")
     return no_advisory()

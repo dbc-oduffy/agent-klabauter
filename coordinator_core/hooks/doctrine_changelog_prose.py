@@ -101,11 +101,11 @@ had a chance to claim the line, so it never double-counts a passage another
 rule already caught under a more specific kind.
 
 Dated provenance tags — a rule stated correctly in present tense, tagged
-with an empirical-basis citation like `(Source: 2026-06-26, example-retrieval-repo)` or
-a trailing italicized `*2026-06-26, example-retrieval-repo*` — are the largest single
+with an empirical-basis citation like `(Source: 2026-06-26, project-rag)` or
+a trailing italicized `*2026-06-26, project-rag*` — are the largest single
 bucket in the corpus. The remedy is narrower than the other high-confidence
 classes: strip the DATE, keep the ATTRIBUTION (`(Source: 2026-06-26,
-Example-retrieval-repo)` becomes `(Source: example-retrieval-repo)`), because the attribution
+project-rag)` becomes `(Source: project-rag)`), because the attribution
 itself is a live fact about where the rule's empirical basis comes from,
 while the date is when someone last checked it. Detected via
 `_PROVENANCE_KEYWORDS` (`Source`/`Origin`/`Encoded`/`Established` within a

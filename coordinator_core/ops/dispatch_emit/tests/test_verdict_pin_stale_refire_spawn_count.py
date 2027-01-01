@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, halted_run
+from coordinator_core.ops.dispatch_emit.ask_compose import _PACKED_EXPRS, _SHARED_REVIEW_THUNKS
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_resume_review_blocked_slices import (
     _WAVE_END,
@@ -25,7 +26,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume_phases import
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL
 from coordinator_core.win_portability import no_console_creationflags
 
-pytestmark = [pytest.mark.spawns_process]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.usefixtures("readable_compose")]
 
 _DRIFTED = ["b.py"]
 _REASON = (
@@ -49,6 +50,7 @@ const _prepLeg = '', _codeReviewOwed = false, _briefPrecedenceTail = '';
 const _planRel = 'p.md', _sizingRel = 's.yaml', _SESSION_ID = 'sid', _deliveryNotes = null, _reviewPaths = ['a.py', 'b.py', 'c.py'];
 const _manifest = { rows: Array.from({ length: 9 }, (_, i) => ({ id: 'R' + i })) };
 const _ragGate = async () => {};
+const _cancelCheck = async () => {};
 const _gateEvidence = null;
 const _gate = %(gate)s;
 const _reusePhase = (n) => !_halted && Array.isArray(_gate.resume_phases?.reuse) && _gate.resume_phases.reuse.includes(n);
@@ -86,6 +88,8 @@ def _agents_dispatched(gate: dict) -> list:
     script = _compose()
     consts = "\n".join(re.findall(r"^\s*const _[A-Z]{2}\d+ =.*;$", script, flags=re.M))
     consts += "\n" + "\n".join(re.findall(r"^const _SCH = `.*`;$", script, flags=re.M))
+    thunks = "|".join([fn for _, fn in _SHARED_REVIEW_THUNKS] + [name for name, *_ in _PACKED_EXPRS])
+    consts += "\n" + "\n".join(re.findall(rf"^\s*const (?:{thunks}) = .*;$", script, flags=re.M))
     start = script.index(_WAVE_START)
     end_at = script.index(_WAVE_END)
     region = script[start: script.index("\n", end_at)]
@@ -126,7 +130,7 @@ def test_a_verdict_pin_stale_refire_dispatches_review_of_the_drifted_files_and_n
 
 
 def test_a_fresh_run_still_reviews_every_slice_group(_pin_stale_gate) -> None:
-    calls = _agents_dispatched({"arm": "s"})
+    calls = _agents_dispatched({"arm": "m"})
     reviewers = [c for c in calls if c["label"] == "review:coordinator:code-reviewer"]
     assert sorted(i for r in reviewers for i in r["ids"]) == ["s1", "s2", "s3"], calls
     assert len(reviewers) == 3, calls

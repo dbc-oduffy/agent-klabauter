@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_byte_gate, land_deadline
+from coordinator_core.testing import git_setup
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -39,7 +40,7 @@ def clock(monkeypatch):
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True,
+    git_setup.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True,
                    creationflags=_NO_WINDOW)
     return root
 

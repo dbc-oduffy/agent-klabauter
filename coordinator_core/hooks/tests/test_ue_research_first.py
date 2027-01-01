@@ -86,12 +86,10 @@ def test_flat_params_shape_is_read_too(tmp_path: Path) -> None:
 
 
 def test_nag_carries_the_use_example_game_repo_first_line_once(tmp_path: Path) -> None:
-    from coordinator_core.ops.dispatch_emit.ue_engine_facts import EXAMPLE_GAME_REPO_FIRST_LINE
-
     home = tmp_path / "home"
     _plugin(home)
     text = _call(home, _ue_repo(tmp_path))["hookSpecificOutput"]["additionalContext"]
-    assert text.count(EXAMPLE_GAME_REPO_FIRST_LINE) == 1
+    assert text.count(nag.EDITOR_TOOLS_LINE) == 1
     assert NAG_TEXT in text
 
 

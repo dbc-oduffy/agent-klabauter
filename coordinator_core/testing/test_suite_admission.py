@@ -24,6 +24,7 @@ import pytest
 
 from coordinator_core.group_em import capacity_admit, capacity_record, job_peaks
 from coordinator_core.testing import suite_admission as sa
+from coordinator_core.telemetry import host_sampler
 from coordinator_core.testing import suite_mutex
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -277,7 +278,7 @@ def test_admit_raising_is_a_shortage_not_a_crash(monkeypatch: pytest.MonkeyPatch
         assert sa.holder_for(["res"]) is None
 
 
-SHARE_MB = suite_mutex.SUITE_SHARE_GIB * 1024.0
+SHARE_MB = float(sa.UNKNOWN_RUN_RAM_MB)
 
 
 def _slots(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
@@ -308,7 +309,7 @@ def test_unmeasured_runs_overlap_up_to_the_slot_count(monkeypatch: pytest.Monkey
 def test_second_unmeasured_run_short_on_ram_is_refused_holding_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     _stamp()
     _slots(monkeypatch, 3)
-    _free_ram(monkeypatch, 20000.0)
+    _free_ram(monkeypatch, 8000.0)
     with _unmeasured("a", "r1") as first:
         assert first.admitted
         with _unmeasured("b", "r2") as second:
@@ -324,6 +325,30 @@ def test_lone_unmeasured_run_below_one_share_books_half_the_free_ram(monkeypatch
     with _unmeasured("a", "r1") as got:
         assert got.admitted
         assert capacity_admit.read_booked()[0]["ram_mb"] == 3000.0
+
+
+def test_lone_unmeasured_run_never_books_more_than_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A booking beside it makes the first try fail; half the free RAM would then block every other build."""
+    _stamp()
+    monkeypatch.setattr(sa, "_live_free_ram_mb", lambda: 16000.0)
+    capacity_admit.admit(
+        "build", "build", {"box_id": sa._local_sample().get("box_id"), "ram_avail_mb": 1e15}, None,
+        declared={"ram_mb": 12000.0}, pid=os.getpid(), owner_sid="b",
+    )
+    with _unmeasured("a", "r1") as got:
+        assert got.admitted
+        assert {r["run"]: r["ram_mb"] for r in capacity_admit.read_booked() if r["run"] != "build"}.popitem()[1] == SHARE_MB
+
+
+def test_unmeasured_run_books_the_largest_peak_of_its_own_worktree(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stamp()
+    _free_ram(monkeypatch, 64000.0)
+    job_peaks.record("suite:r1:small", {"ram_mb": 900.0})
+    job_peaks.record("suite:r1:other", {"ram_mb": 17000.0})
+    job_peaks.record("suite:r10:other", {"ram_mb": 30000.0})
+    with _unmeasured("a", "r1") as got:
+        assert got.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == 17000.0
 
 
 def test_lone_run_fallback_ignores_scoped_bookings_but_not_broad_ones(
@@ -344,7 +369,7 @@ def test_lone_run_fallback_ignores_scoped_bookings_but_not_broad_ones(
             assert not beside_broad.admitted and beside_broad.wait["short"][0]["resource"] == "ram"
 
 
-def test_unreadable_free_ram_admits_only_a_lone_run_at_the_full_share(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unreadable_free_ram_admits_only_a_lone_run_at_the_default_share(monkeypatch: pytest.MonkeyPatch) -> None:
     _stamp()
     _measure()
     _free_ram(monkeypatch, None)
@@ -596,11 +621,15 @@ def two_slots(monkeypatch: pytest.MonkeyPatch) -> int:
     return 2
 
 
-def _fake_psutil(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float) -> None:
+_LIVE_FREE_RAM_MB = sa._live_free_ram_mb
+
+
+def _fake_box(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float | None) -> None:
     import psutil
 
     monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: cores)
-    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("VM", (), {"available": avail_mb * 2**20})())
+    monkeypatch.setattr(sa, "_live_free_ram_mb", _LIVE_FREE_RAM_MB)
+    monkeypatch.setattr(host_sampler, "avail_mb", lambda: (avail_mb, 64000))
 
 
 @pytest.mark.parametrize(
@@ -610,17 +639,12 @@ def _fake_psutil(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float) -> 
 def test_scoped_slot_count_is_half_the_physical_cores_capped_by_150mb_each(
     monkeypatch: pytest.MonkeyPatch, cores, avail_mb: float, expected: int
 ) -> None:
-    _fake_psutil(monkeypatch, cores=cores, avail_mb=avail_mb)
+    _fake_box(monkeypatch, cores=cores, avail_mb=avail_mb)
     assert sa.scoped_slot_count() == expected
 
 
 def test_scoped_slot_count_fails_closed_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psutil
-
-    def boom(*a, **k):
-        raise OSError("unreadable")
-
-    monkeypatch.setattr(psutil, "virtual_memory", boom)
+    _fake_box(monkeypatch, cores=8, avail_mb=None)
     assert sa.scoped_slot_count() == 1
 
 
@@ -776,6 +800,45 @@ def test_a_ticketed_run_never_waits_on_a_younger_unmeasured_run_queued_behind_it
             younger.drop()
     finally:
         queues.drop()
+
+
+def test_two_unmeasured_runs_stand_in_the_same_order_in_both_queues(two_slots: int) -> None:
+    _stamp()
+    handed = suite_mutex.take_ticket(
+        "first", adoptable=True, pid=os.getpid(), path=sa.admission_queue_path("wt"), extra={"kind": "broad"}
+    )
+    second = sa._Queues("second", os.getpid(), "wt", "unmeasured", False, True)
+    first = sa._Queues("first", os.getpid(), "wt", "unmeasured", False, True)
+    try:
+        assert first.wt_ticket == handed
+        assert first.blocker("wt") is None
+        assert second.blocker("wt")["short"][0]["owner"] == "first"
+        assert [m["owner"] for _, m in _queue(sa.UNMEASURED_RESOURCE)] == ["first", "second"]
+    finally:
+        first.drop()
+        second.drop()
+    assert _queue("wt") == _queue(sa.UNMEASURED_RESOURCE) == []
+
+
+def test_two_runs_of_one_clock_tick_keep_their_order_when_a_ticket_is_adopted(
+    two_slots: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stamp()
+    mine, tick = os.getpid(), time.time_ns()
+    path = sa.admission_queue_path("wt")
+    with monkeypatch.context() as patch:
+        patch.setattr(suite_mutex.time, "time_ns", lambda: tick)
+        # The wrapper that took the ticket has a lower pid than the other run, the adopting run a higher one.
+        handed = suite_mutex.take_ticket("first", adoptable=True, pid=1, path=path, extra={"kind": "broad"})
+        second = sa._Queues("second", mine, "wt", "unmeasured", False, True)
+        first = sa._Queues("first", mine + 1, "wt", "unmeasured", False, True)
+    try:
+        assert first.wt_ticket == first.um_ticket == handed
+        assert second.wt_ticket == second.um_ticket
+        assert first.um_ticket < second.um_ticket
+    finally:
+        first.drop()
+        second.drop()
 
 
 def test_a_signed_waiter_overtakes_older_unmeasured_waiters_in_both_queues(two_slots: int) -> None:

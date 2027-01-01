@@ -29,7 +29,7 @@
   "excluded_clusters": {
     "source": "an INPUT to this op — a set of cluster ids the caller has already resolved as ineligible",
     "never_substitute": true,
-    "note": "The UE-internal-API precondition is the standing producer of this set: a UE cluster whose example-retrieval-repo probe does not return a hit STOPS, and a web scout is never dispatched in its place. The probe itself is example-retrieval-repo's capability and is deliberately not this op's job — the op consumes the resolved exclusion set."
+    "note": "The UE-internal-API precondition is the standing producer of this set: a UE cluster whose project-rag probe does not return a hit STOPS, and a web scout is never dispatched in its place. The probe itself is project-rag's capability and is deliberately not this op's job — the op consumes the resolved exclusion set."
   },
   "never": [
     {

@@ -522,7 +522,7 @@ def operator_override_note(
     identifier) into this function's return value. That is precisely the
     "offer to bypass the guard" speech act this reshape exists to remove;
     rewording it again without removing it is the exact failure mode twelve
-    prior rounds already tried and the source memo (2026-08-11-example-retrieval-repo-
+    prior rounds already tried and the source memo (2026-08-11-project-rag-
     ue-addon-em-guard-self-narration-reads-as-injection.md) reports as still
     unclosed.
 

@@ -16,6 +16,7 @@ CORE = Path(__file__).resolve().parents[1]
 
 SITES = (
     "ops/workflow_fire/headless_agents.py",
+    "codex_runner/capture_provider.py",
     "codex_runner/workflow.py",
     "codex_runner/execute.py",
     "codex_runner/review.py",

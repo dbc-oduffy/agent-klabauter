@@ -23,7 +23,7 @@ def _repo(tmp_path, monkeypatch):
         d.mkdir(parents=True)
         (d / "data.bin").write_bytes(b"x" * 10)
         if marker:
-            (d / marker).write_text("\nrunpod bands | example-retrieval-repo round 2 | after move\n", encoding="utf-8")
+            (d / marker).write_text("\nrunpod bands | project-rag round 2 | after move\n", encoding="utf-8")
         for p in [*d.iterdir(), d]:
             os.utime(p, (_OLD, _OLD))
     return repo
@@ -47,7 +47,7 @@ def test_marker_entry_is_nagged_with_first_line_and_capability_advertised(tmp_pa
             "path": "scratch/parked",
             "bytes": nag[0]["bytes"],
             "age_days": nag[0]["age_days"],
-            "readme": "runpod bands | example-retrieval-repo round 2 | after move",
+            "readme": "runpod bands | project-rag round 2 | after move",
             "finding": "hold-pending",
         }
     ]

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from types import ModuleType
 
+pytestmark = pytest.mark.usefixtures("ssh_reaches_no_box")
+
 spec = importlib.util.spec_from_file_location(
     "restart_roster", Path(__file__).resolve().parents[1] / "unimatrix-roster.py")
 roster = importlib.util.module_from_spec(spec)
@@ -26,6 +28,7 @@ def test_existing_bridge_refreshes_far_pid_without_changing_local_identity(tmp_p
     path.write_text(json.dumps(local))
     monkeypatch.setattr(roster, "sessions_dir", lambda: str(tmp_path))
     monkeypatch.setattr(roster, "live_sessions", lambda: [])
+    monkeypatch.setattr(roster, "remote_ip", lambda remote: "")  # the real box may resolve this alias
     monkeypatch.setattr(roster, "mirror", lambda *a: pytest.fail("restarted live bridge"))
     bridge = SimpleNamespace(pid=31337, poll=lambda: None)
     bridges = {sock: bridge}

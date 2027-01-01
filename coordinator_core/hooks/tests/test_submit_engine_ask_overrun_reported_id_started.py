@@ -1,5 +1,5 @@
-"""A sizing emit that outruns the hook budget reports the run id it minted; the re-emit after an over-cap
-failure keeps that id, so the deferred launcher's `dispatch.minted_run start` finds the run and no second run exists."""
+"""A sizing emit whose unhoisted script is over the byte cap hoists inside its one compose: one run id is
+minted and reported, so `dispatch.minted_run start` finds the run and no second run exists."""
 
 from __future__ import annotations
 
@@ -21,32 +21,39 @@ def _params() -> dict:
 
 
 @pytest.fixture
-def minted(monkeypatch: pytest.MonkeyPatch) -> list:
-    """Every run id a token mint names; the first compose (hoisting off) is over the byte cap, as for a large sizing."""
+def passes() -> list:
+    """The `HOIST_ENABLED` value of each script-assembly pass."""
+    return []
+
+
+@pytest.fixture
+def minted(monkeypatch: pytest.MonkeyPatch, passes: list) -> list:
+    """Every run id a token mint names; the unhoisted assembly pass is over the byte cap, as for a large sizing."""
     ids: list = []
     real_mint = run_token.mint
-    real_compose = ask_compose.compose_ask_script
+    real_pass = ask_compose._finish_script_pass
 
     def mint(root, run_id, *args, **kwargs):
         ids.append(run_id)
         return real_mint(root, run_id, *args, **kwargs)
 
-    def compose(**kwargs):
+    def finish_pass(*args):
+        passes.append(prompt_fragments.HOIST_ENABLED)
         if not prompt_fragments.HOIST_ENABLED:
-            raise ValueError(OVER_CAP)
-        return real_compose(**kwargs)
+            raise ask_compose._OverCap(OVER_CAP, None, "")
+        return real_pass(*args)
 
     monkeypatch.setattr(run_token, "mint", mint)
-    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    monkeypatch.setattr(ask_compose, "_finish_script_pass", finish_pass)
     return ids
 
 
-def test_over_cap_re_emit_keeps_the_id_the_first_attempt_minted(repo, minted) -> None:
+def test_over_cap_re_emit_keeps_the_id_the_first_attempt_minted(repo, minted, passes) -> None:
     real._put_sizing(repo)
     result = mod._default_emit(_params(), repo)
 
-    assert len(set(minted)) == 1, minted  # one id reported by the first token, the re-emit mints the same one
-    assert len(minted) == 2, minted
+    assert passes == [False, True], passes  # over the cap unhoisted, reassembled hoisted in the same compose
+    assert len(minted) == 1, minted
     assert result["run_id"] == minted[0]
     assert [p.name for p in (repo / RECORD_DIR_ROOT).iterdir() if p.is_dir()] == [minted[0]]
     started = minted_run._handler({"run_id": minted[0], "action": "start"}, repo)

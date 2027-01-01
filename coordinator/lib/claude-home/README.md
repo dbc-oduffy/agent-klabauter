@@ -54,7 +54,7 @@ Path resolvers return `pathlib.Path`. `read_config()` returns `{}` for an absent
 
 ## Why this isn't in `templates/`
 
-Templates are scaffolding the installer copies out — operator-owned post-install, customizable, expected to drift. `claude-home` is the opposite: a load-bearing API that peer repos (example-retrieval-repo, example-game-repo, deep-research, future Python/TS/Rust consumers) shell out to or import. Its contract MUST stay stable across plugin versions; operator-customization is anti-doctrine. The `lib/<module>/` shape signals "shared library — do not customize, do consume."
+Templates are scaffolding the installer copies out — operator-owned post-install, customizable, expected to drift. `claude-home` is the opposite: a load-bearing API that peer repos (project-rag, example-game-repo, deep-research, future Python/TS/Rust consumers) shell out to or import. Its contract MUST stay stable across plugin versions; operator-customization is anti-doctrine. The `lib/<module>/` shape signals "shared library — do not customize, do consume."
 
 ## Env-var precedence (canonical)
 
@@ -84,7 +84,7 @@ If an operator hand-customizes a file in `~/.claude/bin/`, setup preserves it an
 
 ## Adopting from a peer repo
 
-When a peer repo (example-retrieval-repo, example-game-repo, deep-research, future Python/TS/Rust consumers) migrates its own `$HOME` resolver to consume this module, **the bootstrap-lookup and the contents-resolution use different env-var precedence chains**. Conflating them breaks test sandboxes.
+When a peer repo (project-rag, example-game-repo, deep-research, future Python/TS/Rust consumers) migrates its own `$HOME` resolver to consume this module, **the bootstrap-lookup and the contents-resolution use different env-var precedence chains**. Conflating them breaks test sandboxes.
 
 - **Bootstrap lookup** = where the module file LIVES on disk. Resolve via real `$HOME` only — `HOME` → `USERPROFILE` → `Path.home()`. Do **NOT** honor `CLAUDE_HOME` for this purpose. `_claude_home.py` is installed at `$HOME/.claude/bin/_claude_home.py` by `/coordinator:install` against the operator's real `$HOME`; it is NOT replicated into every `CLAUDE_HOME=/tmp/sandbox` test root.
 - **Contents resolution** = what the module's API returns (paths to `~/.claude.json`, `~/.claude/`, sub-locations). Resolve via the full precedence chain — `CLAUDE_HOME` → `HOME` → `USERPROFILE` → `Path.home()` (§ Env-var precedence above). This is what the module exists to do.

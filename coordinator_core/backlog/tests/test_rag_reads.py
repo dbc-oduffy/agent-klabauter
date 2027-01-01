@@ -29,7 +29,7 @@ def test_import_error_is_the_form_missing_case() -> None:
     assert res.gaps[0]["form"] == "doc_outline" and "not importable" in res.gaps[0]["reason"]
 
 
-def test_default_loader_without_example_retrieval_repo_module_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_loader_without_project_rag_module_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(name):
         raise ImportError(name)
 

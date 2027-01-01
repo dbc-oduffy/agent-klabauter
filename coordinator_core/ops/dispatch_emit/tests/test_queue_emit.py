@@ -22,6 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 import pytest
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit.op import (
     QueuePlanConflictError,
@@ -309,6 +310,7 @@ def _expected_signature() -> inspect.Signature:
         review_stage_schemas: Optional[dict] = None,
         stage_models: Optional[Mapping[str, str]] = None,
         tagged_row_ids: Optional[frozenset[str]] = None,
+        targeted_runner: bool = False,
     ) -> QueueEmission: ...
 
     return inspect.signature(emit_queue_script)
@@ -777,8 +779,8 @@ def test_emit_queue_script_puts_trailers_in_commit_prompt(tmp_path: Path) -> Non
 def test_dispatch_queue_emit_carries_repo_trailer_into_script(tmp_path: Path) -> None:
     repo_root, _queue_dir, _run_dir = _setup_repo(tmp_path)
     (repo_root / ".git").rmdir()
-    subprocess.run(["git", "init", "-q", str(repo_root)], check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(repo_root)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(repo_root), "config", "--add", "coordinator.commitTrailer", _TRAILER],
         check=True, **no_console_passthrough_kwargs(),
     )

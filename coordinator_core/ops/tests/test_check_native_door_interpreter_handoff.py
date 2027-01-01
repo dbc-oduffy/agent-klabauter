@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import check_native_door_interpreter_handoff as guard
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -198,7 +199,7 @@ def test_scan_root_flags_exactly_the_positive_controls(tmp_path):
     # that this test exists to catch.
     env = {**os.environ, "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "GIT_CONFIG_SYSTEM": ""}
     for args in (["init", "-q"], ["add", "-A"]):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(repo), *args],
             check=True,
             env=env,
@@ -240,7 +241,7 @@ def test_this_repo_is_always_a_root_and_a_missing_doe_is_a_skip(monkeypatch):
 
     roots, skips = guard.resolve_roots()
     assert [label for label, _ in roots] == ["agent-klabauter"]
-    assert any("DoE-claude" in skip for skip in skips)
+    assert any("coordinator-content-repo" in skip for skip in skips)
 
 
 def test_explicit_extra_root_is_scanned_and_a_bad_one_is_a_skip(tmp_path):

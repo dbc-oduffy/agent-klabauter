@@ -8,6 +8,7 @@ import pytest
 from coordinator_core.ops import verify_arch_audit_atlas_refresh as mod
 from coordinator_core.ops.verify_arch_audit_atlas_refresh import main
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -16,7 +17,7 @@ pytestmark = [
 
 
 def _run(cmd, cwd):
-    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags())
+    return git_setup.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path) -> Path:

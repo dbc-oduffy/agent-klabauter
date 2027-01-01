@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.testing import baseline_cache as bc
+from coordinator_core.trusted_root_guard import PUBLISHED_ENGINE_KEY
 from coordinator_core.warm import cookie, skew, supervisor
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -54,6 +55,8 @@ def engine_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     shutil.copytree(
         _REPO_ROOT / "coordinator_core", template / "coordinator_core", ignore=_ignore, copy_function=_link_or_copy
     )
+    resolver = Path("coordinator", "lib", "resolve-agent-klabauter")
+    shutil.copytree(_REPO_ROOT / resolver, template / resolver, ignore=_ignore, copy_function=_link_or_copy)
     return template
 
 
@@ -161,8 +164,18 @@ def procs():
 def runtime_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     base = tmp_path / "runtime"
     monkeypatch.setenv(supervisor.breadcrumb.RUNTIME_BASE_ENV, str(base / "rt"))
-    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    for var in ("COORDINATOR_ENGINE_ROOT", "MACHINE_LOCAL_REGISTRY_DIR", "COORDINATOR_WARM_LISTENER_AUTOSTART"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     return base
+
+
+def install(tmp_path: Path, root: Path) -> None:
+    """Make `root` the engine that this test's settings home names."""
+    registry = tmp_path / "settings-home" / "machine-local" / "registry.local.toml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    table, _, key = PUBLISHED_ENGINE_KEY.partition(".")
+    registry.write_text(f'[{table}]\n{key} = "{root.as_posix()}"\n', encoding="utf-8")
 
 
 def test_sigterm_stops_a_supervisor_that_inherited_sig_ign(
@@ -248,10 +261,68 @@ def test_a_cache_entry_supervisor_that_keeps_admitting_requests_is_not_retired(
     assert wait_exit(proc), "once the clients stop, the same supervisor retires"
 
 
-def test_a_detached_supervisor_outside_the_cache_outlives_its_spawner_and_keeps_serving(
+@pytest.mark.parametrize("pointer", ["none", "another engine"])
+def test_a_copy_with_no_clients_ends_and_the_next_call_brings_a_listener_up_again(
+    pointer: str, engine_template: Path, tmp_path: Path, runtime_base: Path, procs: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen on 25 December: nine listeners of an engine copy left in 13 minutes, and six of test copies a day old."""
+    root = make_engine_clone(engine_template, tmp_path / "clone")
+    if pointer == "none":
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+    else:
+        install(tmp_path, make_engine_clone(engine_template, tmp_path / "installed"))
+    proc = spawn_supervisor(root, runtime_base)
+    procs.append(proc)
+    wait_for_record(proc, root)
+
+    assert wait_exit(proc), "an unused listener of a copy must end by itself"
+    assert supervisor.read_discovery(root) is None
+
+    pid = None
+    try:
+        deadline = time.monotonic() + BOOT_DEADLINE_SECS
+        url = None
+        while time.monotonic() < deadline and url is None:
+            url = supervisor.ensure_listener(root)
+            time.sleep(0.2)
+        record = supervisor.read_discovery(root)
+        assert url is not None and record is not None, "no listener came up again"
+        pid = record["pid"]
+        assert pid != proc.pid and post_hook(root, record["port"]) == 200
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        deadline = time.monotonic() + EXIT_DEADLINE_SECS
+        while pid is not None and pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+
+
+def test_a_copy_that_became_the_installed_engine_stays(
     engine_template: Path, tmp_path: Path, runtime_base: Path, procs: list
 ) -> None:
     root = make_engine_clone(engine_template, tmp_path / "clone")
+    install(tmp_path, make_engine_clone(engine_template, tmp_path / "installed"))
+    proc = spawn_supervisor(root, runtime_base, orphan=ORPHAN_SECS * 2)
+    procs.append(proc)
+    wait_for_record(proc, root)
+    install(tmp_path, root)
+
+    time.sleep(ORPHAN_SECS * 4 + POLL_SECS * 3)
+
+    assert proc.poll() is None, "the pointer is read when the listener would end, not at boot"
+
+
+def test_without_a_pointer_only_a_disposable_folder_makes_a_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    assert supervisor._in_disposable_folder(tmp_path / "clone")
+    assert supervisor._in_disposable_folder(Path("/srv") / bc.CACHE_DIRNAME / f"{3:040x}")
+    assert not supervisor._in_disposable_folder(Path("/opt/engine"))
+
+
+def test_the_installed_engine_outlives_its_spawner_and_keeps_serving_without_clients(
+    engine_template: Path, tmp_path: Path, runtime_base: Path, procs: list
+) -> None:
+    root = make_engine_clone(engine_template, tmp_path / "clone")
+    install(tmp_path, root)
     spawner = subprocess.Popen(
         [
             sys.executable,
@@ -282,7 +353,7 @@ def test_a_detached_supervisor_outside_the_cache_outlives_its_spawner_and_keeps_
 
         time.sleep(ORPHAN_SECS * 3 + POLL_SECS * 3)
 
-        assert pid_alive(pid), "a supervisor rooted outside the baseline cache must not exit on a dead spawner"
+        assert pid_alive(pid), "the listener of the installed engine must not end on a dead spawner or without clients"
         assert post_hook(root, record["port"]) == 200, "and it keeps answering requests"
     finally:
         shutil.rmtree(root, ignore_errors=True)

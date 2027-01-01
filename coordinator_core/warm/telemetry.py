@@ -723,7 +723,7 @@ def slow_request_rows(rows, threshold_secs: float = SLOW_REQUEST_SECS) -> list:
 def flush_requests(engine_root: Optional[Path] = None) -> None:
     """Drain the ring into `request_telemetry_path` with one locked append. Its only per-request
     disk write; the request path itself writes the ring only, and callers flush on a slow request,
-    a stall watcher or the idle tick. Consumer: stall diagnosis and `warm_restart_stall_bench`.
+    a stall watcher or the idle tick. Consumer: stall diagnosis.
     Best-effort: never raises; rows are dropped if the lock or write fails.
 
     Size bound: under the held lock the file rotates (log_rotation cascade) before an append that
@@ -1107,6 +1107,29 @@ def record_degrade(
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:
+        return
+
+
+OWNER_REFUSAL_LOG_INTERVAL_SECS = 3600.0
+
+
+def record_owner_refusal(reason: str, detail: str, engine_root: Optional[Path] = None) -> None:
+    """One ``degrade.jsonl`` row for a refusal that rests on who owns the engine (``not_engine_owner``,
+    ``restricted_token``, ``foreign_pipe_owner``), at most one per reason and
+    ``OWNER_REFUSAL_LOG_INTERVAL_SECS``: every hook call meets it again. door.c's
+    ``door_log_owner_refusal`` shares the ``<reason>.marker`` files. Never raises."""
+    try:
+        marker = svc_dir(engine_root) / f"{reason}.marker"
+        try:
+            if abs(time.time() - marker.stat().st_mtime) < OWNER_REFUSAL_LOG_INTERVAL_SECS:
+                return
+        except OSError:
+            pass
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(b"")
+        os.utime(marker)
+        record_degrade(kind=KIND_COLD_RUN, cause=f"{reason}: {detail}", engine_root=engine_root)
+    except Exception:  # noqa: BLE001 -- an instrument never fails its caller
         return
 
 

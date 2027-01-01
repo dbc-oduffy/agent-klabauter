@@ -18,7 +18,7 @@ USAGE
     with-suite-mutex --wait [--wait-timeout SECS]
 
 RESOURCES: a run locks its git worktree's resource plus one class resource per
-`--resource-class NAME` (editor, gpu; a UnrealEditor* binary in the command
+--resource-class NAME (editor, gpu; a UnrealEditor* binary in the command
 declares editor itself) through coordinator_core.testing.suite_admission, so
 runs in other worktrees and without a class do not wait on it. A live legacy
 machine-wide holder still blocks every run.
@@ -73,7 +73,7 @@ Windows), grants it a grace period to flush output such as pytest's junit file,
 then kills what remains and returns 124: there is no child exit code to
 report in that case, because the child never produced one. With no
 --max-runtime (and no repo declaration), the ceiling is derived from the
-`def test_` count of the existing .py files the command names (a `path::node`
+def test_ count of the existing .py files the command names (a path::node
 id counts 1), refined by the count pytest prints, else from the collection's
 last recorded wall time (bounded); the ceiling hit is reported on stderr as a
 defect naming the junit path and the partial log kept.
@@ -81,7 +81,7 @@ defect naming the junit path and the partial log kept.
 BACKGROUND + RECEIPT: the background-suite-mutex guard moves a run and --wait
 to a harness background task, so a caller returns at once and is re-invoked on
 exit. Every spawned run ends with one stderr line
-`suite-run: receipt collection=<c> outcome=<o> exit=<n> wall=<s>s log=<path>`,
+suite-run: receipt collection=<c> outcome=<o> exit=<n> wall=<s>s log=<path>,
 the last line of that task's output.
 
 RELEASE ON EVERY EXIT PATH: normal completion, non-zero child exit, an
@@ -108,7 +108,7 @@ child PID to acquire the mutex and resumes the child after admission.
 
 WAIT POSTURE: wait up to suite_mutex.MUTEX_WAIT_SECS; on timeout kill the
 suspended child, print suite_mutex.timeout_refusal (naming the holder) with
-`with-suite-mutex --wait` advice, and exit 75 without running it. There is
+with-suite-mutex --wait advice, and exit 75 without running it. There is
 no bypass flag.
 
 Negative-spec — what this wrapper is NOT:
@@ -1434,12 +1434,13 @@ def main(argv: List[str]) -> int:
             )
             return _MUTEX_HELD_EXIT_CODE
     windows = sys.platform == "win32"
+    no_console_kw = {**no_console_creationflags(), **_own_tree_popen_kwargs()}
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env={**os.environ, **assigned} if assigned else None,
-        **{**no_console_creationflags(), **_own_tree_popen_kwargs()},
+        **no_console_kw,
     )
     lower_child_priority(process.pid)
     if windows:

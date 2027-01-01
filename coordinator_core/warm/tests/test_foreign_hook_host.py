@@ -861,6 +861,7 @@ def _guard_host(root, tmp_path) -> None:
         time.sleep(0.1)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the host is still starting; the guard must not wait for it")
 def test_a_guard_leaves_a_starting_host_and_does_not_wait_for_it(engine, tmp_path) -> None:
     root = tmp_path / "plugin"
     script = _script(root, "echo.py", ECHO)
@@ -876,6 +877,7 @@ def test_a_guard_leaves_a_starting_host_and_does_not_wait_for_it(engine, tmp_pat
     assert _guard_call(root, script, tmp_path).state == "done"
 
 
+@pytest.mark.deliberate_wall_clock(reason="the host is busy or silent; the wait must be short")
 def test_a_guard_waits_shortly_for_a_busy_or_silent_host(engine, tmp_path, monkeypatch) -> None:
     root = tmp_path / "plugin"
     sleeper = _script(root, "sleep.py", "import os, time\nopen(os.environ['STARTED'], 'w').close()\ntime.sleep(3)\n")

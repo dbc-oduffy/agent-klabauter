@@ -52,6 +52,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from coordinator_core.testing import git_setup
 
 
 # Declared, not excused: this file spawns real processes because the behaviour under
@@ -934,7 +935,7 @@ def _make_repo(tmp_path: Path) -> Path:
     env = {**os.environ, **_GIT_ENV}
     (repo / "tracked.py").write_text("x = 1\n")
     for args in (["init", "-q"], ["add", "tracked.py"], ["commit", "-q", "-m", "init"]):
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=repo, env=env, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -960,9 +961,9 @@ def test_two_unmeasured_checkouts_overlap(tmp_path):
     """Two wrapper runs with no measured peak, in different git checkouts, run at the same time."""
     import psutil
 
-    from coordinator_core.testing import suite_admission, suite_mutex
+    from coordinator_core.testing import suite_admission
 
-    share = suite_mutex.SUITE_SHARE_GIB * 2**30
+    share = suite_admission.UNKNOWN_RUN_RAM_MB * 2**20
     if suite_admission.unmeasured_slot_count() < 2 or psutil.virtual_memory().available < 2.5 * share:
         pytest.skip("this box cannot hold two unmeasured suites right now")
     env = _base_env(tmp_path / "home")
@@ -1117,7 +1118,7 @@ def _counter_setup(tmp_path: Path):
     # Committed: an untracked source file makes every record non-fresh.
     env = {**os.environ, **_GIT_ENV}
     for args in (["add", "child.py", "coordinator.local.md"], ["commit", "-q", "-m", "stub"]):
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=repo, env=env, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

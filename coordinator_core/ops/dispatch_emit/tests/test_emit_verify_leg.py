@@ -224,7 +224,7 @@ def test_only_a_patch_only_criterion_is_probed_on_the_patch_and_the_judge_has_no
     assert "patch" not in _FALSIFIER_SUFFIX_JS
     assert "Only when the criterion asks for a patch file and for no change in the tree" in _FALSIFIER_ACT
     assert "applies the patch file there once if it exists" in _FALSIFIER_ACT
-    assert "missing or does not apply cleanly never shows expected_when_true" in _FALSIFIER_ACT
+    assert "missing or does not apply cleanly never exits 0" in _FALSIFIER_ACT
 
 
 def test_the_register_holds_verify_and_still_holds_the_arms_that_keep_the_absorbed_legs():
@@ -262,6 +262,7 @@ def _ask_verify_script() -> str:
     return ask_compose_script()
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_emitted_ask_with_native_verifier_compiles_in_headless_runtime(tmp_path):
     node = shutil.which("node")
     if node is None:
@@ -287,6 +288,7 @@ def _call_at(script: str, label: str) -> str:
     return script[at : script.index("schema:", at)]
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_the_ask_scoped_tests_run_on_a_haiku_test_runner_leg_awaited_before_the_verify_agent():
     script = _ask_verify_script()
     tests_at, verify_at = script.index("label: 'verify-tests'"), script.index("label: 'verify'")
@@ -299,6 +301,7 @@ def test_the_ask_scoped_tests_run_on_a_haiku_test_runner_leg_awaited_before_the_
     assert "agentType: 'coordinator:executor'" in verify and "model: 'sonnet'" in verify
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_the_verify_agent_gets_the_tests_result_inline_and_returns_no_test_of_its_own():
     script = _ask_verify_script()
     run = _run_verify(script)
@@ -328,6 +331,7 @@ def test_the_tests_leg_prompt_carries_the_detached_run_and_the_measured_rev_inst
     assert "dispatch.measured_rev" not in verify and "Run the scoped test targets" not in verify
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_a_non_usage_limit_throw_in_the_tests_leg_leaves_the_result_null_and_the_verify_agent_still_runs():
     script = _ask_verify_script()
     tests = next(line for line in script.splitlines() if "const _runTests = " in line)
@@ -339,11 +343,14 @@ def test_a_non_usage_limit_throw_in_the_tests_leg_leaves_the_result_null_and_the
     assert _run_verify(script).index("await _runTests()") < _run_verify(script).index("await _vAsk()")
 
 
+@pytest.mark.usefixtures("readable_compose")
 def test_the_relay_halt_precedes_the_verify_empty_retry_and_the_tests_prompt_names_the_unreadable_receipt_reply():
     from coordinator_core.ops.dispatch_emit import ask_compose
 
     script = _ask_verify_script()
-    assert script.index('halted: "test_relay_invalid"') < script.index(ask_compose.VERIFY_EMPTY_RETRY_JS.strip())
+    assert ask_compose.VERIFY_EMPTY_RETRY_JS.strip() in script and '"test_relay_invalid"' in script
+    joined = script.index("_runVerify() : Promise.resolve(null)")
+    assert "_testRelayHalt();" in script[joined : script.index("await _vEmptyRetry();", joined)]
     assert 'zero_run_cause "receipt_unreadable"' in script
     assert "_testRelayRecord('review-reverify-join', e)" in ask_compose._JOIN_REVERIFY_JS
 

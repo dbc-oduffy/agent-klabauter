@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import queue
 import threading
 import time
@@ -161,7 +162,8 @@ class _Rig:
 
 @pytest.fixture
 def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "runtime"))
+    short = tempfile.TemporaryDirectory(prefix="mr", dir=None if os.name == "nt" else "/tmp")  # AF_UNIX path limit
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", short.name)
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
     monkeypatch.setattr(client, "engine_token", lambda: "restart-e2e-token")
     monkeypatch.setattr(client.election, "pipe_name", lambda token: "bridge")
@@ -176,6 +178,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(client, "_open_pipe", lambda name: _ClientEnd(built.current))
     yield built
     built.release.set()
+    short.cleanup()
 
 
 def _measured_rev_msg() -> dict:

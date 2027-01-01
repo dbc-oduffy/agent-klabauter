@@ -122,7 +122,7 @@ def fold_membership(*, repo_root: Path) -> dict[str, set[str]]:
     which is exactly latest-wins semantics for a two-state (present/absent)
     edge. Cites, does not copy, the deterministic-ordering prior art in
     `coordinator_core/ops/render_project_tracker.py` (fold on a pinned
-    order, never wall-clock) and example-retrieval-repo's `current_claim_status`
+    order, never wall-clock) and project-rag's `current_claim_status`
     latest-wins pattern.
 
     `item_created` events seed every reachable item with an empty set —
@@ -233,7 +233,7 @@ class PersonRegistry(TypedDict):
 
     persons: dict[str, dict[str, str | None]]
     aliases: dict[tuple[str, str], str]
-    merges: dict[str, tuple[str, tuple[str | None, str | None, str | None]]]
+    merges: dict[str, tuple[str, tuple]]
 
 
 _AXES = ("manual_close", "code_complete", "qa_verified")
@@ -304,13 +304,9 @@ def _fold_axis_states(item_id: str, *, repo_root: Path) -> dict[str, str | None]
 
     def _sort_key(event: dict) -> tuple:
         if event.get("kind") == "snapshot":
-            return (event.get("as_of_applied_at"), "", "", 0)
-        return (
-            event.get("applied_at"),
-            event.get("observed_at") or "",
-            event.get("id") or "",
-            1,
-        )
+            # invariant: () sorts below every instant key, so the seed precedes a tied event.
+            return (tracker_store.instant_sort_key(event.get("as_of_applied_at")), ())
+        return tracker_store.event_order_key(event)
 
     states: dict[str, str | None] = {}
     for axis, this_axis_events in axis_events.items():
@@ -387,12 +383,7 @@ def fold_person_registry(
             into_id = event.get("into_id")
             if not from_id or not into_id:
                 continue
-            sort_key = (
-                event.get("applied_at"),
-                event.get("observed_at"),
-                event.get("id"),
-            )
-            merges[from_id] = (into_id, sort_key)
+            merges[from_id] = (into_id, tracker_store.event_order_key(event))
 
     return {"persons": persons, "aliases": aliases, "merges": merges}
 

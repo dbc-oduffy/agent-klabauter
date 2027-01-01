@@ -14,6 +14,7 @@ import threading
 import pytest
 
 from coordinator_core.warm import server
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 _ROUNDS, _AT_ONCE = 6, 12
@@ -38,7 +39,7 @@ def _answer(msg: dict) -> dict:
 @pytest.mark.spawns_process
 @pytest.mark.parametrize("shape", ["door", "direct"])
 def test_a_denial_reaches_the_question_that_asked(tmp_path, shape):
-    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     server._import_hook_chain()
     denied = lambda reply: "deny" in json.dumps(reply.get("result"))  # noqa: E731
     asks = [("git reset --hard", True), ("ls -la", False)]
@@ -68,7 +69,7 @@ def test_a_denial_reaches_the_question_that_asked(tmp_path, shape):
 
 @pytest.mark.spawns_process
 def test_more_questions_than_places_wait_their_turn_and_none_goes_cold(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, capture_output=True, **no_console_creationflags())
     server._import_hook_chain()
     monkeypatch.setattr(server, "_ANSWER_HERE_SECS", 45.0)  # the places are measured here, not the box's speed
     asks = [("git reset --hard", True), ("ls -la", False)] * 30

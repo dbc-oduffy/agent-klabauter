@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet.memo_draft import _memo_draft
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet.memo_list_outbox import (
     _MODE,
     _memo_list_outbox,
@@ -44,7 +45,7 @@ def _run(result):
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check, **no_console_creationflags(),
     )
 
@@ -66,7 +67,7 @@ def _base_draft_params(**overrides) -> dict:
     params = {
         "dry_run": False,
         "topic": "some-topic",
-        "to": "example-retrieval-repo-em",
+        "to": "project-rag-em",
         "title": "A draft memo",
         "kind": "fyi",
     }
@@ -158,7 +159,7 @@ class TestEnumeratesDrafts:
         candidate = result["candidates"][0]
         assert candidate["filename"] == "some-topic.md"
         assert candidate["topic"] == "some-topic"
-        assert candidate["to"] == '"example-retrieval-repo-em"'
+        assert candidate["to"] == '"project-rag-em"'
         assert candidate["status"] == "draft"
         assert candidate["summary"] == '"a summary"'
         assert candidate["kind"] == '"ask"'
@@ -228,7 +229,7 @@ class TestDualRootRead:
         legacy_outbox = sender / "state" / "memo-outbox"
         legacy_outbox.mkdir(parents=True)
         (legacy_outbox / "legacy-topic.md").write_text(
-            '---\ntitle: "legacy"\nto: "example-retrieval-repo-em"\nstatus: draft\n---\n\nbody\n',
+            '---\ntitle: "legacy"\nto: "project-rag-em"\nstatus: draft\n---\n\nbody\n',
             encoding="utf-8",
         )
 
@@ -244,7 +245,7 @@ class TestDualRootRead:
         legacy_outbox = sender / "state" / "memo-outbox"
         legacy_outbox.mkdir(parents=True)
         (legacy_outbox / "legacy-topic.md").write_text(
-            '---\ntitle: "legacy"\nto: "example-retrieval-repo-em"\nstatus: draft\n---\n\nbody\n',
+            '---\ntitle: "legacy"\nto: "project-rag-em"\nstatus: draft\n---\n\nbody\n',
             encoding="utf-8",
         )
 

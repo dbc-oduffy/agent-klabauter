@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm import breadcrumb, client, front_door, handover, pair_stop, skew, supervisor
+from coordinator_core.testing import git_setup
 from coordinator_core.warm.door import build as door_build
 
 _REPO = Path(__file__).resolve().parents[3]
@@ -39,7 +40,7 @@ _WRITERS = {
 def _git(root: Path, *args: str) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-    done = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, text=True, check=True,
+    done = git_setup.run(["git", *args], cwd=root, env=env, capture_output=True, text=True, check=True,
                           creationflags=_NO_WINDOW)
     return done.stdout
 

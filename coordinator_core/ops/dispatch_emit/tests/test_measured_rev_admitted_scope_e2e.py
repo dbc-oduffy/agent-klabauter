@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.plan_tasks_mutate  # noqa: F401 -- fires @register_op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, measured_rev as mr, run_withhold
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.plan_tasks_mutate import _handler as mutate_handler
@@ -49,7 +50,7 @@ status: draft
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
 
@@ -66,6 +67,9 @@ def repo(tmp_path: Path) -> Path:
     for rel in (ADMITTED, OTHER, DECLARED):
         (root / rel).write_text("v = 0\n", encoding="utf-8")
     (root / "state" / "warp" / RUN).mkdir(parents=True)
+    (root / "state" / "sizings").mkdir(parents=True)
+    (root / "state" / "sizings" / "s.yaml").write_text("estimate: S\n", encoding="utf-8")
+    (root / "state" / "warp" / RUN / "run.json").write_text('{"sizing_rel": "state/sizings/s.yaml"}', encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
     return root
@@ -76,6 +80,7 @@ def _admit(root: Path, task_id: str, path: str) -> None:
     task = {
         "id": task_id, "title": "Admit", "change_kind": "script-edit", "surface": path,
         "writes": [path], "queue_scope": "project", "deferred": False,
+        "body": f"Write {path}.",
     }
     out = asyncio.run(mutate_handler(
         {"verb": "add-task", "plan_path": str(root / "docs" / "plans" / "p.md"), "task": task, "admit_run_id": RUN},

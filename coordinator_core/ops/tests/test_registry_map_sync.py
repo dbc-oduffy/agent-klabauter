@@ -110,8 +110,7 @@ _MAPPED_OP_SUBPROCESS_SCRIPT = textwrap.dedent(
 
     # Sanctioned unstamped-dispatch caller (ipc.py :: allow_unstamped_dispatch):
     # this tree is a development clone with no engine build stamp, and the test is
-    # deliberate manual dispatch. Same carve-out benchmarks/catering_path_bench.py
-    # uses. Without it every dispatch below refuses with -32005 before reaching the
+    # deliberate manual dispatch. Without it every dispatch below refuses with -32005 before reaching the
     # targeted-import behaviour this test exists to prove.
     ipc.allow_unstamped_dispatch()
 
@@ -151,8 +150,7 @@ _UNMAPPED_OP_SUBPROCESS_SCRIPT = textwrap.dedent(
 
     # Sanctioned unstamped-dispatch caller (ipc.py :: allow_unstamped_dispatch):
     # this tree is a development clone with no engine build stamp, and the test is
-    # deliberate manual dispatch. Same carve-out benchmarks/catering_path_bench.py
-    # uses. Without it every dispatch below refuses with -32005 before reaching the
+    # deliberate manual dispatch. Without it every dispatch below refuses with -32005 before reaching the
     # targeted-import behaviour this test exists to prove.
     ipc.allow_unstamped_dispatch()
     from coordinator_core.ops import _registry_map

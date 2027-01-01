@@ -2,7 +2,7 @@
 
 import json
 
-from coordinator_core.usage.agent_usage import role_of, scan_run
+from coordinator_core.usage.agent_usage import own_agents, roll_up, role_of, scan_own, scan_run
 from pathlib import Path
 
 OPUS = "claude-opus-5-5-20260101"
@@ -141,12 +141,12 @@ def test_tool_calls_peak_context_and_same_file_reads(tmp_path: Path) -> None:
     assert row["max_same_file_reads"] == 2
 
 
-def test_rag_calls_counts_only_example_retrieval_repo_tools(tmp_path: Path) -> None:
+def test_rag_calls_counts_only_project_rag_tools(tmp_path: Path) -> None:
     lines = [
         _tool_msg("m1", "r1", [_tu("t1", "mcp__project-rag__project_symbol"), _tu("t2", "Read", "/a")],
                   _u(1, 1, 0, 0)),
         _tool_msg("m2", "r2", [_tu("t3", "mcp__project-rag__project_referencers"),
-                               _tu("t4", "mcp__other__example_retrieval_repo__x")], _u(1, 1, 0, 0)),
+                               _tu("t4", "mcp__other__project-rag__x")], _u(1, 1, 0, 0)),
     ]
     (tmp_path / "agent-a.jsonl").write_text(
         "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
@@ -360,6 +360,33 @@ def test_ue_calls_counts_addon_tools_and_engine_band_inputs(tmp_path: Path) -> N
     assert (row["rag_calls"], row["ue_calls"]) == (4, 3)
 
 
+def test_split_server_calls_count_as_code_index_calls(tmp_path: Path) -> None:
+    lines = [
+        _tool_msg("m1", "r1", [
+            {"type": "tool_use", "id": "a", "name": "mcp__this-repo__symbol", "input": {"name": "X"}},
+            {"type": "tool_use", "id": "b", "name": "mcp__reference-library__search", "input": {"source": "unreal"}},
+            {"type": "tool_use", "id": "c", "name": "mcp__reference-library__search", "input": {"source": "openusd"}},
+            {"type": "tool_use", "id": "d", "name": "mcp__github__search", "input": {"source": "unreal"}},
+        ], _u(1, 1, 0, 0)),
+        *({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "is_error": False, "content": '{"results": []}'}]}} for tid in "ab"),
+    ]
+    (tmp_path / "agent-s.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    _journal(tmp_path, [("s", "s")])
+    row = scan_run(str(tmp_path))["agents"][0]
+    assert (row["rag_calls"], row["rag_positions"], row["ue_calls"], row["rag_empty"]) == (3, [0, 1, 2], 1, 1)
+
+
+def test_unreal_addon_tools_count_as_engine_calls_on_any_server(tmp_path: Path) -> None:
+    blocks = [{"type": "tool_use", "id": name, "name": name, "input": {}} for name in (
+        "mcp__this-repo__project_engine_examples", "mcp__project-rag__project_cpp_symbol", "mcp__this-repo__symbol")]
+    (tmp_path / "agent-u.jsonl").write_text(
+        json.dumps(_tool_msg("m1", "r1", blocks, _u(1, 1, 0, 0))) + "\n", encoding="utf-8")
+    _journal(tmp_path, [("u", "u")])
+    row = scan_run(str(tmp_path))["agents"][0]
+    assert (row["rag_calls"], row["ue_calls"]) == (3, 2)
+
+
 def test_rag_uptake_ratio_none_without_searchers(tmp_path: Path) -> None:
     _agent(tmp_path, "a", [("m1", "r1", OPUS, _u(1, 1, 0, 0))])
     _journal(tmp_path, [("a", "a")])
@@ -371,6 +398,110 @@ def test_missing_transcript_zeroes_new_fields(tmp_path: Path) -> None:
     row = scan_run(str(tmp_path))["agents"][0]
     assert row["rag_calls"] == 0
     assert (row["tool_calls"], row["peak_context"], row["max_same_file_reads"]) == (0, 0, 0)
+
+
+RUN = "ask-20261222T100000-aaaaaa"
+OTHER = "ask-20261222T100000-bbbbbb"
+
+
+def _owned(run_dir, agent_id, prompt, tokens=10) -> None:
+    lines = [{"type": "user", "message": {"role": "user", "content": prompt}},
+             {"type": "assistant", "requestId": "r1",
+              "message": {"id": "m1", "model": OPUS, "usage": _u(tokens, 0, 0, 0)}}]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / f"agent-{agent_id}.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+
+def _phased(run_dir, agents, results=()) -> None:
+    lines = [{"type": "started", "agentId": a, "label": a, **({"phase": p} if p else {})}
+             for a, p in agents] + [{"type": "result", "agentId": a} for a in results]
+    (run_dir / "journal.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+
+def _staged(run_id) -> str:
+    return f"Read /x/state/warp/{run_id}/prompts/p-1.md"
+
+
+def test_two_runs_in_one_journal_are_counted_apart(tmp_path: Path) -> None:
+    _owned(tmp_path, "a1", _staged(RUN), 10)
+    _owned(tmp_path, "a2", "no path at all", 20)
+    _owned(tmp_path, "b1", _staged(OTHER), 40)
+    _phased(tmp_path, [("a1", "\u25b8 warp-ask"), ("b1", "\u25b8 warp-ask #2"), ("a2", "\u25b8 warp-ask")],
+            results=["a1"])
+    assert own_agents(str(tmp_path), RUN) == ([("a1", "a1"), ("a2", "a2")], 0)
+    scan = scan_own([tmp_path], RUN)
+    assert scan["run_total"]["total_tokens"] == 30
+    assert scan["unsettled"] == ["a2"] and scan["unattributed_agents"] == 0
+    assert scan_run(str(tmp_path))["run_total"]["total_tokens"] == 70
+
+
+def test_staged_prompt_path_beats_mentions_and_stops_reading(tmp_path: Path, monkeypatch) -> None:
+    noise = f" state/warp/{OTHER}/a.md scratch/warp/{OTHER}/b.md"
+    for aid in ("a", "b", "c"):
+        _owned(tmp_path, aid, _staged(RUN) + noise)
+    _phased(tmp_path, [(x, "\u25b8 warp-ask") for x in ("a", "b", "c")])
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: opened.append(str(p)) or real_open(p, *a, **k))
+    own, unowned = own_agents(str(tmp_path), RUN)
+    assert [a for a, _ in own] == ["a", "b", "c"] and unowned == 0
+    assert [p for p in opened if p.endswith(".jsonl") and "agent-" in p] == [str(tmp_path / "agent-a.jsonl")]
+
+
+def test_a_path_after_the_first_assistant_line_is_not_read(tmp_path: Path) -> None:
+    lines = [{"type": "user", "message": {"role": "user", "content": "hi"}},
+             {"type": "assistant", "message": {"content": _staged(RUN)}}]
+    (tmp_path / "agent-a.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    _phased(tmp_path, [("a", "")])
+    assert own_agents(str(tmp_path), RUN) == ([], 1)
+
+
+def test_group_without_staged_path_is_decided_by_vote_and_tie_is_unowned(tmp_path: Path) -> None:
+    mine, theirs = f"scratch/warp/{RUN}/terminal-commit-params.json", f"state/warp/{OTHER}/x"
+    _owned(tmp_path, "v1", mine)
+    _owned(tmp_path, "v2", mine)
+    _owned(tmp_path, "v3", theirs)
+    _phased(tmp_path, [("v1", ""), ("v2", ""), ("v3", "")])
+    assert [a for a, _ in own_agents(str(tmp_path), RUN)[0]] == ["v1", "v2", "v3"]
+    _phased(tmp_path, [("v1", ""), ("v3", "")])
+    assert own_agents(str(tmp_path), RUN) == ([], 2)
+    scan = scan_own([tmp_path], RUN)
+    assert scan["agents"] == [] and scan["unattributed_agents"] == 2
+
+
+def test_a_path_past_the_head_byte_cap_is_not_read(tmp_path: Path) -> None:
+    _owned(tmp_path, "a", "x" * 65536 + _staged(RUN))
+    _phased(tmp_path, [("a", "")])
+    assert own_agents(str(tmp_path), RUN) == ([], 1)
+
+
+def test_one_run_in_two_wf_dirs_with_a_windows_path(tmp_path: Path) -> None:
+    one, two = tmp_path / "wf_1", tmp_path / "wf_2"
+    _owned(one, "a", _staged(RUN), 10)
+    _owned(two, "b", f"C:\\x\\state\\warp\\{RUN}\\prompts\\p.md", 20)
+    _phased(one, [("a", "")])
+    _phased(two, [("b", ""), ("a", "")])
+    scan = scan_own([one, two], RUN)
+    assert [a["agent_id"] for a in scan["agents"]] == ["a", "b"]
+    assert scan["run_total"]["total_tokens"] == 30
+
+
+def test_wholly_unpriced_is_null_and_mixed_keeps_the_priced_part(tmp_path: Path) -> None:
+    _agent(tmp_path, "a", [("m1", "r1", "claude-mystery-9", _u(1_000, 0, 0, 0))])
+    _agent(tmp_path, "b", [("m1", "r1", OPUS, _u(1_000_000, 0, 0, 0))])
+    _journal(tmp_path, [("a", "work:1"), ("b", "verify:1")])
+    res = scan_run(str(tmp_path))
+    mystery = res["by_model"]["claude-mystery-9"]
+    assert mystery["usd"] is None and mystery["unpriced_tokens"] == 1_000
+    assert res["by_role"]["work"]["usd"] is None
+    assert res["by_role"]["verify"]["unpriced_tokens"] == 0
+    assert abs(res["run_total"]["usd"] - 4.0) < 1e-9 and res["run_total"]["unpriced_tokens"] == 1_000
+    alone = roll_up([res["agents"][0]])["run_total"]
+    assert alone["usd"] is None
+    assert roll_up([])["run_total"]["usd"] == 0.0
 
 
 def test_messages_and_session_cost_advance_agree(tmp_path: Path) -> None:

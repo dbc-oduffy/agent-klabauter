@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import reach_judge_land_measure
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_deadline
 from coordinator_core.ops.dispatch_emit.reach_claims import REACH_OWED, ReachClaim
 from coordinator_core.ops.dispatch_emit.reach_claims_tree import GREP_STEP, judge_reach_claims
@@ -40,7 +41,7 @@ _COMMON = "\n\ndef run(x):\n    return x\n\n\ndef main():\n    run(1)\n    retur
 
 
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

@@ -1,8 +1,8 @@
 """Doctor layer: per repo, the age of its latest SCIP gh release against the age of its live index.
 
 Visibility only: one fact per repo, never an imperative, never a broken status. Release age comes
-from example-retrieval-repo's health surface when it carries a `release_staleness` string for the repo
-(`<settings home>/example-retrieval-repo/corpus-state.json` -> `repos.<slug>.release_staleness`, used verbatim,
+from project-rag's health surface when it carries a `release_staleness` string for the repo
+(`<settings home>/project-rag/corpus-state.json` -> `repos.<slug>.release_staleness`, used verbatim,
 gh not called); otherwise one bounded `gh release list` against the repo's `repos.<slug>.publish_repo`
 registry key. gh absent, failing or slow degrades to `unknown`. Doctor is a cold-path surface; the
 gh calls run concurrently, each capped at GH_TIMEOUT_S, and never appear on an engine op hot path.
@@ -57,7 +57,7 @@ def publish_repos(registry: Dict[str, object]) -> Dict[str, str]:
 
 
 def health_release_staleness(rag_home: Path, slug: str) -> Optional[str]:
-    """example-retrieval-repo's own one-fact release-staleness string for `slug`, or None when it exposes none."""
+    """project-rag's own one-fact release-staleness string for `slug`, or None when it exposes none."""
     try:
         state = json.loads((rag_home / "corpus-state.json").read_text(encoding="utf-8"))
         value = state["repos"][slug]["release_staleness"]

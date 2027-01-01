@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.ceremony import commit_exec_bit
+from coordinator_core.testing import git_setup
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags
@@ -16,7 +17,7 @@ pytestmark = [
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
     , **no_console_creationflags())
     return result.stdout

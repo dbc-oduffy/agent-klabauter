@@ -27,9 +27,9 @@ class FinancialMetricSummary(BaseModel):
     content_key: str | None = Field(
         description=(
             "sha256 hex of the backing ledger claim's canonical body — the "
-            "projection-render join anchor (example-retrieval-repo fleet identity). "
-            "Nullable-present on the hosted contract; example-market-data-repo "
-            "enforces non-null producer-side per cgs-03."
+            "projection-render join anchor (the retrieval service's fleet identity). "
+            "Nullable-present on the hosted contract; the producer "
+            "enforces non-null on its side per cgs-03."
         )
     )
     taxonomy: str

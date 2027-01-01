@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit.landed_reconcile import reconcile_landed_detail
+from coordinator_core.testing import git_setup
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -28,7 +29,7 @@ _GATE = "  external_gates:\n    - requires: landed-work\n      cleared: false\n"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

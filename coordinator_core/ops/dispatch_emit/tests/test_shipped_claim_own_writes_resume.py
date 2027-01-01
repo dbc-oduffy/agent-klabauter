@@ -113,7 +113,7 @@ def test_land_run_backs_own_paths_with_no_other_run(repo, gate_map, shape):  # n
     out = prod._land(repo)
 
     assert out["committed"] is True, (out, gate_map.get("map"))
-    assert set(OWN) <= set(prod._tree(repo))
+    assert set(OWN) <= set(prod._tree(repo, out["sha"]))
     assert out["shipped_claims"]["unbacked"] == []
 
 
@@ -132,7 +132,7 @@ def test_land_run_backs_own_paths_a_landed_prior_run_still_declares(repo, gate_m
         "withhold source: gate_withheld <- withhold_reason (land_run peer_held)", _own_reasons(gate_map), out,
     )
     assert out["committed"] is True, (out, _own_reasons(gate_map))
-    assert set(OWN) <= set(prod._tree(repo))
+    assert set(OWN) <= set(prod._tree(repo, out["sha"]))
     assert out["shipped_claims"]["unbacked"] == []
 
 
@@ -158,7 +158,7 @@ def test_land_run_still_refuses_paths_a_live_foreign_run_holds(repo, gate_map, s
     # records it and no longer refuses. The foreign hold is kept by `_peer_held`, which keeps the paths
     # out of the commit and names them in `peer_held_left`.
     assert set(_own_reasons(gate_map).values()) == {"peer-held"}, gate_map["map"]
-    assert not set(OWN) & set(prod._tree(repo)), (out, prod._tree(repo))
+    assert not set(OWN) & set(prod._git(["ls-tree", "-r", "--name-only", "HEAD"], repo).split()), out
     assert {e["path"] for e in out["peer_held_left"]} == set(OWN), out
     assert set(OWN) <= prod._dirty(repo), prod._dirty(repo)
     assert len(out["shipped_claims"]["unbacked"]) == len(OWN), out["shipped_claims"]
@@ -173,7 +173,7 @@ def test_land_run_still_refuses_a_path_the_em_withheld(repo, gate_map):  # noqa:
     # 05218a081d: `shipped-claim-unbacked` is provenance, no longer a refusal; the EM's withhold is
     # kept by leaving the path out of the commit.
     assert OWN[0] in gate_map["map"] and gate_map["map"][OWN[0]] != HALT
-    assert OWN[0] not in prod._tree(repo), (out, prod._tree(repo))
+    assert OWN[0] not in prod._git(["ls-tree", "-r", "--name-only", "HEAD"], repo).split(), out
     assert OWN[0] in prod._dirty(repo)
     assert any(OWN[0] in a for a in out["shipped_claims"]["unbacked"]), out["shipped_claims"]
     assert {e["reason"] for e in out["provenance"]} == {SHIPPED_CLAIM_REFUSED}, out.get("provenance")
@@ -182,7 +182,7 @@ def test_land_run_still_refuses_a_path_the_em_withheld(repo, gate_map):  # noqa:
 def _terminal_params() -> dict:
     return {
         "script_path": "run.mjs", "incomplete_chunks": ["C9"], "inline_review": lh._REVIEWED,
-        "session_id": lh._SID, "ledger_verdict": lh._verdict({"essential": False}), "run_id": lh.RUN,
+        "session_id": lh._SID, "ledger_verdict": lh._verdict({"status": "met", "wired": True, "evidence": "verified"}), "run_id": lh.RUN,
     }
 
 

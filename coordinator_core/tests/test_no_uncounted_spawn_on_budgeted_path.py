@@ -310,6 +310,8 @@ pytestmark = pytest.mark.complete
 #: (verified: 0 newly-undeclared site keys), so `test_unenrolled_spawn_bearing_ops_are_declared_
 #: in_the_frozen_inventory` needed no new entries for them. 185 -> 145 enrolled rows.
 _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    # The falsifier runs in a detached job, launched out of the walk; its one site is the checkin bytes of the record.
+    "dispatch.record_falsifier": ("coordinator_core/ops/dispatch_emit/engine_falsifier.py", ("_handler",)),
     # Re-enrolled 2026-10-02. dispatch.emit: host-trailer read now parses the git config
     # files; its one remaining spawn (the batched check-ignore) is legitimized below.
     # postuse_advisory_dispatch: commit-landed check now compares the index to HEAD's tree spine.
@@ -384,7 +386,7 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/distill_scope.py",
         ("_handler",),
     ),
-    # Spawn-free: plans_completed reads the example-retrieval-repo view or scans plan frontmatter, no git (0987be), 2026-11-13.
+    # Spawn-free: plans_completed reads the project-rag view or scans plan frontmatter, no git (0987be), 2026-11-13.
     "changelog.daily_log": (
         "coordinator_core/ops/daily_log.py",
         ("_daily_log_handler",),
@@ -825,6 +827,13 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/dispatch_emit/reemit.py",
         ("_handler",),
     ),
+    # One reachable site, the `machine-local get` fallback in `_machine_local_get`, legitimized
+    # in `_LEGITIMIZED_SITES`.
+    "install.content_root_resolve": (
+        "coordinator_core/ops/content_root_resolve.py",
+        ("_content_root_resolve",),
+    ),
+    # Enrolled 2026-12-22: empty reachable spawn set.
     "codex.worker_root_readback": (
         "coordinator_core/ops/codex_worker_root_readback.py",
         ("_handler",),
@@ -889,6 +898,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "groupem.box_register": (
         "coordinator_core/ops/group_em_box_federation.py",
         ("_groupem_box_register",),
+    ),
+    "groupem.box_retire": (
+        "coordinator_core/ops/group_em_box_federation.py",
+        ("_groupem_box_retire",),
     ),
     "groupem.box_place": (
         "coordinator_core/ops/group_em_box_federation.py",
@@ -1052,22 +1065,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "app_session.teardown": (
         "coordinator_core/ops/app_session.py",
         ("_teardown",),
-    ),
-    "cartography.count_references": (
-        "coordinator_core/ops/cartography_edges.py",
-        ("_cartography_count_references",),
-    ),
-    "cartography.edges": (
-        "coordinator_core/ops/cartography_edges.py",
-        ("_cartography_edges",),
-    ),
-    "cartography.op_edges": (
-        "coordinator_core/ops/cartography_op_edges.py",
-        ("_cartography_op_edges",),
-    ),
-    "cartography.stack": (
-        "coordinator_core/ops/cartography_stack.py",
-        ("_cartography_stack",),
     ),
     "cartography.symbols": (
         "coordinator_core/ops/cartography_symbols.py",
@@ -1840,7 +1837,7 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "hooks.em_presubmit_advisory": ("coordinator_core/hooks/em_presubmit_advisory.py", ("_handler",)),
     "hooks.guard_corpus_first": ("coordinator_core/hooks/guard_corpus_first.py", ("_handler",)),
-    "hooks.example_retrieval_repo_abort_banner": ("coordinator_core/hooks/postuse_rag_abort_banner.py", ("_handler",)),
+    "hooks.project_rag_abort_banner": ("coordinator_core/hooks/postuse_rag_abort_banner.py", ("_handler",)),
     "hooks.preuse_python_thread_caps": ("coordinator_core/hooks/preuse_python_thread_caps.py", ("_handler",)),
     "hooks.userpromptexpansion_dispatch": (
         "coordinator_core/hooks/userpromptexpansion_dispatch.py",
@@ -2043,18 +2040,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/guard_hook_generation_self_probe.py",
         ("_handler",),
     ),
-    "hooks.guard_host_subagent_bash_ban": (
-        "coordinator_core/hooks/guard_host_subagent_bash_ban.py",
-        ("_handler",),
-    ),
-    "hooks.guard_host_subagent_bash_spawn_shapes": (
-        "coordinator_core/hooks/guard_host_subagent_bash_spawn_shapes.py",
-        ("_handler",),
-    ),
-    "hooks.guard_manufactured_blocker": (
-        "coordinator_core/hooks/guard_manufactured_blocker.py",
-        ("_handler",),
-    ),
     "hooks.guard_turn_intent": (
         "coordinator_core/hooks/guard_turn_intent.py",
         ("_handler",),
@@ -2065,14 +2050,6 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "hooks.guard_posix_invocation_doctrine_write": (
         "coordinator_core/hooks/guard_posix_invocation_doctrine_write.py",
-        ("_handler",),
-    ),
-    "hooks.guard_python_syntax_on_write": (
-        "coordinator_core/hooks/guard_python_syntax_on_write.py",
-        ("_handler",),
-    ),
-    "hooks.guard_repo_setup_claude_home_refusal": (
-        "coordinator_core/hooks/guard_repo_setup_claude_home_refusal.py",
         ("_handler",),
     ),
     "hooks.guard_test_tree_git_fixture_spawn": (
@@ -2311,6 +2288,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "box.root_inventory": (
         "coordinator_core/ops/box_root_inventory.py",
         ("root_inventory",),
+    ),
+    "box.scratch_inputs": (
+        "coordinator_core/ops/box_scratch_inputs.py",
+        ("scratch_inputs_op",),
     ),
     "codex_status.refresh": (
         "coordinator_core/ops/codex_status.py",
@@ -2606,18 +2587,37 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
     # per round, returning None (guards check every file) when it cannot determine the set.
     ("percolate.run", "coordinator_core/percolate/engine.py", "_unpublished", "git", 0): _Legitimation(
         counter=_GLOBAL_SUBPROCESS_RUN,
-        counted_by="coordinator_core/tests/test_no_uncounted_spawn_on_budgeted_path.py",
+        counted_by="coordinator_core/tests/test_no_uncounted_spawn_on_budgeted_path_agent_klabauter_corpus.py",
         executed="Measured under `test_percolate_unpublished_issues_exactly_one_git_status`: "
         "`subprocess.run` substituted around `engine._unpublished`, exactly one call, argv `git ... status`.",
     ),
+    # The content-root ladder's `machine-local get` fallback, taken only for a registry key the
+    # direct read misses: one start per key, two keys, memoized per process. Kept, not removed: the
+    # CLI resolves `repos.*` through rungs `registry_get` does not read.
+    ("install.content_root_resolve", "coordinator_core/_agent_klabauter_root.py", "_machine_local_get", "<dynamic>", 0):
+    _Legitimation(
+        counter=_GLOBAL_SUBPROCESS_RUN,
+        counted_by="coordinator_core/ops/tests/test_content_root_resolve.py",
+        executed="Measured 2026-12-22 under `test_the_op_starts_machine_local_once_per_unresolved_key` "
+        "(`assert keys == [...]`, two starts), with the registry read returning nothing.",
+    ),
     # distill.scope's coverage watermark: run_watermark.changed_since issues ONE `git diff
-    # --name-only <base>` per run when the example-retrieval-repo doc_files view is absent (d145e6, 2026-11-13).
+    # --name-only <base>` per run when the project-rag doc_files view is absent (d145e6, 2026-11-13).
     ("distill.scope", "coordinator_core/git/run.py", "run_git", "git", 0): _Legitimation(
         counter=_GLOBAL_SUBPROCESS_SPAWN,
-        counted_by="coordinator_core/tests/test_run_watermark_changed_since_spawn_count.py",
+        counted_by="coordinator_core/tests/test_run_watermark_changed_since_spawn_count_spawns.py",
         executed="Attributed by stack to run.py::run_git under "
         "`test_git_fallback_issues_exactly_one_spawn_for_many_changed_files` (`assert len(spawns) == 1` "
         "over three changed files, origin asserted run_git); first run asserted spawn-free.",
+    ),
+    # research.reground's code-lookup policy: ONE `git rev-parse --verify` of the pinned commit or HEAD, only when
+    # the repo's local settings name a mode or commit.
+    ("research.reground", "coordinator_core/git/run.py", "run_git", "git", 0): _Legitimation(
+        counter=_GLOBAL_SUBPROCESS_SPAWN,
+        counted_by="coordinator_core/ops/tests/test_research_reground.py",
+        executed="Attributed by stack to run.py::run_git under "
+        "`test_reground_resolves_the_code_lookup_commit_in_one_git_call` (`assert len(spawns) == spawned`, "
+        "one over fourteen digests; zero without the setting).",
     ),
     # runs.withheld_overlap's dirty probe: ONE pathspec-limited `git status --porcelain=v1 -z`, none for an empty path set.
     ("runs.withheld_overlap", "coordinator_core/git/run.py", "run_git", "git", 0): _Legitimation(
@@ -2626,6 +2626,26 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         executed="Attributed by stack to run.py::run_git under `test_clean_one_spawn_attributed` "
         "(`assert len(spawns) == 1`, origin run_git); the empty-path call asserted spawn-free.",
     ),
+    # Checkin bytes of a CRLF file no attribute governs: ONE `git config --list` when an include, a worktree config or
+    # the environment can decide core.autocrlf, ONE `git ls-files -s` for a split or v4 index; both kept per process
+    # until a file that decides them changes. None in a repo whose own config files settle it.
+    **{
+        (op, "coordinator_core/git/run.py", "run_git", "git", 0): _Legitimation(
+            counter=_GLOBAL_SUBPROCESS_SPAWN,
+            counted_by="coordinator_core/git/tests/test_checkin_bytes_like_git_add.py",
+            executed="Attributed by caller frame to run.py::run_git under "
+            "`test_a_setting_the_files_leave_open_is_asked_of_git_once` (`assert git_starts == [\"config\"]` over 49 "
+            f"files and four callers, {via} among them) and "
+            "`test_a_split_index_is_listed_by_git_once_until_it_changes` (`assert git_starts == [\"ls-files\"]`).",
+        )
+        for op, via in (
+            ("dispatch.commit_merge", "commit.checkin_form"),
+            ("dispatch.record_falsifier", "kept_work.checkin_form"),
+            ("execute_plan_assemble.l_plus_falsifier_gate", "kept_work.checkin_form"),
+            ("hooks.taskstop_launch_recorder", "grind_landing_select._checkin"),
+            ("hooks.workflow_step_dispatch", "grind_landing_select._checkin"),
+        )
+    },
     # The orientation hook's scratch-hygiene launch: the one detached Popen, taken at most once per
     # SCRATCH_TRIGGER_INTERVAL_SECS, behind the `_launch_scratch_hygiene` seam.
     ("hooks.project_orientation", "coordinator_core/hooks/project_orientation.py", "_launch_scratch_hygiene", "<dynamic>", 0):
@@ -2880,10 +2900,8 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         counter=_GLOBAL_SUBPROCESS_RUN,
         counted_by="coordinator_core/execute_plan_assemble/tests/"
         "test_close_out_l_plus_runs_falsifier.py",
-        executed="Measured 2026-10-25: attributed by caller frame to falsifier_run.py::"
-        "run_recorded_falsifier under `test_l_plus_close_spawns_the_falsifier_exactly_once` "
-        "(`assert len(spawns) == _L_PLUS_FALSIFIER_SPAWNS_PER_CLOSE`), and 0 at M under "
-        "`test_below_l_close_spawns_no_falsifier`.",
+        executed="Attributed by caller frame to falsifier_run.py::run_recorded_falsifier under "
+        "`test_the_falsifier_is_started_once_at_l_and_never_at_m` (exactly one start at L, none at M).",
     ),
     (
         "execute_plan_assemble.l_plus_falsifier_gate",
@@ -2900,9 +2918,8 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         "and the same test's global subprocess.run counter sees it.",
     ),
     # `memo.send` (2026-09-24, docs/plans/2026-09-12-memo-send-enrolled-in-the-composition-
-    # gate.md, C2). The receiver index fallback: a hookless `update-index` when the receiver's
-    # index is one `splice_index` refuses (v4), executed by
-    # `test_receiver_index_fallback_spawn_count_matches_budget_and_reaches_git_invoke`.
+    # gate.md, C2). Reachable by call graph only: delivery never writes the receiver's index, so the
+    # `update-index` fallback this row once counted no longer runs.
     (
         "memo.send",
         "coordinator_core/ops/ceremony/git_native.py",
@@ -2912,16 +2929,12 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
     ): _Legitimation(
         counter=_GLOBAL_SUBPROCESS_SPAWN,
         counted_by="coordinator_core/ops/fleet/tests/test_memo_send_whole_op_spawn_count.py",
-        executed="Attributed by stack to git_native.py::_git._invoke under "
-        "`test_receiver_index_fallback_spawn_count_matches_budget_and_reaches_git_invoke` "
-        "(`assert len(spawns) == budgeted`, budgeted read from the manifest's memo.send "
-        "`receiver_index_unspliceable`); the attribution is itself asserted on every run. "
-        "Natural precondition: the receiver's index at v4.",
+        executed="Never executed: `test_unspliceable_receiver_index_costs_no_spawn_and_is_left_byte_identical` "
+        "counts every spawn of a delivery to a receiver index at v4 and asserts the manifest's `receiver_index_unspliceable` (0), "
+        "so the first spawn from here fails it.",
     ),
-    # `run_git`'s ls-tree fallback reached via `commit_authored_new_file`'s `_head_entry_for`
-    # -> `git_state.head_blobs` route, on a PLANTED refusal precondition (`git_native.
-    # read_tree_spine` and `git_state.read_tree_spine` both monkeypatched to return `None`),
-    # executed by `test_unreadable_head_spine_refusal_spawn_count_matches_budget_and_reaches_run_git`.
+    # Reachable by call graph only: an unreadable upstream base tree is refused in process, without the
+    # `ls-tree` fallback this row once counted.
     (
         "memo.send",
         "coordinator_core/git/run.py",
@@ -2931,12 +2944,9 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
     ): _Legitimation(
         counter=_GLOBAL_SUBPROCESS_SPAWN,
         counted_by="coordinator_core/ops/fleet/tests/test_memo_send_whole_op_spawn_count.py",
-        executed="Measured 2026-09-24: attributed by stack to git/run.py::run_git under "
-        "`test_unreadable_head_spine_refusal_spawn_count_matches_budget_and_reaches_run_git` "
-        "(`assert len(spawns) == budgeted`, budgeted read from the manifest's memo.send "
-        "`head_spine_unreadable_refused`); the attribution is itself asserted on every run. "
-        "Planted precondition: both read_tree_spine bindings monkeypatched to None so "
-        "_head_entry_for falls to git_state.head_blobs and _commit_via_head_spine refuses loud.",
+        executed="Never executed: `test_unreadable_base_tree_refusal_costs_no_spawn` counts every spawn with "
+        "both read_tree_spine bindings patched to None and asserts the manifest's `head_spine_unreadable_refused` (0), so the "
+        "first spawn from here fails it.",
     ),
     # Third reachable site the plan's own census did not carry -- found by C1's fire-time
     # re-ask (step 0): the receiver repo's own `commit.gpgsign` set true (a NATURAL fixture
@@ -2973,35 +2983,6 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         "budget`, read from the manifest's dispatch.ask_stage `refire_base_blobs`); the "
         "attribution is itself asserted on every run. Planted precondition: a halted.json "
         "carrying the real HEAD as run_base_sha in the run's record dir.",
-    ),
-    (
-        "hooks.stop_dispatch",
-        "coordinator_core/git/run.py",
-        "run_git",
-        "git",
-        0,
-    ): _Legitimation(
-        counter=_GLOBAL_SUBPROCESS_SPAWN,
-        counted_by="coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py",
-        executed="Measured 2026-10-02: attributed by stack to git/run.py::run_git under "
-        "`test_stop_with_a_session_commit_spawns_exactly_the_budgeted_git_log` "
-        "(`assert len(spawns) == budget`, read from the manifest's hooks.stop_dispatch "
-        "`terminal_review_session_walk`); the attribution is itself asserted on every run.",
-    ),
-    # The freshness producer's one detached child, taken only when its throttle has expired.
-    (
-        "hooks.stop_dispatch",
-        "coordinator_core/hooks/stop_producers.py",
-        "_spawn_probes",
-        "<dynamic>",
-        0,
-    ): _Legitimation(
-        counter=_GLOBAL_SUBPROCESS_SPAWN,
-        counted_by="coordinator_core/hooks/tests/test_stop_dispatch_spawn_count.py",
-        executed="Measured 2026-12-23 under "
-        "`test_both_producers_due_adds_exactly_the_budgeted_detached_children` "
-        "(`subprocess.Popen` substituted; total asserted equal to the manifest's "
-        "`terminal_review_session_walk` + `detached_producer_children`, freshness child named).",
     ),
     (
         "dispatch.ask_stage",
@@ -3229,8 +3210,8 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         counter=_GLOBAL_SUBPROCESS_SPAWN,
         counted_by="coordinator_core/ops/dispatch_emit/tests/test_emit_spawn_count.py",
         executed="Measured 2026-10-02: attributed by stack to git/run.py::run_git under "
-        "`test_plan_route_spawns_exactly_the_budgeted_check_ignore` (`assert len(spawns) == "
-        "budget`, read from the manifest's dispatch.emit `plan_route_gitignore_filter`); the "
+        "`test_review_only_route_spawns_exactly_the_budgeted_terminal_pin` (`assert len(pin) == "
+        "budget`, read from the manifest's dispatch.emit `review_only_terminal_pin`); the "
         "attribution is itself asserted on every run.",
     ),
     (
@@ -3358,7 +3339,10 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
             *(
                 (op, "coordinator_core/git/run.py", "run_git", "git", _GLOBAL_SUBPROCESS_SPAWN,
                  "coordinator_core/git/tests/test_run_git_gc_auto_off_spawns.py")
-                for op in ("ask_spool.withdraw", "hooks.sessionstart_dispatch", "dispatch.paused_runs")
+                for op in (
+                    "ask_spool.withdraw", "hooks.sessionstart_dispatch", "dispatch.paused_runs",
+                    "research.reground",
+                )
             ),
         )
     },
@@ -3418,10 +3402,10 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
             ("hooks.submit_engine_ask", "coordinator_core/verify_coverage/coverage.py", "_run_sites",
              _GLOBAL_SUBPROCESS_SPAWN,
              "coordinator_core/verify_coverage/tests/test_coverage.py"),
-            ("hooks.submit_engine_ask", "coordinator_core/hooks/auto_push.py", "_run_git",
+            ("hooks.submit_engine_ask", "coordinator_core/git/push_policy.py", "_run_git",
              _GLOBAL_SUBPROCESS_RUN,
              "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
-            ("hooks.submit_engine_ask", "coordinator_core/hooks/auto_push.py", "_invoke_cockpit_publish",
+            ("hooks.submit_engine_ask", "coordinator_core/ops/push_outstanding.py", "_invoke_cockpit_publish",
              _GLOBAL_SUBPROCESS_RUN,
              "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
             ("hooks.submit_engine_ask", "coordinator_core/ops/ceremony/git_native.py", "_git._invoke",
@@ -3644,13 +3628,11 @@ _CLUSTER_D2_OPEN_ENTRYPOINTS: dict[str, tuple[str, str]] = {
 }
 _CLUSTER_D2_OPEN_ENTRYPOINTS__SUBJECT_CLASS = "op-name"
 
-#: The three cluster files this D2 disposition is scoped to -- matches the chunk's own `writes:`
-#: subject files (`coordinator_core/hooks/auto_push.py`,
-#: `coordinator_core/ops/ceremony/detached_spawn.py`,
+#: The cluster files this D2 disposition is scoped to
+#: (`coordinator_core/ops/ceremony/detached_spawn.py`,
 #: `coordinator_core/ops/ceremony/detached_render_commit.py`).
 _CLUSTER_D2_TARGET_FILES = frozenset(
     {
-        "coordinator_core/hooks/auto_push.py",
         "coordinator_core/ops/ceremony/detached_spawn.py",
         "coordinator_core/ops/ceremony/detached_render_commit.py",
     }
@@ -4354,7 +4336,6 @@ def test_cluster_d4_open_disposition_matches_live_measurement():
 _CLUSTER_D5_OPEN_ENTRYPOINTS: dict[str, tuple[str, str]] = {
     "cartography.chunk_table": ("coordinator_core/ops/cartography_chunk_table.py", "_cartography_chunk_table"),
     "cartography.file_index": ("coordinator_core/ops/cartography_file_index.py", "_cartography_file_index"),
-    "cartography.tree": ("coordinator_core/ops/cartography_tree.py", "_cartography_tree"),
     "changelog.compute_day_fields": ("coordinator_core/ops/changelog_ops.py", "_compute_day_fields_handler"),
     "changelog.inject_anchor": ("coordinator_core/ops/changelog_ops.py", "_inject_anchor_handler"),
     "crossrepo.closure_status": ("coordinator_core/ops/crossrepo_closure_status.py", "_handler"),
@@ -4371,7 +4352,6 @@ _CLUSTER_D5_OPEN_ENTRYPOINTS: dict[str, tuple[str, str]] = {
     "handoff.columns": ("coordinator_core/ops/handoff_columns_query.py", "_handler"),
     "handoff.scaffold_from_queue": ("coordinator_core/ops/queue_scaffold_baton.py", "_handler"),
     "hooks.cater_subagent_start": ("coordinator_core/hooks/cater_subagent_start.py", "_handler"),
-    "memo.fate_backfill": ("coordinator_core/ops/memo_fate_backfill.py", "_handler"),
     "repo_setup.validate_target_root": ("coordinator_core/ops/bootstrap_repo.py", "_validate_target_root_op"),
     "scratchpad.sweep": ("coordinator_core/ops/scratchpad_sweep.py", "_handler"),
     "sizings.summary": ("coordinator_core/ops/cockpit_sections_query.py", "_sizings_summary"),
@@ -4418,9 +4398,6 @@ _CLUSTER_D5_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
     ),
     "cartography.file_index": (
         ("coordinator_core/cartography/file_index.py", "list_untracked_files", "<dynamic>", 0),
-        ("coordinator_core/cartography/tree.py", "list_tracked_files", "<dynamic>", 0),
-    ),
-    "cartography.tree": (
         ("coordinator_core/cartography/tree.py", "list_tracked_files", "<dynamic>", 0),
     ),
     "changelog.compute_day_fields": (
@@ -4473,9 +4450,6 @@ _CLUSTER_D5_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
     #: removal, not a suppression — re-derived from the live tree, and the
     #: companion budget test named in this dict's own header still guards the leg.
     "hooks.cater_subagent_start": (),
-    "memo.fate_backfill": (
-        ("coordinator_core/distill/delete_guard.py", "_git_object_exists", "git", 0),
-    ),
     "repo_setup.validate_target_root": (
         ("coordinator_core/ops/bootstrap_repo.py", "_git._invoke", "<dynamic>", 0),
     ),
@@ -4559,9 +4533,10 @@ def test_cluster_d5_open_disposition_matches_live_measurement():
     # 33 -> 28 on 2026-12-09: `goal.append`, `goal.close_day`, `goal.close_day_apply`, `sizings.summary` and
     # `workflow_runs.list` no longer reach resolvers.py::resolve_coordinator_root.
     # 28 -> 30 on 2026-12-15: `workflow.fire_status` reaches `fire.py::_shim_plugin_dir` and `fire_workflow`.
-    assert total_pairs == 30, (
+    # 29 -> 28 on 2026-12-22: `memo.fate_backfill` deleted.
+    assert total_pairs == 28, (
         f"_CLUSTER_D5_OPEN_DISPOSITION now totals {total_pairs} (op, site) pairs, not the "
-        "30 measured 2026-12-15 after workflow.fire_status began reaching fire.py::_shim_plugin_dir and fire_workflow; 28 measured 2026-12-09 after the five resolve_coordinator_root rows emptied; 33 measured after ceremony.update_docs_scan retired; 34 measured after distill.scope went spawn-free; 35 measured 2026-11-09 after workflow.fire and workflow.fire_status stopped reaching _pid_alive; 37 measured 2026-10-28 after active_reference_guard_many joined the two distill rows; 35 measured 2026-10-24 after sizings.summary and workflow_runs.list registered; 33 measured 2026-10-22 after handoff.archive_transition stopped reaching its D5 site; 34 measured 2026-10-12 after f10d5c0233 put the batched files_citing prefetch on distill.apply_disposal and distill.assemble_disposal_manifest; 32 measured 2026-10-03 (see the comment above); 33 measured 2026-10-02 after handoff.columns' D5 site moved onto run_git; 34 left after changelog.upsert_reviewed and a since-retired completion op stopped reaching "
+        "28 measured 2026-12-22 after memo.fate_backfill was deleted; 29 measured 2026-12-22 after cartography.tree was gravestoned;30 measured 2026-12-15 after workflow.fire_status began reaching fire.py::_shim_plugin_dir and fire_workflow; 28 measured 2026-12-09 after the five resolve_coordinator_root rows emptied; 33 measured after ceremony.update_docs_scan retired; 34 measured after distill.scope went spawn-free; 35 measured 2026-11-09 after workflow.fire and workflow.fire_status stopped reaching _pid_alive; 37 measured 2026-10-28 after active_reference_guard_many joined the two distill rows; 35 measured 2026-10-24 after sizings.summary and workflow_runs.list registered; 33 measured 2026-10-22 after handoff.archive_transition stopped reaching its D5 site; 34 measured 2026-10-12 after f10d5c0233 put the batched files_citing prefetch on distill.apply_disposal and distill.assemble_disposal_manifest; 32 measured 2026-10-03 (see the comment above); 33 measured 2026-10-02 after handoff.columns' D5 site moved onto run_git; 34 left after changelog.upsert_reviewed and a since-retired completion op stopped reaching "
         "their D5 sites (was 38 after the 2026-08-30 rot sweep dropped handoff.reconcile_close_terminal's "
         "single pair -- the op is deleted from the tree and absent from ops/_registry_map.py, "
         "so its row could only ever read a missing file. 39 - 1 = 38. Update this constant "
@@ -6177,7 +6152,6 @@ _FROZEN_UNENROLLED_SPAWN_SITES: frozenset = frozenset(
         ("coordinator_core/ops/cascade_retract.py", "_run_git", "git", 0),
         ("coordinator_core/ops/changelog_ops.py", "_batch_resolve_commits", "git", 0),
         ("coordinator_core/ops/changelog_ops.py", "_get_hostname", "<dynamic>", 0),
-        ("coordinator_core/ops/changelog_ops.py", "_git_log_for_date", "git", 0),
         ("coordinator_core/ops/commit_anchors.py", "_read_meta_from_staged", "git", 0),
         ("coordinator_core/ops/commit_anchors.py", "_staged_files", "git", 0),
         ("coordinator_core/ops/completion_ops.py", "_canonicalize_stored_shas", "git", 0),
@@ -7811,16 +7785,6 @@ _NAMED_ARGV0_DISPOSITIONS_C: dict[tuple[str, str, str, int], str] = {
         "token in a changelog day's body, not one spawn per token."
     ),
     (
-        "coordinator_core/ops/changelog_ops.py",
-        "_git_log_for_date",
-        "git",
-        0,
-    ): (
-        "2026-08-23 exempt -- reachable from `changelog.append_day`'s own "
-        "`_append_day_handler` (direct call, line 703); one `git log` "
-        "call per day being appended, not one per commit."
-    ),
-    (
         "coordinator_core/ops/create_github_remote.py",
         "_gh",
         "gh",
@@ -8034,15 +7998,15 @@ def test_named_argv0_sites_in_tranche_c_are_dispositioned_on_their_own_terms():
         "reaches outside tranche c's own file scope:\n"
         + "\n".join(f"  {k}" for k in stale)
     )
-    assert len(_NAMED_ARGV0_DISPOSITIONS_C) == 21, (
+    assert len(_NAMED_ARGV0_DISPOSITIONS_C) == 20, (
         f"_NAMED_ARGV0_DISPOSITIONS_C carries "
-        f"{len(_NAMED_ARGV0_DISPOSITIONS_C)} entries, not the 21 "
+        f"{len(_NAMED_ARGV0_DISPOSITIONS_C)} entries, not the 20 "
         "still-frozen named-argv0 sites tranche c's own file list names "
         "now that C6 (2026-08-23) drained the 2 dead "
         "`_commit_delivered_memo` ordinals, C10 (2026-08-23) enrolled "
         "`memo.send`, draining its own remaining 5 sites out of "
         "_FROZEN_UNENROLLED_SPAWN_SITES, and the deleted "
-        "`ops/review_trail_write.py`'s 2 sites were drained. A count drift "
+        "`ops/review_trail_write.py`'s 2 sites and `_git_log_for_date` were drained. A count drift "
         "here means either "
         "a site was missed or one was double-counted."
     )
@@ -8241,9 +8205,12 @@ def _measure_static_spawn_counts(op_names, entrypoints) -> dict[str, int]:
 #: transcribed here without this file's own re-derivation, which is what these two entries are.
 #: Both pinned at their freshly measured 1.
 _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
-    "install.content_root_resolve": 1,
+    # ask_spool.serve: one piece of the ask-spool drain, in a call of its own. The sites are those `ask_spool.drain.run`
+    # reaches in the warm server's drain thread, which no op entrypoint covered: the mint, the launch, the sweeps, and the
+    # reach-only falsifier at the close (see dispatch.terminal_commit).
+    "ask_spool.serve": 21,
     # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "bug_blitz.submit": 22,
+    "bug_blitz.submit": 21,
     # Added 2026-12-14: measured reach-only static ceilings, `run_git` for checkpoint_candidate and
     # `run_git` plus `_git_lines` for provenance.verify.
     "dispatch.checkpoint_candidate": 1,
@@ -8264,8 +8231,11 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # (`_git` git, `_spawn_detached`, `remote_run` <dynamic>), all in that file.
     "agent_leg.remote_run": 4,
     "test_leg.remote_run": 4,
-    # update_docs.atlas_mechanical_report: one reachable git site, run_git, from
-    # architecture_survey.structure._file_index_need (one `git ls-files -z` per report).
+    # update_docs.atlas_mechanical_report: one reachable static site, run_git. At run time
+    # architecture_survey.structure spawns through it once per fetch for `git ls-files -z`
+    # (_file_index_need, only with a readable recorded atlas), plus once for `git rev-list --count`
+    # (_index_block) when the index door states a build stamp; a report that falls back from an
+    # unavailable rag fetches twice.
     "update_docs.atlas_mechanical_report": 1,
     # memo.redeliver: static reachable-site ceiling over run_git, git._invoke and
     # write_signed_commit_object; re-delivery of a stranded memo onto the upstream tip.
@@ -8274,7 +8244,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # leg's per-entry shell spawns are the counted carve-out, bounded by `_census_deadline`.
     "plan.mise_prep_probe": 1,
     # ceremony.plan_wiki_map (56c85f, 2026-11-13): two git sites in weekly_doc_files, the batched
-    # fallback taken only when no example-retrieval-repo doc_files view serves (`_git`, `_plan_texts`);
+    # fallback taken only when no project-rag doc_files view serves (`_git`, `_plan_texts`);
     # constant count per call, never per plan.
     "ceremony.plan_wiki_map": 2,
     # post_run.finish (f1d3c8, 2026-11-13): the one run_git site and the detached halt-resume spawn
@@ -8303,6 +8273,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "fleet.klabauter_freshness": 2,
     "handoff.human_gate_clear": 1,
     "plan.reapprove_mechanical_tags": 1,
+    # plan.record_landed: the shared run_git site (diff, log, ancestry); its spawn count is flat in
+    # the number of targets (test_plan_record_landed.py).
+    "plan.record_landed": 1,
     "session.landing_hold": 1,
     # No reachable site survives the walk; pinned so a future one is a named failure.
     "repo.setup": 0,
@@ -8319,7 +8292,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # `verify_coverage.coverage._run_sites` via the halted-run recompose and gate legs.
     # 20 -> 19, 2026-12-12: re-measured reach-only static ceiling.
     # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "engine_ask.submit": 22,
+    "engine_ask.submit": 21,
     # Enrolled 2026-08-30 (second reconciliation pass): both entered the live
     # registry mid-close from concurrent peer work, measured at their live
     # reachable-site counts.
@@ -8519,7 +8492,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 17 -> 16, 2026-12-12: re-measured reach-only static ceiling.
     # 16 -> 19, 2026-12-14: re-measured reach-only static ceiling.
     # 21 -> 22, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "workflow.fire": 22,
+    "workflow.fire": 21,
     "machine.hibernate": 4,
     # 4 -> 1, 2026-10-12: build_cache resolves its git facts once through `_git`; the
     # `find` argv, the `is_inside_work_tree` probe and the per-fact rev-parse spawns are gone.
@@ -8539,7 +8512,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # `subprocess.Popen` for any p4 argv0 and asserts `coordinator_core.p4`
     # never lands in `sys.modules`. Do not read this 5 as a git-only repo
     # paying for Perforce — it does not.
-    "push.outstanding": 6,
+    "push.outstanding": 5,
     "plan.suggest_completion_steps": 3,
     # 3 -> 4, 2026-10-13: the post-cut stamp reaches `git/run.py::run_git` (tag read).
     "release.cut_tag_and_publish": 4,
@@ -8597,7 +8570,6 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 2 -> 3, 2026-10-29: `rollback_check._git`, reach-only (`detect_rollback` stays False); where
     # executed 2 spawns, 156-188ms process (measured 2026-10-29).
     "research.close": 1,
-    "cartography.tree": 1,
     "ceremony.chunk_commits": 1,
     "ceremony.update_docs_worklist": 1,
     "changelog.compute_day_fields": 1,
@@ -8676,7 +8648,6 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "install.detect_python3_appx_stub": 1,
     # Reach-only static ceiling.
     "invoke.from_argv": 1,
-    "memo.fate_backfill": 1,
     "merge.quiet_activity_gate": 1,
     "percolate.check_inverse_drift": 1,
     "percolate.run_ci_smoke_check": 1,
@@ -8713,12 +8684,12 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
     # 12 -> 16, 2026-12-15: reach of `fire.py::_shim_plugin_dir` and `fire_workflow` (see _CLUSTER_D5_OPEN_DISPOSITION).
     # 18 -> 19, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "workflow.fire_status": 19,
+    "workflow.fire_status": 18,
     # `fire_wait` reaches `git/run.py::run_git` once, only after the record reads `exited` with no landing sha.
     # 1 -> 13, 2026-12-08: same `fire_status` reach (`wait._workflow_fire_wait` calls `fire_status`) plus `wait._commit_sha`.
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
     # 18 -> 19, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "workflow.fire_wait": 19,
+    "workflow.fire_wait": 18,
     # Newly live ops measured at their reachable-site counts when first pinned.
     "ci.run_commenting_sweep": 1,
     # close.background's legs run lazy imports and a detached launch the static walk does not
@@ -8755,7 +8726,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 12 -> 13, 2026-12-24: `ledger_stale_rerun._spawn_detached`, reached since fbf0d30af9e made
     # `terminal_commit_ledger._ledger_gate` call `land_run._rerun_stale_then_rejudge`. One detached, admission-gated
     # child per stale write set, only when every ledger failure is stale tests; a live child is reused.
-    "dispatch.terminal_commit": 13,
+    "dispatch.terminal_commit": 12,
     # Static reachability, not the runtime ceiling. A landing runs at most 2 spawns (the budget test's
     # per-shape ceilings): `git hash-object --stdin-paths` through run_git, only for a filter- or
     # attribute-pinned path `commit_paths` cannot hash in process, and the one detached close-job
@@ -8778,7 +8749,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # added reach is committed code, not the chain -- the halted-record commit/push leg, `clean_overlay_verify`
     # `reverify_on_mismatch`/`spawn_in_capped_job`, `ledger_stale_rerun`, `pyresolve.pytest_python`; reach-only.
     # 17 -> 16, 2026-12-12: re-measured reach-only static ceiling.
-    "dispatch.land_run": 18,
+    "dispatch.land_run": 17,
     # 1 -> 2, 2026-10-29: `detached_spawn.spawn_detached` via `halted_run._schedule_resume_build`,
     # a best-effort detached launch on a halt marker that carries a sizing; parent-side Popen
     # measured 0ms CPU / 2-5ms wall (2026-10-29), skipped under pytest, never waited on.
@@ -8803,12 +8774,12 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "fleet.delete_superseded_decisions": 8,
     "fleet.prune_closed_bugs": 3,
     "goal.kr2_two_repo_rate": 1,
-    "hooks.guard_terminal_review": 1,
     "hooks.guard_git_merge_dirty_tree": 1,
     "hooks.handoff_segment_inject": 2,
     "hooks.mise_autofire": 1,
     "hooks.pickup_autofire": 1,
-    "hooks.session_start_cloud_focus": 1,
+    # `start_unimatrix`: one detached start, only where a cloud door is named (test_unimatrix_starts_only_where_a_door_is_named).
+    "hooks.session_start_cloud_focus": 2,
     "hooks.session_start_repair_prepare_commit_msg_hook": 2,
     # 3 -> 4, 2026-10-29: `rollback_check._git`, reach-only (commit_paths leaves `detect_rollback`
     # False); where executed 2 spawns, 156-188ms process (measured 2026-10-29).
@@ -8817,7 +8788,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "hooks.subagent_zero_tool_use_detect": 1,
     # 10 -> 7, 2026-10-12: sweep_boot reaches build_cache; the same three sites left its reach.
     # 7 -> 8, 2026-11-21: the door build's runtime-sidecar engine-root read reaches `_agent_klabauter_root._machine_local_get`.
-    "hooks.sweep_boot": 8,
+    # 8 -> 9, 2026-12-22: the door install validates a set interpreter pin (`pyresolve._validate_interpreter`).
+    "hooks.sweep_boot": 9,
     # Raised 2->4 2026-11-13 (f1d3c8): the post_run.finish tail adds ceremony.commit_v2's run_git
     # and detached halt-resume spawn, one scoped commit per lessons run in place of the hand
     # commits of evidence files every lessons run needed.
@@ -8900,7 +8872,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "dispatch.close_plan_checkpoints": 1,
     # Enrolled 2026-12-13 at their measured reach-only static counts (each newly registered op).
     "dispatch.record_halted_run_effected": 2,
-    "hooks.example_retrieval_repo_detect": 1,
+    "hooks.project_rag_detect": 1,
     "hooks.session_start_group_em_autoenter": 1,
     # Plugin hook hosts: `foreign_hook_host._spawn`, at most one per root, none when it is up.
     "hooks.foreign_hook": 1,
@@ -8908,6 +8880,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # The script legs reach the same `_spawn` (at most one per lane, none when it is up) and `_direct`, which
     # only a guard whose host gave no answer runs.
     "hooks.plugin_leg_guard_family_stage_prompt_preamble": 2,
+    "hooks.plugin_leg_guard_python_syntax_on_write": 2,
     "hooks.plugin_leg_guard_runaway_spawn": 2,
     "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": 2,
     "hooks.plugin_leg_postuse_split_readme_autosync": 2,
@@ -8965,7 +8938,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 6 -> 11, 2026-12-09: reach-only recompose/gate/wired/coverage legs and the halted-record push chain.
     # 11 -> 13, 2026-12-14: re-measured reach-only static ceiling.
     # 15 -> 16, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "dispatch.resume_paused": 16,
+    "dispatch.resume_paused": 15,
     # Enrolled 2026-12-09: the stage preview reaches the compose/gate/coverage legs and `run_git`; reach-only static ceiling.
     "dispatch.stage_preview": 8,
     "dispatch.ship_hand_landed_batons": 1,
@@ -8976,7 +8949,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "groupem.job_ledger_local": 1,
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
     # 18 -> 19, 2026-12-24: reach-only `ledger_stale_rerun._spawn_detached`, see dispatch.terminal_commit.
-    "headless.execute": 19,
+    "headless.execute": 18,
     "push.restore_dirt_aside": 1,
     "push.state": 1,
     "research.promote_out": 1,
@@ -8990,6 +8963,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # (rev-parse, merge-base), so at most 4 git processes per call, each under run_git's local budget. An
     # EM-sent verdict on one register row; no hook or commit path calls the op.
     "ledger.post_serve_verdict": 1,
+    # One reachable git site: run_git, on the guard's refusal path.
+    "hooks.guard_engine_corpus_only": 1,
 }
 _STATIC_SPAWN_COUNT_PINS__SUBJECT_CLASS = "op-name"
 

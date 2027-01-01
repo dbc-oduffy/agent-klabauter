@@ -179,14 +179,14 @@ class RagStalenessSurveyTests(unittest.TestCase):
         fake_config = {
             "mcpServers": {
                 "project-rag": {
-                    "args": ["-m", "example_retrieval_repo.cli", "/some/project/root"]
+                    "args": ["-m", "project_rag.cli", "/some/project/root"]
                 }
             }
         }
         m = mock.mock_open(read_data=json.dumps(fake_config))
         with mock.patch.object(Path, "open", m):
             cli, root = _cli._resolve_project_rag_cli_and_root()
-        self.assertEqual(cli, "example_retrieval_repo.cli")
+        self.assertEqual(cli, "project_rag.cli")
         self.assertEqual(root, "/some/project/root")
 
     def test_resolve_project_rag_cli_and_root_finds_py_arg(self):

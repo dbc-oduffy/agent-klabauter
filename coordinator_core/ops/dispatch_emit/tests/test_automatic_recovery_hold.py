@@ -21,9 +21,15 @@ def test_hold_marker_present_and_removed(tmp_path):
     assert not automatic_recovery_held(tmp_path)
 
 
-def test_hold_marker_directory_does_not_hold(tmp_path):
+def test_a_hold_marker_that_is_not_a_readable_file_still_holds(tmp_path, monkeypatch):
     (tmp_path / ".coordinator-local" / "automatic-recovery.hold").mkdir(parents=True)
-    assert not automatic_recovery_held(tmp_path)
+    assert automatic_recovery_held(tmp_path)
+
+    def denied(self, **kwargs):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "stat", denied)
+    assert automatic_recovery_held(tmp_path / "elsewhere")
 
 
 def test_real_checkout_is_a_checkout(tmp_path):

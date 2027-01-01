@@ -1,4 +1,4 @@
-"""The review recovery re-measures detail-less reds, widens on in-repo scope and continues on no-progress to the cap."""
+"""The review recovery re-measures detail-less reds, stops a fix leg that makes no progress and never halts on an unmeasured red."""
 
 from __future__ import annotations
 
@@ -36,38 +36,12 @@ def test_a_detail_less_owned_red_that_is_green_on_remeasure_runs_no_fix_leg_and_
     assert out["halted"] is None
 
 
-def test_an_in_repo_scope_reply_widens_the_footprint_and_continues_to_a_second_leg():
-    out = _drive(
-        reverify=_red(_OWNED),
-        replies={
-            HALT_FIX_LABEL: [_scope("src/other.py"), _done(_OWN, "src/other.py")],
-            HALT_REVERIFY_LABEL: [_measured(_green())],
-        },
-    )
-
-    assert _labels(out).count(HALT_FIX_LABEL) == 2
-    assert out["halted"] is None
-
-
 def test_a_protected_needs_path_still_ends_as_scope_after_one_leg():
     out = _drive(reverify=_red(_OWNED), replies={HALT_FIX_LABEL: [_scope("state/x.yaml"), _scope("state/x.yaml")]})
 
     assert _labels(out) == [HALT_FIX_LABEL]
     sc = out["halted"]["self_correction"]
     assert sc["status"] == "scope" and sc["needs_paths"] == ["state/x.yaml"]
-
-
-def test_a_no_progress_first_round_runs_a_second_attempt_that_can_close_the_red():
-    out = _drive(
-        reverify=_red(_OWNED),
-        replies={
-            HALT_FIX_LABEL: [_done(_OWN), _done(_OWN)],
-            HALT_REVERIFY_LABEL: [_measured(_red(_OWNED)), _measured(_green())],
-        },
-    )
-
-    assert _labels(out).count(HALT_FIX_LABEL) == 2
-    assert out["halted"] is None
 
 
 def test_a_fix_leg_that_makes_no_progress_is_held_after_that_pass_and_halts_no_progress():

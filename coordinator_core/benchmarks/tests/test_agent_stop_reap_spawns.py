@@ -16,7 +16,7 @@ _WIN = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: Git Bas
 
 def test_spawn_counter_counts_only_inside_the_block() -> None:
     with bench.SpawnCounter() as sc:
-        subprocess.run([sys.executable, "-c", "pass"], check=True)
+        subprocess.run([sys.executable, "-c", "pass"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert sc.n == 1
-    subprocess.run([sys.executable, "-c", "pass"], check=True)
+    subprocess.run([sys.executable, "-c", "pass"], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert sc.n == 1

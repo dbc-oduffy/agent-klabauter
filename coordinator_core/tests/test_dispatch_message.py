@@ -273,7 +273,7 @@ def test_handler_raises_structural_error_returns_32001():
 
 def test_handler_raises_caller_facing_validation_returns_32602():
     """Handler raises CallerFacingValidationError → INVALID_PARAMS (-32602), message
-    preserved — B, cross-repo/inbox/2026-08-15-example-retrieval-repo-em-wsc-review-trail-skips-
+    preserved — B, cross-repo/inbox/2026-08-15-project-rag-em-wsc-review-trail-skips-
     silently.md. Contrasted with `test_handler_raises_returns_32603` above: a validator
     that already composed a caller-facing message (naming its own legal values) must not
     be collapsed into the same class-name-only INTERNAL_ERROR bucket an arbitrary,

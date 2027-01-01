@@ -20,6 +20,7 @@ from typing import Dict, List
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks import fixture_settings_home
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops.ceremony import commit_gates
@@ -41,7 +42,7 @@ PEER_FILE = "state/warp/ask-peer/halted.json"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(root), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     ).stdout

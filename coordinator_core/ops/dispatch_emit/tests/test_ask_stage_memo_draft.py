@@ -175,7 +175,7 @@ def _refused_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_short_handle_naming_one_live_peer_keeps_the_memo_row_dispatchable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _refused_unknown(monkeypatch)
-    monkeypatch.setattr(_PEERS, lambda: [MACHINE_A, "example-retrieval-repo-codex-rag-3.Machine-a"])
+    monkeypatch.setattr(_PEERS, lambda: [MACHINE_A, "project-rag-codex-rag-3.Machine-a"])
     reply = _stage(tmp_path, _plan(extra="  memo_to: machine-a-46\n"))
     assert {r["id"] for r in reply["rows"]} == {"C1", "M1"}
     assert reply["owed"] == []
@@ -193,7 +193,7 @@ def test_short_handle_with_the_box_suffix_resolves_on_that_box_only(monkeypatch:
 
 def test_ambiguous_short_handle_demotes_the_row_naming_every_candidate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _refused_unknown(monkeypatch)
-    other = "example-retrieval-repo-codex-machine-a-46.Mini"
+    other = "project-rag-codex-machine-a-46.Mini"
     monkeypatch.setattr(_PEERS, lambda: [MACHINE_A, other])
     reply = _stage(tmp_path, _plan(extra="  memo_to: machine-a-46\n"))
     assert [r["id"] for r in reply["rows"]] == ["C1"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import copy
 
 import pytest
@@ -105,6 +107,12 @@ def _script(monkeypatch) -> str:
     )
 
 
+def _expand_pool(script: str, text: str) -> str:
+    """`text` with each shared `_BBn` body block it names replaced by that block's declaration."""
+    pool = dict(re.findall(r"^const (_BB\d+) = (.*);$", script, re.M))
+    return re.sub(r"\b_BB\d+\b", lambda m: pool[m.group(0)], text)
+
+
 def _verdict_text_def(script: str) -> str:
     start = script.index("const _verdictText = () =>")
     return script[start : script.index("\n", start)]
@@ -116,7 +124,7 @@ def test_verify_prompt_carries_the_engine_clause_and_root_read(monkeypatch: pyte
     verify_end = script.index("label: 'verify'")
     verify = script[script.rindex("agent(", 0, verify_end) : verify_end]
     assert "_verdictText()" in verify
-    verdict = _verdict_text_def(script)
+    verdict = _expand_pool(script, _verdict_text_def(script))
     assert "engine-plane row" in verdict
     assert "root_read" in verdict
     assert "root_read" in str(ask_compose._LEDGER_CHECK_SCHEMA)
@@ -140,7 +148,7 @@ def test_the_folded_judge_carries_the_engine_clause_and_root_read(monkeypatch: p
     verify_end = script.index("label: 'verify'")
     verify = script[script.rindex("agent(", 0, verify_end) : verify_end]
     assert "_verdictText()" in verify
-    verdict = _verdict_text_def(script)
+    verdict = _expand_pool(script, _verdict_text_def(script))
     assert "engine-plane row" in verdict and "root_read" in verdict
     assert '"root_read"' in script[verify_end:].split("\n", 1)[0]
 

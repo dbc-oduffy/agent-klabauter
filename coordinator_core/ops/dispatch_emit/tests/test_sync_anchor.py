@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter.primitives import stamp_approved_body_sha
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import sync_anchor
 from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo, _seed_plan
@@ -51,7 +52,7 @@ status: ready
 
 
 def _git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True)
+    done = git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout.strip()
 
 

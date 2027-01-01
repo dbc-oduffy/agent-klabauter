@@ -66,14 +66,17 @@ def _emit_ask(repo: Path) -> dict:
 
 def _chain_params_from(script: str, repo: Path, run_id: str) -> dict:
     """The params the emitted script's own `_chain_emit_params_js` literal sends the chained `dispatch.emit`."""
-    start = script.index("{ ask: true, sizing_path: _sizingRel,")
+    # delivery shortens `_` names, so the three bindings are read off the literal itself
+    head = re.search(r"\{ ask: true, sizing_path: (\w+), session_id: (\w+), target_root: REPO_ROOT, chain_parent: (\w+),", script)
+    assert head, "the script carries no chained ask emit literal"
+    start = head.start()
     depth = 0
     for end in range(start, len(script)):
         depth += {"{": 1, "}": -1}.get(script[end], 0)
         if depth == 0:
             break
     literal = re.sub(r"\.\.\.\(.*?\? \{.*?\} : \{\}\)", "", script[start : end + 1])
-    env = {"_sizingRel": REL, "_SESSION_ID": "11111111-2222-3333-4444-555555555555", "REPO_ROOT": str(repo), "_runId": run_id}
+    env = {head[1]: REL, head[2]: "11111111-2222-3333-4444-555555555555", "REPO_ROOT": str(repo), head[3]: run_id}
     params: dict = {}
     for key, raw in re.findall(r"(\w+): ([^,{}]+?)(?:,|\s*\}|$)", literal.strip()):
         raw = raw.strip()
@@ -87,7 +90,7 @@ def _product_files(repo: Path) -> set:
 
 
 def _manifests(repo: Path) -> list:
-    return sorted((repo / "state" / "warp").rglob("manifest.json"))
+    return sorted((repo / "state" / "warp").glob("*/manifest.json"))  # run manifests, not staged-prompt ones
 
 
 def _halt(repo: Path, run_id: str) -> None:

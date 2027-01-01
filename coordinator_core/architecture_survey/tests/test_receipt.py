@@ -72,6 +72,45 @@ def test_behind_index_named_in_findings():
     assert "behind, 4 behind HEAD" in out and "not-clean" in out
 
 
+def _unmeasured():
+    s = _structure()
+    s["index"] = {"commit": None, "commits_behind": None, "state": "unmeasured",
+                  "dropped_paths": None, "unindexed": None, "reason": "door-pending: waited 20s"}
+    return s
+
+
+def test_unmeasured_index_is_named_with_its_reason_and_not_clean():
+    out = _render(structure=_unmeasured())
+    assert "Index commit unmeasured: door-pending: waited 20s" in out
+    assert "Dropped paths unmeasured; unindexed unmeasured" in out
+    assert "not-clean" in out and "behind HEAD" not in out
+
+
+def test_measured_index_with_null_paths_prints_unmeasured_with_reason():
+    s = _structure()
+    s["index"].update(dropped_paths=None, reason="no door states it")
+    out = _render(structure=s)
+    assert "Dropped paths unmeasured; unindexed 1: no door states it" in out
+
+
+def test_uncovered_system_map_is_unmeasured_and_orphans_fall_back_to_file_index():
+    s = _structure()
+    s["systems"] = []
+    s["needs"]["system-map"] = {**NEED, "covered": False, "reason": "door-reply-shortened"}
+    s["needs"]["file-index"] = {**NEED, "payload": [{"path": "a.py", "system": "a"}]}
+    out = _render(structure=s)
+    assert "Structure: systems unmeasured: door-reply-shortened" in out and "0 systems; 0 files" not in out
+    assert "Orphan pages: zz.md" in out
+
+
+def test_no_orphan_named_when_neither_system_map_nor_file_index_is_covered():
+    s = _structure()
+    s["systems"] = []
+    for name in ("system-map", "file-index"):
+        s["needs"][name] = {**NEED, "covered": False, "reason": "gap"}
+    assert "Orphan pages" not in _render(structure=s)
+
+
 def test_dropping_a_decision_raises():
     with pytest.raises(ValueError, match="clarity"):
         _render(decisions=_rows(skip=("clarity",)))

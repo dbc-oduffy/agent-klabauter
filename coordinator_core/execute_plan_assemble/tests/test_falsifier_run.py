@@ -71,3 +71,37 @@ def test_unlaunchable_command_is_never_a_pass(tmp_path: Path) -> None:
     )
     assert obs.ran is False
     assert obs.passed is None
+
+
+def test_a_timeout_does_not_wait_for_a_grandchild_holding_the_output(tmp_path: Path) -> None:
+    import time
+
+    (tmp_path / "spawn.py").write_text(
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'])\n"
+        "time.sleep(6)\n",
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    obs = run_recorded_falsifier("run `python spawn.py`", repo_root=tmp_path, timeout_s=0.5)
+    assert obs.ran is False and "timed out" in obs.output
+    assert time.monotonic() - started < 4
+
+
+def test_output_keeps_only_the_tail(tmp_path: Path) -> None:
+    obs = run_recorded_falsifier(
+        "run `python -c \"print('x' * 50000); print('END')\"`", repo_root=tmp_path, timeout_s=30
+    )
+    assert len(obs.output) <= 4000 and obs.output.rstrip().endswith("END")
+
+
+def test_windows_backslashes_stay_path_separators(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core.execute_plan_assemble import falsifier_run
+
+    monkeypatch.setattr(falsifier_run, "os", SimpleNamespace(name="nt", SEEK_END=2))
+    how = "`python -m pytest tests\\test_a.py -k \"a b\"`"
+    assert falsifier_run.command_argv(how) == ["python", "-m", "pytest", "tests\\test_a.py", "-k", "a b"]
+    monkeypatch.setattr(falsifier_run, "os", SimpleNamespace(name="posix", SEEK_END=2))
+    assert falsifier_run.command_argv("`printf a\\ b`") == ["printf", "a b"]

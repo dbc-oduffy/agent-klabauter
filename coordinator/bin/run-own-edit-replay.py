@@ -19,25 +19,6 @@ import sys
 from pathlib import Path
 from typing import Iterator
 
-import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import ensure_engine_on_path  # noqa: E402
-
-ensure_engine_on_path(__file__)
-
-from coordinator_core.bash_guards._shell_write_projection import shell_writes  # noqa: E402
-from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints  # noqa: E402
-from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir  # noqa: E402
-from coordinator_core.ops.dispatch_emit.land_run import _hunk_blocks  # noqa: E402
-from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (  # noqa: E402
-    SOURCE_JOURNAL,
-    Union,
-    UnionEntry,
-    _own_line_rewords,
-    unheld_additions,
-)
-from coordinator_core.ops.dispatch_emit.resume_gate import _owners  # noqa: E402
-from coordinator_core.write_guards.record_run_own_edit import _fragments, _relative, inplace_edit_paths  # noqa: E402
-
 DEFAULT_SINCE = "2026-12-19"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _INLINE_RUN_RE = re.compile(r"applies (\S+?)\.review-wave-bookkeeping")
@@ -45,6 +26,30 @@ _LANDED_RE = re.compile(r"record_halted_run_landed: (\S+) landed at ([0-9a-f]{7,
 _INLINE_SCRIPT_RE = re.compile(r"\b(?:python3?|py|node|pwsh|powershell|ruby|perl)\b[^\n]*?(?:<<|\s-c\s|\s-Command\s)")
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
 _SHELL_TOOLS = ("Bash", "PowerShell")
+
+
+def _bootstrap() -> None:
+    """Put the engine on sys.path and bind the landing helpers the replay judges with."""
+    global SOURCE_JOURNAL, Union, UnionEntry, _fragments, _hunk_blocks, _own_line_rewords, _owners, _relative
+    global inplace_edit_paths, own_edit_journal, read_run_stage, record_dir, run_write_prints, shell_writes, unheld_additions
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
+
+    from coordinator_core.bash_guards._shell_write_projection import shell_writes
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.ops.dispatch_emit.land_run import _hunk_blocks
+    from coordinator_core.ops.dispatch_emit.refire_own_delta_union import (
+        SOURCE_JOURNAL,
+        Union,
+        UnionEntry,
+        _own_line_rewords,
+        unheld_additions,
+    )
+    from coordinator_core.ops.dispatch_emit.resume_gate import _owners
+    from coordinator_core.write_guards.record_run_own_edit import _fragments, _relative, inplace_edit_paths
 
 
 def _git(root: Path, args: list, data: bytes | None = None) -> bytes:
@@ -355,6 +360,7 @@ def render(result: dict) -> str:
 
 
 def main(argv: list | None = None) -> int:
+    _bootstrap()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--since", default=DEFAULT_SINCE)
     parser.add_argument("--repo-root", default=".")

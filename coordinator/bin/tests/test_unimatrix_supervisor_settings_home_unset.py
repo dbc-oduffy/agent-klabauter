@@ -148,5 +148,6 @@ def test_an_in_process_fault_is_a_local_fault_not_ssh_255(bridge, bare_home, mon
     assert r.transport == "none"
     send(bridge)
     rows = [json.loads(l) for l in (bare_home / "unimatrix" / "deliveries.jsonl").read_text().splitlines()]
-    assert rows and all("255" not in json.dumps(r) for r in rows)
+    clock = ("ts", "at")
+    assert rows and all("255" not in json.dumps({k: v for k, v in r.items() if k not in clock}) for r in rows)
     assert any(bridge.LOCAL_FAULT in json.dumps(r) for r in rows)

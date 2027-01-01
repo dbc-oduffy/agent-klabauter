@@ -1,6 +1,7 @@
 """Exact-equality spawn count for the census python-target check in `plan.prep_gate` and
-`plan.stamp_prepped`: every python census target is resolved by ONE batched `git ls-files`
-however many entries name one. The figure is read from the budget manifest, never chosen here.
+`plan.stamp_prepped`: every python census target is resolved from the index in process, and an
+index that cannot be read costs ONE batched `git ls-files` however many entries name one. The
+in-process figure is read from the budget manifest, never chosen here.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.ops import plan_prep_gate, plan_stamp_prepped
 
@@ -46,7 +48,7 @@ def _budget(op: str) -> int:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -69,10 +71,8 @@ def _fixture(root: Path) -> Path:
     return root / ".git"
 
 
-def _assert_one_ls_files(spawns, op: str) -> None:
+def _assert_budgeted_spawns(spawns, op: str) -> None:
     assert len(spawns) == _budget(op), [s.argv for s in spawns]
-    assert [s.origin for s in spawns] == ["run_git"] * len(spawns)
-    assert all("ls-files" in s.argv for s in spawns), [s.argv for s in spawns]
 
 
 def test_prep_gate_spawns_exactly_the_budgeted_ls_files(tmp_path, monkeypatch):
@@ -80,11 +80,27 @@ def test_prep_gate_spawns_exactly_the_budgeted_ls_files(tmp_path, monkeypatch):
     with _count_spawns_attributed(monkeypatch) as spawns:
         result = plan_prep_gate._handler({"plan": REL}, common)
     assert "error" not in result, result
-    _assert_one_ls_files(spawns, "plan.prep_gate")
+    _assert_budgeted_spawns(spawns, "plan.prep_gate")
 
 
 def test_stamp_prepped_spawns_exactly_the_budgeted_ls_files(tmp_path, monkeypatch):
     common = _fixture(tmp_path)
     with _count_spawns_attributed(monkeypatch) as spawns:
         plan_stamp_prepped._handler({"plan": REL, "by": "test-session-01"}, common)
-    _assert_one_ls_files(spawns, "plan.stamp_prepped")
+    _assert_budgeted_spawns(spawns, "plan.stamp_prepped")
+
+
+def test_unreadable_index_costs_one_batched_ls_files(tmp_path, monkeypatch) -> None:
+    from coordinator_core.git import git_state
+
+    common = _fixture(tmp_path)
+
+    def _unreadable(*_args, **_kwargs) -> None:
+        raise OSError("unreadable index")
+
+    monkeypatch.setattr(git_state, "read_index_paths", _unreadable)
+    with _count_spawns_attributed(monkeypatch) as spawns:
+        result = plan_prep_gate._handler({"plan": REL}, common)
+    assert "error" not in result, result
+    assert [s.origin for s in spawns] == ["run_git"], [s.argv for s in spawns]
+    assert "ls-files" in spawns[0].argv

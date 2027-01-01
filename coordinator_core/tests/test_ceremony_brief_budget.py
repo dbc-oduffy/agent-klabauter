@@ -19,17 +19,10 @@ measurement primitive's own docstring below for why, and why a bare
 `sys.addaudithook` 'open' listener, which is the one interception point all
 three Python-level open call shapes route through in C).
 
-EXTENDS the census plan's C5 line-count mechanism
-(`coordinator_core/op_census/line_count.py`) — same shape, not a parallel
-invention: a frozen high-water per axis per op, measured now (post-fix,
-after C2/C3/C8-C11/C13 landed), and a REFUSAL (never a silent pass or a
-degrade) when a later measurement exceeds it. This module does not import
-`line_count.py` — its `LineCountDistribution`/`RatchetOutcome` dataclasses
-are typed for the line-count axis specifically (module_count/total_lines/
-over_bar_count) and do not fit a per-op, two-axis shape — but it reuses the
-identical POLICY: shrink-or-hold is free, growth past the frozen figure is
-a hard refusal, and bumping the frozen constant is a deliberate, reasoned
-code edit, never an automatic or silent one.
+Each axis per op has a frozen high-water, and a later measurement above it is a
+REFUSAL (never a silent pass or a degrade): shrink-or-hold is free, growth past
+the frozen figure is a hard refusal, and bumping the frozen constant is a
+deliberate, reasoned code edit, never an automatic or silent one.
 
 Process time is measured via `time.process_time()` deltas around each op's
 in-process `brief()` call — per CLAUDE.md's own brightline doctrine ("process
@@ -58,9 +51,6 @@ Negative-spec — do NOT "fix" while reading this module:
       names, no more, no fewer. A fourth ceremony assembler earning this
       same regrowth-ratchet treatment is a future chunk's decision, not an
       automatic consequence of this file existing.
-    - This module does NOT touch `coordinator_core/op_census/line_count.py`
-      — C14's own writes scope is this file alone; growing that module is
-      out of scope here.
 
 Spec backlink: state/dispatch-briefs/2026-08-21-rebuild-the-three-ceremony-assemblers/C14.md
 """
@@ -271,8 +261,7 @@ def test_open_audit_primitive_catches_what_builtins_open_patch_misses(tmp_path):
 class RatchetError(Exception):
     """Raised when a ceremony assembler's measured process time or open
     count has grown past its frozen high-water — a REFUSAL, never a silent
-    pass or a degrade (mirrors `op_census.line_count.RatchetError`'s own
-    contract). Bumping the frozen constant below is a deliberate, reasoned
+    pass or a degrade. Bumping the frozen constant below is a deliberate, reasoned
     edit to this module, not an automatic consequence of a failing run."""
 
 

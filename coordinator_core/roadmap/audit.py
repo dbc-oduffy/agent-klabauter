@@ -1336,7 +1336,7 @@ def _plan_declared_write_set(
     there to separate, and they are indistinguishable from
     `declared_anything` alone — both leave it false. Reported against a live
     run on `fifa-substrate-coverage-2026-09-12`
-    (example-retrieval-repo-ue-addon-em, 2026-09-12), where a `status: landed` plan
+    (project-rag-ue-addon-em, 2026-09-12), where a `status: landed` plan
     carrying five rows and nine paths was announced as declaring no writes at
     all. Excluding its rows was right; describing it as silent was not, and a
     reader who trusts that line concludes a plan never said what it writes

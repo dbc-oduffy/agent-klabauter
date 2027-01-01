@@ -20,7 +20,7 @@ Left: ~45-60 ms of renames and the one `update-index` spawn (~30 ms child CPU, w
 in-process `splice_index` at 300 ms because it hashes every spliced file). Archive leg now
 ~140-200 ms, combined ~265-360 ms over 16 runs.
 
-Spike note (baseline at 793f147e7c, `terminal_sizing_drain_budget.py --baseline`, seeded 701
+Spike note (baseline at 793f147e7c, seeded 701
 movable / 194 forward-plan-not-terminal / 2016 run records; process time, never wall clock, 15.6 ms
 clock granularity; cProfile on the same corpus):
   fleet.archive_terminal_sizings  ~1400-1560 ms, 6 spawns (preview then act-with-ids).

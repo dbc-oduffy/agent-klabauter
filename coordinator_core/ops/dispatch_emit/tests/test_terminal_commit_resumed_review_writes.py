@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import review_edits, terminal_commit
+from coordinator_core.ops.dispatch_emit import land_run, review_edits, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RECORD_DIR_ROOT,
@@ -31,7 +32,7 @@ _REVIEWED = {**reviewed(), "fixes": 1}
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -99,6 +100,16 @@ def test_without_the_key_the_edit_window_is_the_current_runs(repo, monkeypatch):
     calls = _capture(monkeypatch)
     _run(repo, dict(_REVIEWED))
     assert calls == [(SELF, RESUMED_STARTED)]
+
+
+@pytest.mark.parametrize("module", [terminal_commit, land_run])
+def test_a_resume_under_the_same_id_keeps_the_runs_first_start(repo, module):
+    stage = repo / RECORD_DIR_ROOT / HALTED / "run-stage.json"
+    _write(stage, json.dumps({"started_at": "1970-01-01T00:08:20Z"}))
+    assert module._review_since(repo, HALTED, {}) == 500.0
+
+    _write(stage, json.dumps({"started_at": "1970-01-01T00:33:20Z"}))
+    assert module._review_since(repo, HALTED, {}) == HALTED_STARTED
 
 
 def test_an_unknown_or_unsafe_resumed_run_id_falls_back(repo):

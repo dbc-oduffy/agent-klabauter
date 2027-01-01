@@ -1239,8 +1239,8 @@ def test_no_probe_spawn_carries_a_hand_typed_timeout():
 
 
 def test_p5_p6_p6s_retired_no_probe_body_or_manifest_entry():
-    """coordinator_whoami is RETIRED (scripts/setup.py: "no provisioning step
-    creates it"), so P-5/P-6/P-6s (the import + envelope probes) and the
+    """coordinator_whoami is RETIRED (no provisioning step
+    creates it), so P-5/P-6/P-6s (the import + envelope probes) and the
     coordinator_whoami.machine registry-read are retired alongside it —
     permanent false REDs whose printed remedy (bin/ensure-coordinator-venv.sh)
     had already been deleted. See
@@ -1294,6 +1294,16 @@ def test_p22_driver_without_its_checker_is_inconclusive(tmp_path):
 
 
 # --- wall bound (git/run.py::_wall_bound): a slow healthy probe child is answered, a hung one is "hung" ---
+
+
+@pytest.mark.parametrize("server, named", [
+    ("project-rag", False), ("this-repo", False), ("reference-library", False), ("other", True)])
+def test_p7_accepts_any_server_the_project_rag_plugin_registers(tmp_path, server, named):
+    home = tmp_path / ".claude"
+    home.mkdir()
+    (home / "settings.json").write_text('{"enabledPlugins": {"project-rag@project-rag": true}}', encoding="utf-8")
+    (tmp_path / ".claude.json").write_text('{"mcpServers": {"%s": {}}}' % server, encoding="utf-8")
+    assert [n.id for n in S.probe_p7(home) if 'expects mcpServers["project-rag"]' in n.message] == (["P-7"] if named else [])
 
 
 def _swap_probe_child(monkeypatch, code: str) -> None:

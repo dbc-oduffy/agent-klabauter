@@ -202,7 +202,7 @@ def _wrap_run() -> None:
 
 
 def _wrap_open() -> None:
-    """Count a live-pipe script the host serves, as `run` does; with the host off `Popen` counts it."""
+    """Count a live-pipe script the host serves, as `run` does; `Popen` counts one that `open` starts itself."""
     original = node_host.NodeHost.open
     if getattr(original, "_node_starts", False):
         return
@@ -211,7 +211,7 @@ def _wrap_open() -> None:
     def open_counted(self, argv, **kwargs) -> object:
         child = original(self, argv, **kwargs)
         recorder = _recorder
-        if recorder is not None and recorder.mode is None:
+        if recorder is not None and recorder.mode is None and not isinstance(child, _POPEN):
             recorder.served += 1
             recorder.script()
         return child

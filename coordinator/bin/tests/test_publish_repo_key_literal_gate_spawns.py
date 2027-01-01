@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -47,8 +48,8 @@ def _git_source(tmp_path: Path, tracked: "dict[str, str]") -> Path:
     for rel, text in tracked.items():
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_text(text, encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(src)], check=True)
-    subprocess.run(["git", "-C", str(src), "add", "--", *tracked], check=True)
+    git_setup.run(["git", "init", "-q", str(src)], check=True)
+    git_setup.run(["git", "-C", str(src), "add", "--", *tracked], check=True)
     return src
 
 

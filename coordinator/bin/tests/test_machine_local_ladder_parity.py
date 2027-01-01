@@ -75,10 +75,10 @@ def _resolve_doe_templates_bin_dir() -> Path:
     try:
         root = coordinator_registry.content_root()
     except Exception as exc:  # coordinator_registry._DoeUnresolvable, etc.
-        pytest.skip(f"coordinator-content-repo root unresolvable via coordinator_registry.content_root(): {exc}")
+        pytest.skip(f"coordinator-content-repo root unresolvable via coordinator_registry.content_root(): {exc}", allow_module_level=True)
     p = Path(root) / "coordinator" / "templates" / "bin"
     if not p.is_dir():
-        pytest.skip(f"resolved DoE root has no coordinator/templates/bin/ at {p}; skipping ladder-parity check")
+        pytest.skip(f"resolved DoE root has no coordinator/templates/bin/ at {p}; skipping ladder-parity check", allow_module_level=True)
     return p
 
 

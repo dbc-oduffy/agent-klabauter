@@ -866,7 +866,7 @@ def _emit_progress(message: str) -> None:
     so a long directive is indistinguishable from a hang from outside the
     process — an operator watching a zero-byte stream for ten minutes has
     every incentive to kill a ceremony that is merely slow. Cross-repo
-    memo, example-retrieval-repo-em, 2026-08-15 ("why EMs don't cap the wsc
+    memo, project-rag-em, 2026-08-15 ("why EMs don't cap the wsc
     ceremony", Finding 3).
 
     Written to `sys.stderr` (never stdout — the report JSON owns stdout)

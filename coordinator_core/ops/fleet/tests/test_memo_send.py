@@ -55,6 +55,7 @@ from coordinator_core.ops.fleet.memo_send import (
     _memo_send,
     _validate_send_params,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -65,7 +66,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 # ---------------------------------------------------------------------------
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check,
         **no_console_creationflags(),
     )
@@ -162,7 +163,7 @@ def _make_claude_home(tmp_path: Path, receiver_repos: dict[str, Path]) -> Path:
 
 def _write_draft(
     sender_repo: Path, topic: str, *,
-    to: str = "example-retrieval-repo-em", title: str = "A test memo",
+    to: str = "project-rag-em", title: str = "A test memo",
     summary: str = "a one-line summary", kind: str = "fyi",
     sent_by: str = "d218a65c-2c5b-472e-879c-ae9ed1747030",
     body: str = "Body prose.\n",
@@ -202,7 +203,7 @@ def _write_draft(
 # resolution memo.send depends on (Finding 2).
 def _write_new_root_draft(
     sender_repo: Path, topic: str, *,
-    to: str = "example-retrieval-repo-em", title: str = "A test memo",
+    to: str = "project-rag-em", title: str = "A test memo",
     summary: str = "a one-line summary", kind: str = "fyi",
     sent_by: str = "d218a65c-2c5b-472e-879c-ae9ed1747030",
     body: str = "Body prose.\n",
@@ -300,7 +301,7 @@ class TestMissingDraft:
         outbox = sender_repo / "state" / "memo-outbox"
         outbox.mkdir(parents=True)
         (outbox / "bad-topic.md").write_text(
-            '---\ntitle: "x"\nto: "example-retrieval-repo-em"\n---\n\nbody\n',
+            '---\ntitle: "x"\nto: "project-rag-em"\n---\n\nbody\n',
             encoding="utf-8",
         )
         result = _memo_send({"dry_run": False, "topic": "bad-topic"}, repo_root=sender_repo)
@@ -320,7 +321,7 @@ class TestMissingDraft:
             '---\n'
             'title: "Four items from one incident"\n'
             'from: "agent-klabauter-em"\n'
-            'to: "example-retrieval-repo-em"\n'
+            'to: "project-rag-em"\n'
             'kind: "ask"\n'
             'summary: "Four items, ranked by cost."\n'
             '---\n\n'
@@ -427,7 +428,7 @@ class TestEndToEndDelivery:
         sha = result["acted"][0]["delivery_commit_sha"]
         assert _git(receiver_repo, "rev-parse", "refs/heads/work/test/2026-11-16").stdout.decode().strip() == sha
         subject = _git(sender_repo, "log", "-1", "--format=%s").stdout.decode("utf-8").strip()
-        assert subject == "memo.send: landed-topic delivered to example-retrieval-repo-em"
+        assert subject == "memo.send: landed-topic delivered to project-rag-em"
 
     def test_fresh_send_behind_tracking_materializes_and_names_delivered(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sender_repo = _make_sender_git_repo(tmp_path)
@@ -442,7 +443,7 @@ class TestEndToEndDelivery:
         assert result["acted"][0]["delivery_outcome"] == "delivered"
         assert len(list((receiver_repo / "cross-repo" / "inbox").glob("*pinned-topic.md"))) == 1
         subject = _git(sender_repo, "log", "-1", "--format=%s").stdout.decode("utf-8").strip()
-        assert subject == "memo.send: pinned-topic delivered to example-retrieval-repo-em"
+        assert subject == "memo.send: pinned-topic delivered to project-rag-em"
 
     def test_happy_path_three_writes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sender_repo = _make_sender_git_repo(tmp_path)
@@ -495,7 +496,7 @@ class TestEndToEndDelivery:
         rows = _read_sent_records(sender_repo)
         assert len(rows) == 1
         assert rows[0]["topic"] == "happy-topic"
-        assert rows[0]["to"] == "example-retrieval-repo-em"
+        assert rows[0]["to"] == "project-rag-em"
         assert rows[0]["kind"] == "fyi"
         assert rows[0]["delivery_commit_sha"]
         assert rows[0]["sent_by"] == "d218a65c-2c5b-472e-879c-ae9ed1747030"
@@ -578,7 +579,7 @@ class TestEndToEndDelivery:
             "---\n"
             'title: "x"\n'
             'from: "agent-klabauter-engine"\n'
-            'to: "example-retrieval-repo-em"\n'
+            'to: "project-rag-em"\n'
             "created: 2026-08-25\n"
             "status: draft\n"
             "delivery_mode: receiver-repo\n"
@@ -1516,7 +1517,7 @@ class TestSendWritesOneSentRecord:
 
         row = json.loads(records[0].read_text(encoding="utf-8"))
         assert row["topic"] == "record-topic"
-        assert row["to"] == "example-retrieval-repo-em"
+        assert row["to"] == "project-rag-em"
         assert row["delivery_commit_sha"] == acted["delivery_commit_sha"]
         assert set(row) == set(memo_send_module._ledger_row(
             topic="t", to="x", kind="fyi", summary="s", delivered_to="d",
@@ -1576,7 +1577,7 @@ class TestIndexLockOnReceiptIsNotAFailedSend:
     By that line the receiver commit, the delivered file and the ledger row have
     all landed. So the caller reads total failure for a send that fully
     succeeded, and the honest response to an internal error -- retry -- DOUBLE
-    DELIVERS. Example-retrieval-repo-em reported exactly this shape.
+    DELIVERS. project-rag-em reported exactly this shape.
 
     The module's ordering guarantee already names the correct outcome: "an
     uncredited delivery is merely untidy". This asserts the op reports it that
@@ -1729,14 +1730,14 @@ class TestCheckDeliveriesSweep:
         _write_sent_records(sender_repo, [
             {
                 "sent_at": "2026-09-09T13:00:00Z",
-                "to": "example-retrieval-repo-em",
+                "to": "project-rag-em",
                 "topic": "landed-one",
                 "delivery_commit_sha": real_sha,
                 "delivery_branch": "refs/heads/main",
             },
             {
                 "sent_at": "2026-09-09T13:00:10Z",
-                "to": "example-retrieval-repo-em",
+                "to": "project-rag-em",
                 "topic": "lost-one",
                 "delivery_commit_sha": gone_sha,
                 "delivery_branch": "refs/heads/main",
@@ -1799,7 +1800,7 @@ class TestCheckDeliveriesSweep:
         real_sha = _receiver_head_sha(receiver_repo)
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "pre-branch-field",
             "delivery_commit_sha": real_sha,
             # no delivery_branch key at all — predates C4
@@ -1856,7 +1857,7 @@ class TestCheckDeliveriesPresenceAndAnchor:
 
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "present-in-inbox",
             "delivery_commit_sha": gone_sha,
             "delivered_to": f"cross-repo/inbox/{filename}",
@@ -1883,7 +1884,7 @@ class TestCheckDeliveriesPresenceAndAnchor:
 
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "present-in-archive",
             "delivery_commit_sha": gone_sha,
             "delivered_to": f"cross-repo/inbox/{filename}",
@@ -1910,7 +1911,7 @@ class TestCheckDeliveriesPresenceAndAnchor:
 
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "restorable-one",
             "delivery_commit_sha": sha,
             "delivered_to": f"cross-repo/inbox/{filename}",
@@ -1941,7 +1942,7 @@ class TestCheckDeliveriesPresenceAndAnchor:
 
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "disposed-one",
             "delivery_commit_sha": sha,
             "delivered_to": f"cross-repo/inbox/{filename}",
@@ -1969,7 +1970,7 @@ class TestCheckDeliveriesPresenceAndAnchor:
 
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "pre-a2-fallback",
             "delivery_commit_sha": real_sha,
             "delivered_to": f"cross-repo/inbox/{filename}",
@@ -1995,7 +1996,7 @@ class TestCheckDeliveriesPresenceAndAnchor:
 
         _write_sent_records(sender_repo, [{
             "sent_at": "2026-09-09T13:00:00Z",
-            "to": "example-retrieval-repo-em",
+            "to": "project-rag-em",
             "topic": "truly-gone",
             "delivery_commit_sha": gone_sha,
             "delivered_to": f"cross-repo/inbox/{filename}",

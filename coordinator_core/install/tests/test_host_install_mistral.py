@@ -148,6 +148,17 @@ def _file(tmp_path: Path) -> Path:
     return tmp_path / ".vibe" / "config.toml"
 
 
+NAMES = ("this-repo", "reference-library")
+
+
+def _urls(doc: dict) -> dict:
+    return {e["name"]: e["url"] for e in doc["mcp_servers"]}
+
+
+def _entries(base: str, names=NAMES) -> str:
+    return "".join(f'[[mcp_servers]]\nname = "{n}"\ntransport = "streamable-http"\nurl = "{base}/{n}"\n' for n in names)
+
+
 def test_fresh_home_writes_the_managed_block(tmp_path: Path) -> None:
     r = him.apply(tmp_path, _env(tmp_path))
     assert r.mcp == him.MCP_WRITTEN
@@ -155,8 +166,8 @@ def test_fresh_home_writes_the_managed_block(tmp_path: Path) -> None:
     text = _file(tmp_path).read_text()
     assert text.startswith(him.BLOCK_BEGIN) and text.rstrip("\n").endswith(him.BLOCK_END)
     doc = tomllib.loads(text)
-    servers = [e for e in doc["mcp_servers"] if e["name"] == "project-rag"]
-    assert servers == [{"name": "project-rag", "transport": "streamable-http", "url": "http://127.0.0.1:8767/mcp"}]
+    assert doc["mcp_servers"] == [
+        {"name": n, "transport": "streamable-http", "url": f"http://127.0.0.1:8767/mcp/{n}"} for n in NAMES]
 
 
 def test_foreign_content_is_kept_byte_for_byte(tmp_path: Path) -> None:
@@ -170,7 +181,7 @@ def test_foreign_content_is_kept_byte_for_byte(tmp_path: Path) -> None:
     doc = tomllib.loads(got.decode())
     assert doc["active_model"] == "mistral-large-4"
     names = [e["name"] for e in doc["mcp_servers"]]
-    assert names == ["other", "project-rag"]
+    assert names == ["other", *NAMES]
 
 
 def test_rerun_is_byte_identical(tmp_path: Path) -> None:
@@ -187,8 +198,29 @@ def test_check_mode_writes_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / ".vibe").exists()
 
 
-def test_foreign_example_retrieval_repo_same_url_is_present(tmp_path: Path) -> None:
-    pre = f"[[mcp_servers]]\nname = \"example-retrieval-repo\"\ntransport = \"streamable-http\"\nurl = \"{him.expected_url({})}\"\n".encode()
+def test_block_of_the_single_server_is_rewritten_in_place(tmp_path: Path) -> None:
+    _file(tmp_path).parent.mkdir()
+    _file(tmp_path).write_text(
+        '# mine\n# >>> coordinator-managed mcp_servers project-rag >>>\n[[mcp_servers]]\nname = "project-rag"\n'
+        'transport = "streamable-http"\nurl = "http://127.0.0.1:8767/mcp"\n'
+        "# <<< coordinator-managed mcp_servers project-rag <<<\n[tail]\nk = 1\n")
+    assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
+    text = _file(tmp_path).read_text()
+    assert text == f"# mine\n{him.render_block(him.expected_url({}))}[tail]\nk = 1\n"
+    assert _urls(tomllib.loads(text)) == {n: f"http://127.0.0.1:8767/mcp/{n}" for n in NAMES}
+
+
+def test_foreign_project_rag_entry_stays_beside_the_new_block_with_a_note(tmp_path: Path) -> None:
+    pre = '[[mcp_servers]]\nname = "project-rag"\nurl = "http://127.0.0.1:9999/mcp"\n'
+    _file(tmp_path).parent.mkdir()
+    _file(tmp_path).write_text(pre)
+    r = him.apply(tmp_path, _env(tmp_path))
+    assert r.mcp == him.MCP_WRITTEN and any("project-rag entry left in place" in n for n in r.notes)
+    assert _file(tmp_path).read_text() == f"{pre}\n{him.render_block(him.expected_url({}))}"
+
+
+def test_foreign_entries_with_the_same_urls_are_present(tmp_path: Path) -> None:
+    pre = _entries(him.expected_url({})).encode()
     _file(tmp_path).parent.mkdir()
     _file(tmp_path).write_bytes(pre)
     r = him.apply(tmp_path, _env(tmp_path))
@@ -196,8 +228,10 @@ def test_foreign_example_retrieval_repo_same_url_is_present(tmp_path: Path) -> N
     assert _file(tmp_path).read_bytes() == pre
 
 
-def test_foreign_example_retrieval_repo_different_url_is_drift_and_never_overwritten(tmp_path: Path) -> None:
-    pre = b'[[mcp_servers]]\nname = "project-rag"\nurl = "http://127.0.0.1:9999/mcp"\n'
+@pytest.mark.parametrize("pre", [
+    _entries("http://127.0.0.1:9999/mcp"), _entries("http://127.0.0.1:8767/mcp", ("this-repo",))])
+def test_foreign_entries_that_differ_are_drift_and_never_overwritten(tmp_path: Path, pre: str) -> None:
+    pre = pre.encode()
     _file(tmp_path).parent.mkdir()
     _file(tmp_path).write_bytes(pre)
     r = him.apply(tmp_path, _env(tmp_path))
@@ -213,13 +247,13 @@ def test_existing_managed_block_with_a_stale_url_is_rewritten_in_place(tmp_path:
     got = _file(tmp_path).read_bytes()
     assert b"8769" in got and b"8768" not in got
     doc = tomllib.loads(got.decode())
-    assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == him.expected_url({"PROJECT_RAG_HTTP_PORT": "8769"})
+    assert _urls(doc) == {n: f"http://127.0.0.1:8769/mcp/{n}" for n in NAMES}
 
 
 def test_managed_block_coexisting_with_a_foreign_entry_is_reported_and_left(tmp_path: Path) -> None:
     text = (
-        f"{him.BLOCK_BEGIN}\n[[mcp_servers]]\nname = \"example-retrieval-repo\"\nurl = \"http://127.0.0.1:8767/mcp\"\n{him.BLOCK_END}\n"
-        f"[[mcp_servers]]\nname = \"example-retrieval-repo\"\nurl = \"http://127.0.0.1:9999/mcp\"\n"
+        him.render_block(him.expected_url({}))
+        + "[[mcp_servers]]\nname = \"this-repo\"\nurl = \"http://127.0.0.1:9999/mcp\"\n"
     )
     _file(tmp_path).parent.mkdir()
     _file(tmp_path).write_text(text)
@@ -257,7 +291,7 @@ def test_url_env_override(tmp_path: Path) -> None:
     r = him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_HOST="10.0.0.5", PROJECT_RAG_HTTP_PORT="9001"))
     assert r.mcp == him.MCP_WRITTEN
     doc = tomllib.loads(_file(tmp_path).read_text())
-    assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == "http://10.0.0.5:9001/mcp"
+    assert _urls(doc) == {n: f"http://10.0.0.5:9001/mcp/{n}" for n in NAMES}
 
 
 def test_missing_trailing_newline_still_parses(tmp_path: Path) -> None:
@@ -267,7 +301,7 @@ def test_missing_trailing_newline_still_parses(tmp_path: Path) -> None:
     assert r.mcp == him.MCP_WRITTEN
     doc = tomllib.loads(_file(tmp_path).read_text())
     assert doc["other"] == {"x": 1}
-    assert str(doc["mcp_servers"][0]["name"]) == "project-rag"
+    assert [e["name"] for e in doc["mcp_servers"]] == list(NAMES)
 
 
 def test_mutation_switch_refuses_the_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -61,7 +61,7 @@ def test_an_eviction_lands_no_ignored_path_and_names_each(halted_py):
     assert not {p for p in landed if p.endswith("evicted.json") or "/withheld-blobs/" in p}, landed
     excluded = set(out["ignored_excluded"])
     assert f"{RUN_DIR}/evicted.json" in excluded
-    assert any("/withheld-blobs/" in p for p in excluded)
+    assert any((halted_py / RUN_DIR / "withheld-blobs").iterdir()), "the evicted bytes were not kept on disk"
     assert excluded.isdisjoint(landed)
     assert f"{RUN_DIR}/halted.json" in landed
 

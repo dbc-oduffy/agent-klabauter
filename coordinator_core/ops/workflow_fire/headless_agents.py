@@ -21,7 +21,8 @@ import jsonschema
 
 from coordinator_core import tenant_priority
 from coordinator_core.session import worker_pointers
-from coordinator_core._settings_home import settings_home_child_env
+from coordinator_core._settings_home import settings_home, settings_home_child_env
+from coordinator_core.ambient_tool_path import augmented_path
 from coordinator_core.agent_pipe.contract import PAYMENT_PATTERN as _PAYMENT_PATTERN
 from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import (
@@ -32,10 +33,11 @@ from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 from coordinator_core.codex_runner.review import _unattended_env
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
-from coordinator_core.ops.dispatch_emit import repo_gate_env
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, repo_opts_out
+from coordinator_core.ops.dispatch_emit import code_lookup, repo_gate_env
+from coordinator_core.ops.workflow_fire.rag_tools import (
+    CLAUDE_WORKER_RAG_TOOLS, CLAUDE_WORKER_SPLIT_TOOLS, RAG_DENY_RULES, WITHHELD, repo_opts_out)
 from coordinator_core.ops.workflow_fire.receipt import carry_fire_token
-from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
+from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, served_tools, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
 
@@ -53,6 +55,27 @@ WINDOWS_PROMPT_PREFIX = (
     'Do not wrap a command in cmd.exe /c, use POSIX parameter expansion, or add literal backslash-escaped quotes. '
     'Use Python or native PowerShell for file operations. Preserve all operation arguments and JSON payloads.\n\n'
 )
+
+
+def _claude_rag_grant(prompt: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`(allowed, disallowed)` code-index grant for a claude worker given `prompt`.
+
+    A marked prompt names every repo-reaching tool as disallowed: a permissive permission mode would
+    otherwise let an ungranted one through. It also disallows the shell commands that run project-rag.
+    Its grant is empty on a box that serves only the servers project-rag is split into.
+    """
+    if code_lookup.marked_commit(prompt) is None:
+        return served_tools((*CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS)), ()
+
+    # invariant: no PreToolUse guard judges this route's arguments, so it grants only tools safe with any argument;
+    # every reference-library tool needs its `source` judged.
+
+    def qualified(names: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(f"mcp__project-rag__{name}" for name in names)
+
+    engine_only = qualified(code_lookup.ENGINE_ONLY_TOOLS)
+    return (tuple(tool for tool in served_tools((*engine_only, *CLAUDE_WORKER_SPLIT_TOOLS)) if tool in engine_only),
+            qualified(code_lookup.REPO_REACHING_TOOLS) + code_lookup.SHELL_DENY_RULES)
 
 
 def _host_os_name() -> str:
@@ -305,7 +328,7 @@ def clamp_max_length(value: Any, schema: Any, *, _fallback_anchor: str = "") -> 
     300+ character decision prose (fires 554b79/fe2a19a5, ca61ef, d40c3159).
     Coerces string/aliased `{item, anchor}` items using the enclosing sidecar/plan
     path as fallback anchor, slices arrays/objects with `maxItems`/`maxProperties`,
-    and truncates over-long strings to `maxLength`.
+    and truncates over-long strings to `maxLength`. A tally (integer, minimum 0) given as "none" is 0.
     """
     if isinstance(value, dict) and isinstance(schema, dict):
         anchor = _fallback_anchor
@@ -381,6 +404,8 @@ def clamp_max_length(value: Any, schema: Any, *, _fallback_anchor: str = "") -> 
             if "anchor" in props:
                 coerced["anchor"] = _fallback_anchor
             return clamp_max_length(coerced, schema, _fallback_anchor=_fallback_anchor)
+        if schema.get("type") == "integer" and schema.get("minimum") == 0 and value.strip().lower() == "none":
+            return 0  # a tally that starts at 0: "none" can only be none of them
         cap = schema.get("maxLength")
         if isinstance(cap, int) and 0 < cap < len(value):
             value = value[:cap - 3].rstrip() + "..." if cap >= 3 else value[:cap]
@@ -871,24 +896,32 @@ def run_agent(
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
     elif backend == "claude":
-        executable = shutil.which("claude", path=env.get("PATH"))
+        # trap: the plugin's hooks name `hook-run` bare; without this directory the worker runs unguarded, silently.
+        env["PATH"] = augmented_path(env, candidates=[str(settings_home() / "bin")])
+        executable = shutil.which("claude", path=env["PATH"])
         if not executable:
             raise AgentFailed("claude executable unavailable")
         for key in ("USER", "LOGNAME"):
             if key not in env and os.environ.get(key):
                 env[key] = os.environ[key]
         withheld = repo_opts_out(repo_root)
-        if withheld or options.get("mcpServers") == []:
-            # An explicit empty set: no example-retrieval-repo grant, and strict mode with no config loads no server.
+        allowed, disallowed = (), ()
+        if not withheld and options.get("mcpServers") != []:
+            allowed, disallowed = _claude_rag_grant(prompt)
+        if not allowed:
+            # external-constraint: strict mode with no config loads no server.
+            marked = code_lookup.marked_commit(prompt) is not None
+            denied = RAG_DENY_RULES if withheld else code_lookup.SHELL_DENY_RULES if marked else ()
             argv = [executable, "-p", *_CLAUDE_STREAM,
-                    *(("--disallowedTools", *RAG_DENY_RULES) if withheld else ()), "--strict-mcp-config"]
+                    *(("--disallowedTools", *denied) if denied else ()), "--strict-mcp-config"]
         else:
             try:
-                mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
+                mcp_config = servers_for(allowed, artifact_dir)
             except WorkerMcpConfigRefused as exc:
                 raise AgentFailed(str(exc)) from exc
-            argv = [executable, "-p", *_CLAUDE_STREAM, "--allowedTools",
-                    *CLAUDE_WORKER_RAG_TOOLS, "--strict-mcp-config", "--mcp-config", str(mcp_config)]
+            argv = [executable, "-p", *_CLAUDE_STREAM, "--allowedTools", *allowed,
+                    *(("--disallowedTools", *disallowed) if disallowed else ()),
+                    "--strict-mcp-config", "--mcp-config", str(mcp_config)]
         lane_tools = options.get("tools")
         if lane_tools:
             if not isinstance(lane_tools, (list, tuple)) or not all(isinstance(t, str) and t for t in lane_tools):
@@ -912,7 +945,7 @@ def run_agent(
             argv += ["--model", str(options["model"])]
     elif backend == "muse":
         if repo_opts_out(repo_root):
-            raise AgentFailed("this repo withholds example-retrieval-repo from workers and muse has no switch for it; "
+            raise AgentFailed(f"{WITHHELD} and muse has no switch for it; "
                               "use another backend")
         # Lazy import: codex_runner.workflow imports helpers from this module, so a top-level
         # import would be circular. Reuse its muse argv/model/effort builders, never copy them.

@@ -597,7 +597,7 @@ def check_distill_fate(frontmatter_text: str, path: Path, repo_root: Path) -> Gu
     full table. This function is the fail-closed enforcement of that table:
 
       - absent/empty -> the SAFETY-HOLE FIX (2026-08-06, cross-repo ask
-        `2026-08-06-example-retrieval-repo-em-distill-fate-coverage-and-legacy-log-
+        `2026-08-06-project-rag-em-distill-fate-coverage-and-legacy-log-
         reader.md` item 1, ruling (b)): no longer an unconditional PASS. The
         candidate's git-history-derived actioned date
         (`_candidate_actioned_date`) is compared against

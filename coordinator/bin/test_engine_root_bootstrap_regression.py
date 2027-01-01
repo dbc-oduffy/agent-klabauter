@@ -89,6 +89,7 @@ import tempfile
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Every test here invokes each fixed CLI as a REAL subprocess with
 # PYTHONPATH unset -- an in-process import cannot reproduce the
@@ -226,13 +227,13 @@ def test_age_sweep_lessons_apply_path_imports_coordinator_core() -> None:
         os.makedirs(lessons_dir, exist_ok=True)
         with open(os.path.join(lessons_dir, "aged-entry.yaml"), "w", encoding="utf-8") as fh:
             fh.write("scope: universal\ncreated: 2020-01-01\ntext: probe entry\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "init", "-q", scratch],
             check=True,
             env=env,
             **no_console_creationflags(),
         )
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", scratch, "add", "state/lessons/aged-entry.yaml"],
             check=True,
             env=env,
@@ -240,7 +241,7 @@ def test_age_sweep_lessons_apply_path_imports_coordinator_core() -> None:
         )
         # The moved source must exist in HEAD, as a real aged lesson does:
         # `git commit -- <old path>` rejects a path git has never committed.
-        subprocess.run(
+        git_setup.run(
             [
                 "git", "-C", scratch, "-c", "user.name=probe",
                 "-c", "user.email=probe@example.invalid", "commit", "-q",
@@ -731,13 +732,16 @@ _RESOLVER_FAMILY_BY_FILE = {
     "cartography.py": frozenset({"self_location"}),
     "check-doctrine-status.py": frozenset({"env_first"}),
     "atlas-citation-check.py": frozenset({"self_location"}),
+    "uncommitted-name-closure-check.py": frozenset({"self_location"}),
     "check-agent-klabauter-doctor-sentinel.sh": frozenset({"self_location"}),
     "unimatrix-doctrine-seed.py": frozenset({"env_first"}),
+    "sibling-own-edit-drill.py": frozenset({"env_first"}),
     "unimatrix-roster.py": frozenset({"self_location"}),
     "walk-leg.py": frozenset({"env_first"}),
     "check-mcp-versions.py": frozenset({"self_location"}),
     "check-no-illegal-paths.py": frozenset({"env_first"}),
     "check-persona-slug-leak.py": frozenset({"self_location"}),
+    "close-residue-check.py": frozenset({"env_first"}),
     "check-prior-art-enumeration-drift.py": frozenset({"env_first"}),
     "check-projectragignore-fleet-drift.py": frozenset({"env_first"}),
     "coordinator-ceremony-hook.py": frozenset({"env_first"}),
@@ -834,6 +838,11 @@ _RESOLVER_FAMILY_BY_FILE = {
     "triage-plan-candidates.py": frozenset({"env_first"}),
     "unimatrix-codex-launch.py": frozenset({"env_first"}),
     "unimatrix-install.py": frozenset({"env_first"}),
+    "output-tree-migrate.py": frozenset({"env_first"}),
+    "output-tree-layout-check.py": frozenset({"env_first"}),
+    "unimatrix-emergency.py": frozenset({"env_first"}),
+    "unimatrix-liveness.py": frozenset({"env_first"}),
+    "unimatrix-peer-codex.py": frozenset({"env_first"}),
     "unimatrix-membership.py": frozenset({"env_first"}),
     "unimatrix-pair.py": frozenset({"env_first"}),
     "unimatrix-passphrase.py": frozenset({"env_first"}),
@@ -887,12 +896,11 @@ _RESOLVER_FAMILY_BY_FILE = {
     "session-spend-report.py": frozenset({"env_first"}),
     "sizing-link-baton.py": frozenset({"env_first"}),
     "agent-worker-launch.py": frozenset({"env_first"}),
+    "_launch_defaults.py": frozenset({"env_first"}),
     "agy-coordinator.py": frozenset({"env_first"}),
     "_unimatrix/adapters/agy.py": frozenset({"env_first"}),
     "_unimatrix/reproject_manifest.py": frozenset({"env_first"}),
     "idle-tick-git-census.py": frozenset({"env_first"}),
-    "output-tree-layout-check.py": frozenset({"env_first"}),
-    "output-tree-migrate.py": frozenset({"env_first"}),
     "warm-idle-cpu-measure.py": frozenset({"env_first"}),
     "statusline-copy.py": frozenset({"env_first"}),
     "break_glass.py": frozenset({"env_first"}),
@@ -901,7 +909,6 @@ _RESOLVER_FAMILY_BY_FILE = {
     "coordinator-ensure-prepare-commit-msg-hook.py": frozenset({"env_first"}),
     "coordinator-publish.py": frozenset({"env_first"}),
     "coordinator-resolve-validation-cmd.py": frozenset({"env_first"}),
-    "general-work-root.py": frozenset({"env_first"}),
     "lib/emit-lesson-summaries.py": frozenset({"env_first"}),
     "red-set-report.py": frozenset({"env_first"}),
     "setup-chain-walker.py": frozenset({"env_first"}),
@@ -915,11 +922,18 @@ _RESOLVER_FAMILY_BY_FILE = {
     "unimatrix-vibe-hook-sessionstart.py": frozenset({"env_first"}),
     "vibe-coordinator.py": frozenset({"env_first"}),
     "vibe-status-companion.py": frozenset({"env_first"}),
-    "close-residue-check.py": frozenset({"env_first"}),
+    "cadence-push-job.py": frozenset({"env_first"}),
+    "check-dispatch-event-parity.py": frozenset({"env_first"}),
+    "claude-ue-bootstrap.py": frozenset({"env_first"}),
+    "check-doctrine-citations.py": frozenset({"env_first"}),
+    "measure-codex-hook-budget.py": frozenset({"env_first"}),
+    "measure-refire-submit-legs.py": frozenset({"env_first"}),
     "publish-test-parity.py": frozenset({"env_first"}),
+    "push-cadence-slow-remote-probe.py": frozenset({"env_first"}),
     "run-own-edit-replay.py": frozenset({"env_first"}),
-    "sibling-own-edit-drill.py": frozenset({"env_first"}),
+    "safe-commit-kill-drill.py": frozenset({"env_first"}),
     "unimatrix-peer-router.py": frozenset({"env_first"}),
+    "warm-skew-exit-report.py": frozenset({"env_first"}),
 }
 
 

@@ -63,7 +63,7 @@ Calibration (D7 — session-scoped; D7b made it durable 2026-07-29):
     Key PRESENCE (either value — "true" or "false") proves the build exposes
     run_in_background. A later absent-key dispatch on the same session then reads that
     calibration to tell two very different situations apart: a build with no such param
-    (every dispatch omits it → PASS, brick-proof, example-retrieval-repo-ue-addon memo 2026-06-21)
+    (every dispatch omits it → PASS, brick-proof, project-rag-ue-addon memo 2026-06-21)
     versus an EM that dropped it on a build that has it (→ act on it as deliberate
     foreground). Calibration is keyed by session_id so one session cannot calibrate another.
 

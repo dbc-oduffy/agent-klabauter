@@ -22,8 +22,15 @@ def _judge_prompt(block: str) -> str:
 
 def test_the_objective_judge_prompt_carries_the_pm_words_rule():
     prompt = _judge_prompt(_block())
-    for needle in ("requirements.md", "baton.pm_turns", "Search the whole tree", "SCOPE_SMALLER_THAN_REQUIREMENT"):
+    for needle in (
+        "pm-intent.md",
+        "relayed-ask.md",
+        "requirements.md",
+        "Search the whole tree",
+        "SCOPE_SMALLER_THAN_REQUIREMENT",
+    ):
         assert needle in prompt, needle
+    assert "baton.pm_turns" not in prompt
     assert "delta plan widens the instrument" in prompt
     assert "Return `coverage`" not in prompt
 
@@ -31,7 +38,7 @@ def test_the_objective_judge_prompt_carries_the_pm_words_rule():
 def test_the_terminal_judge_rule_extends_the_search_the_objective_judge_reads():
     assert PM_WORDS_RULE.startswith(PM_WORDS_SEARCH)
     assert "SCOPE_SMALLER_THAN_REQUIREMENT" in PM_WORDS_RULE
-    assert "requirements.md" in PM_WORDS_RULE and "baton.pm_turns" in PM_WORDS_RULE
+    assert "requirements.md" in PM_WORDS_RULE and "baton.pm_turns" not in PM_WORDS_RULE
 
 
 def _repo(tmp_path, roots):

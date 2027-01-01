@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_emit_wake_digest import (
 from coordinator_core.ops.dispatch_emit.tests.test_inventory_mint_accounting import (
     _dogfood_inventory,
 )
-from coordinator_core.ops.dispatch_emit.tests.test_landed_reconcile import _PLAN, _SHA
+from coordinator_core.ops.dispatch_emit.tests.test_landed_reconcile import _PLAN, _SHA, _sizings
 from coordinator_core.session.record_homes import home_dir
 import pytest
 
@@ -78,6 +78,7 @@ def test_already_fixed_plan_edit_is_reported_beside_the_accounting(tmp_path: Pat
     plans.mkdir(parents=True)
     for n in (1, 3):
         (plans / f"p{n}.md").write_text(_PLAN.format(n=n), encoding="utf-8")
+    _sizings(tmp_path, 1, 3)
     inv_dir = Path(home_dir(str(tmp_path), "mise-inventory"))
     inv_dir.mkdir(parents=True)
     inv = inv_dir / "run.md"
@@ -107,6 +108,7 @@ def test_operator_mode_item_is_refused_with_its_reason(tmp_path: Path, monkeypat
     plans = tmp_path / "docs" / "plans"
     plans.mkdir(parents=True)
     (plans / "p3.md").write_text(_PLAN.format(n=3), encoding="utf-8")
+    _sizings(tmp_path, 3)
     (plans / "ops.md").write_text(
         "---\nstatus: draft\n---\n\n# Ops\n\n## Tasks\n\n```yaml plan-tasks\n"
         "- id: O1\n  title: human step\n  change_kind: code-edit\n  surface: src/o.py\n"

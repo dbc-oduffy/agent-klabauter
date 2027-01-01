@@ -346,6 +346,31 @@ def encode_op(op: str, args: dict, paste_mode: bool, *, on_behalf_of: Optional[s
 
 FORCE_PREFIX = ESC
 
+# external-constraint: after a stopped turn Claude Code puts the stopped prompt back in its input
+# box, cursor at the end. Ctrl-U deletes to the line start and, repeated, clears across lines;
+# extra presses on an empty box do nothing. Ctrl-C and Esc-Esc are not safe here: on an empty box
+# one arms exit and the other opens the rewind menu.
+CTRL_U = b"\x15"
+END_KEY = b"\x1b[F"
+# Bounded question: "how many lines can a stopped prompt that was typed by a person hold?"
+MIN_CLEAR_PRESSES = 200
+# Narrowest input box assumed, in case the line start Ctrl-U stops at is a wrapped row's.
+CLEAR_MIN_COLUMNS = 20
+
+
+def clear_presses_for(text: str) -> int:
+    """Ctrl-U presses that clear ``text``: one for a row's content, one for its line break."""
+    rows = text.count("\n") + 1 + len(text) // CLEAR_MIN_COLUMNS
+    return max(MIN_CLEAR_PRESSES, 2 * rows)
+
+
+def encode_clear(presses: int = MIN_CLEAR_PRESSES) -> bytes:
+    """Keystrokes that empty the input box.
+
+    trap: a reader may take a run of plain bytes from one read as a single key, so an End key
+    separates the presses from each other and from the text that follows."""
+    return (END_KEY + CTRL_U) * presses + END_KEY
+
 
 # ---------------------------------------------------------------- turn / discovery shapes
 

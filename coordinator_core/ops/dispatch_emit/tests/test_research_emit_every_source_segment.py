@@ -11,7 +11,7 @@ from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import research_emit as re_
 from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import _run, _write_sizing, repo  # noqa: F401
 
-ROUTE = {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
+ROUTE = {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"}
 SOURCES = ("--research-source", "web", "--research-source", "repo", "--research-target", "repo=some/repo")
 
 

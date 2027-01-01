@@ -214,3 +214,48 @@ def test_an_outside_own_evicted_path_not_holding_its_evicted_blob_still_refuses(
     out = _handler({"run_id": RUN}, repo)
 
     assert out["refused"].startswith("restore-evicted-nothing-restored")
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_recorded_superseded_release_stops_the_old_run_refusing_the_restore(tmp_path, kept) -> None:
+    import json
+
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.ops.dispatch_emit import (
+        halted_run, halted_withheld_index, kept_work, own_edit_journal, release_halted_path,
+    )
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.tests.test_halt_tree_evict import RUN
+
+    old = "ask-20261112T000000-bbbbbb"
+    repo, state_rec, index = _op_world(tmp_path, declare=("t.py",), own_deltas=False)
+    (state_rec / "evicted.json").write_text(json.dumps({"t.py": index["t.py"]}), encoding="utf-8")
+    old_rec = record_dir(repo, old)
+    old_rec.mkdir(parents=True)
+    halted_run._write(old_rec, {
+        "status": "halted", "sizing_rel": "state/sizings/x.yaml",
+        "run_artifacts": {"withheld": {"t.py": "peer-held"}},
+    })
+    halted_withheld_index.record_declared(repo, old, ["t.py"])
+    if kept:
+        kept_work.write(old_rec, {"C1": {"paths": {"t.py": "0" * 40}}}, None)
+    assert halted_run.mark_superseded_by_refire(old_rec, prior_engine=None, engine=None, at="2026-11-13T00:00:00Z")
+    # The run staged over dirt, so its image is its worktree hunks over that baseline, minus what a peer claims.
+    common = resolve_git_common_dir(repo)
+    manifest = json.loads((state_rec / "manifest.json").read_text(encoding="utf-8"))
+    manifest["write_baseline"] = {"t.py": write_object(common, b"blob", b"a = 1\nz = 0\n")}
+    (state_rec / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (repo / "t.py").write_bytes(b"a = 7\nz = 0\n")
+    (state_rec / "write_prints.json").write_text(
+        json.dumps({"t.py": write_object(common, b"blob", b"a = 7\nz = 0\n")}), encoding="utf-8")
+    own_edit_journal.append(old_rec, "t.py", "edit", "gone = 1\n", "")
+
+    before = _handler({"run_id": RUN}, repo)
+    assert "refire-own-delta-refused" in before["refused"] and old in before["refused"]
+
+    released = release_halted_path._handler({"run_id": old, "path": "t.py", "reason": "superseded"}, repo / ".git")
+    assert released["reason"] == "recorded-superseded"
+    after = _handler({"run_id": RUN}, repo)
+
+    assert "refused" not in after

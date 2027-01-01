@@ -21,7 +21,7 @@ FAR_ROOT = "/far/settings-root"
 
 
 def _spawn_and_reap() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.wait()
     return proc.pid
 
@@ -185,6 +185,58 @@ def test_a_start_line_never_lets_another_session_end_an_owned_grant(tmp_path: Pa
     before = path.read_bytes()
     out = rel(tmp_path, caller_sid="stranger", event="end", pids=[_spawn_and_reap()])
     assert out["reason"] == "owner_mismatch" and path.read_bytes() == before
+
+
+def _slot_start(run, sid="exec", pids=(), **extra) -> dict:
+    return {**_start(run, sid=sid, pids=pids), "slot_id": run, **extra}
+
+
+def test_a_slot_bound_start_session_ends_a_grant_it_does_not_own(tmp_path: Path) -> None:
+    path = _put(tmp_path, _row("go-a", requester_sid="placer"))
+    _admission(tmp_path, _slot_start("go-a", pids=[_spawn_and_reap()]))
+    out = rel(tmp_path, caller_sid="exec", event="end")
+    assert out["ok"] is True and out["released"] is True and out["reason"] == "ended"
+    assert path.read_text() == ""
+
+
+def test_a_slot_bound_start_with_a_live_pid_is_pid_alive(tmp_path: Path) -> None:
+    path = _put(tmp_path, _row("go-a", requester_sid="placer"))
+    _admission(tmp_path, _slot_start("go-a", pids=[os.getpid()]))
+    before = path.read_bytes()
+    out = rel(tmp_path, caller_sid="exec", event="end")
+    assert out["reason"] == "pid_alive" and path.read_bytes() == before
+
+
+@pytest.mark.parametrize("start", [
+    {**_start("go-a", sid="exec", pids=[1])},
+    {**_start("go-a", sid="exec"), "slot_id": "go-a"},
+    {**_start("go-a", sid="exec", pids=[1]), "slot_id": "other-run"},
+])
+def test_a_start_lacking_slot_or_pids_is_owner_mismatch(tmp_path: Path, start) -> None:
+    path = _put(tmp_path, _row("go-a", requester_sid="placer"))
+    _admission(tmp_path, start)
+    before = path.read_bytes()
+    out = rel(tmp_path, caller_sid="exec", event="end", pids=[_spawn_and_reap()])
+    assert out["reason"] == "owner_mismatch" and path.read_bytes() == before
+
+
+def test_the_executing_owner_may_not_withdraw(tmp_path: Path) -> None:
+    path = _put(tmp_path, _row("go-a", requester_sid="placer"))
+    _admission(tmp_path, _slot_start("go-a", pids=[_spawn_and_reap()]))
+    before = path.read_bytes()
+    out = rel(tmp_path, caller_sid="exec")
+    assert out["reason"] == "not_authorized" and path.read_bytes() == before
+
+
+def test_the_host_fqdn_and_the_local_hostname_resolve_the_box(tmp_path: Path, monkeypatch) -> None:
+    _far(tmp_path)
+    _put(tmp_path, _row("go-a", box="far-box", owner_sid="me"))
+    assert rel(tmp_path, box="FAR.example.net", caller_sid="gem", holder=GEM)["box_id"] == "far-box"
+    _put(tmp_path, _row("go-a", owner_sid="me"))
+    monkeypatch.setattr(cr.socket, "gethostname", lambda: "mybox.lan.example.net")
+    out = rel(tmp_path, box="mybox.lan.example.net", caller_sid="me")
+    assert out["released"] is True and out["box_id"] == box_registry.local_box_id(tmp_path)
+    assert rel(tmp_path, box="stranger.example.net", caller_sid="me")["reason"] == "unknown_box"
 
 
 def test_two_concurrent_releases_remove_the_row_once_and_keep_the_neighbours(tmp_path: Path) -> None:

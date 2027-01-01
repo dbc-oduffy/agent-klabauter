@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -12,6 +13,8 @@ import pytest
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from _unimatrix.adapters import muse
     sid = str(uuid.uuid4())
@@ -36,7 +39,12 @@ def root(tmp_path, monkeypatch):
 def hook(root, event, emit=None):
     muse, sid, *_ = root
     out = []
-    muse.handle_hook({"hook_event_name": event, "session_id": sid}, emit or out.append)
+    def output(value):
+        context = value["hookSpecificOutput"]["additionalContext"]
+        value["hookSpecificOutput"]["additionalContext"] = re.sub(
+            r"(?m)^\[unimatrix receipt [^\n]+\]\n", "", context)
+        (emit or out.append)(value)
+    muse.handle_hook({"hook_event_name": event, "session_id": sid}, output)
     return out
 
 
@@ -141,7 +149,7 @@ def test_a_queued_send_leaves_a_queued_custody_record_and_names_it(root):
     hook(root, "SessionStart")
     reply = send(root)
     record = muse._legs() / "custody" / f"{reply['msg_id']}.queued"
-    assert record.is_file() and reply["custody"] == str(record) and reply["delivers_on"] == "next-prompt"
+    assert record.is_file() and reply["custody"] == str(record) and reply["delivers_on"] == "next-boundary"
     assert "pending" not in reply and json.loads(record.read_text())["text"] == "nonce"
 
 
@@ -168,6 +176,176 @@ def test_a_message_queued_mid_turn_arrives_on_the_next_post_tool_use(root):
     assert hook(root, "PostToolUse") == [{"hookSpecificOutput": {
         "hookEventName": "PostToolUse", "additionalContext": "[unimatrix from codex.box] mid-turn"}}]
     assert not hook(root, "PostToolUse")
+
+
+def test_poll_mode_leaves_pending_messages_for_authenticated_read(root, monkeypatch):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    assert muse.poll_inbox(lambda _: pytest.fail("empty inbox"))
+    assert muse._owner(sid)["delivery_mode"] == "poll"
+    mid = send(root, "pending")["msg_id"]
+    assert not hook(root, "PostToolUse")
+    with monkeypatch.context() as patch:
+        patch.setenv("MUSE_THREAD_ID", str(uuid.uuid4()))
+        assert not muse.poll_inbox(lambda output: pytest.fail("spoofed poll"))
+    out = []
+    assert muse.poll_inbox(out.append)
+    assert "pending" in str(out) and mid in str(out)
+    assert muse.poll_inbox(out.append) and len(out) == 1
+    assert not hook(root, "PreLLMCall")
+    assert [row["stage"] for row in observed_state.seen_rows(mid)] == [
+        observed_state.MUSE_HANDED_TO_ADAPTER, observed_state.MUSE_INBOX_READ]
+
+
+def test_model_input_confirmation_joins_exact_id_and_generation_without_new_send(root):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    first, second = (send(root, "equal")["msg_id"] for _ in range(2))
+    outputs = []
+    muse.handle_hook({"session_id": sid, "hook_event_name": "PostToolUse"}, outputs.append)
+    context = outputs[0]["hookSpecificOutput"]["additionalContext"]
+    assert context.index(first) < context.index(second)
+    assert [r["stage"] for r in observed_state.seen_rows(first)] == [observed_state.MUSE_HANDED_TO_ADAPTER]
+    payload = {"session_id": sid, "hook_event_name": "PreLLMCall", "messages": [
+        {"role": "developer", "content": context.split("\n\n")[0]}]}
+    assert not hook(root, "PreLLMCall")
+    muse.handle_hook(payload, outputs.append)
+    muse.handle_hook(payload, outputs.append)
+    assert len(outputs) == 1
+    assert [r["stage"] for r in observed_state.seen_rows(first)] == [
+        observed_state.MUSE_HANDED_TO_ADAPTER, observed_state.MUSE_SHOWN_TO_MODEL]
+    assert [r["stage"] for r in observed_state.seen_rows(second)] == [observed_state.MUSE_HANDED_TO_ADAPTER]
+
+
+def test_confirmation_retry_survives_empty_queue_and_wrong_generation_refuses(root, monkeypatch):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root, "retry")["msg_id"]
+    outputs = []
+    muse.handle_hook({"session_id": sid, "hook_event_name": "PostToolUse"}, outputs.append)
+    context = outputs[0]["hookSpecificOutput"]["additionalContext"]
+    owner = muse._owner(sid)
+    payload = {"session_id": sid, "hook_event_name": "PreLLMCall", "messages": [
+        {"role": "developer", "content": context.replace(muse._generation(owner), "wrong-generation")}]}
+    muse.handle_hook(payload, outputs.append)
+    assert len(observed_state.seen_rows(mid)) == 1
+    payload["messages"][0]["content"] = context
+    with monkeypatch.context() as patch:
+        patch.setattr(observed_state, "write_muse_receipt", lambda *args: False)
+        muse.handle_hook(payload, outputs.append)
+    assert len(observed_state.seen_rows(mid)) == 1
+    assert not hook(root, "PreLLMCall")
+    assert [r["stage"] for r in observed_state.seen_rows(mid)] == [
+        observed_state.MUSE_HANDED_TO_ADAPTER, observed_state.MUSE_SHOWN_TO_MODEL]
+
+
+def test_alternating_boundaries_preserve_role_and_isolate_settings_homes(root, monkeypatch, tmp_path):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    role = "[Unimatrix sender role: group-em]"
+    first = send(root, role + "\nA")["msg_id"]
+    outputs = []
+    muse.handle_hook({"session_id": sid, "hook_event_name": "PostToolUse"}, outputs.append)
+    second = send(root, "B")["msg_id"]
+    with monkeypatch.context() as patch:
+        patch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "other"))
+        assert not hook(root, "PreLLMCall") and not observed_state.seen_rows(first)
+        assert not muse.poll_inbox(outputs.append) or len(outputs) == 1
+    muse.handle_hook({"session_id": sid, "hook_event_name": "PreLLMCall"}, outputs.append)
+    assert first in str(outputs[0]) and role in str(outputs[0])
+    assert second in str(outputs[1]) and first not in str(outputs[1])
+    assert len(observed_state.seen_rows(first)) == len(observed_state.seen_rows(second)) == 1
+
+
+@pytest.mark.parametrize("arm", ["bare", "coordinator"])
+def test_both_ladder_exec_arms_and_children_cannot_inject(root, monkeypatch, arm):
+    muse, sid, path, native, calls = root
+    hook(root, "SessionStart")
+    mid = send(root, arm)["msg_id"]
+    with monkeypatch.context() as patch:
+        patch.setenv("COORDINATOR_PARENT_SESSION_ID", str(uuid.uuid4()))
+        assert not hook(root, "PostToolUse")
+        assert not muse.poll_inbox(lambda _: pytest.fail("child inbox"))
+    row = json.loads(path.read_text())
+    row["target_eligibility"] = "launch_excluded"
+    path.write_text(json.dumps(row))
+    native[0]["openedBy"] = "exec"
+    assert isinstance(send(root, "excluded"), str)
+    assert not hook(root, "PreLLMCall")
+    assert not muse.poll_inbox(lambda _: pytest.fail("benchmark inbox"))
+    assert isinstance(muse._native_send({"target": sid}, "excluded"), str)
+    assert not any("session-message" in call for call in calls)
+    assert (muse._legs() / "custody" / f"{mid}.queued").is_file()
+
+
+def test_concurrent_boundary_and_poll_claim_only_once(root):
+    from concurrent.futures import ThreadPoolExecutor
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root, "race")["msg_id"]
+    outputs = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        boundary = pool.submit(muse.handle_hook, {"session_id": sid, "hook_event_name": "PostToolUse"}, outputs.append)
+        poll = pool.submit(muse.poll_inbox, outputs.append)
+        boundary.result()
+        assert poll.result()
+    assert len(outputs) == 1 and mid in str(outputs[0])
+
+
+def test_receipt_failure_before_output_is_retried_fifo(root, monkeypatch):
+    from _unimatrix import observed_state
+    hook(root, "SessionStart")
+    first = send(root, "first")["msg_id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(observed_state, "write_muse_receipt", lambda *args: False)
+        with pytest.raises(OSError, match="receipt append"):
+            hook(root, "PostToolUse")
+    second = send(root, "second")["msg_id"]
+    assert hook(root, "PreLLMCall")[0]["hookSpecificOutput"]["additionalContext"].endswith(
+        "[unimatrix from codex.box] first\n\n[unimatrix from codex.box] second")
+    for mid in (first, second):
+        assert [r["stage"] for r in observed_state.seen_rows(mid)] == [observed_state.MUSE_HANDED_TO_ADAPTER]
+
+
+def test_restart_recovers_definite_preparation_but_poll_does_not_replay_ambiguous_claim(root):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    first = send(root, "first")["msg_id"]
+    queue = muse._legs() / f"{sid}.queue"
+    queue.rename(queue.with_suffix(".preparing"))
+    custody = muse._legs() / "custody"
+    (custody / f"{first}.queued").rename(custody / f"{first}.claimed")
+    second = send(root, "second")["msg_id"]
+    with pytest.raises(BrokenPipeError):
+        hook(root, "PostToolUse", lambda _: (_ for _ in ()).throw(BrokenPipeError()))
+    assert (custody / f"{first}.claimed").exists() and (custody / f"{second}.claimed").exists()
+    outputs = []
+    assert muse.poll_inbox(outputs.append) and not outputs
+    assert muse._owner(sid)["delivery_mode"] == "steer"
+    third = send(root, "third")["msg_id"]
+    assert muse.poll_inbox(outputs.append)
+    assert len(outputs) == 1 and [item["id"] for item in outputs[0]] == [third]
+
+
+def test_failed_poll_receipt_reconciles_without_second_read(root, monkeypatch):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root, "read once")["msg_id"]
+    real = observed_state.write_muse_receipt
+    outputs = []
+    with monkeypatch.context() as patch:
+        patch.setattr(observed_state, "write_muse_receipt", lambda *args: (
+            False if args[3] == observed_state.MUSE_INBOX_READ else real(*args)))
+        assert muse.poll_inbox(outputs.append)
+    assert len(outputs) == 1 and len(observed_state.seen_rows(mid)) == 1
+    assert muse.poll_inbox(outputs.append) and len(outputs) == 1
+    assert [r["stage"] for r in observed_state.seen_rows(mid)] == [
+        observed_state.MUSE_HANDED_TO_ADAPTER, observed_state.MUSE_INBOX_READ]
 
 
 @pytest.mark.parametrize("event", ["PostToolUse", "PreLLMCall"])
@@ -253,7 +431,7 @@ def test_a_drain_writes_a_muse_seen_receipt_only_for_the_ids_it_emitted(root):
     assert not hook(root, "UserPromptSubmit") and len(observed_state.seen_rows(good)) == 1
 
 
-def test_a_queued_message_before_any_drain_and_a_failed_emit_write_no_seen_receipt(root):
+def test_failed_emit_records_adapter_handoff_without_model_receipt(root):
     from _unimatrix import observed_state
     muse, sid, *_ = root
     hook(root, "SessionStart")
@@ -265,7 +443,8 @@ def test_a_queued_message_before_any_drain_and_a_failed_emit_write_no_seen_recei
 
     with pytest.raises(BrokenPipeError):
         hook(root, "UserPromptSubmit", broken)
-    assert observed_state.seen_rows(mid) == []
+    assert [r["stage"] for r in observed_state.seen_rows(mid)] == [observed_state.MUSE_HANDED_TO_ADAPTER]
+    assert not hook(root, "PreLLMCall")
 
 
 def test_a_malformed_queue_line_is_kept_unparseable_and_the_matching_line_still_delivers(root):
@@ -299,9 +478,10 @@ def test_a_custody_write_failure_after_the_queue_commits_still_reports_queued(ro
     def fail_custody(*args):
         raise OSError("custody write failure")
 
-    monkeypatch.setattr(muse, "_write_custody", fail_custody)
-    reply = send(root, "kept")
-    assert reply["queued"] is True and "custody" not in reply and reply["delivers_on"] == "next-prompt"
+    with monkeypatch.context() as patch:
+        patch.setattr(muse, "_write_custody", fail_custody)
+        reply = send(root, "kept")
+    assert reply["queued"] is True and "custody" not in reply and reply["delivers_on"] == "next-boundary"
     output = hook(root, "UserPromptSubmit")
     assert output[0]["hookSpecificOutput"]["additionalContext"] == "[unimatrix from codex.box] kept"
 

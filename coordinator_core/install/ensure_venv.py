@@ -8,22 +8,16 @@ Purpose: idempotently ensure a coordinator-owned Python venv exists with
 acceptance oracle, AC B2 — see ``_VENV_IMPORT_PROBES``/``_VENV_PIP_DEPS``),
 pin it via the machine-local registry (``coordinator.python``), and report a
 status word
-(``ready`` / ``rebuilt`` / ``would-rebuild`` / ``would-write``) that three
-call sites — ``substrate.py`` ``_c10a_steps``, ``scripts/setup.py``'s
-``_fallback_to_venv``, ``maximalist.py`` Step 6 — each interpret under their
-own disposition (fallback-retain-vs-fatal, fatal, advisory respectively).
-This module owns ONLY the venv-ensure mechanics; the surrounding
-disposition stays at each call site (do not collapse the three sites' error
-handling here).
+(``ready`` / ``rebuilt`` / ``would-rebuild`` / ``would-write``).
+This module owns ONLY the venv-ensure mechanics; what a status means for the
+run is the caller's disposition.
 
 Break-glass only (docs/plans/2026-08-18-retire-coordinator-venv.md chunk
-C4, AC5): every one of the three call sites above now reaches
-``ensure_coordinator_venv`` ONLY behind an explicit `--allow-venv-fallback`
-opt-in threaded down from its own CLI. ``first_run.py``'s former Step 4b
+C4, AC5): a caller reaches ``ensure_coordinator_venv`` ONLY behind an
+explicit opt-in from its own CLI. ``first_run.py``'s former Step 4b
 call site (Port B) is retired outright, not flag-gated -- that module's CLI
 carries no such flag, and machine-interpreter ``coordinator_whoami``
-provisioning no longer depends on this module having ever built a venv (see
-``scripts/setup.py``'s ``provision_whoami_under_general_pin``, chunk C10).
+provisioning does not depend on this module having ever built a venv.
 
 Port backlink: docs/plans/2026-07-17-retire-doe-bash-bridges-native-python.md
     (chunk C2 — Port B).
@@ -102,7 +96,7 @@ Negative-spec:
   - Does NOT pip-install an editable ``coordinator_core`` into this venv
     (deliberate, investigated 2026-08-14). A live venv was observed carrying
     ``__editable__.coordinator_core-0.1.0.pth`` pointing at this repo's
-    working tree, but no install-chain site (this module, ``scripts/setup.py``,
+    working tree, but no install-chain site (this module,
     ``maximalist.py``) ever runs that install — it is hand-installed machine
     state, not a reproducible contract. The hook path already has its own
     resolution rung for this exact need: ``_engine_root.py``'s

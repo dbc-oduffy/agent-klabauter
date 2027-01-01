@@ -10,10 +10,11 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
-from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits, journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import claim_index, liveness
 from coordinator_core.session import core as session_core
@@ -34,7 +35,7 @@ Q = "src/q.py"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -77,7 +78,8 @@ EMIT_SHA = "e51c5e50ccff2c5204abee9a6b037a4660afca77"
 
 
 def _scenario(
-    root: Path, *, checkpointed: tuple, declared_by_senior: tuple, stamped_base: str = "", manifest_head: str = ""
+    root: Path, *, checkpointed: tuple, declared_by_senior: tuple, stamped_base: str = "", manifest_head: str = "",
+    unshared: tuple = (),
 ) -> tuple:
     """Run base, then a same-plan checkpoint landing ``checkpointed``, a peer commit, a re-dirty of
     P and Q, and a senior same-session run declaring ``declared_by_senior``."""
@@ -93,7 +95,7 @@ def _scenario(
     _write(root, "peer.txt", "peer\n")
     _git(["add", "peer.txt"], root)
     _git(["commit", "-q", "-m", "peer commit"], root)
-    for rel in (P, Q):
+    for rel in (P, Q, *unshared):
         journaled_write(root, RUN_A, rel, f"{Path(rel).stem} = 2\n")
         session_scope.touch(SELF, rel, cwd=str(root))
         _record(root, rel)
@@ -103,7 +105,7 @@ def _scenario(
     if manifest_head:
         _write(root, f"{RECORD_DIR_ROOT}/{RUN_A}/manifest.json", json.dumps({"head_sha": manifest_head}))
     request = CommitRequest(
-        chunks=(ChunkCommit(id="C4", title="t", paths=(P,)), ChunkCommit(id="C5", title="t", paths=(Q,))),
+        chunks=(ChunkCommit(id="C4", title="t", paths=(P, *unshared)), ChunkCommit(id="C5", title="t", paths=(Q,))),
         plan_path=PLAN,
     )
     _write(root, SCRIPT, "// emitted\n" + render_marker(request) + "\n")
@@ -137,7 +139,7 @@ def test_own_checkpointed_path_also_declared_by_an_unlanded_sibling_lands_with_c
 
 
 def test_unlanded_sibling_co_declared_path_without_an_own_checkpoint_stays_withheld(repo):
-    base, _ = _scenario(repo, checkpointed=(), declared_by_senior=(P, Q))
+    base, _ = _scenario(repo, checkpointed=(), declared_by_senior=(P, Q), unshared=("src/r.py",))
 
     out = _land(repo, base)
 
@@ -183,7 +185,7 @@ def test_same_plan_off_chain_checkpoint_of_another_run_still_refuses_since_base_
 
     assert out["committed"] is False, out
     assert out["refused"] == "since-base-overlap", out
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert head_before_record_commits(repo) == head.strip()
 
 
 def test_without_a_checkpoint_the_same_declaration_holds_the_path(repo):

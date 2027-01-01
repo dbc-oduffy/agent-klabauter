@@ -160,7 +160,7 @@ def test_phase2_with_local_path_param_stays_local(monkeypatch: pytest.MonkeyPatc
         tmp_path,
         op=PHASE2,
         reason="warm engine: resolved engine root does not exist: /x",
-        params='{"cwd": "/abs/tree"}',
+        params='{"plan_path": "/abs/tree/plan.md"}',
     )
     assert spawner.launched_keys == [] and len(phase2_spy) == 1
 

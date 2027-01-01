@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import git_hook_install as ghi  # noqa: E402
 from git_hook_install import _append_block, _ml_get, _shim_body  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 def _make_tool_bindir(tmp_path: Path, tools: dict) -> str:
@@ -135,7 +137,7 @@ def test_shim_body_missing_interpreter_and_missing_script_read_the_same_shape() 
 # rungs, and losing either must still be caught.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_BODY_SHAPE_CHECKSUM = "c1e52b32419854d7e7c4f58f21a78c3c2bf90e6d5b1f50c46c837b4a3b5aa5e3"
+_EXPECTED_BODY_SHAPE_CHECKSUM = "ed7139fcf5d1f5fc34867684163639bd703a125b7d5a2a5602a15c49aed32a78"
 
 _BAKED_PY_PLACEHOLDER = "<BAKED-INTERPRETER>"
 
@@ -148,6 +150,7 @@ def _normalize_baked_py(body: str) -> str:
         body,
         flags=re.M,
     )
+    body = re.sub(r"(?<=/plugins/cache/)[^/]+(?=/coordinator/)", "<MARKETPLACE>", body)
     body = re.sub(r"(?<=machine-local )repos\.[a-z_]+", "repos.<ENGINE-REPO>", body)
     return re.sub(r"(?<=/)\.[a-z]+(?:-[a-z]+)*-root\b", ".<ROOT-POINTER>", body)
 
@@ -375,10 +378,10 @@ def _make_worktree(tmp_path: Path, name: str = "wt") -> Path:
     main_repo.mkdir()
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([git, "init", "-q", str(main_repo)], check=True, env=env, creationflags=no_window)
+    git_setup.run([git, "init", "-q", str(main_repo)], check=True, env=env, creationflags=no_window)
     (main_repo / "f.txt").write_text("x", encoding="utf-8")
-    subprocess.run([git, "-C", str(main_repo), "add", "f.txt"], check=True, env=env, creationflags=no_window)
-    subprocess.run(
+    git_setup.run([git, "-C", str(main_repo), "add", "f.txt"], check=True, env=env, creationflags=no_window)
+    git_setup.run(
         [git, "-C", str(main_repo), "commit", "-q", "-m", "init"], check=True, env=env, creationflags=no_window
     )
     wt_root = tmp_path / name
@@ -1117,22 +1120,22 @@ def test_pair_fixture_goes_red_without_the_native_probe(tmp_path: Path, monkeypa
 
 def _real_clone(tmp_path: Path) -> Path:
     bare = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
     clone = tmp_path / "clone"
     subprocess.run(
         ["git", "clone", str(bare), str(clone)], check=True, capture_output=True
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(clone), "config", "user.email", "t@example.com"],
         check=True, capture_output=True,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(clone), "config", "user.name", "t"],
         check=True, capture_output=True,
     )
     (clone / "f.txt").write_text("x\n")
-    subprocess.run(["git", "-C", str(clone), "add", "f.txt"], check=True, capture_output=True)
-    subprocess.run(
+    git_setup.run(["git", "-C", str(clone), "add", "f.txt"], check=True, capture_output=True)
+    git_setup.run(
         ["git", "-C", str(clone), "commit", "-m", "init"],
         check=True, capture_output=True,
     )
@@ -1209,7 +1212,7 @@ def test_shim_resolves_the_installed_cache_root_at_run_time(tmp_path: Path, monk
     monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
-    cbin = home / ".claude/plugins/cache/coordinator-claude/coordinator/4.3.0/bin"
+    cbin = home / ".claude/plugins/cache/agent-coordinator/coordinator/4.3.0/bin"
     cbin.mkdir(parents=True)
     (cbin / "coordinator-prepare-commit-msg").write_text(
         "#!/usr/bin/env python3\nprint('cache-ran')\n", encoding="utf-8"
@@ -1217,6 +1220,24 @@ def test_shim_resolves_the_installed_cache_root_at_run_time(tmp_path: Path, monk
     body = _shim_body("/dead/baked/bin", "coordinator-prepare-commit-msg", 'exec "$_PY" "$SCRIPT" "$@"')
     r = _run_shim(body, home, tmp_path)
     assert r.returncode == 0 and "cache-ran" in r.stdout
+
+
+def test_cache_probe_takes_the_marketplace_name_from_the_registered_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "renamed-market", "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    monkeypatch.setattr(ghi.os.path, "expanduser", lambda p: p.replace("~", str(home), 1))
+    assert "/plugins/cache/agent-coordinator/coordinator/*/bin" in ghi._cache_root_probe()
+    (home / ".claude" / "plugins").mkdir(parents=True)
+    (home / ".claude" / "plugins" / "known_marketplaces.json").write_text(
+        json.dumps({"stale-key": {"installLocation": str(clone)}}), encoding="utf-8"
+    )
+    assert "/plugins/cache/renamed-market/coordinator/*/bin" in ghi._cache_root_probe()
 
 
 def test_shim_exits_zero_when_no_root_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1238,7 +1259,7 @@ def test_shim_exits_zero_when_no_root_resolves(tmp_path: Path, monkeypatch: pyte
 
 
 def _plant_cache_script(home, name):
-    cbin = home / ".claude/plugins/cache/coordinator-claude/coordinator/4.3.0/bin"
+    cbin = home / ".claude/plugins/cache/agent-coordinator/coordinator/4.3.0/bin"
     cbin.mkdir(parents=True)
     (cbin / name).write_text("#!/usr/bin/env python3\nprint('cache-ran')\n", encoding="utf-8")
     return cbin / name

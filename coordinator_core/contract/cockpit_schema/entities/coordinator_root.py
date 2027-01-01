@@ -3,7 +3,7 @@ CoordinatorRoot — the unit of work-state. Pydantic port of DoE
 `coordinator/cockpit-contract/src/entities/coordinator-root.ts` (Zod source).
 
 Keyed on `(repo, coordinator_root_path)`, NOT `repo` alone (the Data Science Reviewer P2-D7): a
-monorepo (example-stats-repo) or sibling-pair (example-retrieval-repo + example-retrieval-repo-ue-addon)
+monorepo (example-stats-repo) or sibling-pair (project-rag + project-rag-ue-addon)
 must not silently collapse to one key. `last_activity_at` is sourced from the
 branch-tip `committedDate`, never `pushedAt` — `pushedAt` lies on dormant repos
 touched by coordinator sweeps (github-connector corpus § staleness signals).

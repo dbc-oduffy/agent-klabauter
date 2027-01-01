@@ -1,7 +1,7 @@
 """Recognise the coordinator's own services among the settings-home cutover's holders.
 
 Pure functions, no spawns. A service is ours when its launch definition (a launchd plist, a
-systemd user unit or a scheduled task naming the old home) belongs to the Unimatrix, example-retrieval-repo
+systemd user unit or a scheduled task naming the old home) belongs to the Unimatrix, project-rag
 or coordinator fleet families, or when a pinned process descends (ppid chain) from a process that
 a recognised definition launched. Everything else stays foreign and remains a RESTART.
 """

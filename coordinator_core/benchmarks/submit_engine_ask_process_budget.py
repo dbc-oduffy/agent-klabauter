@@ -28,7 +28,7 @@ default arguments, and reports process ms, spawns and `refused` (true when the h
 exits 2 when process ms reaches the bar or the answer reads as refused.
 
 Run: `python -m coordinator_core.benchmarks.submit_engine_ask_process_budget [--runs N] [--concurrent-runs N] [--scenario multi-run-launch [--no-prewarm] | refire-landed-withheld | sizing-refire | overran-after-mint] [--enforce-bar]`.
-Scratch lives in a managed temp dir this script removes.
+Scratch lives in a throwaway folder this script removes.
 """
 
 from __future__ import annotations
@@ -66,11 +66,12 @@ PHASES = {
     "sizing_read": "_load_sizing_doc",
     "resume_route": "_resume_route",
     "overlap_check": "_live_write_overlap_hits",
+    "mint": "_mint_run",
     "emit": "_default_emit",
     "minted_run_scan": "_run_dirs",
     "runner_less": "_runner_less_run",
 }
-_TOP_LEVEL = ("sizing_read", "resume_route", "overlap_check", "emit")
+_TOP_LEVEL = ("sizing_read", "resume_route", "overlap_check", "mint", "emit")
 #: Legs below `emit`, outside the hook: phase name -> (module, attribute) wrapped where the caller looks it up.
 #: Importing the module is timed apart (`imports_ms`): the first import in a process is the cold cost.
 EXTRA_PHASES = {
@@ -81,7 +82,7 @@ EXTRA_PHASES = {
     "runner_unproven": ("coordinator_core.warp_live", "runner_unproven"),
 }
 #: Umbrella legs that contain other legs; never named as the largest cold leg.
-_UMBRELLA = ("emit", "emit_dispatch", "script_file", "runner_less")
+_UMBRELLA = ("mint", "emit", "emit_dispatch", "script_file", "runner_less")
 
 
 def _git(root: Path, *args: str) -> None:
@@ -425,7 +426,7 @@ def measure_shape(repo: Path, shape: str, runs: int = DEFAULT_RUNS) -> dict:
         "decision": mid["decision"],
         "reason": mid["reason"],
         "envelope": envelope_branch(mid["reason"]),
-        "reached_emit_or_launch": bool(mid["launch_stub_called"] or "emit" in mid["phases"]),
+        "reached_emit_or_launch": bool(mid["launch_stub_called"] or {"mint", "emit"} & set(mid["phases"])),
     }
 
 
@@ -1265,9 +1266,9 @@ def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: 
     with `concurrent_runs`, only a `{sizing}` refire submitted while that many runs start; with `scenario`
     `multi-run-launch`, three sizing submissions plus a refire in one burst); returns `{shape: report}`."""
     shapes = [f"asks:{asks}"] if asks else list(SHAPES)
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-    scratch = make_managed_temp_dir(prefix="submit-budget-bench-")
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="submit-budget-bench-")
     try:
         root = scratch / "repo"
         root.mkdir()
@@ -1297,10 +1298,25 @@ TEARDOWN_SETTLE_S = 60.0
 
 
 def _teardown_after_detached_children(scratch: Path) -> None:
-    """Remove `scratch`, retrying while a detached `halt_resume_build` child still holds it; any other holder raises on expiry."""
-    from coordinator_core.benchmarks.isolated_clone import CloneTeardownLeak
+    """Remove `scratch` once no detached child (`halt_resume_build`, the emit) runs under it; a holder left at expiry raises.
+
+    trap: removing the tree under a running child does not stop it, and its next write recreates the tree."""
+    import psutil
+
+    from coordinator_core.benchmarks.isolated_clone import CloneTeardownLeak, _normalized, _process_is_rooted_under
+
+    def held() -> bool:
+        for proc in psutil.process_iter():
+            try:
+                if proc.pid != os.getpid() and _process_is_rooted_under(proc, _normalized(scratch)):
+                    return True
+            except psutil.Error:
+                continue
+        return False
 
     deadline = time.monotonic() + TEARDOWN_SETTLE_S
+    while held() and time.monotonic() < deadline:
+        time.sleep(0.1)
     while True:
         try:
             rmtree_or_raise(scratch, label="submit-budget-bench")

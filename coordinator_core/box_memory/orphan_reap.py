@@ -14,11 +14,13 @@ from typing import Any, Callable, List, Optional, Sequence
 
 from coordinator_core.box_memory import ReapPrimitives
 from coordinator_core.box_memory.pressure import (
+    MIN_ORPHAN_AGE_S,
     MIN_ORPHAN_CPU_S,
     is_aged,
     is_aged_orphan,
     is_python_name,
     is_stdin_python,
+    now_ctime,
 )
 
 
@@ -94,6 +96,50 @@ def reap_stdin_python(census: Sequence, primitives: ReapPrimitives,
             "action": "flagged",
         })
     return hits
+
+
+WAITING_SHELL_AGE_S = 6 * 3600
+_SHELLS = ("bash", "bash.exe", "sh", "sh.exe")
+_NOT_WORK = ("conhost.exe", "sleep", "sleep.exe")
+
+
+def _leaf(name) -> str:
+    return str(name).replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _shell_parent(row, by_pid: dict) -> Optional[str]:
+    """"claude" or "gone" for the first ancestor that is no shell; None for any other live one, such as a terminal."""
+    from coordinator_core.bash_guards._session_census import _is_claude
+
+    for _ in range(64):
+        parent = by_pid.get(row.ppid)
+        if parent is None or parent.pid == row.pid or parent.ctime > row.ctime:
+            return "gone"
+        if _is_claude(parent.name):
+            return "claude"
+        if _leaf(parent.name) not in _SHELLS:
+            return None
+        row = parent
+    return None
+
+
+def waiting_shells(census: Sequence, now: Optional[int] = None) -> List[tuple]:
+    """`(row, "claude" or "gone")` per bash/sh aged at least `WAITING_SHELL_AGE_S` whose only children, if any, are
+    conhost or sleep: likely a waiting loop nobody reads any more. A shell with any other child is running
+    something, one under a terminal is somebody's. Reads the caller's census only."""
+    from coordinator_core.bash_guards._host_probe import ctime_units_per_second
+
+    more = (WAITING_SHELL_AGE_S - MIN_ORPHAN_AGE_S) * ctime_units_per_second()
+    current = now_ctime() if now is None else now
+    found = {r.pid: r for r in census or () if _leaf(r.name) in _SHELLS and is_aged(r, current - more)}
+    for row in census or ():
+        parent = found.get(row.ppid)
+        if parent is None or row.pid == row.ppid or _leaf(row.name) in _NOT_WORK:
+            continue
+        if not row.ctime or row.ctime >= parent.ctime:  # an older "child" belongs to an earlier holder of the pid
+            del found[row.ppid]
+    by_pid = {r.pid: r for r in census or ()}
+    return [(row, parent) for row in found.values() if (parent := _shell_parent(row, by_pid))]
 
 
 def protected_pids(self_pid: Optional[int] = None) -> frozenset:

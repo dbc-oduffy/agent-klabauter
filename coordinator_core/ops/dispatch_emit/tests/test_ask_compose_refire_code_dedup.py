@@ -49,7 +49,7 @@ def _script(*thunks: str, after: str = "") -> str:
 def _run(script: str) -> str:
     assert _NODE is not None
     env = {"SRC_FILE": payload_file(script)}
-    done = subprocess.run([_NODE, "-e", _RUN], env=env, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([_NODE, "-e", _RUN], env=env, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.returncode == 0, done.stderr
     return done.stdout
 

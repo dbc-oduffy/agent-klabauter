@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from coordinator_core.ops._path_guard import contained_path
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, RUN_STAGE_FILE, record_dir
 from coordinator_core.ops.dispatch_emit.plan_row_coding import yaml_load
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
 from coordinator_core.session.record_homes import home_dir
@@ -69,6 +69,19 @@ def run_started_at(worktree_root: Path, run_id: Optional[str]) -> Optional[float
     except (ValueError, AttributeError):
         return None
     return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else None
+
+
+def earliest_run_start(worktree_root: Path, run_id: str, submitted_at: float) -> float:
+    """``submitted_at`` lowered to the write-once ``started_at`` of the run's ``run-stage.json``.
+
+    Trap: a resume under the same run id rewrites ``submission.json``, so ``run_started_at`` then
+    answers the resume time."""
+    try:
+        stage = json.loads((record_dir(worktree_root, run_id) / RUN_STAGE_FILE).read_text(encoding="utf-8"))
+        first = datetime.fromisoformat(stage["started_at"].replace("Z", "+00:00"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return submitted_at
+    return min(submitted_at, first.timestamp()) if first.tzinfo is not None else submitted_at
 
 
 def withheld_register_rows(worktree_root: Path, plan_path: Optional[str], criterion: dict) -> frozenset:
@@ -258,9 +271,10 @@ def register_writeback(
     """Cascade the judge's per-row verdicts into the cited sizing's register and recompute its
     rollup, in place; the caller adds ``sizing`` to the coded-stamp commit's paths. ``also_claim``
     names row ids the plan claims beyond its frontmatter (rows the requirements ledger judged).
-    ``verdict_ref`` (the recorded rejudge's repo-relative path) applies the verdict to every
-    open/partial row it judges met, claimed or not; a met, wired verdict with an ``observed_ref``
-    but no command/observed is stamped wired on that ref, and ``met_by`` names ``<verdict>@<sha>``.
+    A wired verdict with an ``observed_ref`` but no command/observed is stamped wired on that
+    ref (``verdict_evidence``). ``verdict_ref`` (the recorded rejudge's repo-relative path) applies
+    the verdict to every open/partial row it judges met, claimed or not, and ``met_by`` names
+    ``<verdict>@<sha>``.
     The rows still refusing a ship return as ``register_unreconciled``.
 
     Returns ``{}`` when nothing applies, ``{"register_sizing": rel}`` on a write, or
@@ -291,7 +305,8 @@ def register_writeback(
     now = datetime.now(timezone.utc)
 
     owed: list = []
-    verdicts = _verdict_evidence(judged, verdict_ref) if verdict_ref else judged
+    source = f"recorded judge verdict {verdict_ref}" if verdict_ref else landing_verdict_source(sha)
+    verdicts = verdict_evidence(worktree_root, plan_path, judged, source)
 
     def mutate(old: str) -> str:
         if rr.read_register(old) is None:
@@ -301,7 +316,7 @@ def register_writeback(
             owed[:] = still
             new = _name_verdict_in_met_by(old, new, plan_path, sha, f"{verdict_ref}@{sha}", now)
         else:
-            new = rr.apply_verdicts(old, judged, plan_path, sha, now, claim_ids)
+            new = rr.apply_verdicts(old, verdicts, plan_path, sha, now, claim_ids)
         if new == old:
             raise MutateAbort("")
         try:
@@ -322,17 +337,28 @@ def register_writeback(
     return {"register_sizing": sizing_rel, **({"register_unreconciled": owed} if owed else {})}
 
 
-def _verdict_evidence(judged: Sequence[dict], verdict_ref: str) -> list:
-    """``judged`` with each met, wired verdict that has an ``observed_ref`` but no command/observed
-    given the evidence pair the register row records, so the write-back agrees with the gate that
-    admitted it."""
+def landing_verdict_source(sha: str) -> str:
+    """The ``verdict_evidence`` source both landing writers record for the commit ``sha``."""
+    return f"criterion judge verdict at {sha}"
+
+
+def verdict_evidence(worktree_root: Path, plan_path: str, judged: Sequence[dict], source: str) -> list:
+    """``judged`` with each wired verdict that has an ``observed_ref`` but no command/observed given
+    the evidence pair the register row records (``source`` as command, the ref as output), so a
+    write-back agrees with ``register_gate``. A producer row with no ``consumer_observed_ref``,
+    which the gate refuses, gets none."""
     from coordinator_core.ops import requirement_register as rr
 
+    producers = producer_register_rows(worktree_root, plan_path)
     out: list = []
     for row in judged:
         observed = str(row.get(rr.JUDGE_OBSERVED_REF) or "").strip()
-        if row.get(rr.ROW_WIRED) is True and rr.wired_evidence(row) is None and observed:
-            row = {**row, "command": f"recorded judge verdict {verdict_ref}", "observed": observed}
+        unseen_consumer = (
+            str(row.get(rr.ROW_ID)) in producers
+            and not str(row.get(rr.JUDGE_CONSUMER_OBSERVED_REF) or "").strip()
+        )
+        if row.get(rr.ROW_WIRED) is True and rr.wired_evidence(row) is None and observed and not unseen_consumer:
+            row = {**row, "command": source, "observed": observed}
         out.append(row)
     return out
 

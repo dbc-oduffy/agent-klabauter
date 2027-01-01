@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import retest_targeted
 from coordinator_core.ops.dispatch_emit.landing_retest import fresh_verdict_path
 from coordinator_core.session.record_homes import home_dir
@@ -24,7 +25,7 @@ PARAMS_PASS = {"targeted_tests": {"status": "pass"}}
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

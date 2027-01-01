@@ -40,7 +40,7 @@ def test_worker_prompt_launcher_execs_without_a_shell(tmp_path, monkeypatch):
     assert "${" not in line
     argv = shlex.split(line[len("RUN: "):])
     assert argv[0] == (home / "bin" / "coordinator-invoke").as_posix()
-    done = subprocess.run(argv, shell=False, capture_output=True, text=True, check=True)
+    done = subprocess.run(argv, shell=False, capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert done.stdout.strip() == "ran:dispatch.emit"
 
 

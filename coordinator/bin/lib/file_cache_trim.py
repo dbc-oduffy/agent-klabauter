@@ -9,6 +9,7 @@ only after the platform check.
 from __future__ import annotations
 
 import argparse
+import builtins
 import csv
 import dataclasses
 import io
@@ -16,10 +17,11 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from file_cache_contract import (
     CacheLimits,
@@ -58,6 +60,20 @@ NOOP_FLOOR_BYTES = _GIB
 REFILL_BYTES = _GIB
 
 _TS_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}[:][0-9]{2}[:][0-9]{2}([.][0-9]+)?Z$")
+
+
+_capture = threading.local()
+
+
+def print(*args: Any, **kwargs: Any) -> None:  # noqa: A001
+    """`builtins.print`, routed to this thread's capture sink while `local_trim` holds one.
+
+    Trap: the warm engine serves many ops on shared stdio, so capturing a trim's report must not
+    swap `sys.stdout`; the sink is per-thread and a stderr-bound line goes to its error stream."""
+    sink = getattr(_capture, "sink", None)
+    if sink is not None:
+        kwargs["file"] = sink[1] if kwargs.get("file") is sys.stderr else sink[0]
+    builtins.print(*args, **kwargs)
 
 
 def trim_log_path() -> Path:
@@ -496,13 +512,79 @@ def run(
             _err(f"failed to restore the prior privilege state: {exc}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else list(argv)
-    if sys.platform != "win32":
-        return run(argv, None, sys.platform)
+def _win32_host() -> FileCacheHost:
     lib_dir = str(Path(__file__).resolve().parent)
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
     from file_cache_win32 import Win32FileCacheHost
 
-    return run(argv, Win32FileCacheHost(), sys.platform)
+    return Win32FileCacheHost()
+
+
+def local_report(
+    host: FileCacheHost | None = None,
+    platform: str | None = None,
+    task_present: Optional[Callable[[], bool]] = None,
+) -> dict:
+    """This box's dry-run view as a dict: `status` is `ok` (counters read), `not_applicable`
+    (not Windows) or `error`. Reads counters only; never trims and needs no elevation."""
+    platform = sys.platform if platform is None else platform
+    if platform != "win32":
+        return {"status": "not_applicable", "os": platform}
+    try:
+        host = _win32_host() if host is None else host
+        snap = host.read_memory()
+        elevated = host.is_elevated()
+    except Exception as exc:  # noqa: BLE001 -- a probe failure is a row, never a raise
+        return {"status": "error", "os": platform, "detail": f"{type(exc).__name__}: {exc}"}
+    can_apply = elevated or (
+        task_present() if task_present is not None else _task_state(subprocess.run) is not None
+    )
+    return {
+        "status": "ok",
+        "os": platform,
+        "elevated": elevated,
+        "can_apply": bool(can_apply),
+        "cache_bytes": snap.cache_bytes,
+        "standby_bytes": snap.standby_bytes,
+        "available_bytes": snap.available_bytes,
+        "projected_available_bytes": project_after(snap).available_bytes,
+    }
+
+
+def local_trim(
+    host: FileCacheHost | None = None,
+    platform: str | None = None,
+    fire: Optional[Callable[[Callable[[], None]], Optional[TrimFire]]] = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Perform `--apply` on this box and return `{status, os, exit, output, stderr}`.
+
+    `status` is `ok` on exit 0, `failed` otherwise, `not_applicable` off Windows. The report the
+    CLI would print is captured per-thread, so a warm engine's shared stdio is untouched."""
+    platform = sys.platform if platform is None else platform
+    if platform != "win32":
+        return {"status": "not_applicable", "os": platform}
+    out, err = io.StringIO(), io.StringIO()
+    _capture.sink = (out, err)
+    try:
+        code = int(run(["--apply"], _win32_host() if host is None else host, platform, sleep, fire))
+    except Exception as exc:  # noqa: BLE001 -- reported in the row
+        err.write(f"{type(exc).__name__}: {exc}\n")
+        code = int(ExitCode.TRIM_FAILED)
+    finally:
+        _capture.sink = None
+    return {
+        "status": "ok" if code == ExitCode.OK else "failed",
+        "os": platform,
+        "exit": code,
+        "output": out.getvalue(),
+        "stderr": err.getvalue(),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if sys.platform != "win32":
+        return run(argv, None, sys.platform)
+    return run(argv, _win32_host(), sys.platform)

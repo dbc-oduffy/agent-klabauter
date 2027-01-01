@@ -66,7 +66,7 @@ _EM_SNIPPET_MANIFEST = [
 
 _EM_IDENTITY_LINE = "You are the EM for this session.\n"
 _ROLE_POINTER_LINE = (
-    "EM resources (Unimatrix, engine-ask, role doctrine): docs/wiki/em-resources.md\n"
+    "EM resources: <coordinator plugin>/docs/wiki/em-operating-model.md\n"
 )
 
 #: See DoE source script's own docstring for the byte-budget derivation this
@@ -81,7 +81,7 @@ _INCIDENT_LINE = (
 )
 
 
-_HARDWARE_LINE = "assert-em-role: this box: {hw} -- 'the box is slow' is never a conclusion.\n"
+_HARDWARE_LINE = "assert-em-role: this box: {hw} -- never conclude 'slow box'.\n"
 
 
 def _incident_claims_line(repo_root) -> str:

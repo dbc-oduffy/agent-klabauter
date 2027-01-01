@@ -105,7 +105,7 @@ def test_a_halt_writer_with_no_source_writes_null(repo: Path) -> None:
 def _stage_next_action(sizing: str) -> dict:
     from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
 
-    return refire_next_action_for("example_retrieval_repo_not_serving", run_id=RUN, sizing_rel=sizing, detail="re-run the sizing stage")
+    return refire_next_action_for("project_rag_not_serving", run_id=RUN, sizing_rel=sizing, detail="re-run the sizing stage")
 
 
 def test_a_stage_halt_given_no_sizing_records_the_one_its_next_action_names(repo: Path) -> None:
@@ -113,7 +113,7 @@ def test_a_stage_halt_given_no_sizing_records_the_one_its_next_action_names(repo
     rd.mkdir(parents=True)
     (rd / "run.json").write_text(json.dumps({"sizing_rel": None}), encoding="utf-8")
     halted_run.write_halt_marker(
-        rd, halted="example_retrieval_repo_not_serving", sizing_rel=None, next_action=_stage_next_action(REL), marker_only=True
+        rd, halted="project_rag_not_serving", sizing_rel=None, next_action=_stage_next_action(REL), marker_only=True
     )
     on_disk = _on_disk(rd)
     assert on_disk["sizing_rel"] == REL
@@ -124,7 +124,7 @@ def test_a_next_action_naming_a_sizing_not_on_disk_leaves_the_halt_unsized(repo:
     rd = record_dir(repo, RUN)
     rd.mkdir(parents=True)
     halted_run.write_halt_marker(
-        rd, halted="example_retrieval_repo_not_serving", sizing_rel=None,
+        rd, halted="project_rag_not_serving", sizing_rel=None,
         next_action=_stage_next_action("state/sizings/gone.yaml"), marker_only=True,
     )
     on_disk = _on_disk(rd)

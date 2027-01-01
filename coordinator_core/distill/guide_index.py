@@ -213,7 +213,7 @@ def relevant_guides_for_batches(
     return result
 
 
-# --- example-retrieval-repo ranking (optional, read-only) ----------------------------------------------
+# --- project-rag ranking (optional, read-only) ----------------------------------------------
 # project-rag is downstream of agent-klabauter: its absence is the normal case. Everything below reads
 # its graph.db through sqlite in read-only mode and never writes the store; any refusal or
 # sqlite error degrades to the lexical ranking above.
@@ -230,15 +230,15 @@ _SQL_CHUNK = 400
 
 
 class RagIndexUnavailable(RuntimeError):
-    """The example-retrieval-repo index cannot serve this repo. `key` names what is missing."""
+    """The project-rag index cannot serve this repo. `key` names what is missing."""
 
     def __init__(self, key: str, detail: str = "") -> None:
         self.key = key
-        super().__init__(f"example-retrieval-repo index unavailable: {key}" + (f" ({detail})" if detail else ""))
+        super().__init__(f"project-rag index unavailable: {key}" + (f" ({detail})" if detail else ""))
 
 
 def rag_graph_db(repo_root: str | Path, settings_home_dir: str | Path | None = None) -> Path:
-    """The repo's example-retrieval-repo graph.db under the settings home; raises RagIndexUnavailable
+    """The repo's project-rag graph.db under the settings home; raises RagIndexUnavailable
     naming RAG_INDEX_KEY when the file is absent."""
     if settings_home_dir is None:
         from coordinator_core._settings_home import settings_home
@@ -295,7 +295,7 @@ def rag_relevant_guides(
     byte_budget: int = GUIDE_BYTE_BUDGET,
 ) -> list[list[dict[str, Any]]]:
     """Top `k` guides per batch (within `byte_budget` summed on-disk bytes) ranked by IDF-weighted overlap between the batch's terms and
-    the guides' slug and heading terms as the example-retrieval-repo index holds them (no guide is read).
+    the guides' slug and heading terms as the project-rag index holds them (no guide is read).
     Same entry shape and tie-break as relevant_guides_for_batches. Raises RagIndexUnavailable
     when the index does not cover the guides."""
     root = Path(repo_root)
@@ -343,7 +343,7 @@ def ranked_guides_for_batches(
     index: dict[str, Any] | None = None,
     byte_budget: int = GUIDE_BYTE_BUDGET,
 ) -> tuple[str, list[list[dict[str, Any]]]]:
-    """(source, lists): the example-retrieval-repo ranking when the repo's index serves it, source "rag";
+    """(source, lists): the project-rag ranking when the repo's index serves it, source "rag";
     otherwise the lexical ranking, source "lexical". Never raises on a missing or unusable
     index."""
     try:
@@ -360,7 +360,7 @@ def rag_known_paths(
     paths: Iterable[str],
     settings_home_dir: str | Path | None = None,
 ) -> set[str]:
-    """The subset of repo-relative `paths` the example-retrieval-repo index holds (markdown or data
+    """The subset of repo-relative `paths` the project-rag index holds (markdown or data
     files), as ALREADY_CAPTURED existence evidence. Raises RagIndexUnavailable when the index
     cannot answer; callers fall back to the filesystem."""
     import sqlite3

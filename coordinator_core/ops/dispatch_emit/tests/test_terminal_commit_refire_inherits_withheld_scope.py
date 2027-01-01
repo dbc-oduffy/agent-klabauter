@@ -30,10 +30,14 @@ def _setup(root, withheld_by_predecessor):
     _put(root, PLAN, f"---\nsizing_object: {SIZING}\n---\n# plan\n")
     _put(root, DIRTY, "# carried\n")
     if withheld_by_predecessor:
+        from datetime import datetime, timezone
+
+        # a run id stamped now: the withheld index skips runs older than its stale horizon by name
+        pred = f"ask-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-bbbbbb"
         halted = {"status": "halted", "sizing_rel": SIZING, "run_artifacts": {"withheld": {DIRTY: "abc"}}}
-        _put(root, f"{RECORD_DIR_ROOT}/ask-20260101T000000-bbbbbb/halted.json", json.dumps(halted))
+        _put(root, f"{RECORD_DIR_ROOT}/{pred}/halted.json", json.dumps(halted))
         _put(
-            root, f"{RECORD_DIR_ROOT}/ask-20260101T000000-bbbbbb/{WITHHELD_PRINTS_FILE}",
+            root, f"{RECORD_DIR_ROOT}/{pred}/{WITHHELD_PRINTS_FILE}",
             json.dumps({DIRTY: fingerprint(root, DIRTY)}),
         )
     row = ManifestRow(
@@ -106,6 +110,8 @@ def test_foreign_held_inherited_path_stays_withheld(tmp_path: Path, monkeypatch:
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker  # noqa: E402
 from coordinator_core.ops.dispatch_emit.tests import test_ledger_halt_commits_delivered_rows as _fx  # noqa: E402
 from coordinator_core.ops.dispatch_emit.tests.test_ledger_halt_commits_delivered_rows import repo  # noqa: E402,F401
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
+from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 
 _PRED = "ask-20260101T000000-bbbbbb"
 _INHERITED = "m.py"
@@ -116,7 +122,8 @@ def _refire(root, withheld: dict, live_sibling: str = ""):
     _fx._write(root, _INHERITED, "def m():\n    return 1\n")
     _fx._git(root, "add", _INHERITED)
     _fx._git(root, "commit", "-q", "-m", "m at head")
-    _fx._write(root, _INHERITED, "def m():\n    return 2\n")
+    journaled_write(root, _PRED, _INHERITED, "def m():\n    return 2\n")
+    rl.start(root, _fx.RUN, resumed_from=_PRED)
     _fx._write(root, ".gitignore", ".coordinator-local/\n")
     request = CommitRequest(
         chunks=(ChunkCommit(id="C1", title="t", paths=("a.py",)),), deliverable_id=_fx.DLV, plan_path=_fx.PLAN,

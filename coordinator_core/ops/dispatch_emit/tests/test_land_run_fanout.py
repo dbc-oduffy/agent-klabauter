@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run_fanout, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     FANOUT_RECORD_PARAM,
@@ -27,7 +28,7 @@ PLANS = {"a": "docs/plans/2026-10-16-a.md", "b": "docs/plans/2026-10-16-b.md"}
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

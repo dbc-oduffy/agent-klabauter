@@ -8,8 +8,9 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import land_run
-from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit import land_run, own_edit_journal
+from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import (  # noqa: F401
     RUN2,
@@ -17,6 +18,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import 
     halted,
 )
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
+    RUN,
     _git,
     _put,
     _write,
@@ -27,7 +29,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_met_refire_lands_its_own_prod
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _SID = "11111111-2222-3333-4444-555555555555"
-_MET = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+_MET = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 EDITED, CREATED, CLEAN, REVERTED, FOREIGN = "pkg/edited.py", "pkg/created.py", "pkg/clean.py", "pkg/reverted.py", "pkg/foreign.py"
 
 
@@ -47,6 +49,12 @@ def _terminal(root, resume, *, tests=None, footprint=(EDITED, CLEAN, REVERTED)) 
     if resume is not None:
         resume = {**resume, "unlanded": []}  # a resume with nothing unlanded owes no since-halt diff
     token = _second_run(root)
+    if resume is not None:
+        rl.start(root, RUN2, all_of_pm_ask=False, resumed_from=RUN)
+        home = record_dir(root, RUN)
+        if (root / EDITED).is_file():
+            own_edit_journal.append(home, EDITED, "edit", "v = 1\n", "v = 2\n")
+        own_edit_journal.append(home, CREATED, "write", "", "v = 1\n")
     _write(root, f"{RUN_DIR_ROOT}/{RUN2}/{LEG_FOOTPRINT_FILE}", json.dumps({"writes": list(footprint)}))
     return land_run._handler(
         {

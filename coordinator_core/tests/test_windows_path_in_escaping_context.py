@@ -115,7 +115,7 @@ def _is_excluded_source_path(path: Path) -> bool:
     `test_re_sub_replacement_template_is_literal_or_callable.py`'s own
     scope) AND every co-located `test_*.py` module -- this repo's own
     convention places many test modules directly beside their production
-    sibling (e.g. `coordinator_core/hooks/test_auto_push.py`) rather than
+    sibling (e.g. `coordinator_core/install/test_first_run.py`) rather than
     under a `tests/` subdirectory, so a directory-only check would silently
     treat those as production code."""
     return "tests" in path.parts or path.name.startswith("test_")

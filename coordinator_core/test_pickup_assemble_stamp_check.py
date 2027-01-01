@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import coordinator_core.pickup_assemble as pa
+from coordinator_core.testing import git_setup
 import coordinator_core.pickup_brief as pb
 from coordinator_core.pickup_assemble.stamp_check import stamp_check
 from coordinator_core.review_assemble.exec_auth_stamp import (
@@ -32,7 +33,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

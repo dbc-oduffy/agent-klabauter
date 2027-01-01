@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit import landing_retest
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -17,7 +18,7 @@ _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, text=True, creationflags=_NOWIN,
     )

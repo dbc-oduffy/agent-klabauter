@@ -99,7 +99,7 @@ def test_find_orphans_propagates_ancestor_scan_failure(monkeypatch: pytest.Monke
         orphan_reaper.find_orphans("/tmp/pytest-1", os.getpid(), 0.0, None)
 
 
-def test_sessionfinish_aborts_reap_when_ancestor_scan_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_end_leftovers_ends_nothing_when_ancestor_scan_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(pid):
         raise psutil.AccessDenied(pid)
 
@@ -108,7 +108,7 @@ def test_sessionfinish_aborts_reap_when_ancestor_scan_fails(monkeypatch: pytest.
     monkeypatch.setattr(orphan_reaper, "reap_processes", lambda procs: reaped_calls.append(procs) or [])
     factory = types.SimpleNamespace(_basetemp="/tmp/pytest-1")
     session = types.SimpleNamespace(config=types.SimpleNamespace(_tmp_path_factory=factory))
-    orphan_reaper.pytest_sessionfinish(session, exitstatus=0)
+    assert orphan_reaper.end_leftovers(session, ("MARK", "1")) == []
     assert reaped_calls == []
 
 
@@ -257,67 +257,63 @@ def test_newer_processes_excludes_pids_and_older_processes() -> None:
     assert orphan_reaper._newer_processes(time.time() + 10_000, set()) == []
 
 
-def test_pytest_sessionfinish_skips_workers_without_scanning(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-    monkeypatch.setattr(
-        orphan_reaper,
-        "get_basetemp",
-        lambda config: calls.append("get_basetemp") or "/tmp/pytest-1",
-    )
+def test_end_leftovers_skips_workers_without_scanning(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(orphan_reaper, "get_basetemp", lambda config: pytest.fail("scanned"))
     config = types.SimpleNamespace(workerinput={"workerid": "gw0"})
-    session = types.SimpleNamespace(config=config)
-    orphan_reaper.pytest_sessionfinish(session, exitstatus=0)
-    assert calls == []
+    assert orphan_reaper.end_leftovers(types.SimpleNamespace(config=config)) == []
 
 
-def test_pytest_sessionfinish_never_raises_on_broken_config() -> None:
-    session = types.SimpleNamespace(config=types.SimpleNamespace())
-    orphan_reaper.pytest_sessionfinish(session, exitstatus=0)
+@pytest.mark.parametrize("config", [types.SimpleNamespace(), types.SimpleNamespace(_tmp_path_factory=types.SimpleNamespace(_basetemp=None))])
+def test_end_leftovers_without_a_basetemp_or_mark_finds_nothing(config) -> None:
+    assert orphan_reaper.end_leftovers(types.SimpleNamespace(config=config)) == []
 
 
-def test_pytest_sessionfinish_noop_when_basetemp_none() -> None:
-    factory = types.SimpleNamespace(_basetemp=None)
-    config = types.SimpleNamespace(_tmp_path_factory=factory)
-    session = types.SimpleNamespace(config=config)
-    orphan_reaper.pytest_sessionfinish(session, exitstatus=0)
-
-
-@pytest.mark.spawns_process
-@pytest.mark.cadence
-def test_sessionfinish_reaps_a_detached_sleeper_under_basetemp(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    fake_basetemp = tmp_path / "pytest-fakebase"
-    fake_basetemp.mkdir()
-
-    popen_kwargs = {"cwd": str(fake_basetemp)}
+def _sleeper(**kwargs) -> subprocess.Popen:
     if sys.platform == "win32":
-        popen_kwargs["creationflags"] = getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        ) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     else:
-        popen_kwargs["start_new_session"] = True
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+    time.sleep(0.2)
+    return proc
 
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        **popen_kwargs,
-    )
+
+@pytest.mark.parametrize("found_by", ["folder", "mark"])
+def test_end_leftovers_ends_a_detached_process_and_names_its_test(tmp_path: Path, capsys, found_by) -> None:
+    base = tmp_path / "pytest-fakebase"
+    base.mkdir()
+    env = {**os.environ, "THE_MARK": "abc", "PYTEST_CURRENT_TEST": "tests/test_x.py::test_starts_it (call)"}
+    proc = _sleeper(env=env, cwd=str(base if found_by == "folder" else tmp_path))
+    config = types.SimpleNamespace(_tmp_path_factory=types.SimpleNamespace(_basetemp=base))
     try:
-        time.sleep(0.2)
-
-        factory = types.SimpleNamespace(_basetemp=fake_basetemp)
-        config = types.SimpleNamespace(_tmp_path_factory=factory)
-        session = types.SimpleNamespace(config=config)
-
-        orphan_reaper.pytest_sessionfinish(session, exitstatus=0)
-
-        gone, _alive = psutil.wait_procs([psutil.Process(proc.pid)], timeout=3) if psutil.pid_exists(proc.pid) else ([], [])
-        assert not psutil.pid_exists(proc.pid) or proc.poll() is not None
-
-        captured = capsys.readouterr()
-        assert f"pid={proc.pid}" in captured.err
-        assert "scan_process_ms=" in captured.err
+        mark = ("THE_MARK", "abc" if found_by == "mark" else "")
+        (line,) = orphan_reaper.end_leftovers(types.SimpleNamespace(config=config), mark)
+        assert not psutil.pid_exists(proc.pid)
+        assert "tests/test_x.py::test_starts_it" in line and f"pid={proc.pid} " in line
+        assert line in capsys.readouterr().err
     finally:
         if proc.poll() is None:
             proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_end_leftovers_leaves_a_process_of_another_session(tmp_path: Path) -> None:
+    proc = _sleeper(env={**os.environ, "THE_MARK": "other"}, cwd=str(tmp_path))
+    config = types.SimpleNamespace(_tmp_path_factory=types.SimpleNamespace(_basetemp=tmp_path / "none"))
+    try:
+        assert orphan_reaper.end_leftovers(types.SimpleNamespace(config=config), ("THE_MARK", "abc")) == []
+        assert proc.poll() is None
+    finally:
+        proc.kill()
         proc.wait(timeout=5)
 
-    assert session.config is config
+
+def test_end_leftovers_lets_a_process_finish_by_itself(tmp_path: Path) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(0.4)"], env={**os.environ, "THE_MARK": "abc"}, cwd=str(tmp_path)
+    )
+    config = types.SimpleNamespace(_tmp_path_factory=types.SimpleNamespace(_basetemp=tmp_path / "none"))
+    try:
+        assert orphan_reaper.end_leftovers(types.SimpleNamespace(config=config), ("THE_MARK", "abc")) == []
+    finally:
+        assert proc.wait(timeout=5) == 0

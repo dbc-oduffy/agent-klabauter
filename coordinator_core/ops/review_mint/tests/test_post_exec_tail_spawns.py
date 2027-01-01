@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.review_mint import post_exec_tail as pet
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,7 +17,7 @@ def _git(root, *args) -> None:
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 def test_group_prefix_refreezes_over_its_own_prior_attempt_but_a_generic_id_still_refuses(tmp_path: Path) -> None:

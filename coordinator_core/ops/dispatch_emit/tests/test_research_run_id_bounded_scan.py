@@ -6,6 +6,8 @@ import os
 import threading
 import time
 
+import pytest
+
 from coordinator_core.ops.dispatch_emit import research_emit
 
 PREFIX = "r-research-"
@@ -43,6 +45,7 @@ def test_used_script_is_skipped_for_a_fresh_id(tmp_path):
     assert research_emit.run_id_for(tmp_path, "runs", PREFIX, DIGEST, NOW) == f"{PREFIX}{NOW}-{DIGEST}"
 
 
+@pytest.mark.deliberate_wall_clock(reason="the listing stands still; the deadline must end it")
 def test_stalled_listing_returns_fresh_id_inside_deadline(tmp_path, monkeypatch):
     base = tmp_path / "runs"
     base.mkdir()
@@ -66,6 +69,7 @@ def test_stalled_listing_returns_fresh_id_inside_deadline(tmp_path, monkeypatch)
     assert run_id != f"{PREFIX}{NOW}-{DIGEST}"
 
 
+@pytest.mark.deliberate_wall_clock(reason="the lookup stands still; the deadline must end it")
 def test_stalled_run_id_used_returns_inside_deadline(tmp_path, monkeypatch):
     base = tmp_path / "runs"
     _script(base, f"{PREFIX}20261101T000000-{DIGEST}", 1000)

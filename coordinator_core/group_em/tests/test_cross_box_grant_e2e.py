@@ -57,7 +57,7 @@ def _cli():
 
 
 def _keygen(path: Path) -> tuple[Path, str]:
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True, capture_output=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return path, Path(str(path) + ".pub").read_text().strip()
 
 

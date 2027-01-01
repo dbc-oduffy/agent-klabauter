@@ -56,7 +56,7 @@ import sys
 from pathlib import Path
 
 from coordinator_core.benchmarks import declare_benchmark_origin
-from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 from coordinator_core.git.run import run_git
 from coordinator_core.temp_layout import make_managed_temp_dir
 
@@ -151,7 +151,7 @@ def build_fixture(root: Path) -> None:
 
 
 def sample(mode: str, out_dir: Path, idx: int) -> dict:
-    tmp = make_managed_temp_dir(prefix=f"handoff-baseline-{mode}-", repo_root=REPO_ROOT)
+    tmp = mkdtemp_for_clone(REPO_ROOT, prefix=f"handoff-baseline-{mode}-")
     root = tmp / "repo"
     root.mkdir()
     try:

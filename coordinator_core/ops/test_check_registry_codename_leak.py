@@ -58,7 +58,7 @@ def test_negative_clean_tree(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     d.mkdir()
     (d / "notes.md").write_text(
         "We ran a batch of experiments this week to validate the new pipeline.\n"
-        "Nothing private here, just coordinator and example_retrieval_repo mentions.\n"
+        "Nothing private here, just coordinator and project_rag mentions.\n"
     )
     rc = main(
         [str(d)],

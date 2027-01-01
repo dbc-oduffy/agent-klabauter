@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import inventory_mint as im
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.emit import _DISPATCH_REPORT_DIR
 from coordinator_core.ops.dispatch_emit.tests.test_checkpoint_rows_landed import _cp
 from coordinator_core.ops.dispatch_emit.tests.test_inventory_tranche_and_withheld import _chunk
@@ -23,7 +24,7 @@ _ENV = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *_ENV, "-C", str(root), *args],
         check=True,
         capture_output=True,

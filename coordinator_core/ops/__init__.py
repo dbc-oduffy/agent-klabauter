@@ -98,6 +98,7 @@ _logger = _logging.getLogger(__name__)
 _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.box_dir_census", 'registers "box.dir_census"'),
     ("coordinator_core.ops.box_root_inventory", 'registers "box.root_inventory"'),
+    ("coordinator_core.ops.box_scratch_inputs", 'registers "box.scratch_inputs"'),
     ("coordinator_core.ops.box_memory_admit", 'registers "box_memory.admit", "box_memory.register", "box_memory.release"'),
     ("coordinator_core.ops.codex_status", 'registers "codex_status.refresh", "codex_status.snapshot"'),
     ("coordinator_core.ops.external_session", 'registers "external_session.handle"'),
@@ -227,6 +228,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.stage_wait_status", 'registers "dispatch.stage_wait_status"'),
     ("coordinator_core.ops.dispatch_emit.test_result_reuse", 'registers "dispatch.test_result_reuse"'),
     ("coordinator_core.ops.dispatch_emit.xs_verify_verdict", 'registers "dispatch.xs_verify_verdict"'),
+    ("coordinator_core.ops.dispatch_emit.engine_falsifier", 'registers "dispatch.record_falsifier"'),
     ("coordinator_core.ops.dispatch_emit.abandoned_runs", 'registers "dispatch.reap_abandoned_runs"'),
     ("coordinator_core.ops.dispatch_emit.orphan_adopt", 'registers "dispatch.adopt_orphaned_run"'),
     ("coordinator_core.ops.dispatch_emit.dead_owner_rehome", 'registers "dispatch.rehome_dead_owner_runs"'),
@@ -297,6 +299,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.repo_setup", 'registers "repo.setup"'),
     ("coordinator_core.ops.plan_premise_carry", 'registers "plan.premise_scope", "plan.premise_record"'),
     ("coordinator_core.ops.plan_backfill_warp_executing", 'registers "plan.backfill_warp_executing"'),
+    ("coordinator_core.ops.plan_record_landed", 'registers "plan.record_landed"'),
     (
         "coordinator_core.ops.plan_repin_register",
         'registers "plan.repin_register" (2026-10-16, re-pins one plan\'s '
@@ -588,7 +591,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.group_em_slot_grant", 'registers "groupem.slot_grant", "groupem.slot_check"'),
     ("coordinator_core.ops.runs_withheld_overlap", 'registers "runs.withheld_overlap"'),
     ("coordinator_core.ops.ue_headless_test_leg", 'registers "verify.ue_headless_test_leg"'),
-    ("coordinator_core.ops.group_em_box_federation", 'registers "groupem.box_register", "groupem.box_place", "groupem.box_send", "groupem.box_roster"'),
+    ("coordinator_core.ops.group_em_box_federation", 'registers "groupem.box_register", "groupem.box_place", "groupem.box_send", "groupem.box_roster", "groupem.box_retire"'),
     ("coordinator_core.ops.group_em_fleet_capacity", 'registers "groupem.fleet_capacity", "groupem.capacity_admit", "groupem.capacity_place", "groupem.idle_capacity_watch", "groupem.job_progress"'),
     ("coordinator_core.ops.group_em_job_ledger", 'registers "groupem.job_ledger", "groupem.job_ledger_local"'),
     ("coordinator_core.ops.group_em_capacity_release", 'registers "groupem.capacity_release"'),
@@ -624,11 +627,8 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.plugin_health.scan", 'registers "plugin_health.scan"'),
     ("coordinator_core.plugin_health.sentinel", 'registers "plugin_health.sentinel"'),
     ("coordinator_core.plugin_health.forwarder_drift", 'registers "plugin_health.forwarder_drift"'),
-    ("coordinator_core.ops.cartography_tree", 'registers "cartography.tree"'),
     ("coordinator_core.ops.cartography_file_index", 'registers "cartography.file_index"'),
     ("coordinator_core.ops.cartography_symbols", 'registers "cartography.symbols"'),
-    ("coordinator_core.ops.cartography_edges", 'registers "cartography.edges", "cartography.count_references"'),
-    ("coordinator_core.ops.cartography_op_edges", 'registers "cartography.op_edges"'),
     ("coordinator_core.ops.docindex_emit", 'registers "docindex.emit"'),
     ("coordinator_core.ops.memo_triage", 'registers "memo.triage"'),
     ("coordinator_core.ops.distill_scope", 'registers "distill.scope"'),
@@ -722,7 +722,6 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         "coordinator_core.ops.assert_doctrine_cross_reference_counts",
         'registers "doctrine.assert_cross_reference_counts"',
     ),
-    ("coordinator_core.ops.cartography_stack", 'registers "cartography.stack"'),
     ("coordinator_core.ops.cartography_chunk_table", 'registers "cartography.chunk_table"'),
     ("coordinator_core.ops.ceremony.snapshot_diff_and_head", 'registers "review.snapshot_diff_and_head"'),
     (
@@ -816,6 +815,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ),
     ("coordinator_core.ops.scratchpad_sweep", 'registers "scratchpad.sweep"'),
     ("coordinator_core.ops.scratch_delete", 'registers "scratch.delete"'),
+    ("coordinator_core.ops.ask_spool_serve", 'registers "ask_spool.serve"'),
     ("coordinator_core.ops.ask_spool_withdraw", 'registers "ask_spool.withdraw"'),
     ("coordinator_core.ops.reconcile_bind_conflict_paths", 'registers "reconcile.bind_conflict_paths"'),
     ("coordinator_core.ops.run_hold_op", 'registers "run.hold"'),
@@ -826,7 +826,6 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.run_paths_trash", 'registers "run.paths_trash"'),
     ("coordinator_core.ops.worker_cleanup", 'registers "scratch.remove", "proc.stop_own_child"'),
     ("coordinator_core.ops.memo_fate_partition", 'registers "memo.fate_partition"'),
-    ("coordinator_core.ops.memo_fate_backfill", 'registers "memo.fate_backfill"'),
     ("coordinator_core.ops.distill_curation_status", 'registers "distill.curation_status"'),
     (
         "coordinator_core.ops.distill_disposal_manifest",

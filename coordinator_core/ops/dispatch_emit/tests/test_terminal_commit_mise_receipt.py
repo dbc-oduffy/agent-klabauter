@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.dispatch_emit import run_close, terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -27,7 +28,7 @@ INVENTORY_REL = "state/mise-inventory/run.md"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

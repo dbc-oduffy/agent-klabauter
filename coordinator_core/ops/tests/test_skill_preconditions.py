@@ -15,13 +15,13 @@ NOW = 1_800_000_000.0
 CACHE_REL = ".coordinator-local/index-freshness-verdict.json"
 
 CHECK = {
-    "id": "example-retrieval-repo-index-freshness",
+    "id": "project-rag-index-freshness",
     "command": "read the verdict and checked_at from reads_cache",
     "reads_cache": CACHE_REL,
     "max_age_hours": 6,
     "fallback_command": "project-rag-cli freshness-verdict --repo <slug> --line",
     "on_stale": "queue",
-    "applies_when": "consumer repo with a example-retrieval-repo index",
+    "applies_when": "consumer repo with a project-rag index",
 }
 
 
@@ -77,7 +77,7 @@ def test_fresh_cache_reads_fresh_with_age_and_on_stale(plugin, repo, indexed) ->
     write_cache(repo, age_hours=1.0)
     check = only(run(plugin, repo))
     assert check["verdict"] == "fresh"
-    assert check["id"] == "example-retrieval-repo-index-freshness"
+    assert check["id"] == "project-rag-index-freshness"
     assert check["on_stale"] == "queue"
     assert check["age_hours"] == 1.0
     assert check["checked_at"].endswith("Z")
@@ -127,7 +127,7 @@ def test_cached_absent_verdict_reads_absent(plugin, repo, indexed) -> None:
     assert only(run(plugin, repo))["verdict"] == "absent"
 
 
-def test_repo_without_a_example_retrieval_repo_index_is_not_applicable(plugin, repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repo_without_a_project_rag_index_is_not_applicable(plugin, repo, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sp, "_has_index", lambda r: False)
     write_cache(repo, age_hours=1.0)
     assert only(run(plugin, repo))["verdict"] == "not_applicable"

@@ -21,6 +21,42 @@ def bind(record: Dict[str, Any]) -> None:
     _local.record = record
 
 
+def unanswered(state: str) -> None:
+    """Keep the source of an unanswered shell question on its own worker."""
+    record = getattr(_local, "record", None)
+    if record is not None and "request" in record:
+        if state == "broken" and "unanswered" in record:
+            return
+        record["unanswered"] = (record["request"], state)
+
+
+def push_checks(passed: bool) -> None:
+    """A timeout or a raise in the original backstop must not turn into an allow on retry."""
+    record = getattr(_local, "record", None)
+    if record is not None and "request" in record:
+        record["push"] = (record["request"], passed, time.perf_counter())
+
+
+@contextlib.contextmanager
+def judging() -> Iterator[None]:
+    """Mark only time spent in the local guard, after its imports."""
+    record = getattr(_local, "record", None)
+    if record is None or "request" not in record:
+        yield
+        return
+    record["judging"] = (record["request"], time.perf_counter())
+    try:
+        yield
+    except Exception:
+        unanswered("partial")
+        raise
+    except BaseException:
+        unanswered("worker-lost")
+        raise
+    finally:
+        record.pop("judging", None)
+
+
 @contextlib.contextmanager
 def step(name: str) -> Iterator[None]:
     """Open the step `name` on this thread's record and close it with its ms; a no-op with no record bound."""

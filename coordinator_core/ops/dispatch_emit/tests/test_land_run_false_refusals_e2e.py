@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_foreign_dirt_in_reach_e2e as reach
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git as _rgit, _write as _rwrite, repo  # noqa: F401
@@ -26,6 +28,7 @@ from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import assert_no_product_landed
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -60,7 +63,7 @@ def _landed_over_dirt(root, out, verdict: str = "green") -> None:
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -97,7 +100,7 @@ def _stale_run(root: Path, run_text: str) -> str:
     _write(root, SHARED, SIBLING_TEXT)
     _git(["add", SHARED], root)
     _git(["commit", "-q", "-m", "sibling adds a line"], root)
-    _write(root, SHARED, run_text)
+    journaled_write(root, RUN, SHARED, run_text)
     session_scope.touch(SELF, SHARED, cwd=str(root))
     sink = touch_record.sink_path(session_dir_for(root / ".git", SELF))
     touch_record.append_event(
@@ -136,7 +139,7 @@ def test_a_landing_that_drops_the_siblings_line_still_refuses(stale_repo) -> Non
     out = _land(stale_repo, base)
 
     assert out["committed"] is False and out["refused"] == "since-base-overlap", out
-    assert _git(["rev-parse", "HEAD"], stale_repo) == head
+    assert_no_product_landed(stale_repo, head)
 
 
 def _dirty_reach(root, verdict):

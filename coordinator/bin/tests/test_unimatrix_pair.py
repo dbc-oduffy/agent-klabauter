@@ -129,8 +129,8 @@ def test_approve_signs_once_writes_next_epoch_logs_and_notifies(rig) -> None:
     snap, sig = mem.load_snapshot(rig.home)
     assert snap["epoch"] == 2 and {m["box"] for m in snap["members"]} == {"alpha", "beta", "gamma"}
     mem.verify_snapshot(snap, sig, mem.load_pin(rig.home))
-    assert len(rig.log_lines()) == 1 and json.loads(rig.log_lines()[0])["kind"] == "join"
-    assert [e["kind"] for e in rig.events] == ["join"]
+    assert [json.loads(line)["kind"] for line in rig.log_lines()] == ["join", "authorized_keys"]
+    assert [e["kind"] for e in rig.events] == ["join", "authorized_keys"]
     assert mem.fingerprint(gamma["relay_pub"]) in out and "gamma.local" in out and "10.0.0.0/24" in out
     assert "Ask approval for each new request" in out
     ak = rig.ak.read_text(encoding="utf-8")
@@ -168,7 +168,7 @@ def test_revoke_signs_once_removes_member_and_its_key(rig) -> None:
     assert signer.calls == 1
     snap, _ = mem.load_snapshot(rig.home)
     assert snap["epoch"] == 3 and {m["box"] for m in snap["members"]} == {"alpha", "gamma"}
-    assert len(rig.log_lines()) == 1 and json.loads(rig.log_lines()[0])["kind"] == "revoke"
+    assert [json.loads(line)["kind"] for line in rig.log_lines()] == ["revoke", "authorized_keys"]
     assert rig.beta["relay_pub"].split()[1] not in rig.ak.read_text(encoding="utf-8")
     assert [next(a for a in c[0] if "@" in a) for c in rig.pushes] == ["u@gamma.local"]
     assert mem.fingerprint(rig.beta["relay_pub"]) in out

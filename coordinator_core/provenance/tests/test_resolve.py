@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.provenance import contract as c
+from coordinator_core.testing import git_setup
 from coordinator_core.provenance import resolve as r
 
 ART = "data/head.npz"
@@ -14,9 +15,10 @@ W256 = "b" * 64
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 

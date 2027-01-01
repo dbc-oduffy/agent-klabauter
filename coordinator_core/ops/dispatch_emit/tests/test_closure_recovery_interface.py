@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, closure_recovery as cr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 RUN = "ask-20200101T000000-abc123"
@@ -24,7 +25,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

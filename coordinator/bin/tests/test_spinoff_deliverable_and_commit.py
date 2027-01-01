@@ -32,6 +32,7 @@ _spec.loader.exec_module(_module)  # type: ignore[union-attr]
 
 from cc_invoke import require_dispatch_engine_on_path, child_env  # noqa: E402
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+from coordinator_core.testing import git_setup
 
 
 def _write_frontmatter(path, **fields) -> None:
@@ -131,9 +132,9 @@ def test_extract_scope_paths_empty_block_returns_empty() -> None:
 
 
 def _init_repo(repo_dir) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=repo_dir, check=True)
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
 
 
 def test_cli_commit_scope_fails_loud_on_missing_scope_block(tmp_path: Path) -> None:

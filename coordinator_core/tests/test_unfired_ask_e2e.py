@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import baton_index, orient_brief
+from coordinator_core.testing import git_setup
 from coordinator_core.ask_spool import drain
 from coordinator_core.ask_spool import record as spool
 from coordinator_core.ops.dispatch_emit import (
@@ -200,7 +201,7 @@ def test_a_baton_under_four_hours_is_not_paged(repo: Path, box: list) -> None:
 
 
 def _git(args: list, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -284,8 +285,13 @@ def _gated_plan(root: Path, cleared: bool | None) -> None:
 
 def test_an_uncleared_plan_gate_reports_its_owner_and_clearing_it_spools_once(repo: Path) -> None:
     now = time.time()
+    from coordinator_core.group_em import box_registry
+
     run = f"ask-{_stamp(now - 7200)}"
-    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _run(
+        repo, run, now=now, stage="halted",
+        marker={"status": "halted", "halted": "x", "writer_box": box_registry.ensure_identity()},
+    )
     _gated_plan(repo, None)
 
     stranded_wait.on_idle_tick([repo], now)

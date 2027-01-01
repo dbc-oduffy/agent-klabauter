@@ -75,7 +75,8 @@ def test_the_revise_and_patch_legs_read_the_followed_pulled_path_and_re_hand_the
         assert _MOVED in leg, label
         assert "_pulledEntry.planPath)" not in leg.replace("_planNow(_pulledEntry.planPath)", ""), label
     assert "_pullPlan = _planSeen(_revised?.plan_rel) || _planNow(_pulledEntry.planPath);" in branch
-    assert "{ _planRel = _pullPlan;" in branch
+    assert "const q = _planSeen(r?.plan_rel) || p; if (_applied(r)) { _planRel = q;" in branch
+    assert "await _settle(_revised, _pullPlan);" in branch
     assert "planPath: _pullPlan" in branch
     assert "_revised?.plan_rel || _pulledEntry.planPath" not in branch
 

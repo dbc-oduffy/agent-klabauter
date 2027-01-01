@@ -2,12 +2,12 @@
 
 Calls `distill.scope` at default arguments through the real `coordinator_core.invoke` entry
 point over the live repo, rebuilds the Workflow input from the shard files it wrote, and
-prices it with `project_run_cost`. Also writes a fates fixture (one synthetic fate per scoped
+prices it with `project_run_cost` in the launched (inlined-args) shape. Also writes a fates fixture (one synthetic fate per scoped
 file) and the disposal manifest computed from it, so before/after runs can compare the
 manifest sha and the scoped-file-set sha. Exit 0 always: this measures, it does not gate.
 
-Token proxy is bytes/4 for load and scan; synthesis tokens, agents and minutes are modelled as a
-fixed relay term plus a per-topic rate. The guide term is an upper bound (every listed guide is opened).
+Token proxy is bytes/4 for scan; synthesis tokens, agents and minutes are modelled as a fixed
+term plus a per-topic rate. The guide term is an upper bound (every listed guide is opened).
 
 Usage: python coordinator_core/benchmarks/distill_run_cost.py [--repo PATH] [--out-dir PATH] [--keep]
 """
@@ -27,6 +27,7 @@ if __package__ in (None, ""):
 
 from coordinator_core.contract import run_budget as _run_budget
 from coordinator_core.distill import manifest_schema as _schema
+from coordinator_core.distill.launch_args import INLINED_KEY
 from coordinator_core.distill.run_cost import project_run_cost, scoped_files
 from coordinator_core.ops import backlog_pass_ledger
 from coordinator_core.win_portability import no_console_creationflags
@@ -113,7 +114,7 @@ def bar_verdict(dispatches_total: int, tokens_total: int, minutes_total: int) ->
 
 def modeled_minutes(batch_count: int) -> int:
     """Minutes the distill.scope cost model prices for a run of `batch_count` scan batches."""
-    return _schema.LOAD_RELAY_MINUTES + batch_count * _schema.SCAN_BATCH_MINUTES
+    return batch_count * _schema.SCAN_BATCH_MINUTES
 
 
 def before_after(before: dict[str, Any], after: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -147,7 +148,7 @@ def measure(repo: Path, out_dir: Optional[Path] = None, keep: bool = False) -> d
     run_dir = repo / "state" / "scratch" / "artifact-distillation" / RUN_ID
     try:
         payload = load_workflow_input(repo, result["workflow_input_path"])
-        cost = project_run_cost(payload, repo)
+        cost = project_run_cost({**payload, INLINED_KEY: True}, repo)
         files = scoped_files(payload)
         fates = build_fates(files)
         disposal = disposal_manifest_for(fates)

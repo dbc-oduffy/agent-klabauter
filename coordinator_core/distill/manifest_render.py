@@ -35,7 +35,7 @@ MANIFEST_SYMBOLS_PER_ROW = 2
 
 def anchor_manifest(root: Any, manifest: dict[str, Any]) -> dict[str, Any]:
     """Copy of ``manifest`` whose ``.py`` rows carry ``symbols`` (``{path, qualified_name, sym}``, the
-    SCIP ids example-retrieval-repo indexed for the row's file) for the renderer to show; rows with none stay
+    SCIP ids project-rag indexed for the row's file) for the renderer to show; rows with none stay
     bare. The one store read lives here so ``render_disposal_manifest`` stays pure."""
     from coordinator_core.symbol_knowledge import anchors
 

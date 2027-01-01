@@ -35,7 +35,7 @@ def _emitted_kinds() -> set[str]:
     return kinds
 
 
-#: Halts a bare refire cannot clear: the leg re-halts until example-retrieval-repo is restored or the checker's
+#: Halts a bare refire cannot clear: the leg re-halts until project-rag is restored or the checker's
 #: citations are backed. They stand in this bucket only until `halt_remedy_class` classes them itself.
 NON_RECOVERABLE_BY_REFIRE_ALONE = {HALT_RAG_CORPUS_DOWN, HALT_CITATION_UNBACKED}
 

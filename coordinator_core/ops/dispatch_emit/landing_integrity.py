@@ -534,6 +534,8 @@ class GateFindings(list):
     peer_advisory: Sequence[Finding] = ()
     forced_exit_cause: str = ""
     leak_advisory: Sequence[dict] = ()
+    #: ``{node: why its recorded red is out of date}`` for the ``unrun_owed`` nodes that are stale reds.
+    stale_reds: Mapping[str, str] = {}
 
 
 class RetestAwait(Finding):
@@ -580,9 +582,9 @@ def landing_test_gate(
     else one ``TARGETED_TESTS_FAILED`` finding per missing invariant (check ``"failed"``).
     ``collect_unrun`` (the landing entry, which can launch the retest) returns the owed nodes nothing
     measured in ``GateFindings.unrun_owed`` instead of findings; ``run_unrun_owed`` settles them."""
-    findings, check = _landing_test_gate_core(worktree_root, params, run_id)
+    findings, check = _landing_test_gate_core(worktree_root, params, run_id, landed_paths)
     if check == UNRUN_OWED and not collect_unrun:
-        findings.extend(unrun_finding(n, params) for n in findings.unrun_owed)
+        findings.extend(unrun_finding(n, params, findings.stale_reds.get(n)) for n in findings.unrun_owed)
         findings.unrun_owed, check = (), "failed"
     if not landed_paths or check == "retest-running":
         return findings, check
@@ -603,11 +605,22 @@ def landing_test_gate(
     out.peer_advisory = findings.peer_advisory
     out.forced_exit_cause = findings.forced_exit_cause
     out.leak_advisory = findings.leak_advisory
+    out.stale_reds = findings.stale_reds
     return out, "failed"
 
 
-def unrun_finding(node: str, params: Mapping) -> Finding:
-    """The refusal for an owed invariant ``node`` nothing measured on this tree."""
+def unrun_finding(
+    node: str, params: Mapping, stale: Optional[str] = None, cause: str = "", remedy: str = "",
+) -> Finding:
+    """The refusal for an owed ``node`` nothing measured on this tree. ``stale`` (why the recorded red no
+    longer counts) words it as a red needing a new measurement, with ``cause`` for a retest not launched."""
+    if stale:
+        return tests_failed_finding(
+            node.split("::")[0],
+            f"failing: {node}; not the run's current result: {stale}, so it must be measured again"
+            + (f"; retest not launched: {cause}" if cause else "")
+            + f"; re-run: {remedy or retest_remedy(params)} --tests {node}",
+        )
     return tests_failed_finding(
         node.split("::")[0],
         f"repo-wide invariant {node} measures a path this landing touches and no fresh passing "
@@ -643,18 +656,26 @@ def run_unrun_owed(
         return tested
     from coordinator_core.ops.dispatch_emit.landing_targeted_tests import TEST_EVIDENCE_REASONS
 
+    stale = tested.stale_reds
     source = _retest_input(worktree_root, params, run_id) if run_id else None
-    if source is None or any(f.reason in TEST_EVIDENCE_REASONS for f in tested) or not _launch_retest(
-        worktree_root, run_id, source, nodes,
-    ):
-        tested.extend(unrun_finding(n, params) for n in nodes)
+    cause = ""
+    if source is None:
+        cause = "neither a run params file nor a task output exists for the retest to read"
+    elif any(f.reason in TEST_EVIDENCE_REASONS for f in tested):
+        cause = "other test evidence already refuses this landing"
+    elif not _launch_retest(worktree_root, run_id, source, nodes):
+        cause = "the detached retest did not start"
+    remedy = _source_remedy(worktree_root, params, run_id)
+    if cause:
+        tested.extend(unrun_finding(n, params, stale.get(n), cause, remedy) for n in nodes)
         return tested
-    poll = _source_remedy(worktree_root, params, run_id) + " --poll"
+    poll = remedy + " --poll"
     tested.extend(
         RetestAwait(
             "", TARGETED_TESTS_FAILED,
-            f"repo-wide invariant {n} had no fresh run; its retest was launched; poll: {poll}, then re-invoke "
-            "this landing with the same arguments",
+            (f"the recorded red on {n} is out of date ({stale[n]}); " if n in stale
+             else f"repo-wide invariant {n} had no fresh run; ")
+            + f"its retest was launched; poll: {poll}, then re-invoke this landing with the same arguments",
         )
         for n in nodes
     )
@@ -877,12 +898,12 @@ def invariant_findings(
 
 
 def _landing_test_gate_core(
-    worktree_root: Path, params: Mapping, run_id: Optional[str]
+    worktree_root: Path, params: Mapping, run_id: Optional[str], landed_paths: Optional[Sequence[str]] = None,
 ) -> tuple[GateFindings, str]:
     """``(findings, check)`` as ``_landing_test_gate``; on a benign ``no-verdict`` or ``not-run``
     result, ``findings.deleted_note`` names the dropped targets the run's own diff deleted, so every
     caller reads one computation. ``check`` is never changed by the note."""
-    findings, check = _landing_test_gate(worktree_root, params, run_id)
+    findings, check = _landing_test_gate(worktree_root, params, run_id, landed_paths)
     out = findings if isinstance(findings, GateFindings) else GateFindings(findings)
     if not findings and check in ("no-verdict", NOT_RUN_CHECK):
         out.deleted_note = "; ".join(
@@ -905,12 +926,12 @@ def _measured_record(worktree_root: Path, run_id: Optional[str]) -> Optional[dic
 
 
 def _landing_test_gate(
-    worktree_root: Path, params: Mapping, run_id: Optional[str]
+    worktree_root: Path, params: Mapping, run_id: Optional[str], landed_paths: Optional[Sequence[str]] = None,
 ) -> tuple[list[Finding], str]:
     """``_landing_test_gate_body`` with each ``targeted-tests-failed`` finding naming the peer runs whose
     uncommitted hunks sit in the run's declared paths (the measured-rev record's ``peer_hunks``)."""
     params = with_leg_record(worktree_root, params, run_id)
-    findings, check = _landing_test_gate_body(worktree_root, params, run_id)
+    findings, check = _landing_test_gate_body(worktree_root, params, run_id, landed_paths)
     if not findings:
         return findings, check
     from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
@@ -971,8 +992,40 @@ def _unrun_nodes(verdict: Mapping, nodes: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(unevidenced_ids(verdict.get("baseline") or {}, (), False))) or list(nodes)
 
 
+def _still_red_after_remeasure(
+    worktree_root: Path, params: Mapping, run_id: Optional[str], record: Mapping,
+    landed_paths: Optional[Sequence[str]],
+) -> list[Finding]:
+    """Findings for the nodes of an out-of-date carried red that the retest ``record`` still names failing.
+    A record with no baseline reads unknown on its own; these were already judged this run's red."""
+    carried = targeted_test_verdict(params)
+    if not carried or carried.get("status") not in ("fail", "error"):
+        return []
+    from coordinator_core.ops.dispatch_emit import test_leg_freshness
+
+    nodes = [str(n) for n in [
+        *_failed_nodes(params, carried), *_recorded_failed_nodes(worktree_root, run_id),
+        *reverify_failing_nodes(params), *((carried.get("baseline") or {}).get("caused") or []),
+    ]]
+    outrun = test_leg_freshness.red_outrun_by_own_edit(
+        worktree_root, run_id, params, carried, list(dict.fromkeys(nodes)), landed_paths, None,
+    )
+    if outrun is None:
+        return []
+    owed = {norm_node_id(n) for n in outrun[1]}
+    base_red = {norm_node_id(n) for n in (base_red_ids(params) | sidecar_base_red(worktree_root, params))}
+    still = [
+        str(n) for n in record.get(FAILED_TESTS_PARAM) or []
+        if norm_node_id(str(n)) in owed - base_red
+    ]
+    return [
+        tests_failed_finding(_node_file(n), f"failing: {n}; measured again after your edit and still red")
+        for n in still
+    ]
+
+
 def _landing_test_gate_body(
-    worktree_root: Path, params: Mapping, run_id: Optional[str]
+    worktree_root: Path, params: Mapping, run_id: Optional[str], landed_paths: Optional[Sequence[str]] = None,
 ) -> tuple[list[Finding], str]:
     """``(findings, check)`` for a landing path: a valid fresh verdict replaces the recorded one.
     ``check`` is ``"pass-on-retest"`` when a fresh pass cleared it; otherwise as
@@ -1042,6 +1095,7 @@ def _landing_test_gate_body(
         verdict, fresh = fresh, None
     else:
         verdict = None
+    from_record = verdict is not None
     if fresh is None:
         verdict = verdict or targeted_test_verdict(params)
         check_now = failed_targeted_tests(verdict)[1]
@@ -1064,6 +1118,10 @@ def _landing_test_gate_body(
         if nodes and failed_targeted_tests(verdict)[1] == ZERO_FAIL_CHECK:
             verdict = {**verdict, "tests_failed": None}
         files = list(dict.fromkeys(f for f in (_node_file(n) for n in nodes) if f))
+        if from_record:
+            still = _still_red_after_remeasure(worktree_root, params, run_id, verdict, landed_paths)
+            if still:
+                return still, "failed"
         findings, check = failed_targeted_tests(verdict, retest_remedy(params, files), measured=False, nodes=nodes)
         if any(f.reason == REVIEW_REVERIFY_INDETERMINATE for f in findings):
             return findings, check
@@ -1081,13 +1139,48 @@ def _landing_test_gate_body(
             cleared = GateFindings()
             cleared.leak_advisory = leaks
             return cleared, "pass-on-retest"
+        # A red the run's own later edit outran measured nothing: owe its nodes to the retest.
+        if (
+            not from_record and not unrun_retest and check in ("failed", ZERO_FAIL_CHECK, UNRUN_OWED)
+            and all(f.reason in (TARGETED_TESTS_FAILED, ZERO_FAIL_UNATTRIBUTED) for f in findings)
+        ):
+            from coordinator_core.ops.dispatch_emit import test_leg_freshness
+
+            red = list(dict.fromkeys([
+                *nodes,
+                *((verdict.get("baseline") or {}).get("caused") or []),
+            ]))
+            outrun = test_leg_freshness.red_outrun_by_own_edit(
+                worktree_root, run_id, params, verdict, [str(n) for n in red], landed_paths,
+                fresh_verdict_path(worktree_root, run_id) if run_id else None,
+            )
+            if outrun is not None:
+                reason, found = outrun
+                base_red = base_red_ids(params) | sidecar_base_red(worktree_root, params)
+                owed_nodes = [n for n in found if n not in base_red] or (
+                    [] if found else targeted_set(params, verdict)
+                )
+                if owed_nodes:
+                    owed = GateFindings()
+                    owed.unrun_owed = owed_nodes
+                    owed.stale_reds = {n: reason for n in owed_nodes}
+                    return owed, UNRUN_OWED
         if check == UNRUN_OWED:
             owed = GateFindings()
             owed.unrun_owed = _unrun_nodes(verdict, nodes)
             return owed, check
+        verdict_base = verdict.get("baseline") if isinstance(verdict, Mapping) else None
+        if check == "failed" and not (isinstance(verdict_base, Mapping) and verdict_base.get("caused")):
+            banked = _head_banked_red(
+                worktree_root, nodes, verdict.get("tests_failed"), run_base_for(worktree_root, run_id, params))
+            if banked is not None:
+                return banked, "pre-existing-only"
         if check != "failed" or verdict.get("baseline"):
             return findings, check
-        if nodes and set(nodes) <= (base_red_ids(params) | sidecar_base_red(worktree_root, params)):
+        leg_red = leg_base_red_ids(worktree_root, run_id)
+        if nodes and {norm_node_id(n) for n in nodes} <= (
+            {norm_node_id(n) for n in base_red_ids(params) | sidecar_base_red(worktree_root, params)} | leg_red
+        ):
             attributed = GateFindings()
             attributed.foreign_evidence = {n: [FAILING_AT_BASE] for n in nodes}
             return attributed, "pre-existing-only"
@@ -1109,16 +1202,23 @@ def _landing_test_gate_body(
             # Trap: an errored retest that ran nothing measured no node, so its named ids are caused-unmeasured, not unknown.
             return findings, check
         unknown = GateFindings()
-        base_red = base_red_ids(params) | sidecar_base_red(worktree_root, params)
-        unknown.unknown_ids = list(dict.fromkeys(n for n in nodes if _node_file(n) and n not in base_red))
+        base_red = {norm_node_id(n) for n in base_red_ids(params) | sidecar_base_red(worktree_root, params)} | leg_red
+        unknown.unknown_ids = list(dict.fromkeys(n for n in nodes if _node_file(n) and norm_node_id(n) not in base_red))
         return unknown, UNKNOWN_ONLY
     sidecar_red = sidecar_base_red(worktree_root, params)
-    sidecar_red = sidecar_red | _base_measured_foreign(worktree_root, params, run_id, fresh)
+    sidecar_red = sidecar_red | _base_measured_foreign(worktree_root, params, run_id, fresh) | leg_base_red_ids(
+        worktree_root, run_id)
     cleared = base_red_cleared(worktree_root, params, fresh) | sidecar_red
     findings, check = failed_targeted_tests(fresh, retest_remedy(params), cleared=cleared)
     from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 
     base = fresh.get("baseline")
+    if check == "failed" and not (isinstance(base, Mapping) and base.get("caused")):
+        banked = _head_banked_red(worktree_root, [
+            *_recorded_failed_nodes(worktree_root, run_id), *_failed_nodes(params, fresh)],
+            fresh.get("tests_failed"), run_base_for(worktree_root, run_id, params))
+        if banked is not None:
+            return banked, "pre-existing-only"
     if check in ("failed", UNKNOWN_ONLY) and isinstance(base, Mapping) and not base.get("caused"):
         owed = ltt.unevidenced_ids(base, cleared)
         passing = ltt.owed_check_cleared(fresh, owed) if owed else set()
@@ -1224,6 +1324,29 @@ def _base_measured_foreign(
     return {str(i.get("id") if isinstance(i, Mapping) else i) for i in (base.get("foreign") or [])}
 
 
+def _head_banked_red(
+    worktree_root: Path, nodes: Sequence[str], failed_count: object, run_base: Optional[str]
+) -> Optional[GateFindings]:
+    """Attribution of ``nodes`` as pre-existing when a clean-tree suite-run record at exactly HEAD banks every
+    one red (``retest_head_baseline.all_red_at_head``) and HEAD is still the run base; None when any is unrecorded
+    or nodeless, no record exists, ``failed_count`` exceeds the named ids (an unnamed failure is not attributed), or
+    HEAD has moved off ``run_base`` (HEAD may then hold the run's own code, so its red proves nothing).
+    Never spawns: a HEAD export is a second tree, so the gate reads the banked HEAD measurement."""
+    from coordinator_core.ops.dispatch_emit.retest_head_baseline import all_red_at_head
+
+    named = [n for n in nodes if n]
+    if any(not _node_file(n) for n in named):
+        return None
+    ids = list(dict.fromkeys(norm_node_id(n) for n in named))
+    if isinstance(failed_count, int) and failed_count > len(ids):
+        return None
+    if not ids or not run_base or all_red_at_head(worktree_root, ids) != run_base:
+        return None
+    attributed = GateFindings()
+    attributed.foreign_evidence = {n: [FAILING_AT_BASE] for n in ids}
+    return attributed
+
+
 def _not_run_with_cause(note: str) -> GateFindings:
     """No findings; ``deleted_note`` carries why zero tests ran, so the not-run result is visible on the receipt."""
     out = GateFindings()
@@ -1311,6 +1434,20 @@ def _test_leg_red(worktree_root: Path, run_id: Optional[str]) -> bool:
     if record is None:
         return False
     return record.get("status_after", record.get("status")) not in ("pass", "pass-with-skips") or bool(record.get("failing"))
+
+
+def leg_base_red_ids(worktree_root: Path, run_id: Optional[str]) -> set[str]:
+    """Is this targeted red also red at the run base? The node ids the run's current ``test-leg.json`` measured
+    red at the run base (``ltt.leg_base_red``); empty with no record or one taken before ``measured-rev.json``."""
+    record = test_leg_record(worktree_root, run_id)
+    if record is None or not run_id:
+        return set()
+    from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    if ltt.leg_predates_measured_rev(record, measured_rev_record_path(worktree_root, run_id)):
+        return set()
+    return ltt.leg_base_red(record)
 
 
 def _zero_test_leg_record(worktree_root: Path, run_id: Optional[str]) -> Optional[dict]:

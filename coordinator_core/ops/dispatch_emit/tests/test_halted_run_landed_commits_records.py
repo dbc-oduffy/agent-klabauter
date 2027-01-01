@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -18,7 +19,7 @@ RUN = "ask-20261029T000000-abc123"
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=str(repo), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     )
@@ -50,7 +51,7 @@ def test_landed_flip_is_committed_in_one_scoped_commit_naming_the_run(halted_rep
     assert RUN in _git(root, "log", "-1", "--format=%B")
     rel = rd.relative_to(root).as_posix()
     changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
-    assert changed == {f"{rel}/halted.json"}
+    assert changed == {f"{rel}/halted.json", f"{rel}/run-outcome.json"}
     assert _git(root, "status", "--porcelain", "--", f"{rel}/halted.json") == ""
 
 
@@ -66,7 +67,7 @@ def test_landed_commit_leaves_prompts_and_a_rewritten_resume_json_local(halted_r
     out = op._handler({"run_id": RUN, "sha": first}, root)
     assert out["ok"] and out["records_commit"] == _git(root, "rev-parse", "HEAD")
     changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
-    assert changed == {f"{rel}/halted.json"}
+    assert changed == {f"{rel}/halted.json", f"{rel}/run-outcome.json"}
     assert _git(root, "status", "--porcelain", "--", f"{rel}/halted.json") == ""
     left = _git(root, "status", "--porcelain", "-uall", "--", rel)
     assert f"{rel}/resume.json" in left and f"{rel}/prompts/sub/p.md" in left

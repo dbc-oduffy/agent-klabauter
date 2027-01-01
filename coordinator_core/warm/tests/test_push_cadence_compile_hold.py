@@ -7,13 +7,15 @@ import subprocess
 import pytest
 
 from coordinator_core.warm import push_cadence
+from coordinator_core.testing import git_setup
+from coordinator_core.warm.tests._push_sweep_helpers import sweep_and_finish
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -59,6 +61,6 @@ def test_held_sweep_declines_and_logs(repo) -> None:
 
 def test_clear_sweep_pushes(repo) -> None:
     root, bare = repo
-    assert push_cadence._sweep_one(root) == "pushed"
+    assert sweep_and_finish(root) == "pushed"
     assert _git(bare, "rev-parse", "work/m/2026-10-10") == _git(root, "rev-parse", "HEAD")
     assert not (root / ".git" / push_cadence.COMPILE_HOLD_LOG).exists()

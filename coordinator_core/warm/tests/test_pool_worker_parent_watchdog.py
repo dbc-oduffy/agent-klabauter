@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -41,6 +42,13 @@ from coordinator_core.warm import server
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+
+@pytest.fixture(autouse=True)
+def _restores_the_base_nice(monkeypatch) -> None:
+    """The worker initializer writes the variable; setenv registers its restore."""
+    monkeypatch.setenv(server._BASE_NICE_ENV, "")
+    monkeypatch.delenv(server._BASE_NICE_ENV)
 
 
 def _dead_pid() -> int:
@@ -120,6 +128,46 @@ def test_worker_init_starts_the_watchdog_as_a_daemon_thread(monkeypatch) -> None
     watchdog = watchdogs[0]
     assert watchdog.daemon is True
     assert watchdog._target is server._exit_with_parent  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("above", "server_alive", "watched"),
+    [
+        (1, False, 4711),
+        (4711, True, 4711),
+        pytest.param(812, True, 812, marks=pytest.mark.skipif(os.name == "nt", reason="no forkserver on Windows")),
+        (812, False, 4711),
+    ],
+    ids=["server-already-gone", "started-by-the-server", "behind-a-forkserver", "forkserver-outlives-the-server"],
+)
+def test_the_watchdog_names_the_process_whose_end_is_the_server_s(monkeypatch, above, server_alive, watched) -> None:
+    """A server ended in its first second had left its pool behind: `os.getppid()` was 1 by then, for good."""
+    started: list[threading.Thread] = []
+
+    class _CapturingThread(threading.Thread):
+        def start(self):  # noqa: ANN201 -- test double
+            started.append(self)
+
+    monkeypatch.setattr(server.threading, "Thread", _CapturingThread)
+    monkeypatch.setattr(server.multiprocessing, "parent_process", lambda: types.SimpleNamespace(pid=4711, is_alive=lambda: server_alive))
+    monkeypatch.setattr(server.os, "getppid", lambda: above)
+    server._worker_process_init()
+
+    assert [t._args for t in started if t._target is server._exit_with_parent] == [(watched,)]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("adopter", "server_alive", "watched"),
+    [(900, False, 4711), (1, True, 4711)],
+    ids=["adopted by a subreaper", "adopted by process 1"],
+)
+def test_the_watched_pid_is_the_real_parent_unless_the_server_is_gone(
+    monkeypatch, adopter: int, server_alive: bool, watched: int
+) -> None:
+    parent = types.SimpleNamespace(pid=4711, is_alive=lambda: server_alive)
+    monkeypatch.setattr(server.multiprocessing, "parent_process", lambda: parent)
+    monkeypatch.setattr(server.os, "getppid", lambda: adopter)
+    assert server._process_to_outlive() == watched
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows-only handle-wait branch")

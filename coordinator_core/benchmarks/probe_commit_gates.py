@@ -23,7 +23,7 @@ MEASURED AGAINST THE LIVE REPO, NOT A SYNTHETIC FIXTURE, and that is the
 whole methodology. Only `deletion_block_gate` scales with the path set it is
 handed; the other two scale with the REPO -- `carry_gate` reads staged
 `state/handoffs` records, `op_scope_coverage_gate` parses the registry map.
-A 40-file temp repo of the shape `probe_commit_pipeline.py` builds would
+A 40-file temp repo would
 report their cost at a tree size no ceremony commit ever runs against, and
 would understate the two that matter most. All three are READ-ONLY
 classifiers, so measuring them here mutates nothing.

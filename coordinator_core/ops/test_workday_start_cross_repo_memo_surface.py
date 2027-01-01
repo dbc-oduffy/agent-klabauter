@@ -18,6 +18,7 @@ from contextlib import redirect_stdout
 import pytest
 
 import coordinator_core.ops.workday_start_cross_repo_memo_surface as surface_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.workday_start_cross_repo_memo_surface import main
 from coordinator_core.win_portability import (
     no_console_creationflags,
@@ -64,7 +65,7 @@ def test_open_memo_created_today(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     _write_memo(
         inbox,
         "2099-01-01-test.md",
-        "title: Test Memo\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Test Memo\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open",
     )
     rc, out = _run(
@@ -116,7 +117,7 @@ def test_action_taken_filtered_open_surfaced(tmp_path: Path, monkeypatch: pytest
     _write_memo(
         inbox,
         "2099-01-04-closed.md",
-        "title: Already Done\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Already Done\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: action_taken\n"
         "action_taken_at: 2026-05-22\ndecision: accepted",
     )
@@ -143,7 +144,7 @@ def test_truncation_at_8_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         _write_memo(
             inbox,
             f"2099-02-{i:02d}-memo.md",
-            f"title: Memo {i}\nfrom: central-em\nto: example-retrieval-repo-em\n"
+            f"title: Memo {i}\nfrom: central-em\nto: project-rag-em\n"
             "created: 2026-05-22\nstatus: open",
         )
     rc, out = _run(
@@ -178,19 +179,19 @@ def test_kind_banding_ask_consult_before_fyi(tmp_path: Path, monkeypatch: pytest
     _write_memo(
         inbox,
         "2099-03-01-fyi.md",
-        "title: FYI Notification\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: FYI Notification\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: fyi",
     )
     _write_memo(
         inbox,
         "2099-03-02-consult.md",
-        "title: Consult Request\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Consult Request\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: consult",
     )
     _write_memo(
         inbox,
         "2099-03-03-ask.md",
-        "title: Action Request\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Action Request\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: ask",
     )
     rc, out = _run(
@@ -214,13 +215,13 @@ def test_missing_kind_defaults_to_ask(tmp_path: Path, monkeypatch: pytest.Monkey
     _write_memo(
         inbox,
         "2099-04-01-fyi.md",
-        "title: FYI Only\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: FYI Only\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: fyi",
     )
     _write_memo(
         inbox,
         "2099-04-02-nokind.md",
-        "title: No Kind Memo\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: No Kind Memo\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open",
     )
     rc, out = _run(
@@ -240,7 +241,7 @@ def test_pipe_in_title_sanitized(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     _write_memo(
         inbox,
         "2099-05-01-pipe-title.md",
-        "title: Memo With | Pipe In Title\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Memo With | Pipe In Title\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: fyi",
     )
     rc, out = _run(
@@ -260,13 +261,13 @@ def test_proposal_kind_bands_urgent(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _write_memo(
         inbox,
         "2099-06-01-fyi.md",
-        "title: FYI Background Note\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: FYI Background Note\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: fyi",
     )
     _write_memo(
         inbox,
         "2099-06-02-proposal.md",
-        "title: Proposal For Review\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Proposal For Review\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open\nkind: proposal",
     )
     rc, out = _run(
@@ -291,7 +292,7 @@ def test_in_progress_surfaced_with_claimed_tag_no_stale_flag(tmp_path: Path, mon
     _write_memo(
         inbox,
         "2099-07-01-claimed.md",
-        "title: Claimed Memo\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Claimed Memo\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: in_progress\npicked_up_by: example-game-repo-em",
     )
     rc, out = _run(
@@ -313,7 +314,7 @@ def test_footer_names_close_command_once_not_per_memo(tmp_path: Path, monkeypatc
         _write_memo(
             inbox,
             f"2099-08-{i:02d}-memo.md",
-            f"title: Footer Memo {i}\nfrom: central-em\nto: example-retrieval-repo-em\n"
+            f"title: Footer Memo {i}\nfrom: central-em\nto: project-rag-em\n"
             "created: 2026-05-22\nstatus: open",
         )
     rc, out = _run(
@@ -345,7 +346,7 @@ def test_unparseable_created_date_yields_zero_age(tmp_path: Path, monkeypatch: p
     _write_memo(
         inbox,
         "2099-08-01-badtate.md",
-        "title: Bad Date Memo\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Bad Date Memo\nfrom: central-em\nto: project-rag-em\n"
         "created: not-a-date\nstatus: open",
     )
     rc, out = _run(
@@ -365,7 +366,7 @@ def test_env_override_wins_over_git_root(tmp_path: Path, monkeypatch: pytest.Mon
     _write_memo(
         inbox,
         "2099-09-01-explicit.md",
-        "title: Explicit Override\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Explicit Override\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: open",
     )
     monkeypatch.chdir(tmp_path)
@@ -399,19 +400,19 @@ def test_main_performs_no_archival_in_a_real_git_worktree(tmp_path: Path, monkey
     fires on the git-root-resolved path."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     inbox = repo / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
     (repo / "README.md").write_text("placeholder\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
     _write_memo(
         inbox,
         "2099-10-01-actioned.md",
-        "title: Actioned Memo\nfrom: central-em\nto: example-retrieval-repo-em\n"
+        "title: Actioned Memo\nfrom: central-em\nto: project-rag-em\n"
         "created: 2026-05-22\nstatus: actioned",
     )
 
@@ -438,7 +439,7 @@ def test_open_memo_only_on_fetched_sibling_work_ref_is_surfaced_unread(
     inbox.mkdir(parents=True)
 
     def git(*a: str) -> None:
-        subprocess.run(["git", "-C", str(repo), *a], check=True,
+        git_setup.run(["git", "-C", str(repo), *a], check=True,
                        **no_console_passthrough_kwargs())
 
     git("init", "-b", "work/me/2026-11-22")

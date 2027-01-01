@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -24,7 +25,7 @@ _CLI_PATH = Path(__file__).resolve().parent.parent / "coordinator-doc-new.py"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
 @pytest.fixture()

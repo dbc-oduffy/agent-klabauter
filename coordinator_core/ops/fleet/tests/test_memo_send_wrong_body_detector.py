@@ -187,7 +187,7 @@ class TestDuplicateBodyKeysOnReceiverAndBody:
         claude_home = _make_claude_home(tmp_path, {"project_rag": receiver_repo})
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         _write_draft(sender_repo, "earlier-topic", to="other-em", body="Same.\n")
-        _write_draft(sender_repo, "later-topic", to="example-retrieval-repo-em", body="Same.\n")
+        _write_draft(sender_repo, "later-topic", to="project-rag-em", body="Same.\n")
 
         result = _memo_send({"dry_run": False, "topic": "later-topic"}, repo_root=sender_repo)
 

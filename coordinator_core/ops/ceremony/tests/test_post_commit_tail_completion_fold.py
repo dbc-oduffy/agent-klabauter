@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from coordinator_core.ops.ceremony import post_commit_tail as m
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from .fixtures.real_git import real_git_repo
 
@@ -37,7 +38,7 @@ def _run(coro: Any) -> Any:
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

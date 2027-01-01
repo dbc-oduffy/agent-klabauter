@@ -24,6 +24,7 @@ OPUS_REPLAN_LABELS = (
     "writes-replan",
     "apply-rulings",
     "pull-split",
+    "plan-apply-last-round",
 )
 
 #: Checker types that run once per run; the value is the label prefix of the initial check.

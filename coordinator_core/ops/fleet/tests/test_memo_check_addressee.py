@@ -32,6 +32,7 @@ from coordinator_core.ops.fleet.memo_check_addressee import (
     _memo_check_addressee,
     _validate_check_addressee_params,
 )
+from coordinator_core.testing import git_setup
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags
@@ -106,7 +107,7 @@ def _write_doe_manifest(
 def _git_common_dir(repo_root: Path) -> Path:
     import subprocess
 
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "main"], cwd=str(repo_root), capture_output=True, check=True,
         **no_console_creationflags(),
     )
@@ -147,6 +148,7 @@ class TestMismatch:
         other_repo = tmp_path / "project-rag"
         self_repo.mkdir()
         other_repo.mkdir()
+        _git_common_dir(other_repo)
         claude_home = _make_claude_home(
             tmp_path,
             {"agent_klabauter": str(self_repo), "project_rag": str(other_repo)},
@@ -157,7 +159,7 @@ class TestMismatch:
 
         result = _run(
             _memo_check_addressee(
-                {"dry_run": True, "to": "example-retrieval-repo-em"}, repo_root=common_dir
+                {"dry_run": True, "to": "project-rag-em"}, repo_root=common_dir
             )
         )
 
@@ -174,6 +176,7 @@ class TestMismatch:
         other_repo = tmp_path / "project-rag"
         self_repo.mkdir()
         other_repo.mkdir()
+        _git_common_dir(other_repo)
         claude_home = _make_claude_home(
             tmp_path,
             {"agent_klabauter": str(self_repo), "project_rag": str(other_repo)},
@@ -182,7 +185,7 @@ class TestMismatch:
 
         result = _run(
             _memo_check_addressee(
-                {"to": "example-retrieval-repo-em"}, repo_root=_git_common_dir(self_repo)
+                {"to": "project-rag-em"}, repo_root=_git_common_dir(self_repo)
             )
         )
 

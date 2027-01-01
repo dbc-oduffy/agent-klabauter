@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import unlanded_ask, unlanded_ask_sweep
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = pytest.mark.complete
@@ -22,7 +23,7 @@ def git_root(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
     return root
 
 

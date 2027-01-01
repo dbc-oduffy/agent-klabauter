@@ -129,8 +129,7 @@ def test_a_refused_queued_refire_is_recorded_not_left_as_queued(repo) -> None:
     now = time.time()
     run = _halted_run(repo, now)
     unlanded_ask.tick(repo, now)
-    (line,) = [n["reason"] for n in notice.consume_notices(str(repo), "sess-1")]
-    assert "the engine re-runs it" in line
+    assert notice.consume_notices(str(repo), "sess-1") == []
     (sid,) = spool.list_pending(str(repo))
     spool.claim(str(repo), sid)
     spool.withdraw(str(repo), sid, "unfireable: SizingFireRefused: sizing-object not found on disk", by="drain")

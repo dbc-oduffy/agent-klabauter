@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Iterable
 
@@ -28,12 +29,8 @@ CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
 # level the model lists). Headless EM plans at high.
 MISTRAL_EM_EFFORT = "high"
-# PM ruling 2026-12-02: mistral-family roles all run the current zai-glm; only effort
-# differs. scout=low (haiku-equivalent), em=high, planner=reviewer=max (highest).
-# trap: zai-glm's catalog reasoning levels are exactly low/high/max — no medium — so the
-# worker/executor slot also lands on high. trap: never route to a -flash/-fast variant:
-# same family name but different strengths and a smaller context (flash-vibe-free is
-# 262144 vs 1048576), which is a different model, not an effort level.
+# trap: the reasoning levels of zai-glm and of the mistral-5 models are exactly low/high/max,
+# with no medium, so the worker/executor slot lands on high.
 ZAI_GLM_REASONING_LEVELS = ("low", "high", "max")
 MISTRAL_ROLE_EFFORTS: dict[str, str] = {
     "scout": "low", "executor": "high", "em": "high", "planner": "max", "reviewer": "max",
@@ -106,8 +103,8 @@ _EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("codex", "gpt-6.2-ast
 
 
 def effort_for_role(family: str, role: str) -> str:
-    """Thinking/effort level `family` runs for `role`. Mistral-family roles differ by
-    effort only (PM ruling 2026-12-02); other families keep their named EM effort."""
+    """Thinking/effort level `family` runs for `role`. Mistral-family roles each have their
+    own level; other families keep their named EM effort."""
     if family == "mistral":
         try:
             return MISTRAL_ROLE_EFFORTS[role]
@@ -124,7 +121,7 @@ def _zai_version(model: str) -> tuple[int, ...]:
 def latest_zai_glm(available: Iterable[str]) -> str:
     """Newest published non-flash zai-glm id from `available`; ZAI_GLM_PIN when none qualify.
 
-    -flash/-fast ids are never selected (PM ruling 2026-12-02). Aliases like zai-glm-latest
+    -flash/-fast ids are never selected. Aliases like zai-glm-latest
     do not parse as versions and are ignored in favour of concrete ids.
     """
     candidates = [m for m in available if _zai_version(m) and "flash" not in m and "fast" not in m]
@@ -162,6 +159,25 @@ def resolve_mistral_model(catalog_path: Path | None = None) -> str:
 
     _walk(raw)
     return latest_zai_glm(ids)
+
+
+def served_mistral_model(model: str) -> str:
+    """`model`, or the tier-1 Nano with one stderr line where `model` is a Flash and Vibe's model list says the
+    plan does not serve it. A list that is missing, broken or silent about `model` leaves it."""
+    if not re.fullmatch(r"mistral-[\d-]+-flash", model):
+        return model
+    try:
+        cache = json.loads(_vibe_catalog_path().read_text(encoding="utf-8"))
+        newest = max(cache.values(), key=lambda entry: entry.get("stored_at_timestamp") or 0)
+        listed = [m for m in newest["payload"]["models"]
+                  if model == m.get("id") or model in (m.get("aliases") or ())]
+        if not listed or any(not (m.get("requires") or {}).get("kind") for m in listed):
+            return model
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return model
+    nano = resolve("mistral", 1)[1]
+    print(f"this plan does not serve {model}; starting {nano}", file=sys.stderr)
+    return nano
 
 
 class ModelSlotBlocked(LookupError):

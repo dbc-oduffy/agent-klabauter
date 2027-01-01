@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.emit import checkpoint_landed_state, emit_script
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -28,7 +29,7 @@ def _repo(tmp_path, halted_by, plan_trailer: bool = True):
     root.mkdir(parents=True)
 
     def git(*a) -> None:
-        subprocess.run(["git", *a], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *a], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
     git("init", "-q")
     git("config", "user.email", "t@t.example")

@@ -2,13 +2,8 @@
 coordinator_core.cartography._skip_dirs — shared vendor/build/VCS directory-name set.
 
 Purpose: single implementation of the "skip these directory NAMES during a
-tree walk" convention that was living as a duplicated frozenset literal in
-``coordinator_core/ops/cartography_stack.py`` and
-``coordinator_core/ops/detect_primary_languages.py`` (found duplicated during
-the ``cartography.chunk_table`` build — see
-``cross-repo/inbox/2026-08-06-coordinator-content-repo-em-cartography-chunk-table-producer-
-seam.md``). Both call sites now import ``SKIP_DIR_NAMES`` from here instead
-of each declaring their own copy.
+tree walk" convention. Callers import ``SKIP_DIR_NAMES`` from here instead of
+declaring their own copy.
 
 This is a directory-NAME set, not a file classifier — it prunes an entire
 subtree by directory basename during a walk (``.venv``, ``node_modules``,

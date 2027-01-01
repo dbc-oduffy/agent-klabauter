@@ -172,10 +172,12 @@ def test_a_skew_eviction_does_not_kill_in_flight_or_late_requests(short_tmp_path
     acceptor threads -- must each get a prompt ENGINE_SKEW rather than
     waiting in the kernel backlog for the exit.
 
-    `_drain` is rebound to the production `drain_and_exit` with only
-    `exit_fn` faked, so the drain predicate and ordering are the real ones.
+    The production skew drain runs with only the exit and the context
+    teardown faked, so the drain predicate and ordering are the real ones.
     """
     monkeypatch.setenv(breadcrumb.RUNTIME_BASE_ENV, str(short_tmp_path))
+    # trap: a temp engine_root reads as a swapped tree, which evicts before dispatch.
+    monkeypatch.setattr(server._engine_landing, "tree_moved_since_import", lambda root: False)
     path = short_tmp_path / "svc" / "tok.sock"
     listen_socket = election.elect_unix_socket(path)
 
@@ -217,15 +219,11 @@ def test_a_skew_eviction_does_not_kill_in_flight_or_late_requests(short_tmp_path
 
     monkeypatch.setattr(ctx, "close_listener", _close_listener)
     monkeypatch.setattr(type(ctx), "_pool_dispatch", _dispatch)
+    real_drain_and_exit = lifecycle.drain_and_exit
     monkeypatch.setattr(
-        ctx,
-        "_drain",
-        lambda: lifecycle.drain_and_exit(
-            in_flight_count=ctx.drain_outstanding,
-            ctx_shutdown=lambda: None,
-            exit_fn=_exit,
-            drain_ceiling_secs=30,
-        ),
+        lifecycle,
+        "drain_and_exit",
+        lambda **kw: real_drain_and_exit(**{**kw, "ctx_shutdown": lambda: None, "exit_fn": _exit}),
     )
     ctx._start_worker_pool(pool_size=2)
     threading.Thread(
@@ -236,7 +234,7 @@ def test_a_skew_eviction_does_not_kill_in_flight_or_late_requests(short_tmp_path
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.settimeout(30)
         client.connect(str(path))
-        frame = {"jsonrpc": "2.0", "id": request_id, "method": "ping", "params": {}, "_engine_token": token}
+        frame = {"jsonrpc": "2.0", "id": request_id, "method": "records.query", "params": {}, "_engine_token": token}
         client.sendall((json.dumps(frame) + "\n").encode("utf-8"))
         return client
 

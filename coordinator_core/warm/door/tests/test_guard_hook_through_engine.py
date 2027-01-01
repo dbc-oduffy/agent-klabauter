@@ -565,6 +565,7 @@ def test_a_host_lost_just_before_a_refusal_still_blocks_in_time(box) -> None:
     assert len(box.runs(script)) == 2, box.runs(script)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the script never answers; the call must end")
 def test_a_lost_script_that_cannot_be_started_either_ends_the_call(box, monkeypatch) -> None:
     first_on_path = box.rig.tmp / "first-on-path"
     first_on_path.mkdir()

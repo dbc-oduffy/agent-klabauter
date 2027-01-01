@@ -111,6 +111,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "SESSIONS", str(sessions))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(mod._box_mux(), "IS_WIN", False)
+    monkeypatch.setattr(mod._box_mux(), "verified_host", lambda host, box, key, **k: host)  # no ssh -G on the real box
     mod.cfg = types.SimpleNamespace(endpoint=MIRROR, key="k", remote="farbox", port=None)
     mod.log = open(tmp_path / "bridge.log", "a", encoding="utf-8")
     mod.written = []

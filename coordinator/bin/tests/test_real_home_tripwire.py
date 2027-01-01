@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import unimatrix_test_home as uth
+from coordinator_core.testing import git_setup
 
 
 def _request(tmp_path, *, real_home=False):
@@ -191,7 +192,7 @@ _ROOT_CONFTEST = Path(__file__).resolve().parents[3] / "conftest.py"
 def _git(repo, *args):
     import subprocess  # noqa: PLC0415
 
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args],
         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -223,15 +224,16 @@ def ff_repo(tmp_path):
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     start = _commit_file(repo, "tests/test_a.py", "a\n")
-    session = SimpleNamespace(config=SimpleNamespace(_checkout_ref_at_start="ref: refs/heads/main", args=[str(repo / "tests" / "test_a.py")]), items=[])
+    session = SimpleNamespace(config=SimpleNamespace(
+        _checkout_ref_at_start="ref: refs/heads/main", args=[str(repo / "tests")], _checkout_ran_files={"tests/test_a.py"},
+    ))
     return repo, start, session
 
 
 def test_peer_fast_forward_touching_no_tested_path_is_benign(root_conftest, ff_repo):
     repo, start, session = ff_repo
     after = _commit_file(repo, "docs/peer.md", "p\n")
-    msg = root_conftest._peer_fast_forward(session, repo, start, after)
-    assert msg is not None and "fast-forwarded" in msg
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == []
 
 
 def _stage_peer_entry(repo, rel="peer_wip/notes.md"):
@@ -248,20 +250,19 @@ def test_double_peer_fast_forward_with_a_peer_staged_entry_is_benign(root_confte
     head, _ = _commit_file(repo, "docs/two.md", "2\n")
     after = (head, _stage_peer_entry(repo))
     assert after[1] != _git(repo, "rev-parse", "HEAD^{tree}")
-    msg = root_conftest._peer_fast_forward(session, repo, start, after)
-    assert msg is not None and "fast-forwarded" in msg
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == []
 
 
 def test_peer_staged_entry_on_a_tested_path_still_reports(root_conftest, ff_repo):
     repo, start, session = ff_repo
     head, _ = _commit_file(repo, "docs/peer.md", "p\n")
     after = (head, _stage_peer_entry(repo, "tests/test_a.py"))
-    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == ["tests/test_a.py"]
 
 
 def _import_repo(repo, session):
     start = _commit_file(repo, "tests/test_b.py", "from pkg import helper\nimport pkg.sub.deep\n")
-    session.config.args = [str(repo / "tests" / "test_b.py")]
+    session.config._checkout_ran_files = {"tests/test_b.py"}
     return start
 
 
@@ -269,33 +270,67 @@ def test_fast_forward_touching_a_module_a_tested_file_imports_still_reports(root
     repo, _, session = ff_repo
     start = _import_repo(repo, session)
     after = _commit_file(repo, "pkg/helper.py", "x = 1\n")
-    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == ["pkg/helper.py"]
 
 
 def test_fast_forward_touching_a_dotted_import_still_reports(root_conftest, ff_repo):
     repo, _, session = ff_repo
     start = _import_repo(repo, session)
     after = _commit_file(repo, "pkg/sub/deep.py", "x = 1\n")
-    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == ["pkg/sub/deep.py"]
 
 
 def test_fast_forward_touching_an_unimported_module_is_benign(root_conftest, ff_repo):
     repo, _, session = ff_repo
     start = _import_repo(repo, session)
     after = _commit_file(repo, "pkg/unrelated.py", "x = 1\n")
-    assert root_conftest._peer_fast_forward(session, repo, start, after) is not None
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == []
+
+
+@pytest.mark.parametrize(("rel", "reported"), [("helpers/conftest.py", True), ("pkg/conftest.py", False)])
+def test_a_generic_path_literal_reaches_only_the_loaders_own_ancestors(root_conftest, ff_repo, rel, reported):
+    repo, _, session = ff_repo
+    _commit_file(repo, "helpers/loader.py", "import runpy\nrunpy.run_path(HERE / 'conftest.py')\n")
+    start = _commit_file(repo, "tests/test_c.py", "from helpers import loader\n")
+    session.config._checkout_ran_files = {"tests/test_c.py"}
+    after = _commit_file(repo, rel, "x = 1\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == ([rel] if reported else [])
 
 
 def test_fast_forward_touching_a_tested_path_still_reports(root_conftest, ff_repo):
     repo, start, session = ff_repo
     after = _commit_file(repo, "tests/test_a.py", "changed\n")
-    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == ["tests/test_a.py"]
 
 
-def test_fast_forward_touching_a_conftest_still_reports(root_conftest, ff_repo):
+@pytest.mark.parametrize("rel", ["conftest.py", "tests/conftest.py"])
+def test_fast_forward_touching_an_applying_conftest_still_reports(root_conftest, ff_repo, rel):
+    repo, start, session = ff_repo
+    after = _commit_file(repo, rel, "x = 1\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == [rel]
+
+
+def test_fast_forward_touching_a_conftest_of_an_unrelated_directory_is_benign(root_conftest, ff_repo):
     repo, start, session = ff_repo
     after = _commit_file(repo, "pkg/conftest.py", "x = 1\n")
-    assert root_conftest._peer_fast_forward(session, repo, start, after) is None
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == []
+
+
+@pytest.mark.parametrize("rel", ["tests/unrun.py", "pkg/conftest.py"])
+def test_unknown_run_files_fall_back_to_args_and_say_so(root_conftest, ff_repo, capsys, rel):
+    repo, start, session = ff_repo
+    session.config._checkout_ran_files = set()
+    after = _commit_file(repo, rel, "x = 1\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == [rel]
+    assert "files the session ran are unknown" in capsys.readouterr().err
+
+
+def test_unknown_run_files_with_a_root_arg_count_every_path(root_conftest, ff_repo):
+    repo, start, session = ff_repo
+    session.config._checkout_ran_files = set()
+    session.config.args = [str(repo)]
+    after = _commit_file(repo, "docs/peer.md", "p\n")
+    assert root_conftest._peer_fast_forward(session, repo, start, after) == ["docs/peer.md"]
 
 
 def test_non_fast_forward_move_still_reports(root_conftest, ff_repo):

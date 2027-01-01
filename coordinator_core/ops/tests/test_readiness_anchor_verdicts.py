@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import _anchor_check
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import plan_readiness_verdict as op
 
 REL = "docs/plans/2026-10-15-fixture.md"
@@ -58,7 +59,7 @@ def _commit_all(root: Path) -> None:
         ["add", "-A"],
         ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture"],
     ):
-        subprocess.run(["git", *argv], cwd=root, check=True, creationflags=flags)
+        git_setup.run(["git", *argv], cwd=root, check=True, creationflags=flags)
 
 
 def _validate(reply: dict) -> None:

@@ -112,7 +112,7 @@ PROTECTED_HARD = re.compile(
     r"|(?:^|[/\\])owner\.ts\b|pglite|(?:^|[/\\\s])postgres(?:\.exe)?\b|\bmysqld\b|\bmongod\b"
     r"|\bredis-server\b|\bsqlite3?(?:\.exe)?\b"
 )
-EXAMPLE_RETRIEVAL_REPO = re.compile(r"project_rag")
+PROJECT_RAG = re.compile(r"project_rag")
 MIN_RSS_MB = 300
 NOTICE_TAIL_BYTES = 65536
 
@@ -134,7 +134,7 @@ def is_protected(p: Proc, noticed_tree: frozenset = frozenset(),
     the admission channel."""
     if p.pid in guarded or PROTECTED_HARD.search(p.cmd):
         return True
-    return bool(EXAMPLE_RETRIEVAL_REPO.search(p.cmd)) and p.pid not in noticed_tree
+    return bool(PROJECT_RAG.search(p.cmd)) and p.pid not in noticed_tree
 
 
 def is_candidate(p: Proc, self_pid: int, noticed: frozenset = frozenset(),

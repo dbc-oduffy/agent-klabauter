@@ -203,7 +203,7 @@ def test_same_length_rewrite_of_a_just_written_script_within_one_clock_tick_is_s
     assert pr.newest_run_for_sizing(tmp_path, b) == RID
 
 
-def test_match_is_the_plain_substring_of_the_whole_script(tmp_path: Path) -> None:
+def test_match_follows_the_sizing_binding_of_the_whole_script(tmp_path: Path) -> None:
     sizings = ['q"uote\\n.yaml', "sizing", "x.yaml", "\u00e9.yaml", "x"]
     _emit_for(tmp_path, RID, sizings[0], 1000)
     script = tmp_path / RUN_DIR_ROOT / f"{RID}.workflow.mjs"

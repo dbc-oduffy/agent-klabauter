@@ -24,7 +24,7 @@ Spec backlink:
         actual content fill-in that a human would otherwise type into $EDITOR —
         the ergonomic divergence AC7 explicitly permits (contract-conformance,
         not byte/behavior-identity with the current CLI).
-    Footgun #4 source: cross-repo/inbox/2026-07-17-example-retrieval-repo-em-cross-repo-
+    Footgun #4 source: cross-repo/inbox/2026-07-17-project-rag-em-cross-repo-
         memo-cli-footguns.md
 
 Negative-spec:

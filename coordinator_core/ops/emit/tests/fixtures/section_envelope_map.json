@@ -8,17 +8,13 @@
   "rollups":            {"records": ["completion_rollups.day", "completion_rollups.week"],       "malformed": []},
   "goals":              {"records": ["goals_current"],                                           "malformed": []},
   "coordinator_roots":  {"records": ["coordinator_roots"],                                        "malformed": ["coordinator_roots"]},
-  "branch":             {"records": ["branches"],                                                "malformed": []},
   "lessons":            {"records": ["lessons"],                                                 "malformed": ["lessons"]},
   "plans":              {"records": ["plans"],                                                   "malformed": ["plans"]},
   "cross_repo_memos":   {"records": ["cross_repo_memos"],                                         "malformed": ["cross_repo_memos"]},
   "roadmaps":           {"records": ["roadmaps"],                                                "malformed": ["roadmaps"]},
   "trackers":           {"records": ["trackers"],                                                "malformed": ["trackers"]},
   "health":             {"records": ["health"],                                                  "malformed": ["health"]},
-  "decision_guides":    {"records": ["decision_guides"],                                          "malformed": ["decision_guides"]},
-  "session_hierarchy":  {"records": ["session_hierarchies"],                                      "malformed": ["session_hierarchies"]},
   "initiatives":        {"records": ["initiatives"],                                              "malformed": ["initiatives"]},
-  "exec_summary":       {"records": ["exec_summaries"],                                           "malformed": ["exec_summaries"]},
   "roadmap_dag":        {"records": ["roadmap_dag_nodes", "roadmap_dag_edges"],                   "malformed": ["roadmap_dag_nodes", "roadmap_dag_edges"]},
   "commit_closures":    {"records": ["commit_closures"],                                          "malformed": ["commit_closures"]}
 }

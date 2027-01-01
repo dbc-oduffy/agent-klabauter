@@ -29,25 +29,15 @@ the same primitive the rest of the op family uses for caller-supplied paths
 (see that module's docstring for the threat model this defends against).
 
 Why AST-first for Python, regex reserved for JS/markdown (Review:
-The Director of Engineering-cutover-review F2, engaging with ``cartography_edges.py``'s own standing
-position): that module's header argues against porting a fence's
-``grep -rl <module> ... | wc -l`` shape into an op when the AST-derived
-import/call edge graph (``coordinator_core.cartography.edges.build_edges``) is
-a strict superset for Python — grep cannot see intra-module call edges and
-silently misses them without saying so, whereas the edge graph is explicit
-about what it does and does not cover (``static_only`` / ``excludes``). This
-module follows that precedent for Python source: every ``.py`` candidate file
-is parsed with ``ast`` (never grepped) for BOTH (a) string-literal occurrences
-of the vocabulary pattern, classified as writer- or reader-context by their
-immediate AST parent, and (b) a supplementary pass over
-``cartography.edges.build_edges``'s import/call edge graph, matching the
-pattern against edge target names as a second, structural signal. Regex text
-search is used ONLY for the languages the AST graph cannot parse at all — JS
-and markdown — which is precisely the blind spot that produced DR-084's own
+The Director of Engineering-cutover-review F2): every ``.py`` candidate file is parsed with ``ast``
+(never grepped) for string-literal occurrences of the vocabulary pattern,
+classified as writer- or reader-context by their immediate AST parent. Regex
+text search is used for the languages ``ast`` cannot parse — JS and
+markdown — which is precisely the blind spot that produced DR-084's own
 near-miss: ``consumed-marker.js``'s hardcoded ``TERMINAL_DEPLOYMENT`` array
 was a plain JS string-literal enum reader with no Python AST to walk. A
 derivation that skipped the JS/markdown regex pass and relied on the Python
-AST graph alone would reproduce that exact near-miss inside the gate itself.
+AST walk alone would reproduce that exact near-miss inside the gate itself.
 
 Usage-context classification, not pattern narrowing (precision fix, post-DR-084
 exemplar red-run): the FIRST cut of this derivation counted a pattern match
@@ -100,7 +90,7 @@ closed.
 Multi-modality is the KIND's property, not a per-record choice (Review:
 The Director of Engineering-cutover-review F2): ``value-vocabulary``'s implementation below always
 runs both the writer-context scan and the reader-context scan (Python AST +
-edge graph + JS/markdown regex) unconditionally — there is no parameter that
+JS/markdown regex) unconditionally — there is no parameter that
 lets a record author opt out of one mode. Binding the mode set to the kind
 (not to record authoring) is the whole point: DR-084 already shipped a
 writer-only migration once, silently, in prose; this module makes that
@@ -151,10 +141,8 @@ Negative-spec:
     by the caller; this module has no notion of a default repo map (mirrors
     ``coordinator_core.ops._path_guard``'s own negative-spec on
     ``allowed_roots``).
-  - Does NOT attempt cross-file or cross-repo call resolution beyond what
-    ``cartography.edges.build_edges`` already provides (intra-module call
-    edges only) — see that module's own "THE HYBRID BLIND SPOT" for the
-    inherited limitation.
+  - Does NOT follow imports or calls. A Python file whose only match is an
+    imported or called name, not a string literal, is not counted as a reader.
 
 C4b addition — the ``cutover.gate`` op handler (``@register_op("cutover.gate")``,
 below): landed in this same module file (Review: the Director of Engineering-cutover-review F8/F14 —
@@ -224,7 +212,6 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import yaml
 
-from coordinator_core.cartography.edges import build_edges
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.frontmatter.schema_drift_watch import resolve_doe_repo_path
 from coordinator_core.ipc import register_op
@@ -247,7 +234,7 @@ _CUTOVER_SCHEMA_REPO_RELATIVE_PATH = "coordinator/schemas/cutover.schema.json"
 SUPPORTED_KINDS: tuple[str, ...] = ("value-vocabulary",)
 
 #: Non-Python file suffixes the regex-reader pass covers — the languages the
-#: AST edge graph cannot parse at all (see module docstring).
+#: ``ast`` walk cannot parse at all (see module docstring).
 _TEXT_SUFFIXES: frozenset[str] = frozenset({".js", ".mjs", ".md"})
 
 #: AST node types whose immediate child is being WRITTEN/ASSIGNED, held as a
@@ -597,7 +584,7 @@ def _scan_js_file(file_path: Path, pattern: re.Pattern[str]) -> bool:
     """Return True iff ``pattern`` whole-token-matches a non-prose JS STRING LITERAL.
 
     Reserved for the DR-084 ``consumed-marker.js`` shape — a hardcoded
-    string-literal enum reader the Python AST edge graph cannot parse at all
+    string-literal enum reader the Python AST walk cannot parse at all
     (module docstring "Why AST-first for Python"). Comments are stripped
     first (``_strip_js_comments``) so a mention inside ``// ...`` or
     ``/* ... */`` — the JS analogue of a docstring — never counts. Matching
@@ -818,10 +805,8 @@ def _derive_value_vocabulary(
       1. Writer enumeration — Python AST string-literal occurrences in a
          write-shaped context (assignment / kwarg / dict literal).
       2. Hardcoded-enum-reader enumeration — Python AST string-literal
-         occurrences in any other context, PLUS a supplementary
-         ``cartography.edges.build_edges`` import/call edge-graph pass over
-         the same Python files, PLUS a plain regex sweep over JS/markdown
-         files the AST graph cannot parse at all.
+         occurrences in any other context, PLUS a plain regex sweep over
+         JS/markdown files ``ast`` cannot parse at all.
 
     This is the kind's fixed mode set (Review: the Director of Engineering-cutover-review F2) — no
     per-record flag can disable either mode.
@@ -842,7 +827,6 @@ def _derive_value_vocabulary(
     unknown_ids: set[str] = set()
 
     for repo_name, root in scanned_roots.items():
-        python_files: list[Path] = []
         for rel_path in raw_paths:
             for file_path in _iter_candidate_files(root, rel_path):
                 rel_id = f"{repo_name}:{file_path.relative_to(root).as_posix()}"
@@ -888,32 +872,9 @@ def _derive_value_vocabulary(
                             writer_ids.add(rel_id)
                         if is_reader:
                             reader_ids.add(rel_id)
-                        python_files.append(file_path)
                 else:
                     if _scan_text_file(file_path, pattern):
                         reader_ids.add(rel_id)
-
-        # Supplementary structural pass (Review: the Director of Engineering-cutover-review F2 /
-        # cartography_edges.py precedent): the AST import/call edge graph is
-        # additive to the literal-constant walk above, not a replacement for
-        # it — a value-vocabulary pattern rarely equals a module/callee name,
-        # so this pass is expected to contribute nothing on most records and
-        # is not the primary Python signal; it exists so a record whose
-        # pattern DOES name an importable/callable symbol is still caught.
-        if python_files:
-            try:
-                graph = build_edges(root, python_files)
-            except Exception:  # noqa: BLE001 — best-effort supplementary signal
-                graph = None
-            if graph is not None:
-                for per_file in graph.get("edges", []):
-                    if per_file.get("error"):
-                        continue
-                    for edge in per_file.get("edges", []):
-                        target = str(edge.get("to", ""))
-                        if target and _has_whole_token_match(pattern, target):
-                            reader_ids.add(f"{repo_name}:{per_file['path']}")
-                            break
 
     derived_ids = sorted(writer_ids | reader_ids)
     unknown_id_list = sorted(unknown_ids)
@@ -1075,7 +1036,7 @@ def resolve_cutover_schema(
 #: doesn't silently fail to match. Extra unused aliases are harmless — derive()
 #: (C4a::_scan_repos) only consults the aliases a record's gate_source.repos[]
 #: actually names.
-_DOCTRINE_ROOT_ALIASES: tuple[str, ...] = ("coordinator-content-repo", "DoE-claude", "content_root")
+_DOCTRINE_ROOT_ALIASES: tuple[str, ...] = ("coordinator-content-repo", "coordinator-content-repo", "content_root")
 _AGENT_KLABAUTER_ROOT_ALIASES: tuple[str, ...] = ("agent-klabauter", "agent_klabauter", "agent-klabauter")
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from coordinator_core.git.run import run_git
 from coordinator_core.git.tracked_case import tracked_spelling
 from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import named_paths
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 
 _EDGES = "`'\"()[]<>{}"
 _PUNCT = ".,;:"
@@ -18,7 +19,7 @@ _STEM = re.compile(r"^test_\w+$")
 def _tokens(texts: Iterable[str]) -> list[str]:
     out: list[str] = []
     for text in texts:
-        for raw in str(text).split():
+        for raw in strip_glued_pointers(str(text)).split():
             tok = raw.strip(_EDGES + _PUNCT)
             if tok:
                 out.append(tok)

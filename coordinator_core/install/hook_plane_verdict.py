@@ -1,25 +1,28 @@
-"""Stdlib-only derivation of the hook-plane verdict shared by both installers.
+"""Stdlib-only derivation of the hook-plane verdict.
 
-`scripts/cloud_setup.py` loads this file by path on an interpreter that has no
-`coordinator_core` installed, and `scripts/setup.py` imports it as a package
-module. It therefore imports the standard library only and does no I/O at import
+It imports the standard library only and does no I/O at import
 time. `tomllib` is imported inside `read_registry` so a pre-3.11 interpreter still
 imports the module, and the missing `tomllib` is reported as an unreadable
 registry rather than as an absent value.
 
-Every function is a read of disk with zero spawns and no writes; each
-installer lands the verdict through its own rule-surface writer.
+Every function is a read of disk with zero spawns and no writes; a caller
+lands the verdict through its own rule-surface writer.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import socket
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+#: The marketplace the coordinator plugin is published under, and the name it had before; the old one is never used.
+PUBLISHED_MARKET = "agent-coordinator"
+RETIRED_MARKET = "coordinator-claude"
 
 #: Where the platform records each installed plugin; `${CLAUDE_PLUGIN_ROOT}`
 #: expands from its `installPath`, and a dead path silently disables all hooks.
@@ -121,6 +124,41 @@ def plugin_record_key(plugin_root: Path) -> str:
     if not isinstance(marketplace_name, str) or not marketplace_name:
         raise ValueError(f"{marketplace} declares no usable marketplace name")
     return f"{plugin_name}@{marketplace_name}"
+
+
+def registered_coordinator_marketplace(claude_home: str | Path) -> tuple[str, frozenset[str]] | None:
+    """`(name, shipped plugin names)` of the registered marketplace that ships the coordinator plugin,
+    the name as its own manifest declares it; None when no readable registration ships it.
+    The retired marketplace never counts."""
+    try:
+        known = json.loads(Path(claude_home, "plugins", "known_marketplaces.json").read_text(encoding="utf-8"))
+        locations = [entry["installLocation"] for entry in known.values()
+                     if isinstance(entry, dict) and isinstance(entry.get("installLocation"), str)]
+    except (OSError, ValueError, AttributeError):
+        return None
+    for location in locations:
+        try:
+            manifest = json.loads(Path(location, *MARKETPLACE_MANIFEST_REL).read_text(encoding="utf-8"))
+            name, shipped = manifest["name"], frozenset(entry["name"] for entry in manifest["plugins"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if name == RETIRED_MARKET:
+            continue
+        if "coordinator" in shipped and isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            return name, shipped
+    return None
+
+
+def coordinator_cache_segment(claude_home: str | Path) -> str:
+    """The `plugins/cache/<segment>` directory holding the coordinator plugin: the registered marketplace's, else the published one's."""
+    registered = registered_coordinator_marketplace(claude_home)
+    return registered[0] if registered else PUBLISHED_MARKET
+
+
+def registered_coordinator_plugin_key(claude_home: str | Path, plugin: str) -> str | None:
+    """`<plugin>@<marketplace>` when the registered coordinator marketplace ships `plugin`, else None."""
+    registered = registered_coordinator_marketplace(claude_home)
+    return f"{plugin}@{registered[0]}" if registered and plugin in registered[1] else None
 
 
 def read_registry(machine_local_dir: Path, key: str) -> tuple[str | None, list[str]]:

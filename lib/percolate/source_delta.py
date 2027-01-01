@@ -34,6 +34,21 @@ class SourceDelta:
     unchanged_blob: Callable[[str], Optional[str]]
 
 
+# The last pair compared: commits are immutable and every row of a round asks for the same pair.
+_LAST_DIFF: Dict[tuple, tuple] = {}
+
+
+def _diff_once(source_toplevel: Path, base_sha: str, head_sha: str) -> Optional[tuple]:
+    key = (str(resolve_git_common_dir(source_toplevel)), base_sha, head_sha)
+    if key not in _LAST_DIFF:
+        changes = diff_commit_trees(source_toplevel, base_sha, head_sha)
+        if changes is None:
+            return None
+        _LAST_DIFF.clear()
+        _LAST_DIFF[key] = changes
+    return _LAST_DIFF[key]
+
+
 def _blob_lookup(
     common: Path, root_tree: str, changed: Dict[str, str], deleted: FrozenSet[str]
 ) -> Callable[[str], Optional[str]]:
@@ -80,7 +95,7 @@ def source_delta(
         head = read_commit(source_toplevel, pinned_sha)
         if head is None:
             return ColdReason("object-unreadable", pinned_sha[:12])
-        changes = diff_commit_trees(source_toplevel, base.source_head, pinned_sha)
+        changes = _diff_once(source_toplevel, base.source_head, pinned_sha)
         if changes is None:
             return ColdReason("object-unreadable", f"{base.source_head[:12]}..{pinned_sha[:12]}")
         changed = {c.path: c.new_sha for c in changes if c.status != "D" and c.new_sha}

@@ -9,6 +9,7 @@ refused as blob-drift. Case N: foreign drift refuses on both gates.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run, measured_rev, requirements_ledger
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import (  # noqa: F401
     RUN2,
     halted,
@@ -116,17 +118,16 @@ def test_case_a_refire_after_remeasure_lands_the_runs_own_edit(halted, monkeypat
     assert {C3_PATH, LANE, LANE_TEST} <= landed
 
 
-def test_case_n_foreign_edit_after_measure_still_refuses_landing_tree_differs(halted):  # noqa: F811
+def test_case_n_foreign_edit_after_measure_stays_out_and_its_row_is_named(halted):  # noqa: F811
     resume, token = _stage_case_a(halted)
     measured_rev.measured_rev(RUN2, [C3_PATH, C4_PATH, LANE, LANE_TEST], halted)
     _write(halted, C3_PATH, "a = 3  # foreign edit after the measure\n")
-    head = _git(halted, "rev-parse", "HEAD")
 
     out = _terminal_with(halted, token, resume, _VERDICT)
 
-    assert out["committed"] is False and out["refused"] == land_run.LANDING_TREE_DIFFERS, out
-    assert C3_PATH in out["paths"], out
-    assert _git(halted, "rev-parse", "HEAD") == head
+    assert out["committed"] is True and "C3" in out["error"] and "still dirty" in out["error"], out
+    assert "foreign" not in _git(halted, "show", f"{out['sha']}:{C3_PATH}")
+    assert "foreign edit" in (halted / C3_PATH).read_text(encoding="utf-8")
 
 
 def _submit(root: Path, at: float) -> None:
@@ -136,7 +137,7 @@ def _submit(root: Path, at: float) -> None:
 def _review_agent_writes(root: Path, rel: str, text: str, at: float) -> None:
     """A review agent rewrites `rel` and records a hashed write event in its own sink, as the production
     touch hook does and `_review_write_events` reads."""
-    _write(root, rel, text)
+    journaled_write(root, RUN, rel, text)
     hub = Path(session_core.sessions_dir(str(root)))
     agent_dir = hub / ".agents" / _AGENT
     agent_dir.mkdir(parents=True, exist_ok=True)
@@ -144,23 +145,26 @@ def _review_agent_writes(root: Path, rel: str, text: str, at: float) -> None:
     (hub / SELF / "dispatched-agents.txt").write_text(
         f"{_AGENT}\thost\tcoordinator:code-reviewer\t9999999999\n", encoding="utf-8"
     )
-    with (agent_dir / touch_record.RECORD_FILENAME).open("ab") as fh:
+    record = agent_dir / touch_record.RECORD_FILENAME
+    with record.open("ab") as fh:
         fh.write(
             touch_record.encode_line(
                 session_id=SELF, agent_id=_AGENT, verb=touch_record.VERB_TOUCH, path=rel, timestamp=at,
                 content_hash=touch_record.compute_content_hash(root / rel), kind=touch_record.KIND_WRITE,
             )
         )
+    os.utime(record, (at, at))  # the reader skips a sink whose file is older than the run's start
 
 
 def _stage_case_b(root: Path) -> float:
     """A ledger run whose a.py carries a review-applied fix no recorded write explains: blob-drift."""
     now = time.time()
     _submit(root, now - 100)
+    journaled_write(root, RUN, "a.py", "a = 1\n")
     _author(root, "a.py", "a = 1\n")
     _declare(root, [("C1", ["a.py"])])
     _write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"run_id": RUN}))
-    _write(root, "a.py", "a = 2  # review-applied fix\n")
+    journaled_write(root, RUN, "a.py", "a = 2  # review-applied fix\n")
     return now
 
 
@@ -208,10 +212,12 @@ def test_case_b_land_after_revise_alone_still_refuses_and_says_a_review_must_run
     assert out["committed"] is False and out["refused"] == "blob-drift", out
     assert "a land before that review repeats this refusal" in out["error"], out
     assert "the refire's review re-reads the current bytes" not in out["error"], out
-    assert _git(drift_repo, "rev-parse", "HEAD") == head
+    # A refused land may commit the run's own records, never the unreviewed product bytes.
+    landed = _git(drift_repo, "diff", "--name-only", head.strip(), "HEAD").split()
+    assert all(p.startswith("state/") for p in landed), landed
 
 
-def test_case_n_foreign_write_after_the_refire_review_still_refuses_blob_drift(drift_repo):  # noqa: F811
+def test_case_n_foreign_write_after_the_refire_review_still_refuses(drift_repo):  # noqa: F811
     now = _stage_case_b(drift_repo)
     requirements_ledger._handler({"run_id": RUN, "note": "review applied a fix"}, repo_root=drift_repo / ".git")
     _submit(drift_repo, now + 1)
@@ -220,4 +226,4 @@ def test_case_n_foreign_write_after_the_refire_review_still_refuses_blob_drift(d
 
     out = _land(drift_repo)
 
-    assert out["committed"] is False and out["refused"] == "blob-drift", out
+    assert out["committed"] is False and out["refused"] == "no-record-of-a-run-write", out

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import push as push_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.push_outstanding import push_outstanding
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,7 +17,7 @@ _WORK = "work/vm/2026-10-29"
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

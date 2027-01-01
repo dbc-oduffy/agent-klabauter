@@ -119,7 +119,8 @@ import sys
 _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def _bootstrap_imports() -> None:
-    global cc_invoke, agent_klabauter_root, _DoeUnresolvable, content_root
+    global cc_invoke, _DoeUnresolvable, content_root
+    global machine_local_dump_repos, _is_stamped_published_root
     global no_console_creationflags
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
@@ -127,7 +128,7 @@ def _bootstrap_imports() -> None:
 
     cc_invoke.ensure_engine_on_path(__file__)
 
-    from cli_shared import agent_klabauter_root as agent_klabauter_root
+    from cli_shared import _is_stamped_published_root, machine_local_dump_repos
     from coordinator_registry import _DoeUnresolvable, content_root
     from coordinator_core.win_portability import no_console_creationflags
 
@@ -173,11 +174,25 @@ def _resolve_content_root() -> str:
     return root
 
 
+def _authoring_engine_roots() -> list[str]:
+    """Registered checkouts holding the emitter's source and no published-engine stamp.
+
+    invariant: selected by content, never by registry key or COORDINATOR_ENGINE_ROOT. The env var names
+    the published engine, whose emitter bytes are scrubbed, and a key literal here is rewritten on publish.
+    """
+    emitter = os.path.join(*_EMITTER_MODULE.split(".")) + ".py"
+    found: dict[str, str] = {}
+    for root in machine_local_dump_repos().values():
+        if os.path.isfile(os.path.join(root, emitter)) and not _is_stamped_published_root(root):
+            found.setdefault(os.path.normcase(os.path.realpath(root)), root)
+    return list(found.values())
+
+
 def _build_trampoline_env(mak_root: str) -> dict[str, str]:
     """Build the subprocess env for a source-trampoline spawn into the engine repo.
 
-    Passes os.environ through, sets AGENT_KLABAUTER_ROOT, and prepends mak_root to
-    PYTHONPATH only if not already present (idempotency fence). Mirrors
+    Passes os.environ through, sets AGENT_KLABAUTER_ROOT, and puts mak_root first on
+    PYTHONPATH, ahead of any engine an ambient value names. Mirrors
     `_build_subprocess_env()` in `coordinator/bin/lib/cc_invoke.py` — this is
     the same sanctioned source-trampoline pattern, not a fresh convention.
     This reaches the engine repo's SOURCE tree only; it never resolves or spawns
@@ -188,10 +203,8 @@ def _build_trampoline_env(mak_root: str) -> dict[str, str]:
     child reading either name resolves correctly during the rename window.
     """
     env: dict[str, str] = {**os.environ, "AGENT_KLABAUTER_ROOT": mak_root, "COORDINATOR_ENGINE_ROOT": mak_root}
-    existing_pp = env.get("PYTHONPATH", "")
-    _sep = os.pathsep
-    if f"{_sep}{mak_root}{_sep}" not in f"{_sep}{existing_pp}{_sep}":
-        env["PYTHONPATH"] = f"{mak_root}{_sep}{existing_pp}" if existing_pp else mak_root
+    rest = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and p != mak_root]
+    env["PYTHONPATH"] = os.pathsep.join([mak_root, *rest])
     return env
 
 
@@ -371,26 +384,32 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = _resolve_content_root()
 
-    mak_root = agent_klabauter_root()
-    if not mak_root or not os.path.isdir(mak_root):
+    roots = _authoring_engine_roots()
+    if len(roots) > 1:
+        print("ERROR: more than one registered engine source checkout; nothing was written:", file=sys.stderr)
+        for root in roots:
+            print(f"  {root}", file=sys.stderr)
+        print("  Leave only the authoring checkout registered under repos.*, then re-run.", file=sys.stderr)
+        return 2
+    mak_root = roots[0] if roots else ""
+    if not mak_root:
         # foreign-identity: NOT-REACHABLE — basis: DELIBERATE INVOCATION, not true
         # unreachability. Schema-regen maintenance CLI (Usage: `python
         # coordinator/bin/regen-cockpit-schema.py`, deliberately typed); a third-repo
         # session cannot hit this ambiently, but a foreign-repo operator CAN reach it
         # by typing the command — matching the audit's row 9/16 precedent for
         # deliberately-invoked maintenance ops.
-        print("ERROR: could not resolve the engine checkout path.", file=sys.stderr)
-        print("  This script regenerates the cockpit-contract schema via agent-klabauter's Python emitter.", file=sys.stderr)
-        print("  Prerequisite: a local checkout of the engine, registered as machine-local key", file=sys.stderr)
-        print("  'repos.agent_klabauter' (run: machine-local set repos.agent_klabauter <path>);", file=sys.stderr)
-        print("  the path must be a checkout at a landed revision of the engine.", file=sys.stderr)
+        print("ERROR: no engine source checkout is registered on this machine; nothing was written.", file=sys.stderr)
+        print("  A published engine copy cannot emit the cockpit-contract schema: its emitter text is rewritten on publish.", file=sys.stderr)
+        print("  Register the engine's source checkout under a machine-local repos.* key", file=sys.stderr)
+        print("  (machine-local set repos.<name> <path>), at a landed revision.", file=sys.stderr)
         print("  Then re-run through the installed launcher: regen-cockpit-schema", file=sys.stderr)
         return 2
 
     trampoline_env = _build_trampoline_env(mak_root)
 
     probe = subprocess.run(
-        [sys.executable, "-P", "-c", f"import {_EMITTER_MODULE}"],
+        [sys.executable, "-P", "-c", f"import {_EMITTER_MODULE} as m; print(m.__file__)"],
         env=trampoline_env,
         capture_output=True,
         text=True,
@@ -402,6 +421,12 @@ def main(argv: list[str] | None = None) -> int:
         print("  Prerequisite: the interpreter running this script must satisfy agent-klabauter's declared", file=sys.stderr)
         print("  requirements (pydantic>=2, psutil>=5.9). Provision one per agent-klabauter's own setup docs", file=sys.stderr)
         print(f"  ({mak_root}/scripts/setup.sh or setup.ps1), then re-run this script under it.", file=sys.stderr)
+        return 2
+
+    loaded = (probe.stdout.strip().splitlines() or [""])[-1]
+    expected = os.path.join(mak_root, *_EMITTER_MODULE.split(".")) + ".py"
+    if os.path.normcase(os.path.realpath(loaded)) != os.path.normcase(os.path.realpath(expected)):
+        print(f"ERROR: the emitter loaded from {loaded or 'an unknown path'}, not {expected}; nothing was written.", file=sys.stderr)
         return 2
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path

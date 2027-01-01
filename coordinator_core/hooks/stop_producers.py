@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -86,7 +85,7 @@ def _claim(stamp: Path) -> Iterator[bool]:
     if age is not None and age > _CLAIM_STALE_S:
         path.unlink(missing_ok=True)
     try:
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
     except OSError:
         yield False
         return
@@ -197,34 +196,19 @@ def _probe_bin_exists(env: Mapping) -> bool:
 def _spawn_probes(
     script: str, root: str, session_id: str, due_dir: str, env: "dict[str, str]"
 ) -> None:
-    kwargs: dict = {
-        "env": env,
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "cwd": root,
-    }
-    flags = 0
-    if sys.platform == "win32":
-        # Never DETACHED_PROCESS: it gives each console grandchild a visible window.
-        flags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        )
-    else:
-        kwargs["start_new_session"] = True
-    subprocess.Popen(
+    _disk_budget().spawn_detached(
         [sys.executable, script, "--child", "--repo", root,
          "--session-id", session_id, "--due-dir", due_dir],
-        creationflags=flags,
-        **kwargs,
+        env=env,
+        cwd=root,
     )
 
 
 def freshness_autofire(payload: Mapping) -> None:
-    """Start the freshness probes for an EM session when the repo's throttle has
-    expired, or HEAD moved since a check at least 300 s old. Silent for a
-    subagent Stop. Never raises."""
+    """Start the freshness probes for an EM session when HEAD moved since a check at
+    least 300 s old, or when the repo's throttle has expired; with an unmoved HEAD
+    that takes another day too, for of an unchanged repo only the days since the last
+    distillation change. Silent for a subagent Stop. Never raises."""
     state_dir: Optional[Path] = None
     session_id = ""
     try:
@@ -267,8 +251,10 @@ def freshness_autofire(payload: Mapping) -> None:
         from coordinator_core.git.git_state import head_sha
 
         head = head_sha(root, fresh=True) or ""
-        if age is not None and age < window and (not head or head == stamp.get("head")):
-            return
+        if age is not None and (not head or head == stamp.get("head")):
+            today = time.localtime()[:3]
+            if age < window or (head and time.localtime(time.time() - age)[:3] == today):
+                return
         script = _child_script(_FRESHNESS_CHILD)
         if script is None:
             return

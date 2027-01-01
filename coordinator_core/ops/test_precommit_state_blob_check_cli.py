@@ -1,13 +1,15 @@
 """Behavioral tests for coordinator/bin/coordinator-precommit-state-blob-check, run as a real subprocess."""
 from __future__ import annotations
 
+import gzip
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.state_commit_policy import STATE_BLOB_MAX_BYTES
+from coordinator_core.ops.state_commit_policy import STATE_BLOB_MAX_BYTES, STATE_BLOB_REMEDY
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -16,7 +18,7 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "coordin
 
 
 def _git(args: list, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, check=True, **no_console_creationflags())
 
 
 @pytest.fixture
@@ -53,6 +55,17 @@ def test_staged_oversize_state_blob_blocks(repo) -> None:
     proc = _run(repo)
     assert proc.returncode == 1
     assert "STATE_BLOB_MAX_BYTES" in proc.stderr
+    assert STATE_BLOB_REMEDY in proc.stderr
+
+
+def test_staged_gzip_evidence_passes_and_elsewhere_blocks(repo) -> None:
+    gz = gzip.compress(b"a" * (STATE_BLOB_MAX_BYTES + 1))
+    _stage(repo, "state/run-evidence/t/big.txt.gz", gz)
+    assert _run(repo).returncode == 0
+    _stage(repo, "state/audits/big.txt.gz", gz)
+    proc = _run(repo)
+    assert proc.returncode == 1
+    assert "state/audits/big.txt.gz: binary" in proc.stderr
 
 
 def test_small_text_state_blob_passes(repo) -> None:

@@ -154,6 +154,7 @@ def test_fleet_capacity_unreachable_box_keeps_last_known_maxima_and_a_power_on_i
     assert len(out["live"]) == 2
 
 
+@pytest.mark.deliberate_wall_clock(reason="one box hangs; the answer must come at its timeout")
 def test_fleet_capacity_a_hung_box_times_out_without_blocking_the_rest(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

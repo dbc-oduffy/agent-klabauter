@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.daily_summary_gap import GapRefusal, compose_daily_summary_gap
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -18,7 +19,7 @@ def _git(repo: Path, *args: str, when: str | None = None) -> str:
     env = dict(os.environ)
     if when:
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
-    cp = subprocess.run(
+    cp = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

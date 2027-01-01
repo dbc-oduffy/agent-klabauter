@@ -14,7 +14,7 @@ from pathlib import Path
 SENTINEL_BASENAME = ".coordinator-override-worktree-guard"
 GUARD_NAME = "destructive_rm"
 ADVISORY_TARGET = "tasks/lessons.md"
-ADVISORY_GUARD_NAME = "nudge_tasks_state_folder_split"
+ADVISORY_GUARD_NAME = "synthetic_advisory"
 
 
 _REPO_ROOT = "/repo"
@@ -94,7 +94,7 @@ class TestPresentSentinelGrantsOnce:
 @pytest.mark.usefixtures("floor_guard")
 class TestPerGuardIsolation:
     def test_sentinel_for_a_different_guard_does_not_clear_this_one(self) -> None:
-        gus.sentinel_path("sess-1", "block_priority_ledger_edit").write_text("", encoding="utf-8")
+        gus.sentinel_path("sess-1", "other_guard").write_text("", encoding="utf-8")
         out = engine.evaluate(_payload("sess-1"))
         assert _is_deny(out)
 
@@ -121,6 +121,14 @@ class TestUnresolvableSessionIdFailsClosed:
 
 
 class TestAdvisoryGuardNeverConsultsUnlock:
+
+    @pytest.fixture(autouse=True)
+    def _advisory_guard(self, monkeypatch):
+        def advise(_payload):
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "advice"}}
+
+        guard = engine._Guard(ADVISORY_GUARD_NAME, "advisory", ["Write"], 5, advise)
+        monkeypatch.setattr(engine, "_discover_guards", lambda: ([guard], []))
 
     def _advisory_payload(self, session_id):
         return _payload(

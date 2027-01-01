@@ -73,9 +73,10 @@ def scan_repo(root: Path, threshold: int = DEFAULT_THRESHOLD) -> list[dict]:
 def _machine_local(*args: str) -> str:
     # Run the Python impl directly: a bare ["machine-local"] argv never resolves the Windows
     # .CMD shim, and the scan silently shrank to this repo alone.
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(
-        Path(os.environ.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings")
-    impl = Path(home) / "bin" / "_machine_local.py"
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    from machine_local_impl_resolve import settings_home
+
+    impl = Path(settings_home()) / "bin" / "_machine_local.py"
     if not impl.is_file():
         raise SystemExit(f"output-tree-scan: machine-local impl not found at {impl}; "
                          "pass --root per repo instead")

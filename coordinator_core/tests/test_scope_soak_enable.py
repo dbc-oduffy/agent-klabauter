@@ -13,6 +13,7 @@ import os
 import re
 
 from coordinator_core.ops.scope_soak_enable import enable, main
+from coordinator_core.testing import git_setup
 
 import pytest
 
@@ -73,7 +74,7 @@ def test_main_wraps_enable_and_writes_stdout(tmp_path: Path, monkeypatch: pytest
     monkeypatch.chdir(tmp_path)
     import subprocess
 
-    subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=str(tmp_path), check=True, **no_console_passthrough_kwargs())
     rc = main([])
     captured = capsys.readouterr()
     assert rc == 0

@@ -18,6 +18,7 @@ from typing import Optional
 import pytest
 
 from coordinator_core.orientation import regenerate_cache as mod
+from coordinator_core.testing import git_setup
 
 # Declared, not excused: `_init_git_repo` spawns real git to give
 # `emit_recent_commits` genuine `git log` output to render (including a real
@@ -48,13 +49,13 @@ def _init_git_repo(repo: Path, commit_subjects: list) -> None:
     ``git log`` output to render instead of degrading to ``[]``."""
     env = dict(os.environ, GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.com",
                GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.com")
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
     (repo / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
     for i, subject in enumerate(commit_subjects):
         (repo / f"file-{i}.txt").write_text(subject, encoding="utf-8")
-        subprocess.run(["git", "add", "."], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
-        subprocess.run(
+        git_setup.run(["git", "add", "."], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+        git_setup.run(
             ["git", "commit", "-q", "--allow-empty", "-m", subject], cwd=str(repo), check=True, env=env
         , **no_console_passthrough_kwargs())
 
@@ -241,7 +242,7 @@ def test_write_cache_and_patch_pinboard_only_serialize_via_same_lock(tmp_path, m
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.wait()
     return proc.pid
 
@@ -533,7 +534,7 @@ def test_pinboard_only_rederives_housekeeping_section(tmp_path):
 
     2026-07-28 update: this test ALSO used to assert the fast path never clears the
     failures log after embedding it (that was Defect 1 -- see
-    cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+    cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
     -- a third write path that delivered records into the cache without ever completing
     the deliver-exactly-once contract, so every record surfaced here would repeat at
     every future regen forever). Now that `patch_pinboard_only` clears after a real,
@@ -616,7 +617,7 @@ def test_pinboard_only_housekeeping_present_to_absent(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Defect 1 fix (2026-07-28) -- patch_pinboard_only's own deliver-exactly-once clear.
-# cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+# cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
 # ---------------------------------------------------------------------------
 
 
@@ -681,7 +682,7 @@ def test_pinboard_only_real_write_with_no_housekeeping_content_does_not_touch_lo
 
 # ---------------------------------------------------------------------------
 # Defect 2 fix (2026-07-28) -- _emit_housekeeping dedup + per-record cap.
-# cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md
+# cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md
 # ---------------------------------------------------------------------------
 
 
@@ -1157,7 +1158,7 @@ def test_recent_commits_renders_between_branch_and_auto_push_health(tmp_path):
     # oldest first -- "newest commit" lands on HEAD, so it is git log's top line
     _init_git_repo(repo, ["oldest commit", "middle commit", "newest commit"])
     # make it look like an unpushed work/ branch so Auto-push health also renders
-    subprocess.run(["git", "checkout", "-q", "-b", "work/x"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "-q", "-b", "work/x"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
 
     result = mod.build_cache(invoker="workday-start", repo_root=repo)
     output = result["output"]
@@ -1247,7 +1248,7 @@ def test_resolve_capability_pointers_reads_local_md_list(tmp_path):
     (repo / "coordinator.local.md").write_text(
         "---\n"
         "capability_pointers:\n"
-        '  - "example-retrieval-repo: query engine source via mcp__project-rag__* tools"\n'
+        '  - "project-rag: query engine source via mcp__project-rag__* tools"\n'
         "  - architecture atlas: docs/architecture/systems/\n"
         "---\n",
         encoding="utf-8",
@@ -1256,7 +1257,7 @@ def test_resolve_capability_pointers_reads_local_md_list(tmp_path):
     pointers = mod.resolve_capability_pointers(str(repo))
 
     assert pointers == [
-        "example-retrieval-repo: query engine source via mcp__project-rag__* tools",
+        "project-rag: query engine source via mcp__project-rag__* tools",
         "architecture atlas: docs/architecture/systems/",
     ]
 
@@ -1311,7 +1312,7 @@ def test_capabilities_section_renders_between_atlas_and_fast_test(tmp_path):
         "---\n"
         "fast_test_cmd: pytest -q\n"
         "capability_pointers:\n"
-        "  - example-retrieval-repo: query engine source\n"
+        "  - project-rag: query engine source\n"
         "---\n",
         encoding="utf-8",
     )
@@ -1322,7 +1323,7 @@ def test_capabilities_section_renders_between_atlas_and_fast_test(tmp_path):
     caps_idx = output.index("## Capabilities")
     fast_idx = output.index("## Fast test")
     assert atlas_idx < caps_idx < fast_idx
-    assert "- example-retrieval-repo: query engine source" in output
+    assert "- project-rag: query engine source" in output
 
 
 def test_capabilities_section_is_elastic_not_protected():
@@ -1350,7 +1351,7 @@ def test_capabilities_section_is_elastic_not_protected():
 def test_pinboard_only_does_not_rederive_capabilities(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     (repo / "coordinator.local.md").write_text(
-        "---\ncapability_pointers:\n  - example-retrieval-repo: query engine source\n---\n",
+        "---\ncapability_pointers:\n  - project-rag: query engine source\n---\n",
         encoding="utf-8",
     )
     cache_file = _seed_full_cache(repo, pinboard="2026-08-14 handoff: old note")
@@ -1523,7 +1524,7 @@ def test_atomic_replace_stat_permission_error_propagates(tmp_path, monkeypatch):
 # from push-failures.log alone. See regenerate_cache.py's
 # `emit_auto_push_health` docstring-adjacent comments for the full
 # rationale; these tests exercise the reporting surface only, never
-# auto_push.py's own timing.
+# push timing.
 # ---------------------------------------------------------------------------
 
 from datetime import datetime as _datetime, timezone as _timezone
@@ -1553,22 +1554,22 @@ def _make_repo_with_upstream(
         GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.com",
     )
     remote = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "--bare", str(remote)], check=True, env=env, **no_console_passthrough_kwargs())
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "checkout", "-q", "-b", branch], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "checkout", "-q", "-b", branch], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "remote", "add", "origin", str(remote)], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
     (repo / "base.txt").write_text("base", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "push", "-q", "-u", "origin", branch], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "."], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "base"], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "push", "-q", "-u", "origin", branch], cwd=str(repo), check=True, env=env, **no_console_passthrough_kwargs())
     when = (_datetime.now(_timezone.utc) - _time_delta_seconds(age_secs)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
     aged_env = dict(env, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
     for i in range(unpushed):
         (repo / f"file-{i}.txt").write_text(str(i), encoding="utf-8")
-        subprocess.run(["git", "add", "."], cwd=str(repo), check=True, env=aged_env, **no_console_passthrough_kwargs())
-        subprocess.run(["git", "commit", "-q", "-m", f"unpushed {i}"], cwd=str(repo), check=True, env=aged_env, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "add", "."], cwd=str(repo), check=True, env=aged_env, **no_console_passthrough_kwargs())
+        git_setup.run(["git", "commit", "-q", "-m", f"unpushed {i}"], cwd=str(repo), check=True, env=aged_env, **no_console_passthrough_kwargs())
     return repo
 
 
@@ -1715,7 +1716,7 @@ def test_branch_without_upstream_is_reported(tmp_path: Path) -> None:
     one under `push.default = simple`, so the retry phrasing every other class
     uses would send the reader in a circle."""
     repo = _make_repo_with_upstream(tmp_path, branch="work/test/2026-05-27", unpushed=1, age_secs=3000)
-    subprocess.run(
+    git_setup.run(
         ["git", "checkout", "-q", "-b", "work/test/never-pushed"],
         cwd=str(repo), check=True, **no_console_passthrough_kwargs(),
     )
@@ -1729,11 +1730,11 @@ def test_detached_head_is_silent(tmp_path: Path) -> None:
     otherwise report against the remote's DEFAULT branch -- a count for a branch
     the tree is not on."""
     repo = _make_repo_with_upstream(tmp_path, branch="work/test/2026-05-27", unpushed=1, age_secs=3000)
-    sha = subprocess.run(
+    sha = git_setup.run(
         ["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
-    subprocess.run(
+    git_setup.run(
         ["git", "checkout", "-q", "--detach", sha],
         cwd=str(repo), check=True, **no_console_passthrough_kwargs(),
     )
@@ -1778,8 +1779,8 @@ def test_uproject_found_at_the_root_only(tmp_path: Path) -> None:
 
 
 def _track(repo: Path, *paths: str) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "add", "--", *paths], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "--", *paths], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
 
 
 def test_tracked_fixture_uproject_is_not_detected_and_no_caveat(tmp_path: Path) -> None:

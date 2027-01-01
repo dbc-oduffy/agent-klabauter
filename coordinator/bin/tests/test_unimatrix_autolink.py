@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -83,6 +84,22 @@ def env(tmp_path, monkeypatch):
     return e
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset() is POSIX-only; the rule applies to macOS alone")
+def test_supervisor_live_accepts_a_utc_or_local_stamp_on_darwin(monkeypatch):
+    al = load("unimatrix-autolink")
+    stub = types.SimpleNamespace(pid_alive=lambda pid: True, proc_start=lambda pid: "Tue Dec 22 21:30:00 2026")
+    monkeypatch.setenv("TZ", "EST+5")
+    time.tzset()
+    try:
+        monkeypatch.setattr(sys, "platform", "darwin")
+        for stamp, live in (("Wed Dec 23 02:30:00 2026", True), ("Tue Dec 22 21:30:00 2026", True),
+                            ("Wed Dec 23 03:30:00 2026", False), (None, False)):
+            assert al.supervisor_live(stub, {"pid": 4242, "procStart": stamp}) is live, stamp
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def add_key(e):
     e.key.parent.mkdir(parents=True)
     e.key.write_text("k")
@@ -96,6 +113,33 @@ def log_lines(env):
     return (env.sdir / "autolink.log").read_text().splitlines()
 
 
+STUB_READER = """import sys
+VALS = %r
+FAIL = %r
+EXIT_OK, EXIT_NOT_FOUND = 0, 1
+
+
+def _dead_repo_path(key, val):
+    return False
+
+
+def resolve_one(key, layers=None):
+    if isinstance(FAIL, BaseException):
+        raise FAIL
+    if FAIL is not None:
+        return FAIL
+    return (EXIT_OK, VALS[key]) if key in VALS else (EXIT_NOT_FOUND, None)
+"""
+
+
+def write_reader(env, vals=None, fail=None):
+    """A stub `_machine_local.py` answering `resolve_one` from `vals`; `fail` is an exception raised or a tuple returned."""
+    code = STUB_READER.replace("FAIL = %r", "FAIL = " + repr(fail)) % (vals or {},)
+    (env.home / "bin" / "_machine_local.py").write_text(code)
+    # trap: a same-size rewrite within one second would otherwise load the previous stub's cached bytecode
+    shutil.rmtree(env.home / "bin" / "__pycache__", ignore_errors=True)
+
+
 def test_unconfigured_prints_nothing_and_logs_the_reason(env, capsys):
     sp = Spawner()
     env.al.run(roster=env.roster, spawn=sp, probe_fn=ok)
@@ -106,47 +150,42 @@ def test_unconfigured_prints_nothing_and_logs_the_reason(env, capsys):
 
 
 def test_registry_key_unset_logs_the_no_alias_line(env):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("import sys\nsys.exit(1)\n")
+    write_reader(env)
     env.al.run(roster=env.roster, spawn=Spawner(), probe_fn=ok)
     lines = log_lines(env)
     assert len(lines) == 1 and lines[0].endswith(" no unimatrix.far_boxes configured; no supervisors started")
     assert json.loads((env.sdir / "autolink-boxes.json").read_text()) == {"aliases": []}
 
 
-def test_real_reader_not_found_message_still_writes_the_empty_cache(env):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("import sys\nsys.stderr.write(\"machine-local: key 'unimatrix.far_boxes' not found in registry\\n\")\nsys.exit(1)\n")
+def test_real_reader_not_found_message_still_writes_the_empty_cache(env, monkeypatch):
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(env.home / "machine-local"))
+    (env.home / "machine-local").mkdir()
+    (env.home / "machine-local" / "registry.toml").write_text("schema = 1\n")
+    template = Path(__file__).resolve().parents[2] / "templates" / "bin" / "_machine_local.py"
+    (env.home / "bin" / "_machine_local.py").write_bytes(template.read_bytes())
     env.al.run(roster=env.roster, spawn=Spawner(), probe_fn=ok)
     assert json.loads((env.sdir / "autolink-boxes.json").read_text()) == {"aliases": []}
 
 
 def test_reader_crash_exiting_1_with_traceback_writes_no_cache(env):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("import sys\nsys.stderr.write('Traceback: boom')\nsys.exit(1)\n")
+    write_reader(env, fail=RuntimeError("boom"))
     env.al.run(roster=env.roster, spawn=Spawner(), probe_fn=ok)
-    assert "rc=1" in log_lines(env)[0] and "boom" in log_lines(env)[0]
+    assert "rc=2" in log_lines(env)[0] and "RuntimeError: boom" in log_lines(env)[0]
     assert not (env.sdir / "autolink-boxes.json").exists()
 
 
 def test_reader_failure_logs_rc_and_stderr_and_writes_no_cache(env):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("import sys\nsys.stderr.write('registry boom')\nsys.exit(2)\n")
+    write_reader(env, fail=(2, "registry boom"))
     env.al.run(roster=env.roster, spawn=Spawner(), probe_fn=ok)
     lines = log_lines(env)
     assert len(lines) == 1 and "rc=2" in lines[0] and "registry boom" in lines[0]
     assert not (env.sdir / "autolink-boxes.json").exists()
 
 
-def test_reader_timeout_writes_no_cache(env, monkeypatch):
-    (env.home / "bin" / "_machine_local.py").write_text("")
-
-    def slow(*a, **kw):
-        raise subprocess.TimeoutExpired("reader", 30)
-
-    monkeypatch.setattr(env.al.subprocess, "run", slow)
+def test_reader_that_raises_writes_no_cache(env):
+    write_reader(env, fail=TimeoutError("reader stalled"))
     env.al.run(roster=env.roster, spawn=Spawner(), probe_fn=ok)
-    assert "unreadable (TimeoutExpired)" in log_lines(env)[0]
+    assert "read failed (reader rc=2, stderr: TimeoutError: reader stalled)" in log_lines(env)[0]
     assert not (env.sdir / "autolink-boxes.json").exists()
 
 
@@ -156,8 +195,7 @@ def test_missing_reader_writes_no_cache(env):
 
 
 def test_registry_value_with_only_unsafe_aliases_logs_it(env):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("print('-oProxyCommand=x')\n")
+    write_reader(env, {"unimatrix.far_boxes": "-oProxyCommand=x"})
     sp = Spawner()
     env.al.run(roster=env.roster, spawn=sp, probe_fn=ok)
     lines = log_lines(env)
@@ -200,8 +238,7 @@ def test_reader_missing_key_yields_no_boxes(env):
 
 
 def test_reader_parses_comma_list_and_drops_unsafe_aliases(env):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("import sys\nprint('machine-a, -oProxyCommand=x, a@b ,machine-a')\n")
+    write_reader(env, {"unimatrix.far_boxes": "machine-a, -oProxyCommand=x, a@b ,machine-a"})
     assert env.al.read_far_boxes(env.roster) == ["machine-a", "a@b"]
 
 
@@ -835,12 +872,11 @@ def test_keys_outside_a_test_home_resolve_when_the_marker_is_absent(env, monkeyp
 
 
 def test_test_home_refuses_a_real_far_box_and_keeps_an_allowlisted_one(env, monkeypatch):
-    reader = env.home / "bin" / "_machine_local.py"
-    reader.write_text("print('machine-b')\n")
+    write_reader(env, {"unimatrix.far_boxes": "machine-b"})
     with pytest.raises(RuntimeError, match="test home refuses real far_box: 'machine-b'"):
         env.al.far_boxes_status(env.roster, guard=True)
     assert env.al.far_boxes_status(env.roster) == (["machine-b"], None)
-    reader.write_text("print('machine-a')\n")
+    write_reader(env, {"unimatrix.far_boxes": "machine-a"})
     assert env.al.far_boxes_status(env.roster, guard=True) == (["machine-a"], None)
 
 
@@ -896,30 +932,24 @@ def test_unset_pin_on_darwin_equals_the_installers_forced_command_interpreter(en
 
 
 def test_pin_value_is_read_from_the_machine_local_key(env):
-    seen = []
-
-    def fake_run(cmd, **kw):
-        seen.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "~/py\n", "")
-
-    (env.home / "bin" / "_machine_local.py").write_text("")
+    write_reader(env, {"unimatrix.python": "~/py"})
     real = load("unimatrix-autolink")
-    assert real.pin_key_value(env.roster, run=fake_run) == os.path.expanduser("~/py")
-    assert seen[0][-2:] == ["get", "unimatrix.python"]
+    assert real.pin_key_value(env.roster) == os.path.expanduser("~/py")
 
 
 def test_machine_local_key_reads_the_per_alias_registry_key(env, tmp_path):
-    seen = []
+    write_reader(env, {"unimatrix.keys.machine-a": "~/k-machine-a"})
+    assert env.al.machine_local_key(env.roster, "machine-a") == os.path.expanduser("~/k-machine-a")
+    write_reader(env)
+    assert env.al.machine_local_key(env.roster, "machine-a") is None
 
-    def fake_run(cmd, **kw):
-        seen.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "~/k-machine-a\n", "")
 
-    (env.home / "bin" / "_machine_local.py").write_text("")
-    assert env.al.machine_local_key(env.roster, "machine-a", run=fake_run) == os.path.expanduser("~/k-machine-a")
-    assert seen[0][-2:] == ["get", "unimatrix.keys.machine-a"]
-    unset = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "")
-    assert env.al.machine_local_key(env.roster, "machine-a", run=unset) is None
+def test_machine_local_key_accepts_member_box_s_injected_run(env):
+    def no_spawn(*a, **k):
+        raise AssertionError("spawned")
+
+    write_reader(env, {"unimatrix.keys.machine-a": "/k"})
+    assert env.al.machine_local_key(env.roster, "machine-a", run=no_spawn) == "/k"
 
 
 def test_ssh_identity_file_takes_existing_file_and_ignores_builtin_defaults(env, tmp_path):
@@ -999,6 +1029,79 @@ def test_hand_started_router_holding_its_lease_is_not_double_spawned(router_on, 
     monkeypatch.setattr(e.al, "router_lock_held", lambda sdir: True)
     e.al.run(roster=e.roster, boxes=[], spawn=sp, probe_fn=ok)
     assert sp.cmds == [] and not (e.sdir / "autolink-router.json").exists()
+
+
+def _native_holds(e, lease, obeys=True):
+    """A made-up native server (pid 7001) that holds the lease; the asks it got."""
+    (e.sdir / "router").mkdir(parents=True, exist_ok=True)
+    write_pid_json(e, 7001)
+    e.live.add(7001)
+    asked = []
+
+    def request(req):
+        asked.append(req["op"])
+        if req["op"] == "shutdown" and obeys:
+            lease.release()
+            return {"ok": True, "pid": 7001, "stopping": True}
+        return {"ok": False, "error": "unknown op"}
+
+    return request, asked
+
+
+def test_a_link_pass_takes_routing_back_from_the_native_server(router_on, monkeypatch):
+    e, sp, lease = router_on, Spawner(), Lease()
+    request, asked = _native_holds(e, lease)
+    monkeypatch.setattr(e.al, "router_lock_held", lease)
+    monkeypatch.setattr(e.al, "_router_request", lambda: request)
+    e.al.run(roster=e.roster, boxes=[], spawn=sp, probe_fn=ok)
+    assert asked == ["discovery-stats", "shutdown"] and len(router_cmds(sp)) == 1
+    assert "(pid 7001) routed this box; it handed routing back" in (e.sdir / "autolink.log").read_text()
+
+
+def test_a_native_server_that_keeps_the_lease_is_named_and_nothing_is_started(router_on):
+    e, sp, lease, said = router_on, Spawner(), Lease(), []
+    request, asked = _native_holds(e, lease, obeys=False)
+    e.al.supervise_router(e.roster, e.sdir, said.append, spawn=sp, lock_held_fn=lease, request=request)
+    assert sp.cmds == [] and asked == ["discovery-stats", "shutdown"]
+    assert len(said) == 1 and "pid 7001" in said[0] and "unimatrix-autolink.py restart" in said[0]
+
+
+@pytest.mark.parametrize("why", ["python", "no answer", "handed over", "no record"])
+def test_only_a_native_server_without_the_marker_is_asked_to_go(router_on, why):
+    e, sp, lease = router_on, Spawner(), Lease()
+    _native_holds(e, lease)
+    if why == "handed over":
+        (e.sdir / "router" / "native-owner").write_text("{}")
+    if why == "no record":
+        (e.sdir / "router" / "router.pid.json").unlink()
+
+    def request(req):
+        assert req["op"] == "discovery-stats" and why in ("python", "no answer")
+        if why == "no answer":
+            raise TimeoutError
+        return {"ok": True, "cycles": [], "skipped": 0}
+
+    e.al.supervise_router(e.roster, e.sdir, lambda _: None, spawn=sp, lock_held_fn=lease, request=request)
+    assert sp.cmds == [] and e.al.native_server_routes(e.roster, e.sdir, request) is False
+
+
+@pytest.mark.parametrize("remote,remote_state,kept", [
+    ("example-operator@box-lan", "up", False), ("example-operator@box-lan", None, False), ("example-operator@box-lan", "down", True), ("example-operator@box.local", None, True)])
+def test_a_down_mark_nobody_keeps_goes_once_the_link_is_up_under_another_name(env, monkeypatch, tmp_path, remote, remote_state, kept):
+    e, alias = env, "example-operator@box.local"
+    e.sdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(e.roster, "link_state_path", lambda name: tmp_path / f"{name}.mark", raising=False)
+    monkeypatch.setattr(e.al, "record_files", lambda sdir: [(alias, tmp_path / "record.json")])
+    (tmp_path / "record.json").write_text(json.dumps({"bridge": {"pid": 3001, "procStart": "start-3001"}}))
+    (e.sdir / "supervisor-3001.json").write_text(json.dumps({"pid": 3001, "remote": remote}))
+    if remote_state:
+        (tmp_path / f"{remote}.mark").write_text(json.dumps({"state": remote_state, "since": "2026-12-25T04:24:19Z"}))
+    mark = tmp_path / f"{alias}.mark"
+    mark.write_text(json.dumps({"state": "down", "since": "2026-12-25T04:24:19Z"}))
+    assert e.al.clear_orphan_down_marks(e.roster, e.sdir, lambda _: None) == [] and mark.exists()  # its pair is dead
+    e.live.add(3001)
+    assert e.al.clear_orphan_down_marks(e.roster, e.sdir, lambda _: None) == ([] if kept else [alias])
+    assert mark.exists() is kept
 
 
 def test_router_lease_probe_reads_a_really_held_lock(env):
@@ -1209,9 +1312,7 @@ def test_snapshot_member_key_is_resolved_by_box_name_and_no_stable_name_is_tried
 def test_snapshot_member_key_is_resolved_by_the_ssh_alias_whose_hostname_matches_the_member_host(env, snap, monkeypatch):
     add_key(env)
     snap.adopt("Mac-mini")
-    (env.home / "bin" / "_machine_local.py").write_text(
-        "import sys\nk = sys.argv[-1]\nprint('macmini-lan other' if k == 'unimatrix.far_boxes' else '')\n"
-        "sys.exit(0 if k == 'unimatrix.far_boxes' else 1)\n")
+    write_reader(env, {"unimatrix.far_boxes": "macmini-lan other"})
     hosts = {"macmini-lan": "mac-mini.local", "other": "100.64.0.9"}
     monkeypatch.setattr(env.al, "ssh_hostname", lambda roster, alias, run=None: hosts.get(alias))
     seen = []
@@ -1267,7 +1368,7 @@ def test_unverifiable_snapshot_links_nothing_logs_one_line_and_ignores_far_boxes
     (d / "snapshot.json").write_bytes(snap.m.canonical_bytes(forged))
     (d / "snapshot.sig").write_bytes(sig)
     (d / "verified.json").unlink()
-    (env.home / "bin" / "_machine_local.py").write_text("print('fallbackbox')\n")
+    write_reader(env, {"unimatrix.far_boxes": "fallbackbox"})
     sp = Spawner()
     env.al.run(roster=env.roster, spawn=sp, probe_fn=ok, self_names=set())
     assert sp.cmds == [] and capsys.readouterr().out == ""
@@ -1277,7 +1378,7 @@ def test_unverifiable_snapshot_links_nothing_logs_one_line_and_ignores_far_boxes
 
 def test_no_snapshot_falls_back_to_far_boxes_and_logs_that_doctor_flags_it(env):
     add_key(env)
-    (env.home / "bin" / "_machine_local.py").write_text("print('machine-a')\n")
+    write_reader(env, {"unimatrix.far_boxes": "machine-a"})
     sp = Spawner()
     env.al.run(roster=env.roster, spawn=sp, probe_fn=ok, self_names=set(), key_fn=lambda r, a: str(env.key))
     assert remotes(sp) == {"machine-a"}
@@ -1288,9 +1389,7 @@ def test_no_snapshot_falls_back_to_far_boxes_and_logs_that_doctor_flags_it(env):
 def test_a_verified_snapshot_links_its_members_and_never_the_far_boxes_key(env, snap):
     add_key(env)
     snap.adopt("me", "machine-a", "bishop")
-    (env.home / "bin" / "_machine_local.py").write_text(
-        "import sys\nk = sys.argv[-1]\nprint('fallbackbox' if k == 'unimatrix.far_boxes' else '')\n"
-        "sys.exit(0 if k == 'unimatrix.far_boxes' else 1)\n")
+    write_reader(env, {"unimatrix.far_boxes": "fallbackbox"})
     sp = Spawner()
     env.al.run(roster=env.roster, spawn=sp, probe_fn=ok, self_names={"me"}, pull_fn=lambda *a: False,
                key_fn=lambda r, a: str(env.key))
@@ -1516,7 +1615,20 @@ def restartable(router_on, tmp_path, monkeypatch):
     sessions.mkdir()
     monkeypatch.setattr(e.roster, "sessions_dir", lambda: str(sessions))
     monkeypatch.setattr(e.al, "run_launchctl", lambda *a: None)  # never reach the real launchd
+    monkeypatch.setattr(e.al, "ROUTER_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(e.al, "ROUTER_START_PAUSE", 0)
     (e.sdir / "router").mkdir(parents=True)
+    supervise, holder = e.al.supervise_router, e.sdir / "router" / "router.pid.json"
+
+    def started_router_takes_the_lease(*a, **k) -> None:
+        before = holder.read_text() if holder.is_file() else None
+        supervise(*a, **k)
+        rec = e.sdir / "autolink-router.json"
+        if rec.is_file() and (holder.read_text() if holder.is_file() else None) == before:
+            holder.write_text(rec.read_text())
+            e.live.add(json.loads(rec.read_text())["pid"])
+
+    monkeypatch.setattr(e.al, "supervise_router", started_router_takes_the_lease)
     e.sessions = sessions
     e.say_lines = []
     e.say = e.say_lines.append
@@ -1662,6 +1774,7 @@ def _agent_writes_record(e, pid=5001):
     def write():
         e.live.add(pid)
         (e.sdir / "autolink-router.json").write_text(json.dumps({"pid": pid, "procStart": f"start-{pid}"}))
+        write_pid_json(e, pid)
     return write
 
 
@@ -1673,6 +1786,157 @@ def test_restart_on_darwin_with_the_agent_loaded_kickstarts_it_and_never_spawns(
     target = "gui/501/com.unimatrix.autolink"
     assert lc.calls == [("print", target), ("kickstart", target)]
     assert sp.cmds == [] and res == {"stopped": "none", "old_pid": None, "new_pid": 5001}
+
+
+class _NativeServer:
+    """The native engine's server (pid 7001): takes the lease the moment the old router frees it. `gives_up`: it obeys a shutdown."""
+
+    def __init__(self, e, lease, gives_up=True):
+        self.e, self.lease, self.gives_up, self.asked = e, lease, gives_up, 0
+
+    def request(self, req):
+        if req == {"op": "discovery-stats"}:
+            return {"ok": False, "error": "unknown op"}
+        assert req == {"op": "shutdown"}
+        self.asked += 1
+        if self.asked > 1 and not self.gives_up:
+            return {"ok": False}
+        self.lease.release()
+        return {"ok": True, "pid": 4001 if self.asked == 1 else 7001}
+
+    def spawn(self, sp):
+        def run(cmd):
+            p = sp(cmd)
+            if self.asked == 1:  # the installed router loses, and ends
+                write_pid_json(self.e, 7001)
+                self.e.live.add(7001)
+                self.lease.held = True
+            else:
+                write_pid_json(self.e, p.pid)
+                self.e.live.add(p.pid)
+            return p
+        return run
+
+
+def test_restart_wins_the_lease_back_from_the_native_server_that_took_it_in_between(restartable):
+    e, sp, lease = restartable, Spawner(), Lease()
+    write_pid_json(e, 4001)
+    e.live.add(4001)
+    native = _NativeServer(e, lease)
+    res = e.al.restart_router(e.roster, e.sdir, e.say, spawn=native.spawn(sp), request=native.request, lock_held_fn=lease)
+    assert res == {"stopped": "handshake", "old_pid": 4001, "new_pid": 1002}
+    assert native.asked == 2 and len(router_cmds(sp)) == 2
+    assert any("pid 7001 took the router lease first" in line for line in e.say_lines)
+
+
+def test_restart_says_so_when_the_lease_went_to_another_and_is_not_given_back(restartable):
+    e, sp, lease = restartable, Spawner(), Lease()
+    write_pid_json(e, 4001)
+    e.live.add(4001)
+    native = _NativeServer(e, lease, gives_up=False)
+    with pytest.raises(e.al.RouterRestartError, match="went to pid 7001"):
+        e.al.restart_router(e.roster, e.sdir, e.say, spawn=native.spawn(sp), request=native.request, lock_held_fn=lease)
+
+
+def _ends_without_the_lease(e, sp, times) -> object:
+    """A spawn whose first `times` routers end at once, as one does that finds the lease held."""
+    def run(cmd) -> FakeProc:
+        p = sp(cmd)
+        if len(sp.cmds) <= times:
+            write_pid_json(e, 7001, f"at start {len(sp.cmds)}")  # the native server's record; its process goes on
+            e.live.add(7001)
+        return p
+    return run
+
+
+def test_a_router_that_ended_while_the_lease_is_free_is_started_again(restartable) -> None:
+    e, sp = restartable, Spawner()
+    res = e.al.restart_router(e.roster, e.sdir, e.say, spawn=_ends_without_the_lease(e, sp, 2), lock_held_fn=Lease(held=False))
+    assert res["new_pid"] == 1003 and len(router_cmds(sp)) == 3
+
+
+def test_a_restart_that_never_gets_the_lease_fails_and_says_so(restartable) -> None:
+    e, sp = restartable, Spawner()
+    with pytest.raises(e.al.RouterRestartError, match="ended without lease .*4 starts"):
+        e.al.restart_router(e.roster, e.sdir, e.say, spawn=_ends_without_the_lease(e, sp, 99), lock_held_fn=Lease(held=False))
+    assert len(router_cmds(sp)) == e.al.ROUTER_STARTS
+
+
+def test_a_router_another_pass_started_meanwhile_counts_and_is_left_alone(restartable) -> None:
+    e, sp, lease = restartable, Spawner(), Lease(held=False)
+
+    def spawn(cmd):
+        p = sp(cmd)
+        write_pid_json(e, 8001)
+        e.live.add(8001)
+        lease.held = True
+        return p
+
+    def request(req):
+        assert req == {"op": "discovery-stats"}
+        return {"ok": True, "cycles": []}
+
+    res = e.al.restart_router(e.roster, e.sdir, e.say, spawn=spawn, request=request, lock_held_fn=lease)
+    assert res["new_pid"] == 8001 and len(router_cmds(sp)) == 1
+
+
+def test_a_running_router_that_does_not_take_the_lease_is_an_error_not_a_success(restartable) -> None:
+    e, sp = restartable, Spawner()
+
+    def spawn(cmd):
+        p = sp(cmd)
+        e.live.add(p.pid)
+        write_pid_json(e, 7001)
+        return p
+
+    with pytest.raises(e.al.RouterRestartError, match="runs, but did not take lease"):
+        e.al.restart_router(e.roster, e.sdir, e.say, spawn=spawn, lock_held_fn=Lease(held=False))
+    assert len(router_cmds(sp)) == 1
+
+
+def test_an_ended_child_nobody_collected_has_ended() -> None:
+    """On POSIX it is a zombie, which the pid check alone takes for a live router."""
+    al = load("unimatrix-autolink")
+    p = subprocess.Popen([sys.executable, "-S", "-c", "input()"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        roster = al._roster()
+        assert al._has_ended(roster, p.pid) is False
+        p.stdin.close()
+        deadline = time.monotonic() + 20
+        while not al._has_ended(roster, p.pid):
+            assert time.monotonic() < deadline, "an ended child still counts as running"
+            time.sleep(0.02)
+    finally:
+        p.wait()
+
+
+@pytest.mark.parametrize("held, reply, want", [
+    (False, None, {"pid": None, "program": None}),
+    (True, {"ok": True, "cycles": []}, {"pid": 7001, "program": "unimatrix-peer-router.py"}),
+    (True, {"ok": False, "error": "unknown op"}, {"pid": 7001, "program": "the native engine's server"}),
+    (True, OSError("no answer"), {"pid": 7001, "program": "unknown"}),
+])
+def test_the_holder_is_named_by_what_it_answers_not_by_the_record_alone(restartable, held, reply, want) -> None:
+    e = restartable
+    write_pid_json(e, 7001)
+
+    def request(req):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    assert e.al.router_holder(e.roster, e.sdir, request, Lease(held=held)) == want
+
+
+def test_a_router_this_box_started_is_known_without_an_answer(restartable) -> None:
+    e = restartable
+    _agent_writes_record(e, 5001)()
+
+    def request(req):
+        raise AssertionError("not asked")
+
+    assert e.al.router_holder(e.roster, e.sdir, request, Lease()) == {"pid": 5001, "program": "unimatrix-peer-router.py"}
 
 
 def test_login_agent_label_matches_the_installer_label():
@@ -1781,9 +2045,7 @@ def test_record_aliases_reads_link_records_and_skips_cache_router_and_backoff_fi
 
 
 def far_boxes_reader(env, aliases):
-    (env.home / "bin" / "_machine_local.py").write_text(
-        f"import sys\nk = sys.argv[-1]\nprint({aliases!r} if k == 'unimatrix.far_boxes' else '')\n"
-        "sys.exit(0 if k == 'unimatrix.far_boxes' else 1)\n")
+    write_reader(env, {"unimatrix.far_boxes": aliases})
 
 
 def roll_back(env, snap, first, second, signer=None):
@@ -2672,10 +2934,7 @@ def test_snapshot_member_links_with_the_key_set_only_under_a_host_key_matched_al
     add_key(env)
     snap.adopt("Mac-mini")
     mini_key = write_key(env.home / "keys" / "unimatrix-gipsy-lan")
-    (env.home / "bin" / "_machine_local.py").write_text(
-        "import sys\nk = sys.argv[-1]\n"
-        f"vals = {{'unimatrix.far_boxes': 'macmini-lan other', 'unimatrix.keys.other': {mini_key!r}}}\n"
-        "print(vals.get(k, ''))\nsys.exit(0 if k in vals else 1)\n")
+    write_reader(env, {"unimatrix.far_boxes": "macmini-lan other", "unimatrix.keys.other": str(mini_key)})
     hosts = {"macmini-lan": "mac-mini.local", "other": "100.64.0.9"}
     monkeypatch.setattr(env.al, "ssh_hostname", lambda roster, alias, run=None: hosts.get(alias))
     monkeypatch.setattr(env.al, "_known_hosts_entries", lambda *a, **k: [
@@ -3354,9 +3613,13 @@ def _agy_enroll_rig(inst, tmp_path, monkeypatch, mcp_bytes):
     monkeypatch.setattr(inst, "external_session_capability", lambda root: (True, ""))
     monkeypatch.setattr(inst, "install_scripts", lambda *a, **k: None)
     monkeypatch.setattr(inst, "launcher_sac_blocked", lambda: True)
+    skills = tmp_path / "plugin" / "skills"
+    (skills / "one").mkdir(parents=True)
+    (skills / "one" / "SKILL.md").write_text("---\nname: one\n---\n# one\n", encoding="utf-8")
+    (skills / "codex-core-skills.txt").write_text("one\n", encoding="utf-8")
     monkeypatch.setattr(inst, "_resolve_agy_plugin_root", lambda p: tmp_path / "plugin")
     monkeypatch.setattr(inst, "_enroll_source", lambda host, plugin_root, dest, engine_root=None: inst.EnrollSource(
-        tmp_path / "plugin", tmp_path / "plugin" / "skills", tmp_path / "plugin", tmp_path / "plugin" / "t.md", "test"))
+        tmp_path / "plugin", skills, tmp_path / "plugin", tmp_path / "plugin" / "t.md", "test"))
     monkeypatch.setattr(inst, "_write_agy_plugin_tree", lambda ns, out, dest: True)
     monkeypatch.setattr(inst, "agy_sidecars_dir", lambda: tmp_path / "agy" / "sidecars")
     monkeypatch.setattr(inst, "agy_rules_path", lambda: tmp_path / "agy" / "GEMINI.md")
@@ -3375,7 +3638,7 @@ def test_enroll_agy_runtime_registers_example_retrieval_repo_in_an_empty_or_miss
     out = io.StringIO()
     assert inst.enroll_agy_runtime(tmp_path / "root", consent=True, dest_dir=tmp_path / "dest", out=out) == 0
     assert "Agy runtime ready" in out.getvalue()
-    assert "project-rag" in json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+    assert set(json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]) == {"this-repo", "reference-library"}
 
 
 def test_enroll_agy_runtime_registers_example_retrieval_repo_before_a_later_step_fails(tmp_path, monkeypatch):
@@ -3389,7 +3652,7 @@ def test_enroll_agy_runtime_registers_example_retrieval_repo_before_a_later_step
     out = io.StringIO()
     assert inst.enroll_agy_runtime(tmp_path / "root", consent=True, dest_dir=tmp_path / "dest", out=out) == 7
     assert "Agy runtime ready" not in out.getvalue()
-    assert "project-rag" in json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+    assert set(json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]) == {"this-repo", "reference-library"}
 
 
 def test_enroll_agy_runtime_never_reports_ready_over_an_empty_mcp_config(tmp_path, monkeypatch):

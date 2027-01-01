@@ -86,9 +86,12 @@ DEPENDENCY_LOCK_SECS = 1800
 
 DEPENDENCY_SYNC_SECS = 3600
 
-#: A registered fleet repo's declared dev/test deps pip-installed into that
-#: repo's own `.venv` before its collect-only probe (install/fleet_test_env.py).
-FLEET_TEST_DEP_INSTALL_SECS = 120
+#: One third-party host CLI's plugin command (`agy plugin install` and kin).
+HOST_PLUGIN_CLI_SECS = 90
+
+#: setup.py's outer bound on `unimatrix-install.py --enroll-device`, once per
+#: machine, which drives each detected host's own CLI.
+HOST_ENROLL_SECS = 180
 
 FAMILY_CEILING_SECS = 3600
 
@@ -105,7 +108,8 @@ MEMBERS: Dict[str, int] = {
     "FULL_INSTALL_RUN_SECS": FULL_INSTALL_RUN_SECS,
     "DEPENDENCY_LOCK_SECS": DEPENDENCY_LOCK_SECS,
     "DEPENDENCY_SYNC_SECS": DEPENDENCY_SYNC_SECS,
-    "FLEET_TEST_DEP_INSTALL_SECS": FLEET_TEST_DEP_INSTALL_SECS,
+    "HOST_PLUGIN_CLI_SECS": HOST_PLUGIN_CLI_SECS,
+    "HOST_ENROLL_SECS": HOST_ENROLL_SECS,
 }
 
 __all__ = [*MEMBERS, "FAMILY_CEILING_SECS", "MEMBERS"]

@@ -62,6 +62,7 @@ def test_stage_after_the_refire_gate_is_not_a_replay_of_the_pre_halt_manifest(ha
 @pytest.fixture
 def m_repo(_bare_repo, monkeypatch):
     (_bare_repo / ".git").mkdir()
+    (_bare_repo / "pkg").mkdir()
     monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
     monkeypatch.setattr(ask_gate, "_plan_gate_resume_ready", lambda *a, **k: False)
     return _bare_repo

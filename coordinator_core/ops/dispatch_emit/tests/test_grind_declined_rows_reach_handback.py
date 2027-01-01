@@ -24,12 +24,12 @@ def test_declined_row_is_returned_in_the_handback():
     handback = script[script.index("const HANDBACK = {"):]
     assert "declined: QUEUE_GRIND_MANIFEST.declined," in handback[: handback.index("};")]
     manifest_literal = script[script.index("const QUEUE_GRIND_MANIFEST"): script.index("const HANDBACK = {")]
-    assert '"row_id": "fleet-mode-row"' in manifest_literal
-    assert '"reason": "route-to-plan"' in manifest_literal
+    assert '"row_id":"fleet-mode-row"' in manifest_literal
+    assert '"reason":"route-to-plan"' in manifest_literal
 
 
 def test_manifest_without_declined_rows_returns_an_empty_list():
     script = _compose(manifest=_with_declined(()))
     manifest_literal = script[script.index("const QUEUE_GRIND_MANIFEST"): script.index("const HANDBACK = {")]
-    assert '"declined": []' in manifest_literal
+    assert '"declined":[]' in manifest_literal
     assert "declined: QUEUE_GRIND_MANIFEST.declined," in script[script.index("const HANDBACK = {"):]

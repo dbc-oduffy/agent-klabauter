@@ -198,6 +198,7 @@ typedef struct door_call {
     size_t hook_payload_len;
     char hook_op[128];
     int hook_read_total_ms;
+    int hook_sign_ms;
     long long hook_read_started_ms;
     long long call_started_ms;
     const char *leg;
@@ -222,6 +223,8 @@ typedef struct door_call {
     int precheck_armed;
     buf_t precheck_env;
     int no_verdict;
+    int engine_named;
+    int native_lost;
 } door_call_t;
 
 static door_call_t door_call_one_shot = {
@@ -488,6 +491,7 @@ static const char *door_path(const char *path) {
 }
 
 static int door_stat(const char *path, struct stat *st) { return stat(door_path(path), st); }
+static int door_lstat(const char *path, struct stat *st) { return lstat(door_path(path), st); }
 static int door_access(const char *path, int mode) { return access(door_path(path), mode); }
 static DIR *door_opendir(const char *path) { return opendir(door_path(path)); }
 static char *door_realpath(const char *path, char *out) { return realpath(door_path(path), out); }
@@ -1112,6 +1116,13 @@ static void door_timer_main(void) {
     pthread_mutex_unlock(&io->lock);
 }
 
+/* Returns only when `path` could not be started, which in serve is always: it must not replace the server. */
+static int door_execv(const char *path, char *const argv[]) {
+    if (!door_io()) return execv(path, argv);
+    errno = ENOTSUP;
+    return -1;
+}
+
 /* Returns only when `file` could not be started. In serve the program runs as a child in its own
  * process group, with the request's whole stdin, and its exit is the request's. */
 static int door_execvp(const char *file, char *const argv[]) {
@@ -1189,6 +1200,7 @@ static const door_host_t door_host = {door_core_getenv, door_core_path, NULL};
 #define setenv(name, value, overwrite) door_setenv(name, value, overwrite)
 #define getcwd(out, cap) door_getcwd(out, cap)
 #define stat(path, st) door_stat(path, st)
+#define lstat(path, st) door_lstat(path, st)
 #define access(path, mode) door_access(path, mode)
 #define opendir(path) door_opendir(path)
 #define realpath(path, out) door_realpath(path, out)
@@ -1221,6 +1233,7 @@ static const door_host_t door_host = {door_core_getenv, door_core_path, NULL};
 #define sigprocmask(how, set, old) door_sigprocmask(how, set, old)
 #define signal(sig, handler) door_signal(sig, handler)
 #define execvp(file, argv) door_execvp(file, argv)
+#define execv(path, argv) door_execv(path, argv)
 #define fork() door_fork()
 #define dup2(fd, to) door_dup2(fd, to)
 /* END door call wrappers */
@@ -1365,6 +1378,24 @@ static int write_all_fd(int fd, const char *data, size_t len) {
     return 1;
 }
 
+
+/* Writes to a child's stdin and closes it. invariant: no longer than the child itself is given, for one that never reads
+ * would hold us as long as it lives. */
+static void feed_child(int fd, const char *data, size_t len, long long started, int budget_ms) {
+    size_t off = 0;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        struct pollfd ready = {fd, POLLOUT, 0};
+        int left = remaining_ms(started, budget_ms);
+        if (left <= 0 || (poll(&ready, 1, left) < 0 && errno != EINTR)) break;
+    }
+    close(fd);
+}
 
 static char *read_whole_file(const char *path, size_t *out_len, size_t max_bytes) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1593,6 +1624,7 @@ static int settings_home_path(char *out, size_t out_size) {
  * returns 0 so the caller falls to the next rung. */
 static int accept_candidate(char *root, size_t root_len, int rung, const char *label,
                             char **out, size_t *out_len) {
+    door_call()->engine_named = 1;
     char resolved[PATH_MAX];
     if (realpath(root, resolved) != NULL) {
         size_t resolved_len = strlen(resolved);
@@ -1614,6 +1646,12 @@ static int accept_candidate(char *root, size_t root_len, int rung, const char *l
     return 1;
 }
 
+/* A file that is there but names nothing is a damaged install, not a box without an engine. */
+static void note_named(const char *file) {
+    struct stat st;
+    if (lstat(file, &st) == 0) door_call()->engine_named = 1;
+}
+
 /* Resolves the engine root this invocation should target. Ladder, first
  * stamped candidate wins (an unstamped one falls to the next rung):
  *   1. env-var override (`ENGINE_ROOT_ENV_OVERRIDE`)
@@ -1622,12 +1660,14 @@ static int accept_candidate(char *root, size_t root_len, int rung, const char *l
  * No rung resolving makes `fall_through` refuse. Returns 0 with
  * `*out` unwritten when no rung yields a stamped root. */
 static int resolve_engine_root(char **out, size_t *out_len) {
+    door_call()->engine_named = 0;
     static const char *const labels[3] = {
         "override " ENGINE_ROOT_ENV_OVERRIDE, "sidecar", "pointer" };
     for (int i = 0; i < 3; i++) g_rung_note[i][0] = '\0';
 
     const char *env = getenv(ENGINE_ROOT_ENV_OVERRIDE);
     if (env && env[0] != '\0') {
+        door_call()->engine_named = 1;
         size_t env_len = strlen(env);
         char *root = (char *)malloc(env_len + 1);
         if (root) {
@@ -1651,6 +1691,7 @@ static int resolve_engine_root(char **out, size_t *out_len) {
             if (accept_candidate(root, len, 1, labels[1], out, out_len)) return 1;
         } else {
             note_rung(1, labels[1], why, NULL);
+            note_named(sidecar_path);
         }
     } else {
         note_rung(1, labels[1], RUNG_UNREADABLE, NULL);
@@ -1669,6 +1710,7 @@ static int resolve_engine_root(char **out, size_t *out_len) {
             if (accept_candidate(root, len, 2, labels[2], out, out_len)) return 1;
         } else {
             note_rung(2, labels[2], why, pointer_path);
+            note_named(pointer_path);
         }
     } else {
         note_rung(2, labels[2], RUNG_UNSET, NULL);
@@ -2080,6 +2122,7 @@ _Static_assert(DOOR_HOOK_READ_DEADLINE_MS == DOOR_HOOK_PROBE_MS &&
 
 /* Total ms the hook read actually allowed, set once the plan is known; 0 until then. */
 #define g_hook_read_total_ms (door_call()->hook_read_total_ms)
+#define g_hook_sign_ms (door_call()->hook_sign_ms)
 #define g_hook_read_started_ms (door_call()->hook_read_started_ms)
 
 /* Non-consuming: 0 only on EOF or a hard socket error. No bytes pending is "open". */
@@ -2094,21 +2137,26 @@ static int hook_peer_open(int fd) {
     }
 }
 
-/* kill(pid,0) on the process holding the other end of the socket. An unreadable peer pid answers
- * 1 (peer-open alone decides). */
-static int hook_engine_alive(int fd) {
+/* The process holding the other end of the socket; 0 when the system does not say. */
+static pid_t hook_peer_pid(int fd) {
     pid_t peer = 0;
 #if defined(__APPLE__)
     socklen_t len = sizeof peer;
-    if (getsockopt(fd, 0 /* SOL_LOCAL */, 0x002 /* LOCAL_PEERPID */, &peer, &len) != 0) return 1;
+    if (getsockopt(fd, 0 /* SOL_LOCAL */, 0x002 /* LOCAL_PEERPID */, &peer, &len) != 0) return 0;
 #elif defined(SO_PEERCRED)
     struct ucred cred;
     socklen_t len = sizeof cred;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return 1;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return 0;
     peer = cred.pid;
 #else
     (void)fd;
 #endif
+    return peer;
+}
+
+/* kill(pid,0) on it. An unreadable peer pid answers 1 (peer-open alone decides). */
+static int hook_engine_alive(int fd) {
+    pid_t peer = hook_peer_pid(fd);
     if (peer <= 0) return 1;
     return kill(peer, 0) == 0 || errno == EPERM;
 }
@@ -2119,6 +2167,13 @@ static int read_hook_line(int fd, buf_t *resp) {
     int first = door_hook_first_read_ms(g_hook_op);
     g_hook_read_started_ms = monotonic_ms();
     g_hook_read_total_ms = first;
+    if (g_hook_sign_ms) {
+        g_hook_read_total_ms = g_hook_sign_ms;
+        int state = read_line_bounded(fd, resp, g_hook_sign_ms);
+        if (state != READ_DEADLINE || resp->len == 0) return state;
+        g_hook_read_total_ms = DOOR_HOOK_LIVE_READ_MS;
+        return read_line_bounded(fd, resp, DOOR_HOOK_LIVE_READ_MS - g_hook_sign_ms);
+    }
     int state = read_line_bounded(fd, resp, door_hook_clamp_to_total(first));
     if (state != READ_DEADLINE) return state;
     int more = door_hook_read_plan(g_hook_op, hook_peer_open(fd), hook_engine_alive(fd));
@@ -2139,6 +2194,7 @@ static int door_hook_total_left_ms(void) {
 /* DOOR_NO_VERDICT_* once a delivered hook call is known to have no verdict; a broken answer or a lost connection
  * leaves it 0, and the call is then allowed with a warning. */
 #define g_no_verdict (door_call()->no_verdict)
+#define g_native_lost (door_call()->native_lost)
 /* `door_submission_kind` of the payload in `g_hook_payload`. */
 #define g_submission_kind (door_call()->submission_kind)
 static int door_wd_emit_submission(int delivered);
@@ -2292,6 +2348,7 @@ static void door_wd_disarm(void) {
  * after door_log_fail_open(detail). */
 static void door_fail_note_fill(door_fail_note_t *note, const char *detail) {
     note->repeat = 0;
+    note->no_role = door_hook_brings_role(g_hook_op, g_hook_payload, g_hook_payload_len);
     note->where = g_looked_in[0] ? g_looked_in : NULL;
     note->log_path = g_fail_log_path[0] ? g_fail_log_path : NULL;
     if (!g_fail_log_path[0] || !g_hook_payload) return;
@@ -2665,9 +2722,14 @@ static void hook_precheck_prepare(void) {
 
 /* `door_work_loss_without_verdict` of this call: 0 unless a guard question ran out of time. */
 static int work_loss_state(char *form, size_t cap, char *text, size_t tcap) {
-    if (!g_no_verdict || !g_door_hook_mode || !g_hook_payload ||
+    if (!g_no_verdict || !g_door_hook_mode || g_door_advisory || !g_hook_payload ||
         !door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len)) return 0;
-    return door_work_loss_without_verdict(g_hook_payload, g_hook_payload_len, g_no_verdict, form, cap, text, tcap);
+    int state = door_work_loss_without_verdict(g_hook_payload, g_hook_payload_len, g_no_verdict, form, cap, text, tcap);
+    if (state == 1) return 1;
+    int unverified = door_unverified_delete(g_hook_payload, g_hook_payload_len, text, tcap);
+    if (unverified == 1 || !state) state = unverified;
+    if (state && state == unverified && form && cap && (state == 1 || !form[0])) snprintf(form, cap, "delete, target unknown");
+    return state;
 }
 
 /* `work_loss_state`, with the line that counts it. */
@@ -2676,7 +2738,8 @@ static int work_loss_logged(char *text, size_t tcap) {
     int state = work_loss_state(form, sizeof form, text, tcap);
     if (!state) return 0;
     snprintf(cause, sizeof cause, "work-loss %s, %s: %s", state == 1 ? "refused" : "allowed",
-             g_no_verdict == DOOR_NO_VERDICT_WORKER_LOST ? "the guard's worker died" : "no guard verdict in time", form);
+             g_no_verdict == DOOR_NO_VERDICT_PROGRAM_LOST ? "no judge could answer"
+             : g_no_verdict == DOOR_NO_VERDICT_WORKER_LOST ? "the guard's worker died" : "no guard verdict in time", form);
     if (state == 1) g_fail_open_denied = 1;
     door_log_fail_open(cause);
     return state;
@@ -2717,7 +2780,10 @@ static int emit_work_loss_refusal(int *rc) {
 
 static int emit_precheck_if_matched(void) {
     if (!g_precheck_armed || g_precheck_env.len == 0) return 0;
-    if (work_loss_state(NULL, 0, NULL, 0) == 1) return 0; /* the rewrite is an allow */
+    /* trap: the rewrite is an allow, and nobody has judged what else stands in the command. */
+    if (door_payload_is_irreversible(g_hook_payload, g_hook_payload_len) ||
+        door_work_loss_without_verdict(g_hook_payload, g_hook_payload_len, DOOR_NO_VERDICT_LATE, NULL, 0, NULL, 0) == 1 ||
+        door_unverified_delete(g_hook_payload, g_hook_payload_len, NULL, 0) == 1) return 0;
     write_all_fd(STDOUT_FILENO, g_precheck_env.data, g_precheck_env.len);
     return 1;
 }
@@ -2758,6 +2824,7 @@ static int door_engine_failure_allow_envelope(buf_t *out, const char *detail, co
  * advisory. The twin of door.c's. */
 static int emit_hook_post_delivery(const char *full_detail) {
     int refused_rc = 0;
+    if (!g_no_verdict) g_no_verdict = DOOR_NO_VERDICT_PROGRAM_LOST;
     if (emit_work_loss_refusal(&refused_rc)) return refused_rc;
     if (hook_op_is_submit_bug_blitz()) {
         emit_submit_bug_blitz_advisory();
@@ -2803,28 +2870,33 @@ static int
 hook_fall_through(int argc, char **argv, const char *engine_root,
                   int budget_ms, const char *post_detail);
 
+static int hook_native_leg(const char *engine_root, int verdict_only);
+
 /* Every post-delivery failure of the warm read; the twin of door.c's. */
 static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
                                       const char *engine_root) {
-    g_fail_open_denied = g_door_hook_mode && g_hook_payload &&
+    g_fail_open_denied = g_door_hook_mode && !g_door_advisory && g_hook_payload &&
                          door_payload_is_irreversible(g_hook_payload, g_hook_payload_len);
     door_log_fail_open(detail);
     if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
     /* A repeat render is harmless, so relay mode goes cold rather than refusing. */
     if (g_relay_mode) return fall_through(argc, argv, engine_root);
-    if (g_door_hook_mode && g_hook_payload) {
+    if (g_door_hook_mode && !g_door_advisory && g_hook_payload) {
         char delete_reason[640];
         if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
             return emit_hook_deny(delete_reason);
         }
     }
-    if (g_door_hook_mode && g_hook_payload &&
+    if (g_door_hook_mode && !g_door_advisory && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
+        int native = hook_native_leg(engine_root, 1);
+        if (native) return native == DOOR_NATIVE_REFUSED ? 2 : 0;
+        if (g_native_lost == DOOR_NATIVE_REFUSED) return 2;
         door_log_cold_leg_kill(1);
         return emit_hook_irreversible_unchecked(detail);
     }
     if (g_precheck_armed && emit_precheck_if_matched()) return 0;
-    if (g_door_hook_mode && door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len)) {
+    if (g_door_hook_mode && !g_door_advisory && door_hook_call_is_only_judged(g_hook_op, g_hook_payload, g_hook_payload_len)) {
         int budget = remaining_ms(g_call_started_ms, DOOR_HOOK_LIVE_READ_MS);
         if (budget > 0) {
             door_log_fail_open("re-verdict cold after a delivered call with no usable answer");
@@ -3208,11 +3280,188 @@ static void door_restart_engine_async(const char *engine_root) {
     door_spawn_detached_python(engine_root, script, "--restart", 1);
 }
 
+/* The installed native program when `argv` under `name` is routed to it and it is on. */
+static int door_native_program(const char *name, int argc, const char *const *argv, const char *engine_root,
+                               char path[PATH_MAX]) {
+    char digest[65], home[PATH_MAX];
+    size_t len = 0;
+    if (DOOR_NATIVE_TARGET[0] == '\0' || !engine_root) return 0;
+    const char *setting = getenv("COORDINATOR_NATIVE");
+    if (setting && door_env_value_is_falsy(setting)) return 0;
+    if (snprintf(path, PATH_MAX, "%s/coordinator_core/native/" DOOR_NATIVE_TARGET "/routes.txt",
+                 engine_root) >= PATH_MAX) return 0;
+    char *routes = read_whole_file(path, &len, DOOR_NATIVE_ROUTES_MAX);
+    int takes = routes && door_native_takes(name, argc, argv, routes, digest);
+    free(routes);
+    if (!takes || !settings_home_path(home, sizeof home)) return 0;
+    if (snprintf(path, PATH_MAX, "%s/native/DISABLED", home) >= PATH_MAX || access(path, F_OK) == 0) return 0;
+    return snprintf(path, PATH_MAX, "%s/native/%s/engine", home, digest) < PATH_MAX;
+}
+
+/* 1 when this hook call is done: the native program's answer is on stdout, or an event that may happen only once
+ * got none and says so. 0 changes nothing: cold Python is asked next, with its whole budget. */
+static void write_start_answer(const char *answer, size_t len, int is_python) {
+    buf_t told;
+    int have = buf_init(&told, len + 1024);
+    int is_told = have && g_door_hook_mode &&
+                  door_add_role_notice(&told, g_hook_op, g_hook_payload, g_hook_payload_len, answer, len, is_python);
+    write_all_fd(STDOUT_FILENO, is_told ? told.data : answer, is_told ? told.len : len);
+    if (have) free(told.data);
+}
+
+/* A server asked with DROP that gave no sign does nothing once we hung up: the native program then counts, too. */
+static int server_let_it_go(void) {
+    return g_no_verdict == DOOR_NO_VERDICT_LATE && g_hook_sign_ms == DOOR_HOOK_SIGN_DROP_MS &&
+           g_hook_read_total_ms == g_hook_sign_ms;
+}
+
+static int python_can_answer(const char *engine_root) {
+    char script[PATH_MAX];
+    if (strchr(PYTHON_BIN, '/') && access(PYTHON_BIN, X_OK) != 0) return 0;
+    for (int i = 0; i < 2; i++) {
+        int n = snprintf(script, sizeof script, "%s/coordinator/bin/%s%s", engine_root, door_entrypoint_basename(), i ? "" : ".py");
+        if (n > 0 && n < (int)sizeof script && access(script, R_OK) == 0) return 1;
+    }
+    return 0;
+}
+
+static int hook_native_leg(const char *engine_root, int delivered) {
+    static const char *const name[] = {DOOR_NATIVE_HOOK_COMMAND};
+    char path[PATH_MAX];
+    int kind = door_native_answers_hook(g_hook_op, g_hook_payload, g_hook_payload_len, delivered);
+    if (kind == DOOR_NATIVE_HOOK_NOT_ASKED ||
+        !door_native_program(DOOR_NATIVE_HOOK_COMMAND, 1, name, engine_root, path)) return 0;
+    if (access(path, X_OK) != 0) {
+        if (access(path, F_OK) == 0 || !python_can_answer(engine_root)) g_native_lost = DOOR_NATIVE_LOST;
+        return 0;
+    }
+    int in_pipe[2], out_pipe[2];
+    if (pipe(in_pipe) != 0) return 0;
+    if (pipe(out_pipe) != 0) {
+        close(in_pipe[0]);
+        close(in_pipe[1]);
+        return 0;
+    }
+    if (delivered && !server_let_it_go()) setenv("COORDINATOR_GUARD_VERDICT_ONLY", "1", 1);
+    int most = kind == DOOR_NATIVE_HOOK_ONCE || !python_can_answer(engine_root) ? DOOR_NATIVE_HOOK_ONCE_MS : DOOR_NATIVE_HOOK_MS;
+    char *child[] = {path, (char *)DOOR_NATIVE_HOOK_COMMAND, (char *)"--stdin-hook", g_hook_op, NULL};
+    long long started = monotonic_ms();
+    pid_t pid = 0;
+    int rc = -1;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) == 0) {
+        posix_spawn_file_actions_adddup2(&actions, in_pipe[0], STDIN_FILENO);
+        posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&actions, in_pipe[1]);
+        posix_spawn_file_actions_addclose(&actions, out_pipe[0]);
+        door_wd_disarm();
+        rc = posix_spawnp(&pid, path, &actions, NULL, child, environ);
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+    if (rc == 0) feed_child(in_pipe[1], g_hook_payload, g_hook_payload_len, started, most);
+    else close(in_pipe[1]);
+    buf_t answer;
+    int whole = 0, kept = buf_init(&answer, 4096);
+    while (rc == 0 && kept) {
+        char chunk[4096];
+        struct pollfd ready = {out_pipe[0], POLLIN, 0};
+        int left = remaining_ms(started, most);
+        int state = left > 0 ? poll(&ready, 1, left) : 0;
+        if (state < 0 && errno == EINTR) continue;
+        if (state <= 0) break;
+        ssize_t got = read(out_pipe[0], chunk, sizeof chunk);
+        if (got < 0 && errno == EINTR) continue;
+        if (got == 0) whole = 1;
+        if (got <= 0) break;
+        kept = buf_append(&answer, chunk, (size_t)got);
+    }
+    close(out_pipe[0]);
+    int status = 0, judged = 0, is_refused = 0;
+    if (rc == 0) {
+        if (!whole) kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        is_refused = whole && WIFEXITED(status) && WEXITSTATUS(status) == 2;
+        judged = whole && kept && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+                 door_native_answer_is_whole(answer.data, answer.len) &&
+                 !door_reply_is_unreadable(g_hook_op, g_hook_payload, g_hook_payload_len, answer.data, answer.len) &&
+                 (kind == DOOR_NATIVE_HOOK_ONCE || door_native_hook_judged(answer.data, answer.len));
+        if (whole && kept && !is_refused && door_reply_refuses(answer.data, answer.len)) judged = 1;
+    }
+    if (judged && answer.len) write_all_fd(STDOUT_FILENO, answer.data, answer.len);
+    if (kept) free(answer.data);
+    if (!judged) g_native_lost = is_refused ? DOOR_NATIVE_REFUSED : DOOR_NATIVE_LOST;
+    if (g_native_lost == DOOR_NATIVE_REFUSED && kind == DOOR_NATIVE_HOOK_ONCE) return DOOR_NATIVE_REFUSED;
+    if (!judged && rc == 0 && kind == DOOR_NATIVE_HOOK_ONCE) {
+        door_log_fail_open("the native program did not finish this event; it is not done a second time");
+        if (!g_door_advisory || door_hook_loss_is_told(g_hook_op, g_hook_payload, g_hook_payload_len)) emit_hook_post_delivery("coordinator-door: the native program did not finish this event");
+        return 1;
+    }
+    if (!judged) {
+        int denied = g_fail_open_denied;
+        g_fail_open_denied = 1; /* nothing is allowed yet */
+        door_log_fail_open("the native program did not judge this hook call; cold Python is asked");
+        g_fail_open_denied = denied;
+    }
+    return judged;
+}
+
 /* `budget_ms` bounds the cold child's run. `post_detail` is NULL on the
  * pre-delivery path; non-NULL marks the post-delivery re-verdict of a delivered
  * call: the child then runs in the guard chain's verdict-only mode
  * (COORDINATOR_GUARD_VERDICT_ONLY=1, so a re-run appends no bookkeeping) and
  * every no-verdict exit reports the post-delivery cause instead. */
+/* A cold helper can fail with no process, no answer, or an explicit notice.
+ * Return -1 only to keep the helper's own notice for an ordinary command. */
+static int emit_cold_guard_failure(const char *detail, const char *post_detail, int advisory, int late, int notice) {
+    if (g_native_lost == DOOR_NATIVE_REFUSED) return 2;
+    if (advisory) {
+        door_log_fail_open("advisory hook: cold guard path gave no verdict");
+        return 0;
+    }
+    int named = door_call()->engine_named;
+    const char *cause = detail;
+    if (!cause) {
+        if (!named) cause = "no engine named and no cold entrypoint resolved";
+        else if (g_looked_in[0]) cause = "no cold entrypoint in the named engine";
+        else cause = "no cold entrypoint: the named engine is missing or unstamped";
+    }
+    char message[2048], both[240];
+    if (g_native_lost) {
+        snprintf(both, sizeof both, "the native program could not be started or gave no verdict%s%s", detail ? ", " : "",
+                 detail ? detail : "");
+        cause = both;
+    }
+    int action = door_cold_guard_action(g_hook_op, g_hook_payload, g_hook_payload_len, named, late,
+                                        post_detail && g_no_verdict, cause, message, sizeof message);
+    char program[PATH_MAX];
+    if (action == DOOR_COLD_DENY && g_native_lost && g_looked_in[0] &&
+        snprintf(program, sizeof program, "%s/coordinator_core/native/" DOOR_NATIVE_TARGET "/engine", g_looked_in) < PATH_MAX &&
+        access(program, X_OK) == 0) door_name_repair(message, sizeof message, g_looked_in, "engine");
+    if (action == DOOR_COLD_DENY || action == DOOR_COLD_LATE) {
+        g_fail_open_denied = 1;
+        door_log_fail_open(cause);
+        return action == DOOR_COLD_LATE ? emit_hook_irreversible_unchecked(cause) : emit_hook_deny(message);
+    }
+    if (action == DOOR_COLD_WARN) return emit_hook_pass_loudly(message);
+    if (named && door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len) &&
+        door_unverified_delete(g_hook_payload, g_hook_payload_len, message, sizeof message) == 1) {
+        g_fail_open_denied = 1;
+        door_log_fail_open("work-loss refused, no judge could answer: delete, target unknown");
+        return emit_hook_deny(message);
+    }
+    if (notice) {
+        if (late && post_detail) {
+            int refused_rc = 0;
+            if (emit_work_loss_refusal(&refused_rc)) return refused_rc;
+        }
+        return -1;
+    }
+    if (post_detail) return emit_hook_post_delivery(post_detail);
+    return emit_hook_pass_loudly(late ? "coordinator-door: engine unreachable and the cold guard returned no verdict in time" : cause);
+}
+
 static int hook_fall_through(int argc, char **argv, const char *engine_root,
                              int budget_ms, const char *post_detail) {
     /* A submission the engine may already hold must not be made again. */
@@ -3231,31 +3480,34 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     int advisory = g_door_advisory && !g_submission_kind;
     if (g_door_advisory && !post_detail) g_submit_deny_off = 1;
     if (budget_ms > door_hook_read_deadline_ms()) budget_ms = door_hook_read_deadline_ms();
+    /* Cold Python needs 1.5 s for a session's start, and without it the session has no role text. */
+    if (!post_detail && door_hook_brings_role(g_hook_op, g_hook_payload, g_hook_payload_len)) budget_ms = DOOR_NATIVE_HOOK_ONCE_MS;
     if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
+    int native = hook_native_leg(engine_root, post_detail != NULL);
+    if (native) return native == DOOR_NATIVE_REFUSED ? 2 : 0;
+    if (g_native_lost == DOOR_NATIVE_REFUSED && !python_can_answer(engine_root)) return 2;
+    /* What Python's own list does not name, it does not judge a second time. */
+    if (post_detail && !door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len)) {
+        return g_native_lost == DOOR_NATIVE_REFUSED ? 2 : emit_hook_post_delivery(post_detail);
+    }
 
     char script_path[PATH_MAX];
     if (resolve_fallback_script(engine_root, script_path) != 0) {
         if (may_give_up) door_give_up(DOOR_LOST_GUARD);
-        if (post_detail) return emit_hook_post_delivery(post_detail);
-        if (advisory) { door_log_fail_open("advisory hook: cold guard path gave no verdict"); return 0; }
-        return emit_hook_pass_loudly("coordinator-door: engine unreachable and no cold entrypoint resolved");
+        return emit_cold_guard_failure(NULL, post_detail, advisory, 0, 0);
     }
     if (post_detail) setenv("COORDINATOR_GUARD_VERDICT_ONLY", "1", 1);
 
     int in_pipe[2], out_pipe[2];
     if (pipe(in_pipe) != 0) {
         if (may_give_up) door_give_up(DOOR_LOST_PIPES);
-        if (post_detail) return emit_hook_post_delivery(post_detail);
-        if (advisory) { door_log_fail_open("advisory hook: cold guard path gave no verdict"); return 0; }
-        return emit_hook_pass_loudly("coordinator-door: engine unreachable and the cold guard could not be started");
+        return emit_cold_guard_failure("cold guard could not be started, helper setup failed", post_detail, advisory, 0, 0);
     }
     if (pipe(out_pipe) != 0) {
         close(in_pipe[0]);
         close(in_pipe[1]);
         if (may_give_up) door_give_up(DOOR_LOST_PIPES);
-        if (post_detail) return emit_hook_post_delivery(post_detail);
-        if (advisory) { door_log_fail_open("advisory hook: cold guard path gave no verdict"); return 0; }
-        return emit_hook_pass_loudly("coordinator-door: engine unreachable and the cold guard could not be started");
+        return emit_cold_guard_failure("cold guard could not be started, helper setup failed", post_detail, advisory, 0, 0);
     }
 
     int spawn_argc = 2 + (argc > 1 ? argc - 1 : 0);
@@ -3294,21 +3546,15 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
         close(in_pipe[1]);
         close(out_pipe[0]);
         if (may_give_up) door_give_up(DOOR_LOST_GUARD);
-        if (post_detail) return emit_hook_post_delivery(post_detail);
-        if (advisory) { door_log_fail_open("advisory hook: cold guard path gave no verdict"); return 0; }
-        return emit_hook_pass_loudly("coordinator-door: engine unreachable and the cold guard could not be started");
+        return emit_cold_guard_failure("cold guard failed, Python could not be started", post_detail, advisory, 0, 0);
     }
 
-
-    if (g_hook_payload_len > 0) {
-        write_all_fd(in_pipe[1], g_hook_payload, g_hook_payload_len);
-    }
-    close(in_pipe[1]);
+    long long cold_started = monotonic_ms();
+    feed_child(in_pipe[1], g_hook_payload, g_hook_payload_len, cold_started, budget_ms);
 
     buf_t verdict;
     int verdict_ok = buf_init(&verdict, 4096);
     char chunk[4096];
-    long long cold_started = monotonic_ms();
     int cold_timed_out = 0;
     for (;;) {
         int budget = remaining_ms(cold_started, budget_ms);
@@ -3342,21 +3588,16 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
                            door_payload_is_irreversible(g_hook_payload, g_hook_payload_len);
         door_log_cold_leg_kill(irreversible);
         door_restart_engine_async(engine_root);
-        if (irreversible) {
-            g_fail_open_denied = 1;
-            door_log_fail_open("cold guard gave no verdict within the hook deadline");
-            return emit_hook_irreversible_unchecked("cold guard gave no verdict within the hook deadline");
-        }
-        if (post_detail) return emit_hook_post_delivery(post_detail);
-        if (advisory) { door_log_fail_open("cold guard gave no verdict within the hook deadline"); return 0; }
-        return emit_hook_pass_loudly("coordinator-door: engine unreachable and the cold guard returned no verdict in time");
+        if (advisory) { door_log_fail_open("cold guard returned no verdict in time"); return 0; }
+        return emit_cold_guard_failure("cold guard gave no verdict within the hook deadline",
+                                       post_detail, 0, 1, 0);
     }
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) break;
     }
 
     if (!verdict_ok && may_give_up) door_give_up("out of memory");
-    int answered = verdict_ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    int answered = verdict_ok && ((WIFEXITED(status) && WEXITSTATUS(status) == 0) || door_reply_refuses(verdict.data, verdict.len));
     size_t i = 0;
     while (answered && i < verdict.len && (verdict.data[i] == ' ' || verdict.data[i] == '\n' ||
                                            verdict.data[i] == '\r' || verdict.data[i] == '\t')) {
@@ -3364,18 +3605,29 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     }
     if (!answered || i == verdict.len) {
         if (verdict_ok) free(verdict.data);
-        if (post_detail) return emit_hook_post_delivery(post_detail);
-        if (advisory) { door_log_fail_open("advisory hook: cold guard path gave no verdict"); return 0; }
-        return emit_hook_pass_loudly("coordinator-door: engine unreachable and the cold guard returned no verdict");
+        char why[120] = "cold guard returned no verdict";
+        if (WIFEXITED(status) && WEXITSTATUS(status))
+            snprintf(why, sizeof why, "cold guard returned no verdict, helper exited with code %d", WEXITSTATUS(status));
+        else if (WIFSIGNALED(status))
+            snprintf(why, sizeof why, "cold guard returned no verdict, helper ended on signal %d", WTERMSIG(status));
+        return emit_cold_guard_failure(why, post_detail, advisory, 0, 0);
     }
-    if (post_detail && door_reply_ran_out_of_time(verdict.data, verdict.len)) {
-        int refused_rc = 0;
-        if (emit_work_loss_refusal(&refused_rc)) {
+    int missed = door_cold_reply_unjudged(&verdict);
+    if (!missed && !advisory && door_reply_is_unreadable(g_hook_op, g_hook_payload, g_hook_payload_len, verdict.data, verdict.len)) {
+        free(verdict.data);
+        return emit_cold_guard_failure("cold guard's answer cannot be read", post_detail, 0, 0, 0);
+    }
+    if (missed) {
+        int late = missed == DOOR_NO_VERDICT_LATE;
+        int rc = emit_cold_guard_failure(late ? "cold guard gave no verdict within the hook deadline"
+                                               : "cold guard reported it did not run or crashed",
+                                         post_detail, advisory, late, 1);
+        if (rc >= 0) {
             free(verdict.data);
-            return refused_rc;
+            return rc;
         }
     }
-    write_all_fd(STDOUT_FILENO, verdict.data, verdict.len);
+    write_start_answer(verdict.data, verdict.len, 1);
     free(verdict.data);
     return 0;
 }
@@ -3525,7 +3777,7 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
  * command and its cwd cross this socket. The host has its own launch identity. */
 static int issued_host_submit(const char *address, int argc, char **argv) {
     char dir[PATH_MAX], cwd[PATH_MAX];
-    if (argc != 4 || strcmp(argv[2], "--params-file") != 0 ||
+    if (argc != 4 || strcmp(argv[2], DOOR_PARAMS_FILE_FLAG) != 0 ||
         strcmp(argv[3], ".coordinator-local/em-submit.json") != 0 ||
         address[0] != '/' || !path_parent(address, dir, sizeof(dir)) ||
         !dir_is_private(dir) || !getcwd(cwd, sizeof(cwd))) {
@@ -3544,7 +3796,7 @@ static int issued_host_submit(const char *address, int argc, char **argv) {
     int rc = 1;
     if (buf_init(&frame, 256) && buf_init(&response, 4096) &&
         buf_append_cstr(&frame, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"invoke.from_argv\","
-                             "\"params\":{\"argv\":[\"engine_ask.submit\",\"--params-file\","
+                             "\"params\":{\"argv\":[\"engine_ask.submit\",\"" DOOR_PARAMS_FILE_FLAG "\","
                              "\".coordinator-local/em-submit.json\"],\"cwd\":\"") &&
         buf_append_json_escaped(&frame, cwd, strlen(cwd)) &&
         buf_append_cstr(&frame, "\"}}\n") && write_frame_bounded(fd, frame.data, frame.len) &&
@@ -4928,10 +5180,10 @@ static int wait_running(void *ctx, unsigned long pid) {
 #else
     char path[64], stat_line[512];
     snprintf(path, sizeof path, "/proc/%lu/stat", pid);
-    FILE *f = fopen(path, "r");
-    size_t got = f ? fread(stat_line, 1, sizeof stat_line - 1, f) : 0;
-    if (f) fclose(f);
-    stat_line[got] = '\0';
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t got = fd >= 0 ? read(fd, stat_line, sizeof stat_line - 1) : 0;
+    if (fd >= 0) close(fd);
+    stat_line[got > 0 ? got : 0] = '\0';
     const char *after_name = strrchr(stat_line, ')');
     return !(after_name && after_name[1] == ' ' && after_name[2] == 'Z');
 #endif
@@ -4970,6 +5222,35 @@ int main(int argc, char **argv) {
         }
     }
     return door_call_main(argc, argv);
+}
+
+/* Becomes the native engine when it takes this call: same process, no second start. Returns only when
+ * the Python engine is to answer. */
+static void door_try_native(int argc, char **argv, const char *engine_root) {
+    char path[PATH_MAX];
+    if (door_io() || g_door_hook_mode || g_door_advisory || !g_own_basename_ok ||
+        !door_native_program(door_entrypoint_basename(), argc, (const char *const *)argv, engine_root, path)) return;
+    /* trap: exec keeps the alarm and an ignored SIGPIPE; the native engine sets its own deadlines. */
+    door_wd_disarm();
+    signal(SIGPIPE, SIG_DFL);
+    execv(path, argv);
+    int why = errno;
+    signal(SIGPIPE, SIG_IGN);
+    door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
+    if (why != ENOENT) {
+        fprintf(stderr, "door: the native engine did not start (%s); the Python engine answers.\n", strerror(why));
+    }
+}
+
+/* Whether the server behind `fd` gives a sign (door_core.h :: DOOR_CRUMB_NAME). */
+static int hook_server_signs(int fd) {
+    char path[PATH_MAX];
+    size_t len = 0;
+    if (!g_svc_dir[0] || snprintf(path, sizeof path, "%s/" DOOR_CRUMB_NAME, g_svc_dir) >= (int)sizeof path) return 0;
+    char *crumb = read_whole_file(path, &len, 4096);
+    int signs = crumb && door_server_signs(crumb, len, (unsigned long)hook_peer_pid(fd));
+    free(crumb);
+    return signs;
 }
 
 /* One call, from its arguments to its exit code. */
@@ -5114,6 +5395,8 @@ static int door_call_main(int argc, char **argv) {
         return fall_through(argc, argv, NULL);
     }
 
+    door_try_native(argc, argv, engine_root);
+
     /* ---- 0a. THE STDIN-BOUND PARAMS ROUTE IS DECIDED HERE, PRE-DELIVERY
      * (door_core.h :: door_argv_declares_params_stdin -- the shared
      * predicate, so this door and `door.c` cannot disagree about which
@@ -5217,6 +5500,34 @@ static int door_call_main(int argc, char **argv) {
     char chosen_sock[sizeof(((struct sockaddr_un *)0)->sun_path)];
     door_enter_leg("connect");
     int fd = door_connect_engine(clone_hash, engine_token, chosen_dir, chosen_sock);
+    /* No service directory yet is also "no server": create it so this miss can respawn and record.
+     * `unmade_dir` names one that could not be created; the miss still respawns. */
+    char unmade_dir[PATH_MAX];
+    unmade_dir[0] = '\0';
+    char bases[2][PATH_MAX];
+    if (fd < 0 && chosen_dir[0] == '\0' && runtime_base_candidates(bases, 2) > 0) {
+        char sock_dir[PATH_MAX];
+        char sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+        char warm_dir[PATH_MAX];
+        char coordinator_dir[PATH_MAX];
+        struct stat st;
+        if (socket_path_for(bases[0], clone_hash, engine_token, sock_dir, sizeof(sock_dir),
+                            sock_path, sizeof(sock_path)) &&
+            path_parent(sock_dir, warm_dir, sizeof(warm_dir)) &&
+            path_parent(warm_dir, coordinator_dir, sizeof(coordinator_dir)) &&
+            lstat(sock_dir, &st) != 0) {
+            (void)mkdir(coordinator_dir, 0700);
+            (void)mkdir(warm_dir, 0700);
+            (void)mkdir(sock_dir, 0700);
+            g_connect_no_server = 1;
+            if (dir_not_substitutable(warm_dir) && dir_is_private(sock_dir)) {
+                snprintf(chosen_dir, sizeof(chosen_dir), "%s", sock_dir);
+                snprintf(chosen_sock, sizeof(chosen_sock), "%s", sock_path);
+            } else if (lstat(sock_dir, &st) != 0) {
+                snprintf(unmade_dir, sizeof(unmade_dir), "%s", sock_dir);
+            }
+        }
+    }
     if (fd < 0 && g_connect_no_server && chosen_dir[0] != '\0' &&
         door_drain_publish_hold(chosen_dir)) {
         fd = connect_socket(chosen_sock);
@@ -5231,8 +5542,8 @@ static int door_call_main(int argc, char **argv) {
          * BOTH hook and normal mode, before the loud pass / cold
          * fall-through below, and never changes this call's own verdict or
          * exit code. */
-        if (g_connect_no_server && chosen_dir[0] != '\0') {
-            door_maybe_spawn_server(engine_root, chosen_dir);
+        if (g_connect_no_server && (chosen_dir[0] != '\0' || unmade_dir[0] != '\0')) {
+            door_maybe_spawn_server(engine_root, chosen_dir[0] != '\0' ? chosen_dir : unmade_dir);
         } else if (g_door_hook_mode && g_connect_wedged && chosen_dir[0] != '\0') {
             /* Engine present but not answering; a full backlog never restarts. */
             door_restart_engine_async(engine_root);
@@ -5433,6 +5744,9 @@ static int door_call_main(int argc, char **argv) {
         req_ok &= buf_append_cstr(&req, "\"}");
     }
 
+    g_hook_sign_ms = g_door_hook_mode && hook_server_signs(fd)
+                         ? door_hook_sign_ms(g_hook_op, g_hook_payload, g_hook_payload_len, g_submission_kind) : 0;
+    req_ok &= buf_append_cstr(&req, door_hook_sign_member(g_hook_sign_ms));
     req_ok &= buf_append_cstr(&req, "}\n");
 
     if (!req_ok) {
@@ -5555,10 +5869,17 @@ static int door_call_main(int argc, char **argv) {
             return rc;
         }
 
+        int is_judged = success && g_door_hook_mode && !g_door_advisory && !g_relay_mode && !g_submission_kind && g_hook_payload &&
+                        rf.exit_code != 2 && door_hook_call_reverdicts_cold(g_hook_op, g_hook_payload, g_hook_payload_len);
+        /* external-constraint: the host reads a refusal only at status 0. */
+        if (is_judged && rf.exit_code != 0 && door_reply_refuses(rf.stdout_buf.data, rf.stdout_buf.len)) rf.exit_code = 0;
+        int is_broken = is_judged && (rf.exit_code != 0 || door_reply_is_unreadable(g_hook_op, g_hook_payload, g_hook_payload_len,
+                                                                                    rf.stdout_buf.data, rf.stdout_buf.len));
         /* A reply that failed and printed nothing, or says its guard did not run, is no verdict; exit 2 already blocks. */
-        if (success && g_door_hook_mode && !g_relay_mode && g_hook_payload && rf.exit_code != 2 &&
+        if (success && g_door_hook_mode && !g_door_advisory && !g_relay_mode && g_hook_payload && rf.exit_code != 2 &&
             ((rf.exit_code != 0 && rf.stdout_buf.len == 0) ||
-             door_reply_says_guard_did_not_run(rf.stdout_buf.data, rf.stdout_buf.len))) {
+             door_reply_says_guard_did_not_run(rf.stdout_buf.data, rf.stdout_buf.len) ||
+             door_cold_reply_unjudged(&rf.stdout_buf) || is_broken)) {
             char delete_reason[640];
             if (door_protected_delete_verdict(g_hook_payload, g_hook_payload_len, delete_reason, sizeof delete_reason)) {
                 free(rf.stdout_buf.data);
@@ -5566,6 +5887,21 @@ static int door_call_main(int argc, char **argv) {
                 free(error_message.data);
                 free(engine_root);
                 return emit_hook_deny(delete_reason);
+            }
+            int missed = rf.stdout_buf.len ? door_cold_reply_unjudged(&rf.stdout_buf) : DOOR_NO_VERDICT_PROGRAM_LOST;
+            if (!missed && is_broken) missed = DOOR_NO_VERDICT_PROGRAM_LOST;
+            if (missed) {
+                int late = missed == DOOR_NO_VERDICT_LATE;
+                if (late) g_no_verdict = missed;
+                int rc = emit_cold_guard_failure("the engine answered without a verdict",
+                                                 is_broken ? "the engine answered without a verdict" : "", 0, late, !is_broken);
+                if (rc >= 0) {
+                    free(rf.stdout_buf.data);
+                    free(rf.stderr_buf.data);
+                    free(error_message.data);
+                    free(engine_root);
+                    return rc;
+                }
             }
         }
         /* A submission answered by a bare failing exit code has no verdict. */
@@ -5583,7 +5919,7 @@ static int door_call_main(int argc, char **argv) {
         if (success) {
             free(error_message.data);
             free(engine_root);
-            if (rf.stdout_buf.len) write_all_fd(STDOUT_FILENO, rf.stdout_buf.data, rf.stdout_buf.len);
+            if (rf.stdout_buf.len) write_start_answer(rf.stdout_buf.data, rf.stdout_buf.len, 0);
             if (rf.stderr_buf.len) write_all_fd(STDERR_FILENO, rf.stderr_buf.data, rf.stderr_buf.len);
             free(rf.stdout_buf.data);
             free(rf.stderr_buf.data);

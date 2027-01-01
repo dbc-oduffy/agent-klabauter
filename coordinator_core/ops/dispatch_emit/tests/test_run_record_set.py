@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install.runtime_ignore_apply import STATE_WARP_BLOCK_RULES
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_record_check, run_record_set as rrs
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
@@ -28,7 +29,7 @@ HELD_RECORD = "docs/wiki/held.md"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

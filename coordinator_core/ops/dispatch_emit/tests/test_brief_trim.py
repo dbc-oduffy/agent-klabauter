@@ -6,6 +6,7 @@ import ast
 import re
 from pathlib import Path
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.ops.dispatch_emit import brief_trim
 from coordinator_core.ops.dispatch_emit.ask_stage import PM_INTENT_HEADING, stage
 from coordinator_core.ops.dispatch_emit.ask_contract import RELAYED_ASK_HEADING
@@ -42,12 +43,14 @@ def stage_fixture(root: Path):
 
 
 def measure_executor_briefs(root: Path) -> tuple[int, dict[str, int]]:
-    """Summed UTF-8 bytes of every executor brief and the per-section split summed across them."""
+    """Summed UTF-8 bytes of every executor brief and the per-section split summed across them, with the two
+    spellings that follow the box (the repo root and the settings folder's name) held at a fixed length."""
     m = stage_fixture(root)
     total = 0
     split: dict[str, int] = {}
     for mr in m.rows:
         text = (root / mr.brief_path).read_text(encoding="utf-8")
+        text = text.replace(str(root), "<root>").replace(settings_home_basename(), "<settings>")
         total += len(text.encode("utf-8"))
         for k, v in brief_trim.section_bytes(text).items():
             split[k] = split.get(k, 0) + v

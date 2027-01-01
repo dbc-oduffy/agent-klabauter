@@ -76,8 +76,8 @@ EM_PAYLOAD = _payload()
 SUBAGENT_PAYLOAD = _payload(agent_id="agent-123", agent_type="executor")
 
 
-def _run(payload):
-    return dispatch.evaluate_payload_json(json.dumps(payload))
+def _run(payload, **kwargs):
+    return dispatch.evaluate_payload_json(json.dumps(payload), **kwargs)
 
 
 def _marker_record(kind, tag) -> AlternativeRecord:
@@ -211,12 +211,12 @@ class TestControlledBandSuppression:
 
 class TestRealGuardSuppression:
 
-    def test_trailing_background_ampersand_suppressed_by_machine_total_marker(self, tmp_path: Path) -> None:
-        payload = _payload(cmd="sleep 5 &")
+    def test_cwd_removal_warning_suppressed_by_machine_total_marker(self, tmp_path: Path) -> None:
+        payload = _payload(cmd="rmdir .")
 
-        baseline = _run(payload)
+        baseline = _run(payload, host_is_windows=True)
         assert baseline is not None
-        assert "trailing `&`" in baseline["hookSpecificOutput"]["additionalContext"]
+        assert "The shell cwd" in baseline["hookSpecificOutput"]["additionalContext"]
 
         now = datetime.now(timezone.utc)
         _write_marker(
@@ -224,4 +224,4 @@ class TestRealGuardSuppression:
             f"Scope: machine-total\nSince: {_iso(now)}\nBands: advisory-rewrite\nReason: x\n",
         )
         bd._cache.clear()
-        assert _run(payload) is None
+        assert _run(payload, host_is_windows=True) is None

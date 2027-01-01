@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import git_dir, git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
 from coordinator_core.ops.dispatch_emit import land_run, own_edit_journal, peer_hunk_gate
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
@@ -26,7 +27,7 @@ def _text(edits: dict) -> bytes:
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()

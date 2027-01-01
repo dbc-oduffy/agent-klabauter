@@ -56,6 +56,7 @@ from coordinator_core.ops.tracker.push_suggestion import (
 )
 from coordinator_core import tracker_holder
 from coordinator_core.ops.ceremony import git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 
@@ -68,7 +69,7 @@ def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(root),
             capture_output=True,
@@ -1167,7 +1168,7 @@ def _init_receiver_repo(root):
         ["config", "user.name", "t"],
         ["commit", "-q", "--allow-empty", "-m", "seed"],
     ):
-        subprocess.run(["git", "-C", str(root), *args], check=True,
+        git_setup.run(["git", "-C", str(root), *args], check=True,
                        capture_output=True, stdin=subprocess.DEVNULL,
                        **no_console_creationflags())
 

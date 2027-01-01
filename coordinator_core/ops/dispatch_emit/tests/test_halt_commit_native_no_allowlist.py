@@ -77,7 +77,7 @@ def test_headless_claude_worker_grants_no_coordinator_invoke_entry(
     monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: sys.executable)
     monkeypatch.setattr(headless_agents, "_run_admitted", run)
     with pytest.raises(headless_agents.AgentFailed):
-        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
+        headless_agents.run_agent("x", {"mcpServers": []}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
 
     argv = seen[0]
     assert not any("coordinator-invoke" in a for a in argv)

@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import merge_owner
-from coordinator_core.ops.dispatch_emit import peer_hunk_gate
+from coordinator_core.ops.dispatch_emit import own_edit_journal, peer_hunk_gate
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
 
@@ -55,6 +56,8 @@ def _merging(root: Path, theirs_message: str = "theirs", a: str = A, x: str = ""
 
 def _resolve(root: Path, text: str = "x = 3\n", a: str = A, stage: bool = True) -> None:
     prod._author(root, a, text)
+    # trap: a diff against the conflict-marked file does not apply to HEAD; journal the whole resolved file.
+    own_edit_journal.append(record_dir(root, prod.RUN), a, "write", "", text)
     if stage:
         prod._git(["add", a], root)
     prod._declare(root, a)

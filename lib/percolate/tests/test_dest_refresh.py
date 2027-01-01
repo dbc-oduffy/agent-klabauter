@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.git.run import GitResult, LOCAL_PLUMBING_BUDGET_SECS  # noqa: E402
+from coordinator_core.testing import git_setup
 from percolate import dest_refresh  # noqa: E402
 from percolate.dest_refresh import (  # noqa: E402
     default_remote_branch,
@@ -26,7 +27,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(root: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,

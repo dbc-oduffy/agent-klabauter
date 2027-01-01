@@ -1,7 +1,7 @@
 """Pinned interface and host-CLI adapter for project-rag usage and reachability.
 
-Reads `example-retrieval-repo usage --session <id> --since <iso> --until <iso> --json` and
-`example-retrieval-repo probe-reachability --json`. Every reader returns None when the CLI is
+Reads `project-rag usage --session <id> --since <iso> --until <iso> --json` and
+`project-rag probe-reachability --json`. Every reader returns None when the CLI is
 absent, times out, or emits unparseable output: None means "unknown", never "zero".
 """
 
@@ -15,8 +15,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from coordinator_core.rag_servers import SPLIT_SERVERS
+
 DANGER_CALLS = 0
-# Provisional: recalibrate from host meter rows once example-retrieval-repo usage lands.
+# Provisional: recalibrate from host meter rows once project-rag usage lands.
 WARNING_BELOW = 5
 DEBOUNCE_SECONDS = 180
 # A probe is a real engine-corpus call, so it must not ride the 5s scan tick.
@@ -37,7 +39,7 @@ GATED_ROLES_RELPATH = "coordinator/contract/project-rag-gated-roles.json"
 DEFAULT_TOOL_PREFIX = "mcp__project-rag__"
 DEGRADED = "degraded"
 SEARCH_DEGRADED_KEY = "search_degraded"
-# The checker made no example-retrieval-repo call: a checker-behaviour gap, not an outage.
+# The checker made no project-rag call: a checker-behaviour gap, not an outage.
 RAG_NOT_USED = "rag_not_used"
 # The checker transcript could not be located or read: unknown, not an outage.
 TRANSCRIPT_UNREADABLE = "transcript_unreadable"
@@ -56,7 +58,7 @@ Runner = Callable[[list[str]], Optional[str]]
 
 @dataclass(frozen=True)
 class RagUsage:
-    """Calls to example-retrieval-repo made by one session inside one window."""
+    """Calls to project-rag made by one session inside one window."""
 
     calls: int
     by_tool: dict[str, int] = field(default_factory=dict)
@@ -164,11 +166,11 @@ def touches_ue_path(paths: Iterable[str]) -> bool:
 
 
 def rag_installed(repo_root: str | Path) -> bool:
-    """True when a example-retrieval-repo install is discoverable from `repo_root`; False on any error."""
+    """True when a project-rag install is discoverable from `repo_root`; False on any error."""
     try:
-        from coordinator_core.hooks.example_retrieval_repo_detect import find_example_retrieval_repo_dir
+        from coordinator_core.hooks.project_rag_detect import find_project_rag_dir
 
-        return find_example_retrieval_repo_dir(str(repo_root)) is not None
+        return find_project_rag_dir(str(repo_root)) is not None
     except Exception:
         return False
 
@@ -212,12 +214,12 @@ def rag_tier(
     plugin_roots: Optional[Iterable[Path]] = None,
     mcp_names: Optional[Iterable[str]] = None,
 ) -> str:
-    """Enforcement tier for `repo_root`: "none" (example-retrieval-repo not installed), "rag", or "ue".
+    """Enforcement tier for `repo_root`: "none" (project-rag not installed), "rag", or "ue".
 
-    Installed means an in-repo or settings-home index/dir, an installed plugin or a registered MCP
-    server named for project-rag, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
-    such a box: what the box has installed never makes a repo UE. Staleness or a broken layer never
-    lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
+    Installed means an in-repo or settings-home index/dir, or an installed plugin or registered MCP
+    server named for project-rag, a server it is split into, a ue-addon or example-game-repo. "ue" means
+    `is_ue_repo(repo_root)` holds on such a box: what the box has installed never makes a repo UE.
+    Staleness or a broken layer never lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
     """
     try:
         root = Path(repo_root)
@@ -227,7 +229,7 @@ def rag_tier(
 
             settings = settings_home()
         installed = (
-            any(("project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
+            any((n in SPLIT_SERVERS or "project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
             or (Path(settings) / "project-rag").is_dir()
             or rag_installed(root)
         )
@@ -314,7 +316,7 @@ _GATED_FALLBACK = (
     "research-synthesizer", "structured-synthesizer", "*-reviewer",
 )
 _INSTALLED_ROLES_RELPATH = "contract/project-rag-gated-roles.json"
-#: Fallback cadence when the DoE file is missing: one example-retrieval-repo call in every 12 tool calls.
+#: Fallback cadence when the DoE file is missing: one project-rag call in every 12 tool calls.
 _UE_CADENCE_FALLBACK = {"window_tool_calls": 12, "min_rag_calls": 1}
 
 
@@ -437,7 +439,7 @@ def load_gated_roles(plugin_root: str | Path | None = None, session_id: Optional
 
 
 def ue_cadence_clause(repo_root: str | Path, roles: Optional[dict] = None) -> Optional[str]:
-    """The sentence telling a gated agent the example-retrieval-repo cadence it is judged on, or None.
+    """The sentence telling a gated agent the project-rag cadence it is judged on, or None.
 
     Returned only when `rag_tier(repo_root) == "ue"`; the window and minimum come from
     `roles["ue_cadence"]` (else `load_gated_roles()`), never a literal. Never raises.
@@ -481,7 +483,7 @@ def is_exempt_role(agent_type: Any, roles: dict) -> bool:
 def cadence_gap(positions: Iterable[int], total: int, window: int, minimum: int) -> bool:
     """True when some window of `window` consecutive tool calls out of `total` holds fewer than `minimum` hits.
 
-    `positions` are 0-based indices of example-retrieval-repo calls among the agent's tool calls. A sequence
+    `positions` are 0-based indices of project-rag calls among the agent's tool calls. A sequence
     shorter than `window` is one window.
     """
     pos = sorted({int(p) for p in positions if 0 <= int(p) < max(total, 1)})
@@ -509,7 +511,7 @@ def _agent_entry(row: dict) -> dict:
 
 
 def _not_serving(live: list[dict], serving: Any) -> bool:
-    """True when `serving` reads not-serving and no row holds a successful example-retrieval-repo call (a successful call outranks the cached verdict)."""
+    """True when `serving` reads not-serving and no row holds a successful project-rag call (a successful call outranks the cached verdict)."""
     down = serving is False or (isinstance(serving, dict) and serving.get("serving") is False)
     return down and not any(_as_int(r.get("rag_calls")) > _as_int(r.get("rag_errors")) for r in live)
 
@@ -536,14 +538,14 @@ def agent_rag_halt(
     roles: dict,
     serving: Any = None,
 ) -> Optional[dict]:
-    """The halted_by dict for per-agent example-retrieval-repo use, or None when the run may continue.
+    """The halted_by dict for per-agent project-rag use, or None when the run may continue.
 
     `rows` are agent_usage rows (`agent_id`, `agent_type`, `label`, `rag_calls`, `rag_errors`,
     `rag_positions`, optional `tool_calls`, `rag_empty`); a row whose `rag_calls` is None is unknown
     and never halts. Tier none and tier rag never halt: a gated agent with zero attempts, or below
     `roles["ue_cadence"]` at tier ue, is a flag (verdict rag_not_used, `agent_rag_flags`), never a
     halt. Tier ue checks, in order, `serving` (False or `{serving: False, layer}`) with no row holding a
-    successful call and no stage output (`stage_output_present`; else `not_serving_flag`) -> example_retrieval_repo_not_serving `{halted, layer, queries, agents}`; every successful call an empty ue-addon
+    successful call and no stage output (`stage_output_present`; else `not_serving_flag`) -> project_rag_not_serving `{halted, layer, queries, agents}`; every successful call an empty ue-addon
     answer (`rag_empty` an int or a list of queries, fleet-wide) -> ue_corpus_gap
     `{halted, layer, queries, agents}`.
     """
@@ -569,7 +571,7 @@ def agent_rag_halt(
         if empty > 0 and empty >= ok_calls:
             return {"halted": HALT_UE_CORPUS_GAP, "layer": "ue-addon", "queries": queries, "agents": []}
     # invariant: PM 2026-12-14 "things that should just be a _flag_ should not _abort_ the run": an unused
-    # or under-cadence example-retrieval-repo is the verdict's flag (rag_not_used), never a halt.
+    # or under-cadence project-rag is the verdict's flag (rag_not_used), never a halt.
     return None
 
 
@@ -753,7 +755,7 @@ def stage_rag_verdict(*, served: bool, rows: Optional[list[dict]]) -> dict:
 
     `rows` are agent_usage rows (`label`, `agent_id`, `rag_calls`, `rag_failed`); None or empty
     means no worker transcript was read: TRANSCRIPT_UNREADABLE, never zero. A served repo whose
-    workers made no example-retrieval-repo call in total is RAG_NOT_USED; calls that all failed are DEGRADED.
+    workers made no project-rag call in total is RAG_NOT_USED; calls that all failed are DEGRADED.
     """
     if not served:
         return {"verdict": "not_applicable", "rag_calls": 0, "per_worker": []}
@@ -797,7 +799,7 @@ def docs_check_rag_verdict(
     """Gate verdict: "not_applicable", "ok", DEGRADED, RAG_NOT_USED or HALT_RAG_CORPUS_DOWN.
 
     Down is definite only: engine_queryable False, or every call failed with a refused
-    connection. No example-retrieval-repo call at all is RAG_NOT_USED, never down. Any other failure set
+    connection. No project-rag call at all is RAG_NOT_USED, never down. Any other failure set
     (timeouts, unclassified errors, or any failure while engine_queryable is True) is DEGRADED;
     a partial failure that includes a timeout is DEGRADED too. The gate op passes its
     `engine_queryable` param.

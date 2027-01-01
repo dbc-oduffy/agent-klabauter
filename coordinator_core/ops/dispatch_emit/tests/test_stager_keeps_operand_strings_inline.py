@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import LONG_TEXT_BYTES, compact_staging, is_prompt_prose
+import pytest
 
+from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.acceptance_gate import DEMOTE_RED_JS
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import (
+    LONG_TEXT_BYTES,
+    compact_staging,
+    is_prompt_prose,
+    stage,
+    stage_literal_runs,
+)
+
+_HINT_JS = ' (EM: append evidence "acceptance-receipt: exit=<n> command=<command>")'
 _RECORD = "/rec"
 _TEXT = "Resolve the failing leg by rerunning its stage command and report back with the reply verbatim. "
 _OTHER = "Review the diff carefully and report every finding with its file and the line it sits on, please. "
@@ -100,6 +110,32 @@ def test_a_fragment_a_comparison_or_alias_reads_never_stages():
         script = f"const _PF1 = '{_OTHER}';\n{_READER}{use}"
         out, sink = _fragments(script)
         assert out == script and sink == {}, use
+
+
+@pytest.mark.parametrize("spill", [False, True])
+def test_demotion_code_strings_stay_inline_in_every_pass_and_a_prompt_operand_beside_them_still_stages(spill):
+    token = ask_compose._SPILL.set(spill)
+    try:
+        for stage_pass in (
+            ask_compose._stage_residual_runs,
+            lambda js, stager: stage_literal_runs(js, "p", stager, floor=20),
+        ):
+            sink: dict[str, str] = {}
+            stager, _ = compact_staging(sink, _RECORD)
+            assert stage_pass(DEMOTE_RED_JS, stager) == DEMOTE_RED_JS
+            assert sink == {}
+        fragment = f"const _PF1 = '{_HINT_JS}';\n{_READER}const a = 'x' + _PF1 + 'y';\n"
+        out, sink = _fragments(fragment)
+        assert _HINT_JS in out and sink == {}
+        assert _residual(f"const p = agent('{_TEXT}' + task);\n")[1] != {}
+    finally:
+        ask_compose._SPILL.reset(token)
+
+
+def test_the_uncompacted_stager_keeps_the_receipt_hint_inline_too():
+    sink: dict[str, str] = {}
+    assert stage("p", _HINT_JS, sink, record_dir=_RECORD) == f"'{_HINT_JS}'"
+    assert sink == {}
 
 
 def test_long_text_is_prose_whatever_its_shape_and_a_short_token_is_not():

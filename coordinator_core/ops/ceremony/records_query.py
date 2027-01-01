@@ -52,12 +52,14 @@ Negative-spec:
 """
 
 from __future__ import annotations
+import re
 import sys
 
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from coordinator_core.ops.records_query import (
+    _LISTING,
     _SYNTHETIC_TYPES,
     _RecordsCollectError,
     _TYPE_TO_GLOB,
@@ -165,6 +167,37 @@ def query_records(
         results = results[:limit]
 
     return results
+
+
+_DATED_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+
+
+def newest_records(record_type: str, worktree_root: Path) -> tuple[int, Iterator[dict]]:
+    """``(files listed, their records)`` of a one-record-per-file type, newest first by the
+    filename's date; undated names come last.
+
+    The iterator reads a file only when its record is asked for, so a caller that stops early
+    pays for what it took, not for the corpus. Exhaust or ``close()`` it to persist the record cache."""
+    try:
+        files = _collect_files(worktree_root, record_type)
+    except _RecordsCollectError as exc:
+        print(f"skip: newest_records: _collect_files({record_type!r}) failed: {exc}", file=sys.stderr)
+        files = []
+    # trap: a listing entry must not outlive the load that follows it, and most of these are never loaded.
+    for fpath in files:
+        _LISTING.pop(fpath, None)
+    files.sort(key=lambda p: (_DATED_NAME_RE.match(p.name) is not None, p.name), reverse=True)
+
+    def load() -> Iterator[dict]:
+        try:
+            for fpath in files:
+                rec = _load_record(fpath, worktree_root, record_type)
+                if rec is not None:
+                    yield rec
+        finally:
+            flush_record_cache(worktree_root)
+
+    return len(files), load()
 
 
 def filter_records(records: list[dict], where: Optional[str], since: Optional[str]) -> list[dict]:

@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.host_hooks import agy_adapter, shim
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -34,7 +35,7 @@ def repo(tmp_path):
     path = tmp_path / "probe"
     path.mkdir()
     for args in (("init", "-q", "-b", "main"), ("remote", "add", "origin", "https://github.com/me/thing.git")):
-        subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
+        git_setup.run(["git", "-C", str(path), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
     (path / "untracked-b.txt").write_text("u", encoding="utf-8")
     return path
 

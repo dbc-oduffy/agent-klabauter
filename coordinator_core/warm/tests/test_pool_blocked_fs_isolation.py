@@ -72,6 +72,13 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ctx._stall_dir.mkdir()
     pool = _Pool()
     ctx._dispatch_pool = pool
+
+    def _ensure():
+        if ctx._dispatch_pool is None:
+            ctx._dispatch_pool = _Pool()
+        return ctx._dispatch_pool
+
+    monkeypatch.setattr(ctx, "_ensure_dispatch_pool", _ensure)
     return ctx, pool
 
 
@@ -122,8 +129,9 @@ def test_a_blocked_fence_write_answers_the_caller_frees_the_slot_and_a_peer_comp
 
         peer: list = []
         peer_thread = _call(ctx, "c4-peer", peer, claimed=False)
-        assert _wait(lambda: len(pool.futures) >= 2, 10.0), "the peer never reached a worker"
-        pool.futures[-1].set_result({"jsonrpc": "2.0", "id": 7, "result": {"ok": True}})
+        assert _wait(lambda: bool(getattr(ctx._dispatch_pool, "futures", None)), 10.0), "the peer never reached a worker"
+        assert ctx._dispatch_pool is not pool, "the peer was queued on the pool of the overdue op"
+        ctx._dispatch_pool.futures[-1].set_result({"jsonrpc": "2.0", "id": 7, "result": {"ok": True}})
         peer_thread.join(10.0)
         assert peer and "result" in peer[0], "the peer op did not complete beside the blocked call"
         assert not release.is_set()

@@ -129,7 +129,7 @@ class RoadmapSummary(BaseModel):
 
     Spec backlinks:
       docs/plans/2026-07-06-cockpit-contract-v260-initiative-status-widen-roadmap-dag.md § C
-      example-retrieval-repo/cross-repo/archive/2026-07-05-roadmap-dag-emit-rag-query-seam.md
+      project-rag/cross-repo/archive/2026-07-05-roadmap-dag-emit-rag-query-seam.md
 
     D9: nullable, never optional.
     """
@@ -142,7 +142,7 @@ class RoadmapSummary(BaseModel):
 
     Spec backlinks:
       docs/plans/2026-07-06-cockpit-contract-v260-initiative-status-widen-roadmap-dag.md § C
-      example-retrieval-repo/cross-repo/archive/2026-07-05-roadmap-dag-emit-rag-query-seam.md
+      project-rag/cross-repo/archive/2026-07-05-roadmap-dag-emit-rag-query-seam.md
 
     D9: nullable, never optional.
     """

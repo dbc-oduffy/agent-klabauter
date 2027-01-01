@@ -72,7 +72,7 @@ exceptions:
       `published_name_map_key`), which carry no substitutable token at all.
       Keying by digest is what lets this file exist in the mirror: keyed by
       the source basenames themselves it spelled scrub-list codenames such as
-      `probe-cwd-example-retrieval-repo-relevance.py` in plain text, the
+      `probe-cwd-project-rag-relevance.py` in plain text, the
       residual-pattern leak check refused it, and the whole publish route
       fail-closed over it (PM ruling, 2026-09-02: redesign the door lookup
       rather than exempt the map from that check). Same class as

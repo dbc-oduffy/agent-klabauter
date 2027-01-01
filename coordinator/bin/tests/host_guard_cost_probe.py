@@ -602,7 +602,7 @@ def prepare_nag_repo(root, session_id):
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "base")
     for name in names:
-        (root / name).write_text("b\n" * 40)
+        (root / name).write_text("b\n" * 80)
     sys.path.insert(0, str(REPO))
     from coordinator_core.session import xs_lane_budget
 

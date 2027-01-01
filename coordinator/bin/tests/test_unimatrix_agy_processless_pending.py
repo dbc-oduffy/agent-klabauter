@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
@@ -28,6 +29,15 @@ def state(tmp_path, monkeypatch):
     for key in ("ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "COORDINATOR_PARENT_SESSION_ID",
                 "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE"):
         monkeypatch.delenv(key, raising=False)
+    store = tmp_path / "conversations"
+    store.mkdir()
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(store))
+    for conv in ("first", "second"):  # enrollment needs a readable store with no parent mark
+        con = sqlite3.connect(store / f"{conv}.db")
+        con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"plain",))
+        con.commit()
+        con.close()
     return tmp_path / "unimatrix" / "agy-legs"
 
 
@@ -39,6 +49,7 @@ def test_pending_sessions_use_the_owner_generation_and_retire_on_exit(state, mon
     sess = load("unimatrix-agy-hook-sessionstart")
     router = load("unimatrix-peer-router")
     hook = load("unimatrix-agy-hook-pretool")
+    monkeypatch.setattr(sess, "_child_session", lambda payload, engine_root=None: False)
     monkeypatch.setattr(hook, "agy_ancestor_pid", lambda: owner.pid)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("spawned a pending leg"))
     monkeypatch.setattr(agy, "to_leg", lambda *a: pytest.fail("connected to a processless leg"))

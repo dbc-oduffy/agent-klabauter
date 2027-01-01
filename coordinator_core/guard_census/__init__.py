@@ -34,10 +34,10 @@ class Row:
 
 
 def enumerate_bash_guards() -> List[str]:
-    """Every bash-dispatch guard id on the roster."""
+    """Every shell guard id: the bash-dispatch roster plus ``deny_registry.RUST_ONLY_GUARDS``."""
     from coordinator_core.bash_guards.roster import guard_roster
 
-    return sorted({e.id for e in guard_roster()})
+    return sorted({e.id for e in guard_roster()} | set(deny_registry.RUST_ONLY_GUARDS))
 
 
 def _stems(sub: str) -> List[str]:
@@ -59,8 +59,10 @@ def enumerate_write_guards() -> List[str]:
 
 
 def enumerate_hooks() -> List[str]:
-    """Every public module under ``coordinator_core/hooks``, kebab-cased."""
-    return _stems("hooks")
+    """Every public module under ``coordinator_core/hooks``, kebab-cased, plus the Codex host's
+    registered ``host_hooks/branch_creation.py`` deny."""
+    host = ["branch-creation"] if (_ROOT / "host_hooks" / "branch_creation.py").is_file() else []
+    return sorted(_stems("hooks") + host)
 
 
 def op_refusal_sites() -> Dict[str, int]:

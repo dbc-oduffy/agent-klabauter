@@ -104,3 +104,12 @@ def test_yaml_output_parses(tmp_path):
     data = yaml.safe_load(out.read_text())
     assert set(data[0]) == {"repo", "tree", "count", "naming_mix", "writer_hint"}
     assert data[0]["tree"] == "t"
+
+
+def test_the_machine_local_reader_is_found_in_the_agent_coordinator_settings_home(tmp_path, monkeypatch):
+    log = _fake_machine_local(tmp_path, monkeypatch, "{}", 0)
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME")
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    (tmp_path / "settings").rename(tmp_path / ".agent-coordinator-settings")
+    assert scan._machine_local("dump") == "{}"
+    assert log.read_text().split() == ["dump"]

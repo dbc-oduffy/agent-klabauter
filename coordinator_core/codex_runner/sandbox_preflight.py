@@ -7,6 +7,7 @@ probe that outlives its cap is left running as the detached warm-up, never kille
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -17,6 +18,8 @@ from pathlib import Path
 PROVEN_ROOTS_RELPATH = Path(".coordinator-local") / "codex-sandbox-proven-roots.json"
 WARMUP_RELPATH = Path(".coordinator-local") / "codex-sandbox-warmup.json"
 PROBE_CAP_S = 1.5
+PROVE_COMMAND = "python -m coordinator_core.codex_runner.sandbox_preflight prove"
+UNELEVATED_OVERRIDE = 'windows.sandbox="unelevated"'
 # Trap: DETACHED_PROCESS must not be ORed in; Win32 then ignores CREATE_NO_WINDOW.
 _DETACHED = (
     getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -153,6 +156,11 @@ def _record_proven(repo_root: Path, key: str) -> None:
     _atomic_write_json(repo_root / PROVEN_ROOTS_RELPATH, roots)
 
 
+def root_proven(repo_root: str | os.PathLike[str], workspace_root: str | os.PathLike[str]) -> bool:
+    """True when `repo_root`'s proven-roots record lists `workspace_root`. One file read, no spawn."""
+    return _normalise(workspace_root) in _proven_roots(Path(repo_root))
+
+
 def check_workspace_write(
     workspace_root: str | os.PathLike[str],
     *,
@@ -160,6 +168,7 @@ def check_workspace_write(
     codex_home: str | os.PathLike[str] | None = None,
     codex_argv: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
+    force_unelevated: bool = False,
 ) -> str | None:
     """Return an advisory line when `workspace_root` may be slow on its first sandbox launch, else None.
 
@@ -167,11 +176,12 @@ def check_workspace_write(
     from the proven-roots record. With `codex_argv`, runs one probe (`codex sandbox ... cmd /c exit 0`)
     capped at PROBE_CAP_S: success records the root proven; a probe still running at the cap is left
     as the detached warm-up (pid kept in the warm-up record, never killed). A live warm-up is not
-    respawned. Without `codex_argv` the root is allowed with an advisory.
+    respawned. Without `codex_argv` the root is allowed with an advisory. `force_unelevated` skips the
+    config-mode gate and puts UNELEVATED_OVERRIDE on the probe argv.
     """
     if not _is_windows():
         return None
-    if _sandbox_mode(_codex_home(codex_home)) != "unelevated":
+    if not force_unelevated and _sandbox_mode(_codex_home(codex_home)) != "unelevated":
         return None
     root = Path(workspace_root)
     state = Path(repo_root) if repo_root is not None else root
@@ -182,7 +192,8 @@ def check_workspace_write(
         return f"advisory: codex sandbox warm-up for {root} is still running; launches may be slow until it ends."
     if codex_argv is None:
         return f"advisory: codex workspace-write on {root} is not proven; the first launch may be slow."
-    cmd = [*codex_argv, "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "cmd", "/c", "exit", "0"]
+    override = ["-c", UNELEVATED_OVERRIDE] if force_unelevated else []
+    cmd = [*codex_argv, "sandbox", "-c", 'sandbox_mode="workspace-write"', *override, "--", "cmd", "/c", "exit", "0"]
     try:
         proc = subprocess.Popen(
             cmd,
@@ -207,3 +218,34 @@ def check_workspace_write(
         _record_proven(state, key)
         return None
     return f"advisory: codex sandbox probe for {root} exited {rc}; launching unprobed."
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`prove <root>`: probe `root` under the unelevated sandbox; exit 0 when it is proven (or off Windows), else 1."""
+    ap = argparse.ArgumentParser(prog="sandbox_preflight")
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("prove").add_argument("root")
+    root = Path(ap.parse_args(argv).root)
+    if not _is_windows():
+        print("not Windows: no sandbox root proof is needed")
+        return 0
+    if not root.is_dir():
+        print(f"not proven: {root} is not a directory")
+        return 1
+    from coordinator_core.codex_runner.resolve import CodexUnavailable, resolve_codex
+
+    try:
+        codex_argv = resolve_codex()
+    except CodexUnavailable as exc:
+        print(f"not proven: {exc}")
+        return 1
+    advisory = check_workspace_write(root, codex_argv=codex_argv, force_unelevated=True)
+    if root_proven(root, root):
+        print(f"proven: {root}")
+        return 0
+    print(advisory or f"not proven: {root}")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

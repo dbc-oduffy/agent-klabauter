@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -27,7 +28,7 @@ REVERT = "src/reverted.py"
 
 
 def _git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, check=True, input=stdin,
         **no_console_creationflags(),
     ).stdout.decode("utf-8", "replace").strip()

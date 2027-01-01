@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.shipped_claims import extract_shipped_claims, shipped_gate
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -41,10 +42,10 @@ def repo(tmp_path: Path) -> Path:
     root.mkdir()
     kw = no_console_creationflags()
     for args in (("init", "-q"), ("config", "user.email", "t@e.com"), ("config", "user.name", "t")):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **kw)
+        git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **kw)
     (root / "a.py").write_text("a\n", encoding="utf-8", newline="\n")
-    subprocess.run(["git", "add", "a.py"], cwd=str(root), check=True, capture_output=True, **kw)
-    subprocess.run(["git", "commit", "-qm", "i"], cwd=str(root), check=True, capture_output=True, **kw)
+    git_setup.run(["git", "add", "a.py"], cwd=str(root), check=True, capture_output=True, **kw)
+    git_setup.run(["git", "commit", "-qm", "i"], cwd=str(root), check=True, capture_output=True, **kw)
     d = root / "scratch/overnight/carry"
     d.mkdir(parents=True)
     (d / "16cd3b-margins-line224.diff").write_text("x\n", encoding="utf-8", newline="\n")

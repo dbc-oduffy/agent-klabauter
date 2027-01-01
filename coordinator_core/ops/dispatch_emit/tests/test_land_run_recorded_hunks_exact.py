@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_refusal_registry as reg
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run
 
 
@@ -82,7 +83,7 @@ def test_the_witness_shape_lands_through_the_gate_and_a_real_omission_refuses(tm
     root.mkdir()
 
     def git(*args):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
     def put(text):
         (root / TARGET).parent.mkdir(parents=True, exist_ok=True)

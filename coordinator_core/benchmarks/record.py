@@ -27,9 +27,10 @@ the measurement side; gate.py for verdict computation.
 from __future__ import annotations
 
 import json
-import platform
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
+
+from coordinator_core import host_facts
 
 SCHEMA_VERSION = 2
 """Pinned schema version stamped onto every emitted record. Bump only in
@@ -150,7 +151,7 @@ class ConformanceRecord:
 
     machine: Optional[str] = None
     """Machine identity this record was measured on, composed via
-    compose_machine_id() (platform.system() + platform.node(), lowercased,
+    compose_machine_id() (host_facts.system() + host_facts.node(), lowercased,
     joined). Optional rather than bare `str` so from_json() can construct a
     migrated v1 record (no `machine` key present) without raising -- v1
     records carry no machine identity and are None here, never a comparable
@@ -197,7 +198,7 @@ class ConformanceRecord:
 
 
 def compose_machine_id() -> str:
-    return f"{platform.system()}-{platform.node()}".lower()
+    return f"{host_facts.system()}-{host_facts.node()}".lower()
 
 
 def compute_ambient_delta(before: Optional[dict], after: Optional[dict]) -> Optional[dict]:

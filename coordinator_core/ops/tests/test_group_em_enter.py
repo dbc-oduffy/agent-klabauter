@@ -1340,6 +1340,7 @@ def test_failed_remote_send_is_logged_owed_and_reply_still_says_queued(tmp_path,
     assert logged["reason"]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the remote send stands still; the reply must not wait for it")
 def test_stalled_remote_send_does_not_delay_the_reply(tmp_path, monkeypatch):
     import threading
 

@@ -54,6 +54,7 @@ def _refire_overran_with_unreported_mint(root: Path, monkeypatch: pytest.MonkeyP
     """A refire whose cold spool cannot land (the deny branch of `_answer_overran`) while a launcher child
     minted its token under the same sizing and session without reporting to the call."""
     monkeypatch.setattr(mod, "_refire_fallback_spool", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_spool_envelope", lambda *a, **k: None)  # an overrun with nothing minted spools (779176)
     release = threading.Event()
 
     def emit(params: dict, r: Path) -> dict:

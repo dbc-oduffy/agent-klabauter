@@ -49,8 +49,8 @@ console.log(JSON.stringify(_halted));
 
 def _inlined(script):
     """`script` with a hoisted sha put back: the shortener may write `const _k='<sha>'; let _runBase = _k;`."""
-    for name, sha in re.findall(r"const (\w+) ?= ?[\"']([0-9a-f]{40})[\"']", script):
-        script = re.sub(rf"let _runBase ?= ?{name}\b", f"let _runBase = '{sha}'", script)
+    for name, sha in re.findall(r"const ([\w$]+) ?= ?[\"']([0-9a-f]{40})[\"']", script):
+        script = re.sub(rf"let _runBase ?= ?{re.escape(name)}(?![\w$])", f"let _runBase = '{sha}'", script)
     return script
 
 

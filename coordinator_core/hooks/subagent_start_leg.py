@@ -34,24 +34,22 @@ def _recorded_type(git_root: Path, agent_id: str) -> str:
     """
     if "/" in agent_id or "\\" in agent_id or ".." in agent_id:
         return ""
-    git_dir = git_root / ".git"
-    for hub in (hub_for_common(git_dir), git_dir / "coordinator-sessions"):
-        try:
-            pointer = (hub / ".agents" / agent_id / "em-session-id.txt").read_text(encoding="utf-8")
-        except Exception:  # noqa: BLE001 -- unreadable link, try the next root
-            continue
-        lines = pointer.splitlines()
-        em_sid = lines[0].strip() if lines else ""
-        if not _SESSION_ID_RE.match(em_sid):
-            return ""
-        rows = (hub / em_sid / "dispatched-agents.txt").read_text(encoding="utf-8").splitlines()
-        resolved = ""
-        for row in rows:
-            fields = row.split("\t")
-            if len(fields) >= 3 and fields[0] == agent_id:
-                resolved = fields[2]
-        return resolved
-    return ""
+    hub = hub_for_common(git_root / ".git")
+    try:
+        pointer = (hub / ".agents" / agent_id / "em-session-id.txt").read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001 -- an unreadable link names no type
+        return ""
+    lines = pointer.splitlines()
+    em_sid = lines[0].strip() if lines else ""
+    if not _SESSION_ID_RE.match(em_sid):
+        return ""
+    rows = (hub / em_sid / "dispatched-agents.txt").read_text(encoding="utf-8").splitlines()
+    resolved = ""
+    for row in rows:
+        fields = row.split("\t")
+        if len(fields) >= 3 and fields[0] == agent_id:
+            resolved = fields[2]
+    return resolved
 
 
 def effective_type(event: dict) -> str:

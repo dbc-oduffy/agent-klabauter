@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 
 import asyncio
 import hashlib
@@ -132,12 +133,12 @@ def test_reader_is_forwarded_to_harvest(monkeypatch, tmp_path):
 
 def _git_repo(path):
     kw = no_console_passthrough_kwargs()
-    subprocess.run(["git", "init", "-q"], cwd=path, check=True, **kw)
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=path, check=True, **kw)
-    subprocess.run(["git", "config", "user.name", "t"], cwd=path, check=True, **kw)
+    git_setup.run(["git", "init", "-q"], cwd=path, check=True, **kw)
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=path, check=True, **kw)
+    git_setup.run(["git", "config", "user.name", "t"], cwd=path, check=True, **kw)
     (path / "README.md").write_text("x")
-    subprocess.run(["git", "add", "."], cwd=path, check=True, **kw)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True, **kw)
+    git_setup.run(["git", "add", "."], cwd=path, check=True, **kw)
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True, **kw)
 
 
 def test_real_dispatch_claims_every_file_past_the_default_cap(monkeypatch, tmp_path):

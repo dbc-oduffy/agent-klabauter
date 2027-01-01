@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_index
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, sibling_claims
@@ -26,7 +27,7 @@ BAR_S = 0.5
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -78,8 +79,9 @@ def test_many_changed_paths_scan_peers_once_and_stay_under_the_bar(
     assert "refused" not in (out or {}), out
     assert len(out["paths"]) == CHANGED
     assert holds == [CHANGED], f"co_declared_peer_holds must run once over every changed path, got {holds}"
-    # One scan each for the co-declared holds and the halted withholds; never one per changed path.
-    assert len(unlanded) <= 2, f"_unlanded_run_ids ran {len(unlanded)} times for {CHANGED} paths"
+    # One scan each for the co-declared holds, the halted withholds and the peers whose records name a path
+    # (`hunk_provenance._peers_naming`); never one per changed path.
+    assert len(unlanded) <= 3, f"_unlanded_run_ids ran {len(unlanded)} times for {CHANGED} paths"
     assert len(parses) <= 1, f"index identity parsed {len(parses)} times"
     assert spent < BAR_S, f"measured_rev took {spent * 1000:.0f} ms process time (bar {BAR_S * 1000:.0f} ms)"
 

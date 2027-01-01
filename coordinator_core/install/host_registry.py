@@ -1,6 +1,6 @@
 """The one host declaration every installer reads: which hosts exist, their CLI binaries and home dirs.
 
-Stdlib only: host_hooks/shim.py imports contract.py on a cold interpreter, and setup.py,
+Stdlib only: host_hooks/shim.py imports contract.py on a cold interpreter, and
 coordinator_install.py and unimatrix-install.py load this by file path before the engine is importable.
 """
 from __future__ import annotations

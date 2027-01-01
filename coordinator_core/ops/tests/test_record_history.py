@@ -59,13 +59,14 @@ from coordinator_core.ops.record_history import (
     untracked_record_paths,
 )
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 
 def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     run_env = dict(os.environ)
     if env:
         run_env.update(env)
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, env=run_env,
         **no_console_creationflags(),
     )

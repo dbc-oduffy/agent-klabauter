@@ -159,7 +159,6 @@ def _install_probes(rec: _Recorder) -> None:
     """Wrap the test_leg_run phases and the subprocess door in this process; disable result reuse so the
     leg always measures and never writes a record into the run directory."""
     from coordinator_core.ops import test_leg_run as tlr
-    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
     from coordinator_core.ops.dispatch_emit import test_result_reuse
 
     test_result_reuse.lookup = lambda *a, **k: None
@@ -180,8 +179,6 @@ def _install_probes(rec: _Recorder) -> None:
     test_result_reuse.key_for = rec.wrap("reuse_key", test_result_reuse.key_for)
     for name in ("_claim_index", "_live_footprints", "_own_claims", "_all_resumed_footprints", "holder_liveness"):
         setattr(co_tenant_owner, name, rec.wrap(f"co_tenant{name}", getattr(co_tenant_owner, name)))
-    cov._prepare = rec.wrap("export_prepare", cov._prepare)
-    cov._prepare_guarded = rec.wrap("export_prepare_guarded", cov._prepare_guarded)
 
     real_run = subprocess.run
 

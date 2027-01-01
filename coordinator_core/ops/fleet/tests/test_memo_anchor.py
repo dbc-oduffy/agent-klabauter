@@ -19,6 +19,7 @@ from coordinator_core.ops.fleet._memo_anchor import (  # noqa: E402
     write_anchor,
     write_pin,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -26,7 +27,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def _git(args, *, cwd):
     kwargs = dict(cwd=str(cwd), check=True, capture_output=True, text=True, **no_console_creationflags())
-    return subprocess.run(["git", *args], **kwargs)
+    return git_setup.run(["git", *args], **kwargs)
 
 
 def _init_repo(repo: Path) -> None:

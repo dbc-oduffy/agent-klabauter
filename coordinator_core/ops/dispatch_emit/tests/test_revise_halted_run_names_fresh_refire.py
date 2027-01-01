@@ -176,3 +176,19 @@ def test_a_build_or_unreadable_sizing_keeps_the_ask_form(tmp_path: Path) -> None
     want = {"ask": ASK, "source": "relayed", "resume_run_id": RUN, "resume_in_place": True}
     for sizing_rel in (REL, "state/sizings/missing.yaml", None):
         assert _named_args(rl._named_refire_call(dir_, RUN, None, root, sizing_rel)) == want
+
+
+def test_a_run_cancelled_before_its_sizing_and_reopened_names_a_call_that_submit_accepts(tmp_path: Path) -> None:
+    """Gipsy ask-20261225T023405-56644e: the reopen named a resume that submit refused with "records no sizing"."""
+    from coordinator_core.ops.dispatch_emit import run_cancel
+
+    root = _repo(tmp_path, emit=False)
+    rl.start(root, RUN)
+    _record_relayed_ask(root)
+    dir_ = record_dir(root, RUN)
+    halted_run.write_halt_marker(dir_, halted=run_cancel.CANCELLED, sizing_rel=None)
+    out = _revise(root, reopen="continue after the update")
+    assert out["reopened"] is True
+    assert halted_run.named_halt_sizing(root, RUN)[0] is None
+    assert _named_args(out["next"]["call"]) == {"ask": ASK, "source": "relayed"}
+    assert "new run" in out["note"] and "resumed run" not in out["note"]

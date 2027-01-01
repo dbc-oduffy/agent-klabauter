@@ -62,7 +62,7 @@ def test_every_market_key_is_read(tmp_path):
 
 
 def test_non_cache_checkout_is_trusted_even_with_newer_registry(tmp_path):
-    checkout = tmp_path / "DoE-claude" / "coordinator"
+    checkout = tmp_path / "coordinator-content-repo" / "coordinator"
     checkout.mkdir(parents=True)
     _registry(tmp_path, {"coordinator@agent-coordinator": [_entry(_cache(tmp_path, "9.9.9"), "9.9.9")]})
     assert judge_plugin_root(checkout, claude_dir=tmp_path) == (True, "non-cache-root")

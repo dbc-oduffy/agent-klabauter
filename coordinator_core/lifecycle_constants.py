@@ -13,7 +13,7 @@ HANDOFF_* values widened to dual-vocabulary at C4/P1 (old + new terms accepted
 together) and STAY dual-vocabulary today — this is the current correct state,
 not a pending-cleanup state. The C7/P4 narrow (5372260e, 169179b3) retired the
 old terms on the premise that the corpus was fully migrated; that premise held
-only for agent-klabauter's own corpus, not for the consumer repos (example-retrieval-repo,
+only for agent-klabauter's own corpus, not for the consumer repos (project-rag,
 Example-cockpit-repo, ...) whose on-disk handoff frontmatter these ops also read,
 so a agent-klabauter-scoped retirement oracle is structurally insufficient. The narrow
 was reverted at 9d00b459, the incident of record. These sets narrow

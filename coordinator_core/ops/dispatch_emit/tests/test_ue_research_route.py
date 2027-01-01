@@ -60,7 +60,7 @@ def test_route_picks_the_addon_not_the_first_provider(ue_repo: Path, tmp_path: P
     ]
     for order in (roots, list(reversed(roots))):
         route = urr.route_for(ue_repo, roots=order, defs=_Defs())
-        assert _core(route) == {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
+        assert _core(route) == {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"}
 
 
 def test_installed_layout_resolves_the_real_namespace_from_the_declaration(ue_repo: Path, tmp_path: Path) -> None:
@@ -134,8 +134,8 @@ def test_a_non_ue_research_agent_declaring_ue_territory_is_not_the_researcher(ue
 
 
 def test_routing_clause_names_agent_and_source() -> None:
-    clause = urr.ROUTING_CLAUSE({"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"})
-    assert "example-retrieval-repo-ue-addon:ue-research-belt" in clause
+    clause = urr.ROUTING_CLAUSE({"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"})
+    assert "project-rag-ue-addon:ue-research-belt" in clause
     assert "source=unreal" in clause and "no WebSearch or WebFetch" in clause
     assert "\n" not in clause
 

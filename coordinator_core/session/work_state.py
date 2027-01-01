@@ -215,7 +215,7 @@ def _resolve_send_message_addresses(
     whole distinct-holder set (state/handoffs/2026-08-13-session-owner-
     reachability-registry.md § 3; cross-repo/inbox/2026-08-13-coordinator-content-repo-em-
     peer-roster-doctrine-reply.md § Counter 2; cross-repo/inbox/2026-08-15-
-    example-retrieval-repo-em-peer-messaging-gate-off-vs-proven-round-trip.md §
+    project-rag-em-peer-messaging-gate-off-vs-proven-round-trip.md §
     "Smaller, concrete: the empty-string rendering"). Factored out because
     `reachability.resolve_advisory_address`/`resolve_addresses_bulk` were
     extracted specifically to kill this duplication across `baton_assemble`

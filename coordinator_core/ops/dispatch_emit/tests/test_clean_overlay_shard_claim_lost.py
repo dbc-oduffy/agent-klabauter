@@ -81,23 +81,23 @@ def test_parent_deleted_before_launch_is_recreated_and_pytest_launched(tmp_path,
     assert not seen["holders"][0].exists()
 
 
-def test_parent_deleted_mid_pytest_is_infrastructure_naming_path(tmp_path, monkeypatch):
+def test_parent_deleted_during_both_pytest_runs_is_claim_lost_naming_path(tmp_path, monkeypatch):
     root, _ = _repo(tmp_path)
     _declared_pin(monkeypatch)
     seen = _watch_claim(monkeypatch, lambda holder: None)
 
     def lose(argv, dest, env):
-        shutil.rmtree(seen["holders"][0])
-        text = f"INTERNALERROR> OSError: [WinError 3] The system cannot find the path specified: '{seen['holders'][0]}'\n"
+        shutil.rmtree(seen["holders"][-1])
+        text = f"INTERNALERROR> OSError: [WinError 3] The system cannot find the path specified: '{seen['holders'][-1]}'\n"
         return subprocess.CompletedProcess(argv, 1, "", text)
 
     _spy_launch(monkeypatch, seen, after=lose)
 
     out = cov.verify(root, "run1", _candidate(root), [READER])
 
-    assert out.verdict == "red" and out.cause == cov.ZERO_RUN_TEST_INFRA, out
-    assert out.failing == ()
-    assert "infrastructure" in out.detail and "claim_lost" in out.detail and str(seen["holders"][0]) in out.detail
+    assert out.verdict == "inconclusive" and out.cause == cov.CLAIM_LOST_CAUSE, out
+    assert out.failing == () and len(seen["launched"]) == 2
+    assert out.detail.startswith("infrastructure: claim_lost:") and str(seen["holders"][0]) in out.detail
 
 
 def test_foreign_holder_mark_refused_not_recreated(tmp_path, monkeypatch):
@@ -181,7 +181,7 @@ def _shard_then(monkeypatch, seen, tamper):
     def run(argv, dest, env):
         done = real(argv, dest, env)
         if _IMPORTER in argv:
-            tamper(seen["holders"][0])
+            tamper(seen["holders"][-1])
         return done
 
     monkeypatch.setattr(cov, "_run_pytest_retrying", run)
@@ -255,7 +255,7 @@ def _seeds_then(monkeypatch, seen, tamper):
 
     def run(argv, dest, env):
         done = real(argv, dest, env)
-        tamper(seen["holders"][0])
+        tamper(seen["holders"][-1])
         return done
 
     monkeypatch.setattr(cov, "_run_pytest_retrying", run)
@@ -337,3 +337,151 @@ def test_the_pytest_child_env_pins_scratch_and_build_roots_at_one_path_under_the
     for kind, pin in ((run_scratch.SCRATCH, run_scratch.SCRATCH_PIN_ENV), (run_scratch.BUILD, run_scratch.BUILD_PIN_ENV)):
         want = str(tmp_path / "tmp" / "child-scratch" / kind)
         assert env[pin] == want and env[run_scratch.root_env_name(kind)] == want
+
+
+RUN = "warp-2026-11-12-lost-abc123"
+_PEER = {"t/data.txt": {"owner": "run-peer", "lines": "1", "split": False}}
+_MAY_BELONG = "the red may belong to"
+
+
+def _main_with_peer_hunks(root, head, paths):
+    """`main` at default arguments over a measured-rev record carrying an unsplit peer hunk; `(exit, verdict file)`."""
+    record = cov.measured_rev_record_path(root, RUN)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    measured = {"sha": head, "base_sha": head, "paths": paths, "blobs": {}, "peer_hunks": _PEER}
+    record.write_text(json.dumps(measured), encoding="utf-8")
+    code = cov.main(["--run-id", RUN, "--repo-root", str(root)])
+    return code, json.loads(cov.verdict_path(root, RUN).read_text(encoding="utf-8"))
+
+
+def _losing(monkeypatch, seen, *, when):
+    """Each launch runs for real; the current holder is removed after those `when(argv, n)` selects."""
+    real = cov._run_pytest_retrying
+
+    def run(argv, dest, env):
+        seen["launched"].append(argv)
+        done = real(argv, dest, env)
+        if when(argv, len(seen["launched"])):
+            shutil.rmtree(seen["holders"][-1])
+        return done
+
+    monkeypatch.setattr(cov, "_run_pytest_retrying", run)
+
+
+def _assert_claim_lost_leads(body):
+    assert body["verdict"] == "inconclusive" and body["zero_run_cause"] == cov.CLAIM_LOST_CAUSE, body
+    assert body["detail"].startswith("infrastructure: claim_lost:") and _MAY_BELONG not in body["detail"], body["detail"]
+    assert "run-peer" in body["detail"], body["detail"]
+
+
+def test_a_holder_lost_during_the_first_run_only_is_re_run_and_the_second_run_decides(tmp_path, monkeypatch):
+    root, head = _repo(tmp_path)
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    _losing(monkeypatch, seen, when=lambda argv, n: n == 1)
+
+    code, body = _main_with_peer_hunks(root, head, [READER])
+
+    assert code == 0 and body["verdict"] == "green", body
+    assert len(seen["launched"]) == 2 and len(seen["holders"]) == 2
+    assert [r["action"] for r in _identity_rows(root)].count("post_exit_gap") == 1
+
+
+def test_a_holder_lost_during_both_runs_leads_with_claim_lost_over_the_peer_facts(tmp_path, monkeypatch):
+    root, head = _repo(tmp_path, data="broken\n")
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    _losing(monkeypatch, seen, when=lambda argv, n: True)
+
+    code, body = _main_with_peer_hunks(root, head, [READER])
+
+    assert code == 2 and len(seen["launched"]) == 2, seen["launched"]
+    _assert_claim_lost_leads(body)
+    assert "lost again on the retry" in body["detail"]
+    assert [r["action"] for r in _identity_rows(root)].count("post_exit_gap") == 2
+
+
+def test_a_genuine_red_with_intact_holders_keeps_the_peer_text(tmp_path, monkeypatch):
+    root, head = _repo(tmp_path, data="broken\n")
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    _losing(monkeypatch, seen, when=lambda argv, n: False)
+
+    code, body = _main_with_peer_hunks(root, head, [READER])
+
+    assert code == 2 and body["verdict"] == "inconclusive" and len(seen["launched"]) == 1, body
+    assert _MAY_BELONG in body["detail"] and "zero_run_cause" not in body, body
+
+
+def test_a_shard_holder_lost_during_both_shard_runs_is_claim_lost_naming_the_unverified_files(tmp_path, monkeypatch):
+    root, head = _importer_repo(tmp_path)
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    _losing(monkeypatch, seen, when=lambda argv, n: _IMPORTER in argv)
+
+    code, body = _main_with_peer_hunks(root, head, [_HELPER, READER])
+
+    assert code == 2 and sum(_IMPORTER in argv for argv in seen["launched"]) == 2, seen["launched"]
+    _assert_claim_lost_leads(body)
+    assert f"1 file(s) unverified: {_IMPORTER}" in body["detail"], body["detail"]
+
+
+def _lose_then_stall(monkeypatch, seen):
+    def stall(argv, dest, env):
+        seen["launched"].append(argv)
+        shutil.rmtree(seen["holders"][-1])
+        raise cov.PytestStalled(argv, 1.0, 1.0, "t/test_reader.py", b"")
+
+    monkeypatch.setattr(cov, "_run_pytest_retrying", stall)
+
+
+def test_a_lost_holder_that_stalls_twice_is_claim_lost_not_a_timeout(tmp_path, monkeypatch):
+    root, head = _repo(tmp_path)
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    _lose_then_stall(monkeypatch, seen)
+
+    code, body = _main_with_peer_hunks(root, head, [READER])
+
+    assert code == 2 and len(seen["launched"]) == 2 and body["timed_out"] is False, body
+    _assert_claim_lost_leads(body)
+
+
+@pytest.mark.parametrize("stalls", [False, True])
+def test_a_real_tree_run_whose_holder_is_lost_twice_is_claim_lost_never_none(tmp_path, monkeypatch, stalls):
+    root, _ = _repo(tmp_path)
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    if stalls:
+        _lose_then_stall(monkeypatch, seen)
+    else:
+        _losing(monkeypatch, seen, when=lambda argv, n: True)
+
+    out = cov._real_tree_verdict(root, "run1", [READER], None, "peer_mod", ())
+
+    assert out is not None and out.verdict == "inconclusive" and out.cause == cov.CLAIM_LOST_CAUSE, out
+    assert out.detail.startswith("infrastructure: claim_lost:") and len(seen["launched"]) == 2 == len(out.argv), out
+
+
+def test_a_shard_that_loses_its_holder_and_stalls_twice_is_claim_lost(tmp_path, monkeypatch):
+    root, head = _importer_repo(tmp_path)
+    seen = _watch_claim(monkeypatch, lambda holder: None)
+    real = cov._run_pytest_retrying
+
+    def run(argv, dest, env):
+        seen["launched"].append(argv)
+        if _IMPORTER not in argv:
+            return real(argv, dest, env)
+        shutil.rmtree(seen["holders"][-1])
+        raise cov.PytestStalled(argv, 1.0, 1.0, _IMPORTER, b"")
+
+    monkeypatch.setattr(cov, "_run_pytest_retrying", run)
+
+    code, body = _main_with_peer_hunks(root, head, [_HELPER, READER])
+
+    assert code == 2 and sum(_IMPORTER in argv for argv in seen["launched"]) == 2, seen["launched"]
+    _assert_claim_lost_leads(body)
+    assert f"1 file(s) unverified: {_IMPORTER}" in body["detail"] and body["timed_out"] is False, body["detail"]
+
+
+def test_a_setup_infra_red_keeps_its_verdict_and_leads_over_unsplit_peer_hunks():
+    red = cov.OverlayVerdict("red", "no test ran; setup failed", (READER,), cause=cov.ZERO_RUN_TEST_INFRA)
+
+    out = cov.name_peer_owners(red, {"peer_hunks": _PEER})
+
+    assert out.verdict == "red" and out.cause == cov.ZERO_RUN_TEST_INFRA, out
+    assert out.detail.startswith(red.detail) and "run-peer" in out.detail and _MAY_BELONG not in out.detail, out.detail

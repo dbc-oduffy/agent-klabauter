@@ -1,5 +1,5 @@
 """coordinator_core.ops._research_local — the local-only research root, shared by the
-research emit route and research.close.
+research emit route, research.rerun_emit and research.close.
 
 Purpose: a local-only run (vendor-proprietary code whose research may enter no repo) keeps
 its scratch dir and its archive under the machine-local ``research.local_root``. That root,
@@ -58,8 +58,28 @@ def local_root() -> Path:
 
 
 def under_local_root(path: Path, root: Path, what: str) -> Path:
-    """``path`` (absolute, or relative to ``root``) resolved, refused unless under ``root``."""
+    """Resolve under a validated root, checking for checkouts nested below that root."""
     candidate = (path if path.is_absolute() else root / path).resolve()
     if candidate != root and root not in candidate.parents:
         raise LocalRootError(f"{what} {candidate.as_posix()!r} is not under {root.as_posix()!r}")
+    for folder in (candidate, *candidate.parents):
+        if folder == root:
+            break
+        if (folder / ".git").exists():
+            raise LocalRootError(f"{what} {candidate.as_posix()!r} is inside the git checkout {folder.as_posix()!r}")
     return candidate
+
+
+def is_local_only(params: dict, research: dict) -> bool:
+    """Either the caller or the sizing can require local storage."""
+    return bool(params.get("local_only")) or research.get("destination") == "local-only"
+
+
+def run_folders(params: dict, research: dict, run_id: str) -> Optional[tuple[Path, Path]]:
+    """The validated local root and scratch for this run, or None for a repo run. Never creates either."""
+    if not is_local_only(params, research):
+        return None
+    root = local_root()
+    given = params.get("scratch_dir")
+    scratch = Path(given) if given else Path("runs") / run_id
+    return root, under_local_root(scratch, root, "scratch_dir")

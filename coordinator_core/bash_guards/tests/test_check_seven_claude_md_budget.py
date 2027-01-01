@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.claude_md_budget import (
     DEV_REPO_SENTINEL,
     HARD_LIMIT_BYTES,
@@ -44,7 +45,7 @@ pytestmark = [
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path) -> str:

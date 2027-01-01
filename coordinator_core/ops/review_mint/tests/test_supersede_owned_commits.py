@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.review_mint.supersede import SupersedeRefused, record_superseding_review
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -18,7 +19,7 @@ DID = "del-own-1"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()

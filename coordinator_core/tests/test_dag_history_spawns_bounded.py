@@ -1,6 +1,8 @@
 """dag's git-history cache builders spawn git only through run_git, and a timed-out result is bounded."""
 
+import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -143,4 +145,36 @@ def test_nonzero_log_exit_yields_none(monkeypatch, tmp_repo, no_raw_subprocess):
 
     assert dag.build_git_history_cache(tmp_repo) is None
     assert calls
+    assert no_raw_subprocess == []
+
+
+@pytest.mark.parametrize("delta_answers", [True, False])
+def test_orphaned_tip_with_unfinished_rebuild(monkeypatch, tmp_repo, no_raw_subprocess, delta_answers):
+    cache_file = Path(tmp_repo) / ".git" / "agent-klabauter-history-paths.json"
+    cache_file.write_text(
+        json.dumps({"tips": ["old"], "complete": True, "paths": ["kept.md", "orphaned.md"]}), encoding="utf-8"
+    )
+
+    def responder(args):
+        if "rev-parse" in args:
+            return GitResult(0, "new\n", "", False)
+        if "rev-list" in args:
+            return GitResult(0, "old\n", "", False)
+        if "--not" not in args or not delta_answers:
+            return TIMED_OUT
+        dropped = args[-2:] == ["--not", "--all"]
+        return GitResult(0, "orphaned.md\n" if dropped else "added.md\n", "", False)
+
+    _install_recorder(monkeypatch, responder)
+
+    cache = dag.build_persisted_git_history_cache(tmp_repo)
+
+    stored = json.loads(cache_file.read_text(encoding="utf-8"))
+    if delta_answers:
+        assert set(cache) == {"kept.md", "added.md"}
+        assert cache.complete is False
+        assert stored["tips"] == ["new"]
+    else:
+        assert cache is None
+        assert stored["tips"] == ["old"]
     assert no_raw_subprocess == []

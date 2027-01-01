@@ -12,8 +12,9 @@ the `workflow-runs/<session>/<task>.json` record the PostToolUse(Workflow) captu
 An ownerless token (no session id, or no script path, on its record or submission) has no launch to
 join and no transcript to read, so it reads ended on the unlaunched grace alone and is never spent.
 
-A run whose submitting call was refused (no launch record and a lone non-launch `tool_result`
-for the stored `tool_use_id`) has ended too, for every reader and every session.
+A refused submission (no launch record and a lone non-launch `tool_result` for its stored
+`tool_use_id`) reads ended. Its token retires normally. An explicit owner retry can
+recover a refused raw Workflow from private escrow during the first hour.
 
 A token owns a sizing only when its record names it: from the emit (a `--sizing` run) or from the
 gate's `bind_sizing` (a raw ask). A raw ask's run is also reachable through `live_run_for_session`.
@@ -38,9 +39,10 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, NamedTuple, Optional
 
 from coordinator_core import launch_records as _launch_records_mod
+from coordinator_core.git import call_io_scope
 from coordinator_core.ops.dispatch_emit import run_token as _run_token
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED as _STATUS_HALTED
 from coordinator_core.temp_layout import legacy_top_level_path, managed_tempdir
@@ -109,6 +111,7 @@ _TRANSCRIPT_HEAD_BYTES = 64 * 1024 * 1024
 _SCAN_CHUNK_BYTES = 1024 * 1024
 
 _EVIDENCE = "evidence"
+_REFUSED = "workflow-refused"
 _TIMER = "timer"
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
@@ -158,6 +161,90 @@ def record_submission(
     path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
+class WorkflowRetry(NamedTuple):
+    session_id: str
+    tool_use_id: str
+    ask_sha256: str
+    transcript: Optional[str] = None
+
+    def retired(self, root: Path, run_id: str) -> Optional[tuple[dict, str]]:
+        pair = _run_token.refused_workflow(root, self.session_id, self.ask_sha256)
+        if pair and pair[0]["run_id"] == run_id and workflow_refused(root, run_id):
+            return pair
+        return None
+
+    def verdict(self, submission: dict) -> Optional[str]:
+        """A new tool call needs the first call's refusal. No result can mean it is still starting."""
+        call = _harness_call_id(submission)
+        if (not self.session_id or self.session_id != submission.get("session_id")
+                or not isinstance(call, str) or not call or not self.tool_use_id):
+            return None
+        path = submission.get("transcript_path")
+        seen = ""
+        if isinstance(path, str) and path:
+            seen = _tail(path)
+            if call not in seen:
+                seen = _earlier_lines(path, call) + "\n" + seen
+        results = [line for line in _lines_naming(seen, call) if '"tool_result"' in line]
+        if results:
+            return "refused" if len(results) == 1 and _call_refused(results[0], call) else None
+        if submission.get("refused_call") == call:
+            return "pending"
+        return "retry" if self.tool_use_id == call else "pending"
+
+
+def workflow_refused(root: Path, run_id: str, *, native_handoff: bool = False) -> bool:
+    """Only an unstarted, non-waiting Workflow is still governed by its first refusal."""
+    if not native_handoff and not _run_token.is_ask_run_id(run_id):
+        return False
+    from coordinator_core.ops.dispatch_emit import stage_wait, staged_stall
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    marker = _read_json(_halted_marker_path(root, run_id)) or {}
+    if marker and marker.get("halted") != "minted_without_dispatch":
+        return False
+    stage = read_run_stage(root, run_id) or {}
+    if (stage.get("stage") not in (None, "minted", "halted") or stage.get("driver_session_ids")
+            or stage.get("warp_run") or stage.get("phase") or stage.get("plan_started_at")
+            or stage.get("staged_at") or (stage.get("stage") == "halted" and not marker)):
+        return False
+    sub = _read_json(_submission_path(root, run_id)) or {}
+    call = _harness_call_id(sub)
+    if not isinstance(call, str) or not call or not sub.get("session_id"):
+        return False
+    if (stage_wait.read(root, run_id) is not None or _has_launch(sub, _launch_dirs(None))
+            or staged_stall.fire_progress_epoch(root, run_id) is not None or any(
+                row.get("execution_started") is True for _, row in staged_stall.fire_records_for_run(root, run_id)
+            )):
+        return False
+    if sub.get("refused_call") == call:
+        return True
+    return WorkflowRetry(sub["session_id"], call, "").verdict(sub) == "refused"
+
+
+def record_retry(root: Path, run_id: str, call_id: str, transcript_path: Optional[str]) -> None:
+    """Join liveness to the winning retry. Keep the original run base and submission identity."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    path = _submission_path(root, run_id)
+    submission = _read_json(path)
+    if submission is None:
+        raise OSError("unreadable Workflow submission")
+    submission.pop("refused_call", None)
+    submission.update(tool_use_id=call_id, transcript_path=transcript_path, submitted_at=time.time())
+    atomic_write_bytes(path, (json.dumps(submission, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _harness_call_id(submission: dict) -> object:
+    """The submission's `tool_use_id` when a harness call can have made it, else None.
+
+    trap: a resume the engine mints itself records its recovery identity (a JSON list,
+    `pending_oracle.recovery_identity`) in that field. The spool drain joins on it, but it names no
+    call, so it proves no runner."""
+    call = submission.get("tool_use_id")
+    return None if isinstance(call, str) and call.startswith("[") else call
+
+
 def _token_records(repo_root: Path) -> Iterator[dict]:
     yield from _run_token.live_records(repo_root)
 
@@ -170,7 +257,7 @@ def _token_record(repo_root: Path, run_id: str) -> Optional[dict]:
 
 def _read_json(path: Path) -> Optional[dict]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(call_io_scope.record_text(path))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -453,20 +540,41 @@ def _own_launch_ids(
 
 
 def _tail(path: str) -> str:
+    """The last `_TRANSCRIPT_TAIL_BYTES` of a transcript, read once per `listing_scope`."""
+    scope = _LISTING_SCOPE.get()
+    key = ("transcript-tail", path)
+    if scope is not None and key in scope:
+        return scope[key]
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
             handle.seek(max(0, size - _TRANSCRIPT_TAIL_BYTES))
-            return handle.read().decode("utf-8", errors="replace")
+            text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
+    if scope is not None:
+        scope[key] = text
+    return text
+
+
+def _lines_naming(text: str, needle: str) -> list[str]:
+    """The lines of `text` holding `needle`, found by substring search. A transcript record is one line, so a
+    regex or a JSON parse over these alone sees what it would see in the whole tail; guards ask on every call."""
+    found = []
+    at = text.find(needle)
+    while at != -1:
+        end = text.find("\n", at)
+        end = len(text) if end == -1 else end
+        found.append(text[text.rfind("\n", 0, at) + 1:end])
+        at = text.find(needle, end)
+    return found
 
 
 def _task_ended(transcript_tail: str, task_id: str) -> bool:
     from coordinator_core.workflow_watch.terminal import _find_terminal_record
 
-    return _find_terminal_record(transcript_tail, task_id) is not None
+    return any(_find_terminal_record(line, task_id) is not None for line in _lines_naming(transcript_tail, task_id))
 
 
 def _owner_exited(session_id: str, minted_at: Optional[float]) -> bool:
@@ -614,17 +722,29 @@ def runner_unproven(
     now: Optional[float] = None,
     tmpdir: Optional[str] = None,
     record: Optional[dict] = None,
+    retry: Optional[WorkflowRetry] = None,
+    native_handoff: bool = False,
 ) -> bool:
     """True only when `run_id` has a live token record, its stage is minted or absent, no launch
     record joins it, its submission names neither a call nor a transcript, and it was minted more
-    than `MINTED_RUNNER_GRACE_SECONDS` before `now`. Reads records only, never a transcript; every
-    read failure answers False. Never spends the token. No spawn. A caller already holding the live
-    token record of `run_id` passes it as `record`, which skips the token listing."""
+    than `MINTED_RUNNER_GRACE_SECONDS` before `now`. The default reads records only. Never
+    spends the token. No spawn. A caller already holding the live
+    token record of `run_id` passes it as `record`, which skips the token listing.
+
+    A native handoff verified against its private receipt may name the submitting Workflow.
+    Only a repeated Workflow from the original session can ask inside the grace period.
+    Then the recorded call identifies the submission whose launch must be checked, including
+    its transcript. The initial start gate rechecks this under the run-stage lock."""
     try:
         root = Path(repo_root)
         if record is None or record.get("run_id") != run_id:
             record = _token_record(root, run_id)
-        if record is None or not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
+            if record is None and retry:
+                parked = retry.retired(root, run_id)
+                record = parked[0] if parked else None
+        if record is None or _run_token.is_unreadable(record):
+            return False
+        if not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
             return False
         if _fire_hosts_run(root, run_id):
             return False
@@ -634,13 +754,18 @@ def runner_unproven(
         if not (isinstance(session_id, str) and session_id and isinstance(script, str) and script):
             return False
         minted_at = float(record["minted_at"])
+        if retry is not None:
+            return (record.get("session_id") == retry.session_id and record.get("ask_sha256") == retry.ask_sha256
+                    and submission.get("run_id") == run_id and retry.verdict(submission) in ("retry", "refused")
+                    and not _run_token._retry_expired(record, time.time() if now is None else now)
+                    and not _launch_records(session_id, script, _launch_dirs(tmpdir)))
         if (time.time() if now is None else now) - minted_at <= MINTED_RUNNER_GRACE_SECONDS:
             return False
-        tool_use_id = submission.get("tool_use_id")
+        tool_use_id = _harness_call_id(submission)
         if _own_launch_ids(session_id, script, _launch_dirs(tmpdir), tool_use_id, minted_at):
             return False
         # A submitted call or transcript is a runner this record-only check cannot disprove.
-        return not (tool_use_id or submission.get("transcript_path"))
+        return native_handoff or not (tool_use_id or submission.get("transcript_path"))
     except Exception:
         return False
 
@@ -722,8 +847,8 @@ def _run_ended_by_harness(
     records_only: bool = False,
     submitted_at: Optional[float] = None,
 ) -> Optional[str]:
-    """Why the run is over, else None while it is live: `_EVIDENCE` once the harness reported the
-    run's task terminal (halted returns included) or the submitting call was refused; `_TIMER`
+    """Why the run is over, else None while it is live: `_EVIDENCE` for a terminal task,
+    `_REFUSED` for a refused submitting call, and `_TIMER`
     once the unlaunched grace has passed, which is not evidence and never spends the token. A run
     whose stage is minted (or absent) and that has no launch ages out on `MINTED_RUNNER_GRACE_SECONDS`
     instead; it needs `repo_root` and `run_id` to read the stage.
@@ -748,7 +873,7 @@ def _run_ended_by_harness(
         if tail:
             seen = tail if tool_use_id in tail else _earlier_lines(transcript_path, tool_use_id) + "\n" + tail
             if _call_refused(seen, tool_use_id):
-                return _EVIDENCE
+                return _REFUSED
             recovered = _launch_task_id(seen, tool_use_id)
             if recovered:
                 task_ids = [recovered]
@@ -912,10 +1037,8 @@ def _launch_task_id(transcript_tail: str, tool_use_id: str) -> Optional[str]:
 
 def _launch_result(transcript_tail: str, tool_use_id: str) -> Optional[dict]:
     """The `toolUseResult` dict of the lone `async_launched` tool_result for `tool_use_id`."""
-    if tool_use_id not in transcript_tail:
-        return None
-    for line in transcript_tail.split("\n"):
-        if tool_use_id not in line or '"tool_result"' not in line:
+    for line in _lines_naming(transcript_tail, tool_use_id):
+        if '"tool_result"' not in line:
             continue
         try:
             obj = json.loads(line)
@@ -979,6 +1102,8 @@ def size_stage_run(
     for record in _token_records(root):
         if record.get("session_id") != session_id or record.get("kind", "ask") != "ask":
             continue
+        if _run_token.is_unreadable(record):
+            continue
         run_id = record["run_id"]
         submission = _read_json(_submission_path(root, run_id)) or {}
         if record.get("sizing_rel") is not None or submission.get("sizing_rel"):
@@ -994,7 +1119,8 @@ def size_stage_run(
 
 
 def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict], dirs: list[str]) -> bool:
-    """True when the run's submission record or a non-pending launch record is newer than `since`."""
+    """True when the run's submission record or a non-pending launch record is newer than `since`, or the token record
+    that names the launch could not be read."""
     try:
         if _submission_path(root, run_id).stat().st_mtime > since:
             return True
@@ -1002,6 +1128,8 @@ def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict
         pass
     if record is None:
         record = _token_record(root, run_id)
+    if _run_token.is_unreadable(record):
+        return True
     session_id = (record or {}).get("session_id")
     script = (record or {}).get("script_path")
     if not (isinstance(session_id, str) and session_id and isinstance(script, str) and script):
@@ -1011,6 +1139,21 @@ def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict
         if not launch.get("pending") and isinstance(fired, (int, float)) and fired > since:
             return True
     return False
+
+
+def _marker_once(path: Path) -> Optional[dict]:
+    """`_read_json(path)`, parsed once per call scope while the file on disk stays the same one.
+
+    Trap: only the parsed file is held, never an answer drawn from it: a run can gain a runner or a new
+    marker within one call, and a held "no runner" would release a live run."""
+    from coordinator_core.git import call_io_scope
+
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    stamp = f"{path}|{st.st_ino}|{st.st_mtime_ns}|{st.st_ctime_ns}|{st.st_size}"
+    return call_io_scope.memo("no-runner-marker", stamp, lambda: _read_json(path))
 
 
 def run_has_no_runner(
@@ -1029,7 +1172,7 @@ def run_has_no_runner(
         if _fire_hosts_run(root, run_id):
             return False
         marker_path = _halted_marker_path(root, run_id)
-        marker = _read_json(marker_path)
+        marker = _marker_once(marker_path)
         if marker:
             status = marker.get("status")
             if status == _STATUS_HALTED:
@@ -1077,11 +1220,43 @@ def _has_launch(record: dict, dirs: list[str]) -> bool:
 
 def _unfired(root: Path, record: dict, dirs: list[str]) -> bool:
     """True for a token with no submission record and no launch, whether or not `run.json` was
-    written: nothing ever fired it, so it holds no claim on its sizing. Never spends the token."""
+    written: nothing ever fired it, so it holds no claim on its sizing. Never spends the token. A record that could
+    not be read names no launch to look for, so it is never unfired."""
+    if _run_token.is_unreadable(record):
+        return False
     run_id = record["run_id"]
     if _read_json(_submission_path(root, run_id)):
         return False
     return not _has_launch(record, dirs)
+
+
+def _retire_refused(root: Path, record: dict, sub: dict) -> None:
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, run_stage_section, RunStageLockTimeout
+
+    rid = record["run_id"]
+    if not record.get("ask_sha256") or not _run_token.is_ask_run_id(rid):
+        _run_token.consume(root, rid)
+        return
+    try:
+        with run_stage_section(_ask_record_dir(root, rid)):
+            path = _submission_path(root, rid)
+            # A concurrent retry may already have replaced this invocation.
+            if _read_json(path) != sub or _run_token._read_rec(root, rid) != record:
+                return
+            stage = read_run_stage(root, rid) or {}
+            owner = sub.get("session_id")
+            call = _harness_call_id(sub)
+            if (not owner or not call or record.get("session_id") != owner or stage.get("stage") != "minted"
+                    or stage.get("driver_session_ids") or sub.get("stage_only")
+                    or not workflow_refused(root, rid)):
+                _run_token.consume(root, rid)
+                return
+            atomic_write_bytes(path, (json.dumps(dict(sub, refused_call=call), sort_keys=True) + "\n").encode())
+            _run_token.consume(root, rid, retired_cause={"reason": _REFUSED},
+                               refused_workflow=not _run_token._retry_expired(record, time.time()))
+    except (RunStageLockTimeout, OSError, ValueError):
+        return
 
 
 def _record_live(
@@ -1104,6 +1279,8 @@ def _record_live(
         return False
     if not ended_on_evidence and run_has_no_runner(root, run_id, record=record):
         return False
+    if _run_token.is_unreadable(record):
+        return not ended_on_evidence
     submission = _read_json(_submission_path(root, run_id)) or {}
     run_session = submission.get("session_id") or record.get("session_id")
     transcript = submission.get("transcript_path") or (
@@ -1126,10 +1303,12 @@ def _record_live(
         records_only=records_only,
         submitted_at=submitted_at,
     )
-    if ended == _EVIDENCE and not records_only:
+    if ended == _REFUSED and not records_only:
+        _retire_refused(root, record, submission)
+    elif ended == _EVIDENCE and not records_only:
         _run_token.consume(root, run_id)
     if ended_on_evidence:
-        return ended == _EVIDENCE
+        return ended in (_EVIDENCE, _REFUSED)
     if records_only:
         return ended is None
     if ended is None and _halted_on_usage_limit(
@@ -1229,11 +1408,13 @@ def run_for_ask(
     session_id: Optional[str] = None,
     transcript_path: Optional[str] = None,
     tmpdir: Optional[str] = None,
+    retry: Optional[WorkflowRetry] = None,
 ) -> Optional[tuple[str, str, Optional[str]]]:
     """The run holding the raw ask whose normalized hash is `ask_sha256`, as `(state, run_id,
     sizing_rel)`: state "live" for a running one, "halted" for a not-live one whose gate bound a
     sizing. None when no held record carries the hash. One record listing; no spawn, no walk.
-    A live holder wins over a halted one."""
+    A live holder wins over a halted one. The submit hook can also ask for "retry" before
+    `_record_live` consumes a refused Workflow's token. Only the initial start gate may start it."""
     root = Path(repo_root)
     dirs = _launch_dirs(tmpdir)
     halted: Optional[tuple[str, str, Optional[str]]] = None
@@ -1242,10 +1423,32 @@ def run_for_ask(
             continue
         sizing = record.get("sizing_rel")
         sizing = sizing if isinstance(sizing, str) and sizing else None
+        if retry and session_id and session_id == retry.session_id == record.get("session_id"):
+            rid = record["run_id"]
+            from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+            if (not (read_run_stage(root, rid) or {}).get("driver_session_ids")
+                    and not _run_token._retry_expired(record, time.time())):
+                if runner_unproven(root, rid, record=record, tmpdir=tmpdir, retry=retry):
+                    return ("retry", rid, sizing)
+                if (_stage_minted(root, rid) and not _holds_ended_marker(root, rid)
+                        and retry.verdict(_read_json(_submission_path(root, rid)) or {}) == "pending"
+                        and not _has_launch(record, dirs)):
+                    return ("pending", rid, sizing)
         if _record_live(root, record, session_id, transcript_path, dirs):
             return ("live", record["run_id"], sizing)
         if sizing and halted is None:
             halted = ("halted", record["run_id"], sizing)
+    if retry and session_id == retry.session_id and ask_sha256 == retry.ask_sha256:
+        parked = _run_token.refused_workflow(root, session_id, ask_sha256)
+        if parked:
+            rec = parked[0]
+            rid = rec["run_id"]
+            if runner_unproven(root, rid, record=rec, tmpdir=tmpdir, retry=retry):
+                return ("retry", rid, rec.get("sizing_rel"))
+            if (_stage_minted(root, rid) and not _holds_ended_marker(root, rid)
+                    and retry.verdict(_read_json(_submission_path(root, rid)) or {}) == "pending"):
+                return ("pending", rid, rec.get("sizing_rel"))
     return halted
 
 
@@ -1283,7 +1486,8 @@ def live_run_for_session(
         if _record_live(root, record, session_id, transcript_path, dirs):
             answer = record["run_id"]
             break
-        _remember_not_live(root, record, cache_key, read)
+        if not _run_token.is_unreadable(record):
+            _remember_not_live(root, record, cache_key, read)
     if scope is not None:
         scope[memo_key] = answer
     return answer
@@ -1370,10 +1574,8 @@ def _call_refused(transcript_tail: str, tool_use_id: str) -> bool:
     """True only when the transcript holds a lone `tool_result` for `tool_use_id` that is not an
     `async_launched` launch. A call with no result yet, a launch, or a result line carrying
     several results (its `toolUseResult` is unattributable) is not refused."""
-    if tool_use_id not in transcript_tail:
-        return False
-    for line in transcript_tail.split("\n"):
-        if tool_use_id not in line or '"tool_result"' not in line:
+    for line in _lines_naming(transcript_tail, tool_use_id):
+        if '"tool_result"' not in line:
             continue
         try:
             obj = json.loads(line)

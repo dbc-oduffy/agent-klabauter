@@ -13,6 +13,13 @@ spec.loader.exec_module(cc)
 SKIP = "--dangerously-skip-permissions"
 
 
+@pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(cc, "_handbrake_off", lambda: True)
+    monkeypatch.setattr(cc, "_effort_flags", lambda opts: [])
+
+
 def test_skip_permissions_is_added_when_absent():
     assert cc.coordinator_argv(["--dry-run"]) == ["--dry-run", SKIP]
 

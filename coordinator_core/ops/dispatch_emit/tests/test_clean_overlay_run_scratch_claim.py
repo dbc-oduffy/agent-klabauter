@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 pytestmark = [pytest.mark.complete]
 
 DEAD_PID = 2**22 + 12345
+SEGMENT = cov._repo_segment(Path("myrepo"))
 
 
 @pytest.fixture()
@@ -42,7 +44,34 @@ def _in_tree_run(repo: Path, tmp_path: Path):
 
 
 def _kind_dir(scratch: Path) -> Path:
-    return scratch / "myrepo" / cov.RUN_HOLDER_KIND
+    return scratch / SEGMENT / cov.RUN_HOLDER_KIND
+
+
+def test_a_consumer_sweep_of_every_kind_under_the_repo_segment_leaves_the_holder(scratch, repo) -> None:
+    consumer = run_scratch.claim("myrepo", "other-kind", "theirs")
+    run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "same-kind")
+    holder, basetemp, tmp = cov._claim_run_dirs(repo, "run-5")
+    try:
+        for kind_dir in filter(Path.is_dir, (scratch / "myrepo").iterdir()):
+            for leaf in kind_dir.iterdir():
+                if run_scratch._NAME_RE.match(leaf.name):
+                    shutil.rmtree(leaf)
+        assert not consumer.exists()
+        assert run_scratch.read_mark(holder)["pid"] == os.getpid()
+        assert basetemp.is_dir() and tmp.is_dir()
+    finally:
+        run_scratch.finish(holder)
+
+
+def test_the_engine_sweep_still_removes_a_dead_holder_in_the_overlay_segment(scratch, repo) -> None:
+    holder, _, _ = cov._claim_run_dirs(repo, "run-6")
+    try:
+        dead = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "left-behind", pid=DEAD_PID)
+        assert dead.parent == holder.parent and dead.is_dir()
+        assert run_scratch.sweep(scratch) == [str(dead)]
+        assert not dead.exists() and holder.is_dir()
+    finally:
+        run_scratch.finish(holder)
 
 
 def test_run_holder_is_a_live_scratch_claim_during_the_run_and_gone_after(scratch, repo, tmp_path, monkeypatch) -> None:
@@ -53,7 +82,7 @@ def test_run_holder_is_a_live_scratch_claim_during_the_run_and_gone_after(scratc
         seen["holders"] = holders
         mark = run_scratch._read_mark(holders[0])
         seen["owner"] = mark["pid"]
-        seen["peer"] = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "peer")
+        seen["peer"] = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "peer")
         seen["swept_live"] = not holders[0].exists()
         return SimpleNamespace(stdout="", stderr="")
 
@@ -75,8 +104,8 @@ def test_run_holder_is_gone_when_the_run_raises(scratch, repo, tmp_path, monkeyp
 
 
 def test_a_dead_workers_holder_is_swept_by_the_next_claim(scratch, repo) -> None:
-    dead = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "left-behind", pid=DEAD_PID)
-    live = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "mine")
+    dead = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "left-behind", pid=DEAD_PID)
+    live = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "mine")
     holder, basetemp, tmp = cov._claim_run_dirs(repo, "run-2")
     assert not dead.exists()
     assert live.exists() and holder.exists() and basetemp.is_dir() and tmp.is_dir()
@@ -127,10 +156,10 @@ def test_a_relocated_holder_sweeps_a_dead_workers_relocated_holder_and_tolerates
     monkeypatch.setattr(temp_layout, "_pytest_temp_parent", lambda: tmp_path / "disk")
     monkeypatch.setattr(cov.scoped_pytest.machine_resolver, "registry_get", lambda key: None)
     kind_dir = cov.scoped_pytest.per_run_root(repo) / cov.RUN_HOLDER_KIND
-    dead = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "left-behind", pid=DEAD_PID)
+    dead = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "left-behind", pid=DEAD_PID)
     dead_moved = cov._relocate_holder(dead, repo)
     assert dead_moved.parent == kind_dir and not dead.exists()
-    live = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "mine")
+    live = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "mine")
     clash = kind_dir / live.name
     clash.mkdir()
     moved = cov._relocate_holder(live, repo)
@@ -142,8 +171,6 @@ def test_a_relocated_holder_sweeps_a_dead_workers_relocated_holder_and_tolerates
 
 
 def test_vanished_holder_is_recreated_and_pytest_launched(scratch, repo, tmp_path, monkeypatch) -> None:
-    import shutil
-
     seen: dict = {"launched": 0}
     real_claim = cov._claim_run_dirs
 
@@ -168,7 +195,7 @@ def test_two_claims_shared_root_peer_cleanup_leaves_verify_running(scratch, repo
     seen: dict = {}
 
     def run(argv, dest, *a, **k):
-        peer = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "peer")
+        peer = run_scratch.claim(SEGMENT, cov.RUN_HOLDER_KIND, "peer")
         own = next(p for p in _kind_dir(scratch).iterdir() if p != peer)
         run_scratch.finish(peer)
         seen["kind_dir"] = _kind_dir(scratch).is_dir()

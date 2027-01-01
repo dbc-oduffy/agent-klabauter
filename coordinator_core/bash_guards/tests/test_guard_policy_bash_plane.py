@@ -127,10 +127,10 @@ def test_crashed_floor_guard_still_denies(monkeypatch: pytest.MonkeyPatch) -> No
     chain = [GuardEntry("destructive-git-clean", boom, True, GuardBand.CONFINEMENT_DENY, AdvisoryValue.NOT_COST_ARGUED)]
     out = dispatch._apply_guard_level("destructive-git-clean", dispatch._crash_deny("destructive-git-clean", RuntimeError("x")))
     assert _decision(out) == "deny"
-    # runaway-find is in deny_registry (BOX_DEGRADING): its crash denies. A guard off the allowlist
-    # (validate-commit, ADVISORY_BY_RULING in b17ec35251; DR-475, 307ea22403) does not.
+    # A guard in deny_registry keeps its crash deny; one off it advises.
     out = dispatch._apply_guard_level("runaway-find", dispatch._crash_deny("runaway-find", RuntimeError("x")))
     assert _decision(out) == "deny"
-    out = dispatch._apply_guard_level("validate-commit", dispatch._crash_deny("validate-commit", RuntimeError("x")))
-    assert _decision(out) != "deny"
+    out = dispatch._apply_guard_level("no-verify", dispatch._crash_deny("no-verify", RuntimeError("x")))
+    assert _decision(out) == "allow"
+    assert out["hookSpecificOutput"]["additionalContext"]
     assert chain

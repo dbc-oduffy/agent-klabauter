@@ -65,7 +65,7 @@
 #      not itself validated as an error.
 #   1. REPO_CONTENT_ROOT env var (explicit operator override)
 #   2. machine-local get repos.content_root  (registry — CANONICAL)
-#   2.5. machine-local get plugin.mirrors.coordinator-claude.live_path
+#   2.5. machine-local get plugin.mirrors.agent-coordinator.live_path
 #        (registry — FALLBACK; plan C6/AC9 registry-namespace collision
 #        resolution, only fires when rung 2 returned nothing)
 #   3. Fallback: resolve-coordinator-clone --clone-root (EXTENSIONLESS python3
@@ -79,7 +79,7 @@
 # rungs 1-2 (env, repos.content_root registry key) are UNCHANGED.
 #
 # Registry-namespace collision resolution (plan C6/AC9, § C6): repos.content_root
-# and plugin.mirrors.coordinator-claude.live_path are RELATED but not identical
+# and plugin.mirrors.agent-coordinator.live_path are RELATED but not identical
 # facts — repos.content_root is the clone ROOT, while live_path is the live PLUGIN
 # dir one level below it (<clone>/coordinator). This is a non-destructive
 # READ-ORDER fix, not a schema restructure — repos.content_root stays canonical
@@ -332,7 +332,7 @@ def _resolve_home_for_clone_shim() -> str | None:
 
 
 def _clone_root_from_live_path(live_path: str) -> str:
-    """Normalize a plugin.mirrors.coordinator-claude.live_path value to the DoE
+    """Normalize a plugin.mirrors.agent-coordinator.live_path value to the DoE
     clone ROOT.
 
     live_path points at the live PLUGIN dir — the coordinator/ subdirectory
@@ -409,6 +409,19 @@ def _settings_home_for_engine_lookup() -> str | None:
     return str(legacy if legacy.exists() and not new.exists() else new)
 
 
+def _put_settings_bin_on_path() -> None:
+    """Append `<settings home>/bin` to PATH when absent.
+
+    trap: the plugin's hooks name `hook-run` bare; a launch over ssh, from cron or a service has no profile
+    PATH, and the harness then runs every tool call unguarded without a word."""
+    home = _settings_home_for_engine_lookup()
+    bin_dir = os.path.join(home, "bin") if home else ""
+    entries = [e for e in os.environ.get("PATH", "").split(os.pathsep) if e]
+    known = {os.path.normcase(os.path.normpath(e)) for e in entries}
+    if bin_dir and os.path.isdir(bin_dir) and os.path.normcase(os.path.normpath(bin_dir)) not in known:
+        os.environ["PATH"] = os.pathsep.join([*entries, bin_dir])
+
+
 def _published_engine_from_registry(ml_dir: Path, key: str = "") -> str:
     """Read `repos.agent_klabauter` (or `key`) from `registry.local.toml` then
     `registry.toml`, per-machine local winning on collision -- the same two files
@@ -444,7 +457,7 @@ def _resolve_stamped_engine_root() -> str | None:
     header is consumed by `coordinator_core.warm.front_door_routing ::
     resolve_route`, which passes the identity through `warm.engine_root ::
     resolve_engine_root` and keeps it only if `is_engine_root` holds. A consumer
-    clone (coordinator-content-repo, example-retrieval-repo, ...) carries no `_engine_stamp` and can never
+    clone (coordinator-content-repo, project-rag, ...) carries no `_engine_stamp` and can never
     satisfy that, so the previously-exported value routed every fire to
     `root_unstamped`. The contract question -- engine clone or consumer clone,
     with no consumer->engine hop in between -- was raised by coordinator-content-repo-em on
@@ -616,13 +629,13 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
         # docstring, same constraint, same reason).
         if ml_argv == [ml_bin] and not (os.path.isfile(ml_bin) and _ml_bin_invocable(ml_bin)):
             sys.stderr.write(f"claude-author: machine-local not found at {ml_bin} and not on PATH\n")
-            sys.stderr.write("  Remediation: python3 <engine-clone>/scripts/setup.py\n")
+            sys.stderr.write("  Remediation: agent-klabauter install\n")
             return None
     else:
         found = shutil.which("machine-local")
         if not found:
             sys.stderr.write("claude-author: machine-local not found on PATH\n")
-            sys.stderr.write("  Remediation: python3 <engine-clone>/scripts/setup.py\n")
+            sys.stderr.write("  Remediation: agent-klabauter install\n")
             return None
         ml_bin = found
         ml_argv = _machine_local_argv(ml_bin)
@@ -648,13 +661,13 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
     if not ml_get_failed and resolved:
         return resolved
 
-    # Rung 2.5: fallback to plugin.mirrors.coordinator-claude.live_path (plan
+    # Rung 2.5: fallback to plugin.mirrors.agent-coordinator.live_path (plan
     # C6/AC9 registry-namespace collision resolution — see file header).
     # Only fires when rung 2 (repos.content_root, canonical) returned nothing.
     resolved_fallback = ""
     try:
         result_fb = subprocess.run(
-            [*ml_argv, "get", "plugin.mirrors.coordinator-claude.live_path"],
+            [*ml_argv, "get", "plugin.mirrors.agent-coordinator.live_path"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -725,10 +738,10 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
     # emitted after the fallback rung has also been exhausted.
     if ml_get_failed:
         sys.stderr.write("claude-author: machine-local get repos.content_root failed\n")
-        sys.stderr.write("  Remediation: set REPO_CONTENT_ROOT=<path>, or python3 <engine-clone>/scripts/setup.py\n")
+        sys.stderr.write("  Remediation: set REPO_CONTENT_ROOT=<path>, or agent-klabauter install\n")
     else:
         sys.stderr.write(
-            "claude-author: repos.content_root and plugin.mirrors.coordinator-claude.live_path "
+            "claude-author: repos.content_root and plugin.mirrors.agent-coordinator.live_path "
             "are both empty — DoE clone not registered\n"
         )
         sys.stderr.write("  Remediation: machine-local set repos.content_root <path>\n")
@@ -913,16 +926,21 @@ def _advise_nested(argv: list[str]) -> None:
         )
 
 
-def _hooks_module_flags(plugin_dir: str) -> list[str]:
-    """`--plugin-dir` flags for the hooks module beside the coordinator folder; [] unless both parts are there.
+def _plugin_flags(plugin_dir: str) -> list[str]:
+    """The `--plugin-dir` flags for `plugin_dir`, as every start of Claude passes them. Without
+    `claude_plugin_flags.py`, the folder alone: its hooks then run without the module.
 
-    Order matters: watch, module, then the coordinator. The module takes rows only from a plugin loaded after it.
-    """
-    base = os.path.join(os.path.dirname(os.path.abspath(plugin_dir)), "hooks-module")
-    dirs = [os.path.join(base, name) for name in ("watch", "module")]
-    if not all(os.path.isfile(os.path.join(d, ".claude-plugin", "plugin.json")) for d in dirs):
-        return []
-    return [part for d in dirs for part in ("--plugin-dir", d)]
+    trap: an installer copies this one file to the settings home, so the plugin's own `bin/lib` comes first."""
+    for bin_dir in (os.path.join(plugin_dir, "bin"), os.path.dirname(os.path.abspath(__file__))):
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "_claude_author_plugin_flags", os.path.join(bin_dir, "lib", "claude_plugin_flags.py"))
+            shared = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shared)
+            return shared.plugin_dir_flags(plugin_dir)
+        except Exception:  # noqa: BLE001 -- a launch never fails on the hooks module
+            continue
+    return ["--plugin-dir", plugin_dir]
 
 
 _NO_STATUS_COMMAND = '{"statusLine":{"type":"command","command":""}}\n'
@@ -932,11 +950,12 @@ _SETTINGS_CHANGING_FLAGS = ("--settings", "--setting-sources", "--worktree", "-w
 
 
 def _is_our_status_command(command: object, home: Path) -> bool:
-    """True only for a bare call of `<settings home>/bin/statusline[.exe]`, with no argument but `claude`."""
+    """True only for a bare call of `<settings home>/bin/statusline[.exe]`, with or without the shell's `exec`
+    before it, with no argument but `claude`."""
     if not isinstance(command, str) or not command.strip() or any(c in command for c in "|&;<>`\n"):
         return False
-    text = command.strip()
-    if text[0] in "\"'":
+    text = command.strip().removeprefix("exec ").lstrip()
+    if text[:1] in ("\"", "'"):
         exe, _, rest = text[1:].partition(text[0])
     else:
         exe, _, rest = text.partition(" ")
@@ -1031,7 +1050,7 @@ def _status_line_flags(plugin_dir: str, claude_args: list[str], write: bool = Tr
     home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".agent-coordinator-settings")
     if (home / "statusline-inner.json").exists() or not _applying_status_line_is_ours(home):
         return []
-    dirs = _hooks_module_flags(plugin_dir)[1::2]
+    dirs = _plugin_flags(plugin_dir)[1::2]
     dirs += [a.partition("=")[2] for a in claude_args if a.startswith("--plugin-dir=")]
     dirs += [value for flag, value in zip(claude_args, claude_args[1:]) if flag == "--plugin-dir"]
 
@@ -1157,7 +1176,7 @@ def main(argv: list[str]) -> int:
             sys.stderr.write(f'  Remediation: git -C "{doe_clone}" pull   (clone predates the coordinator/ cutover)\n')
         else:
             sys.stderr.write(
-                "  Remediation: re-run python3 <engine-clone>/scripts/setup.py, or confirm "
+                "  Remediation: re-run agent-klabauter install, or confirm "
                 f'"{doe_clone}" is a coordinator-claude clone -- either a nested dev-clone '
                 "(payload under coordinator/) or a flat OSS/marketplace clone (payload at the "
                 "clone root)\n"
@@ -1171,7 +1190,7 @@ def main(argv: list[str]) -> int:
         # Security: single %s so passthrough args containing % are never treated as format specifiers.
         suffix = f" {' '.join(passthrough_args)}" if passthrough_args else ""
         verb = "supervise" if control_socket else "exec"
-        print(" ".join([verb, "claude", *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator, *_status_line_flags(doe_coordinator, passthrough_args, write=False)]) + suffix)
+        print(" ".join([verb, "claude", *_plugin_flags(doe_coordinator), *_status_line_flags(doe_coordinator, passthrough_args, write=False)]) + suffix)
         if control_socket:
             print(f"control-socket: {control_base}")
         print(f"forwarded-flags: {' '.join(a for a in passthrough_args if a.startswith('--'))}")
@@ -1207,7 +1226,7 @@ def main(argv: list[str]) -> int:
         return 127
 
     exec_prefix = _claude_exec_argv(claude_bin)
-    full_argv = [*exec_prefix, *_hooks_module_flags(doe_coordinator), "--plugin-dir", doe_coordinator,
+    full_argv = [*exec_prefix, *_plugin_flags(doe_coordinator),
                  *_status_line_flags(doe_coordinator, passthrough_args), *passthrough_args]
 
     # Cross-session peer messaging is gated behind the harness's `ig()` predicate,
@@ -1233,6 +1252,7 @@ def main(argv: list[str]) -> int:
     # Bundles before 2.1.232 return false on Windows BEFORE reading this var, so on
     # an older harness the line is inert rather than wrong.
     os.environ.setdefault("CLAUDE_CODE_HARBOR_KITE", "1")
+    _put_settings_bin_on_path()
 
     # The clone-identity key the http hook transport routes on. DoE's
     # `DR-http-hook-forwarder-fixed-port.md` (C1) selects an exported,

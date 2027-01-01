@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ops.fleet._sweep_receipt import receipt_path
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet.delete_superseded_decisions import (
     _REASON_MAX_ID_FLOOR,
     _handler,
@@ -40,7 +41,7 @@ _GIT_ENV = {
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     # popup-intentional-last-resort — test-only real-git spawn.
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env=_GIT_ENV, timeout=15,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),

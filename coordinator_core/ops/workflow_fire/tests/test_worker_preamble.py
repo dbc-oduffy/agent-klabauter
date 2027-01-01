@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from coordinator_core.codex_runner import workflow as agents
+from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext
 from coordinator_core.ops.workflow_fire import headless_agents
 from coordinator_core.ops.workflow_fire.worker_preamble import PREAMBLE, WORKER_BACKENDS, with_worker_preamble
 
@@ -66,6 +67,7 @@ def spawned(monkeypatch):
         monkeypatch.setattr(module, "_persona", lambda _t: "persona text")
     monkeypatch.setattr(agents, "_family_argv", lambda *a, **kw: [sys.executable])
     monkeypatch.setattr(agents, "shape_codex_child", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "shape_agy_child", lambda *a, **kw: AgyHomeContext("shaped", None, None))
     monkeypatch.setattr(headless_agents, "shape_codex_child", lambda *a, **kw: None)
     return seen
 
@@ -190,7 +192,7 @@ def test_review_runner_reaches_installed_engine_without_python_on_path(tmp_path,
 
     command = worker_preamble.bind_engine_commands("python -m coordinator_core.ops.test_leg_run --help", backend="codex")
     shell_args = ["-NoProfile", "-Command"] if os.name == "nt" else ["-c"]
-    result = subprocess.run([shell, *shell_args, command], cwd=consumer, capture_output=True, text=True, timeout=10)
+    result = subprocess.run([shell, *shell_args, command], cwd=consumer, capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
@@ -221,6 +223,7 @@ def test_bootstrap_child_env_carries_engine_root_but_never_engine_site(tmp_path,
     result = subprocess.run(
         [sys.executable, str(real_root.joinpath(*worker_preamble._RUNNER_REL)), str(root), "--home", str(settings), "probe_env"],
         capture_output=True, text=True, timeout=30, cwd=tmp_path,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert result.returncode == 0, result.stderr
     pythonpath, engine_root, child_path = result.stdout.strip().split("@@")
@@ -493,6 +496,7 @@ def test_module_entry_point_prints_the_gate_block_for_a_declared_repo(tmp_path):
     run = lambda r: subprocess.run(
         [sys.executable, "-m", "coordinator_core.ops.workflow_fire.worker_preamble", "--backend", "codex", "--repo-root", str(r)],
         capture_output=True, text=True, cwd=Path(__file__).resolve().parents[4],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     declared_out, plain_out = run(root), run(undeclared)
     assert declared_out.returncode == 0 and plain_out.returncode == 0, declared_out.stderr + plain_out.stderr

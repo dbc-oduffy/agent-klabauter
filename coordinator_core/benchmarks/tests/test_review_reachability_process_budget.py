@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.review_reachability import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -28,7 +29,7 @@ _BODY = "def helper_{i}(x):\n    return x + {i}\n\n\nclass Thing{i}:\n    value 
 
 
 def _git(repo: Path, *args: str) -> str:
-    res = subprocess.run(
+    res = git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

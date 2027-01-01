@@ -1,4 +1,4 @@
-"""Both engine launch routes grant the same example-retrieval-repo lookups, and no index control."""
+"""Both engine launch routes grant the same project-rag lookups, and no index control."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ import pytest
 
 from coordinator_core.codex_runner import codex_spawn_env, workflow
 from coordinator_core.ops.workflow_fire import fire, headless_agents
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, RAG_DENY_RULES, repo_opts_out
+from coordinator_core.ops.workflow_fire.rag_tools import (
+    CLAUDE_WORKER_RAG_TOOLS, CLAUDE_WORKER_SPLIT_TOOLS, RAG_DENY_RULES, repo_mcp_file_with_rag, repo_opts_out)
 from coordinator_core.ops.workflow_fire.tests.test_headless_agents import _RAG_ENTRY, _seed_user_mcp_servers
 
 _PREFIX = "mcp__project-rag__"
@@ -70,7 +71,7 @@ def test_an_opted_out_repo_gets_no_rag_tool_on_either_route_and_another_repo_doe
 @pytest.mark.parametrize("line,out", [
     ("workflow_project_rag: off", True), ('workflow_project_rag: "off"  # clean room', True),
     ("workflow_project_rag: flase", True), ("workflow_project_rag:", True),
-    ("  workflow_project_rag: off", True), ("workflow_project_rag : off", True), ("Workflow_ExampleRetrievalRepo: off", True),
+    ("  workflow_project_rag: off", True), ("workflow_project_rag : off", True), ("Workflow_Project_Rag: off", True),
     ('"workflow_project_rag": off', True), ("workflow_project_rag = off", True), ("workflow_project_rag", True), ("workflow_project_rag off", True), ("workflow_project_rag_x: off", False),
     ("workflow_project_rag: on", False), ("# workflow_project_rag: off", False), ("x_workflow_project_rag: off", False),
 ])
@@ -105,7 +106,7 @@ def test_a_subfolder_follows_its_checkout_and_no_further(tmp_path) -> None:
     assert repo_opts_out(inner) is False
 
 
-def test_a_repo_level_mcp_config_naming_example_retrieval_repo_refuses_codex_and_agy(tmp_path, monkeypatch) -> None:
+def test_a_repo_level_mcp_config_naming_project_rag_refuses_codex_and_agy(tmp_path, monkeypatch) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
     (repo / ".codex").mkdir()
     config = repo / ".codex" / "config.toml"
@@ -149,7 +150,7 @@ def _codex_worker_config(tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyP
     return tomllib.loads((Path(env["CODEX_HOME"]) / "config.toml").read_text(encoding="utf-8"))
 
 
-def test_a_codex_worker_s_config_loses_only_example_retrieval_repo_in_an_opted_out_repo(tmp_path, monkeypatch) -> None:
+def test_a_codex_worker_s_config_loses_only_project_rag_in_an_opted_out_repo(tmp_path, monkeypatch) -> None:
     out, other = _settings(tmp_path / "out", "workflow_project_rag: off"), _settings(tmp_path / "other", "a: b")
     assert set(_codex_worker_config(tmp_path, other, monkeypatch, _CODEX_CONFIG)["mcp_servers"]) == {
         "project-rag", "context7"}
@@ -166,20 +167,20 @@ def test_opting_out_clears_a_codex_home_seeded_before_it(tmp_path, monkeypatch) 
 
 def test_a_codex_config_that_cannot_be_cleared_refuses_the_launch(tmp_path, monkeypatch) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
-    with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds example-retrieval-repo"):
-        _codex_worker_config(tmp_path, repo, monkeypatch, "[mcp_servers]\nexample_retrieval_repo.url = \"http://127.0.0.1:1/mcp\"\n")
+    with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds project-rag"):
+        _codex_worker_config(tmp_path, repo, monkeypatch, "[mcp_servers]\nproject-rag.url = \"http://127.0.0.1:1/mcp\"\n")
 
 
 @pytest.mark.parametrize("backend", ["grok", "muse"])
 def test_a_backend_that_cannot_be_held_to_it_is_refused(tmp_path, backend) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
-    with pytest.raises(workflow.AgentFailed, match="withholds example-retrieval-repo"):
+    with pytest.raises(workflow.AgentFailed, match="withholds project-rag"):
         workflow.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend=backend)
 
 
 def test_the_headless_route_refuses_muse_too(tmp_path) -> None:
     repo = _settings(tmp_path / "r", "workflow_project_rag: off")
-    with pytest.raises(headless_agents.AgentFailed, match="withholds example-retrieval-repo"):
+    with pytest.raises(headless_agents.AgentFailed, match="withholds project-rag"):
         headless_agents.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend="muse")
 
 
@@ -225,3 +226,50 @@ def test_an_agy_worker_in_an_opted_out_repo_gets_no_mcp_config_or_is_refused(tmp
     with pytest.raises(workflow.AgentFailed, match="agy kept its MCP config"):
         workflow.run_agent("x", {}, repo_root=repo, artifact_dir=repo / "a", backend="agy", parent_session_id="sid")
     assert asked == [True]
+
+
+_SPLIT = ("this-repo", "reference-library", "index-builder")
+
+
+def _granted_servers(argv: list[str]) -> set[str]:
+    start = argv.index("--allowedTools") + 1
+    end = next((i for i in range(start, len(argv)) if argv[i].startswith("--")), len(argv))
+    return {tool.split("__")[1] for tool in argv[start:end] if tool.startswith("mcp__")}
+
+
+def test_no_route_grants_the_build_server_or_a_wildcard(tmp_path, monkeypatch) -> None:
+    assert {t.split("__")[1] for t in CLAUDE_WORKER_SPLIT_TOOLS} == {"this-repo", "reference-library"}
+    assert not [t for t in CLAUDE_WORKER_SPLIT_TOOLS if "*" in t or t.endswith("__check")]
+    assert _granted_servers(fire.build_fire_command("s.mjs", "plugin")) == {
+        "project-rag", "this-repo", "reference-library"}
+
+
+def test_opting_out_denies_every_split_server_on_both_claude_routes(tmp_path, monkeypatch) -> None:
+    out = _settings(tmp_path / "out", "workflow_project_rag: off")
+    for argv in (fire.build_fire_command("s.mjs", "plugin", add_dir=str(out)), _headless_argv(out, monkeypatch),
+                 _runner_launch(out, "claude", monkeypatch)[0]):
+        for name in _SPLIT:
+            assert f"mcp__{name}" in argv and f"mcp__{name.replace('-', '_')}" in argv
+        assert not set(CLAUDE_WORKER_SPLIT_TOOLS) & set(argv)
+
+
+def test_opting_out_clears_the_split_servers_from_a_codex_worker_s_config(tmp_path, monkeypatch) -> None:
+    config = _CODEX_CONFIG + "".join(
+        f'\n[mcp_servers.{name}]\nurl = "http://127.0.0.1:1/mcp"\n\n[mcp_servers.{name}.env]\nA = "1"\n'
+        for name in ("this-repo", '"reference-library"', "index_builder"))
+    out, other = _settings(tmp_path / "out", "workflow_project_rag: off"), _settings(tmp_path / "other", "a: b")
+    assert len(_codex_worker_config(tmp_path, other, monkeypatch, config)["mcp_servers"]) == 5
+    assert set(_codex_worker_config(tmp_path, out, monkeypatch, config)["mcp_servers"]) == {"context7"}
+    for name in _SPLIT:
+        with pytest.raises(codex_spawn_env.SandboxSetupRefused, match="withholds project-rag"):
+            _codex_worker_config(tmp_path, out, monkeypatch, f'[mcp_servers]\n{name}.url = "http://127.0.0.1:1/mcp"\n')
+
+
+@pytest.mark.parametrize("name", [*_SPLIT, "this_repo", "project-rag", "project_rag"])
+def test_a_repo_level_mcp_config_naming_any_code_index_server_is_found(tmp_path, name) -> None:
+    config = tmp_path / ".agents" / "mcp_config.json"
+    config.parent.mkdir()
+    config.write_text('{"mcpServers": {"other": {}}}', encoding="utf-8")
+    assert repo_mcp_file_with_rag(tmp_path) is None
+    config.write_text(f'{{"mcpServers": {{"{name}": {{}}}}}}', encoding="utf-8")
+    assert repo_mcp_file_with_rag(tmp_path) == config

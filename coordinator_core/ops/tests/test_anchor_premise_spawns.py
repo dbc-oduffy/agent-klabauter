@@ -5,6 +5,7 @@ import hashlib
 import pytest
 
 from coordinator_core.ops._anchor_premise import anchor_findings
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -31,7 +32,7 @@ def _repo_with_baseline(tmp_path) -> str:
     import subprocess
 
     def git(*a) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,
+        git_setup.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
@@ -126,7 +127,7 @@ def test_run_baseline_reads_run_base_sha_from_a_committed_review_blocked_halt(tm
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     def git(*a) -> str:
-        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,
+        return git_setup.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True,
                               text=True, creationflags=flags).stdout.strip()
 
     git("init", "-q")

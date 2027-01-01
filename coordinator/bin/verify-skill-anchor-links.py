@@ -10,10 +10,15 @@ COORDINATOR_DOCTRINE_MANIFEST) supplies an alias map so home-relative citations
 such as `~/.claude/CLAUDE.md` become checkable; its ABSENCE is not an error —
 those citations simply stay QUALIFIED rather than resolved.
 
+Scans every `.md` file under the plugin root's `skills/` and `commands/`; there
+is no list of names.
+
 Invoked from `/update-docs` Phase 11h. Exit codes are three distinct outcomes,
 not a clean/dirty pair: 0 = checked, clean; 1 = checked, DEAD anchors found;
-2 = COULD NOT CHECK (manifest present but broken, or plugin root unresolvable).
-A 2 is never a finding about the citations — it means the gate never ran.
+2 = COULD NOT CHECK (manifest present but broken, plugin root unresolvable, a
+file that could not be read, or no citation tested against a heading).
+A 2 is never a finding about the citations — it means the check did not happen
+or was incomplete.
 
 This trampoline's OWN failures are could-not-check conditions and exit 2 on the
 same contract as the op's: engine root unresolvable, and the op module not

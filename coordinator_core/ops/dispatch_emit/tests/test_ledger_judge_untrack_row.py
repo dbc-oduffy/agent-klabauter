@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as tcl
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -38,7 +40,7 @@ title: p
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     ).stdout
@@ -103,7 +105,7 @@ def test_an_omitted_row_credited_through_the_criterion_is_checked_too(repo) -> N
     plan = PLAN.replace("---\n\n## Tasks", "register_claims:\n  rows: [R1]\n---\n\n## Tasks", 1)
     out = rl.judge(
         _ledger(), {"items": [{"id": "criterion", "status": "met", "evidence": "x"}, _MET2]},
-        repo_root=repo, plan_text=plan,
+        repo_root=repo, plan_text=plan, verdict_basis=(datetime.now(timezone.utc), {i.id: rl._row_digest({rl.rr.ROW_TEXT: i.text}) for i in _ledger().items}),
     )
     assert [f["id"] for f in out["failures"]] == ["R1"]
 

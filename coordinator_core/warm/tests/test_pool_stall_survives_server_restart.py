@@ -45,6 +45,7 @@ def _dispatch(ctx, i, out):
     out[i] = ctx._pool_dispatch_untimed(_msg(i), dispatch_key=key)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the journal write stands still; the next result must not wait for it")
 @pytest.mark.parametrize("stalled", [False, True], ids=["journal-healthy", "journal-stalled"])
 def test_a_stalled_journal_write_does_not_stop_the_pool_delivering_the_next_result(tmp_path, monkeypatch, stalled):
     monkeypatch.setattr(server, "_pool_dispatch_worker", _echo_worker)

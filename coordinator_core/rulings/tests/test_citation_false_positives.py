@@ -241,7 +241,7 @@ def test_an_audit_row_pointing_at_the_open_questions_section_is_not_a_deferral(t
 def test_a_bare_open_question_hand_off_still_refuses(tmp_path):
     from coordinator_core.rulings.detect import detect
 
-    for text in ("An open question remains for the PM.", "Open questions: which backend wins."):
+    for text in ("An open question remains for the PM.", "Open questions for the PM: which backend wins."):
         out = detect(text + "\n", [], tmp_path)
         assert out["verdict"] == "refuse", text
         assert out["unnamed_deferrals"], text

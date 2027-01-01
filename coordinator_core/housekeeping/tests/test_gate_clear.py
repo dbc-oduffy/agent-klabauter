@@ -352,6 +352,35 @@ def test_dead_blocker_reason_ambiguous():
     assert dead_blocker_reason(_verdict(["x"], AMBIGUOUS_BLOCKER_STATE)) == "ambiguous"
 
 
+@pytest.mark.parametrize(
+    "line, held_by",
+    [
+        ("gate_notes: somebody decides", ("gate_notes",)),
+        ("blocking_notes: |\n  wait for the answer", ("blocking_notes",)),
+        ("plan_blitz_hold_reason: held", ("plan_blitz_hold_reason",)),
+        ("plan_blitz_hold_reason: held\nplan_blitz_hold_cleared_by: pm", ()),
+        ("gate_notes: null", ()),
+        ("gate_notes: ~\nblocking_notes: []", ()),
+        ('gate_notes: ""', ()),
+    ],
+)
+def test_a_hold_read_from_a_file_keeps_the_gate_shut(tmp_path, line, held_by):
+    from coordinator_core.housekeeping.corpus import LIVE_CORPUS_KEYS
+    from coordinator_core.housekeeping.gate_clear import dead_blocker_reason
+    from coordinator_core.housekeeping.head_scan import scan_keys
+
+    path = tmp_path / "h.md"
+    path.write_text(
+        f"---\ndeployment_state: awaiting_gate\nblocked_by: [b-1]\n{line}\n---\nbody\n", encoding="utf-8"
+    )
+    done = BlockerState(deployment_state="shipped", closed_reason=None, continued_into=None)
+
+    verdict = evaluate_gate_clear(scan_keys(path, LIVE_CORPUS_KEYS), lambda _id: done)
+
+    assert (verdict.clears, verdict.held_by) == (not held_by, held_by)
+    assert dead_blocker_reason(verdict) is None
+
+
 def test_dead_blocker_reason_live_blocker_and_clearing_are_none():
     from coordinator_core.housekeeping.gate_clear import dead_blocker_reason
 

@@ -70,10 +70,13 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.git import run as git_run
 from coordinator_core.ops.fleet import _common
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet._common import Move, archive_and_commit
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -81,7 +84,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
@@ -112,28 +115,17 @@ def _seed_repo_with_plan(tmp_path: Path, name: str) -> tuple[Path, Path, Path]:
     return root, src, dst
 
 
-class _FakeCompletedProc:
+def _fail_all_git_restore(monkeypatch) -> None:
+    real_run_git = git_run.run_git
 
-    def __init__(self, returncode: int, stdout: bytes = b"", stderr: bytes = b"") -> None:
-        self.returncode = returncode
-        self._stdout = stdout
-        self._stderr = stderr
+    def _side_effect(args, **kwargs):
+        if args[0] == "restore":
+            return SimpleNamespace(
+                returncode=128, stdout="", timed_out=False,
+                stderr="fatal: Unable to create '.git/index.lock': File exists.")
+        return real_run_git(args, **kwargs)
 
-    async def communicate(self):
-        return self._stdout, self._stderr
-
-
-def _fail_all_git_restore(monkeypatch):
-    real_create = asyncio.create_subprocess_exec
-
-    async def _side_effect(*args, **kwargs):
-        if len(args) >= 2 and args[0] == "git" and args[1] == "restore":
-            return _FakeCompletedProc(
-                128, b"", b"fatal: Unable to create '.git/index.lock': File exists."
-            )
-        return await real_create(*args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _side_effect)
+    monkeypatch.setattr(git_run, "run_git", _side_effect)
     monkeypatch.setattr(_common, "_INDEX_RETRY_MAX_ATTEMPTS", 2)
     monkeypatch.setattr(_common, "_INDEX_RETRY_INITIAL_SLEEP_S", 0.001)
     monkeypatch.setattr(_common, "_INDEX_RETRY_BACKOFF_CAP_S", 0.001)
@@ -178,22 +170,22 @@ def test_archive_and_commit_resync_success_has_no_residue_key(tmp_path):
     assert status.strip() == "", f"expected a clean tree/index after a successful resync: {status!r}"
 
 
-def _spy_drain(monkeypatch):
+def _spy_drain(monkeypatch) -> list:
     """Route drain_pending_resyncs through a recording runner; returns the argv list."""
     from coordinator_core.ops.fleet import _index_resync_drain as drain
 
     calls: list[list[str]] = []
 
-    async def _spy(argv, *, cwd, env):
+    def _spy(argv, *, cwd, env):
         calls.append(list(argv))
-        return await drain._run_git_once(argv, cwd=cwd, env=env)
+        return drain._run_git_once(argv, cwd=cwd, env=env)
 
-    real = drain.drain_pending_resyncs
+    real = drain.drain_pending_resyncs_sync
 
-    async def _drain(root, *, run_git=_spy):
-        return await real(root, run_git=run_git)
+    def _drain(root, *, run_git=_spy):
+        return real(root, run_git=run_git)
 
-    monkeypatch.setattr(drain, "drain_pending_resyncs", _drain)
+    monkeypatch.setattr(drain, "drain_pending_resyncs_sync", _drain)
     return calls
 
 

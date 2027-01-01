@@ -1,4 +1,4 @@
-"""`hooks.example_retrieval_repo_abort_banner` against the plugin script's recorded answers."""
+"""`hooks.project_rag_abort_banner` against the plugin script's recorded answers."""
 
 from __future__ import annotations
 
@@ -12,39 +12,39 @@ P = "mcp__project-rag__"
 STAMP = "[coordinator] "
 
 MISS_EMPTY = (
-    "example-retrieval-repo returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
+    "project-rag returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
     "EMPTY result ({\"results\": []}). This does NOT abort the task: retry the call once (pass repo=<the "
     "repo's registry key> if it was omitted), then Grep for literal text, and report the fallback to "
-    "example-retrieval-repo as a gap."
+    "project-rag as a gap."
 )
 SEMANTIC_FAILED = (
-    "example-retrieval-repo semantic search is unavailable: mcp__project-rag__project_semantic_search FAILED (boom). "
-    "This does NOT abort the task: use the structural lookups (project_symbol, project_referencers, "
-    "project_symbol_callers, type hierarchy), Grep for literal text, and name the semantic-search gap in "
+    "project-rag semantic search is unavailable: mcp__project-rag__project_semantic_search FAILED (boom). "
+    "This does NOT abort the task: use the structural lookups (symbols, references, "
+    "callers, type hierarchy), Grep for literal text, and name the semantic-search gap in "
     "your report."
 )
 UE_EMPTY = (
-    "EXAMPLE-RETRIEVAL-REPO GAP: example-retrieval-repo returned no data: mcp__project-rag__project_symbol returned an EMPTY "
+    "PROJECT-RAG GAP: project-rag returned no data: mcp__project-rag__project_symbol returned an EMPTY "
     "result.\nCall: mcp__project-rag__project_symbol({\"name\": \"AActorThing\"})\nOutput: []\nThis call "
     "counts as an attempt and does not end your task; the engine alone decides any abort. Cite this exact "
     "call and output in your report as a gap. For an Unreal Engine fact do not answer from memory or "
-    "training data: retry once, use another example-retrieval-repo layer or tool, and mark the claim UNVERIFIED if "
+    "training data: retry once, use another project-rag layer or tool, and mark the claim UNVERIFIED if "
     "none answers. (A MetaHuman lookup needs source=unreal_5.8_plugin; a source=engine miss is a "
     "wrong-source error, retry with the right source.)"
 )
 TIMEOUT_FIRST = (
-    "TIMEOUT UNDER LOAD: example-retrieval-repo is up and loaded but mcp__project-rag__project_symbol timed out "
+    "TIMEOUT UNDER LOAD: project-rag is up and loaded but mcp__project-rag__project_symbol timed out "
     "(stage: graph; source: unknown). This is NOT an outage and NOT warming. Back off 3 seconds and retry "
     "this exact call ONCE: Call: mcp__project-rag__project_symbol({\"name\": \"x\"})\nOutput: "
     "{\"verdict\": \"timeout\", \"stalled_stage\": \"graph\", \"retry_after\": 3}\nIf the retry also times "
-    "out, cite the call and output in your report as a gap and continue with another example-retrieval-repo layer or "
+    "out, cite the call and output in your report as a gap and continue with another project-rag layer or "
     "tool; never answer an Unreal Engine fact from memory or training data."
 )
 TIMEOUT_REPEAT = (
-    "example-retrieval-repo returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
+    "project-rag returned no data for a non-Unreal lookup: mcp__project-rag__project_symbol returned an "
     "EMPTY result ({\"verdict\": \"timeout\", \"stalled_stage\": \"graph\", \"retry_after\": 3}). This does "
     "NOT abort the task: retry the call once (pass repo=<the repo's registry key> if it was omitted), then "
-    "Grep for literal text, and report the fallback to example-retrieval-repo as a gap."
+    "Grep for literal text, and report the fallback to project-rag as a gap."
 )
 TIMEOUT_RESPONSE = {"content": [{"type": "text", "text": json.dumps(
     {"verdict": "timeout", "stalled_stage": "graph", "retry_after": 3})}]}
@@ -170,3 +170,45 @@ def test_session_facts_come_from_the_payload_not_os_environ(env, tmp_path, monke
     _expect(_run(_payload(env, "project_symbol", {"name": "x"}, tool_response={"results": []})), MISS_EMPTY)
     assert not (poison / "settings").exists()
     assert len(_ledger(tmp_path)) == 1
+
+
+def _split(env, tool, tool_input, response="[]"):
+    return _run({**_payload(env, "", tool_input, tool_response=response), "tool_name": tool})
+
+
+def _text(answer):
+    return (answer.get("hookSpecificOutput") or {}).get("additionalContext", "")
+
+
+@pytest.mark.parametrize("tool,tool_input,opening", [
+    ("mcp__this-repo__symbol", {"name": "x"}, "project-rag returned no data for a non-Unreal lookup"),
+    ("mcp__this-repo__relations", {"name": "x", "query": "semantic"}, "project-rag returned no data for a non-Unreal"),
+    ("mcp__this-repo__search", {"query": "q"}, "project-rag semantic search is unavailable"),
+    ("mcp__reference-library__search", {"query": "q", "source": "unreal"}, "project-rag semantic search is unavailable"),
+    ("mcp__reference-library__symbol", {"name": "x", "source": "unreal"}, "PROJECT-RAG GAP"),
+    ("mcp__reference-library__symbol", {"name": "x", "source": "openusd"}, "project-rag returned no data for a non-Unreal"),
+])
+def test_an_empty_answer_from_a_split_lookup_is_named(env, tmp_path, tool, tool_input, opening):
+    text = _text(_split(env, tool, tool_input))
+    assert text.startswith(STAMP + opening) and tool in text
+    assert [r["outcome"] for r in _ledger(tmp_path)] == ["down"]
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp__index-builder__build", "mcp__index-builder__job", "mcp__this-repo__status", "mcp__this-repo__doc_check",
+    "mcp__reference-library__status",
+])
+def test_an_empty_answer_from_a_build_or_status_call_is_no_missing_data(env, tmp_path, tool):
+    assert _split(env, tool, {}) == {}
+    assert [r["outcome"] for r in _ledger(tmp_path)] == ["ok"]
+
+
+def test_a_declared_query_on_the_reference_library_is_recorded(env, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "corpus-first.json").write_text(json.dumps({"v": 1, "bands": ["docs"]}), encoding="utf-8")
+    _run({**_payload(env, "", {"query": "q", "source": "docs_band"}, cwd=str(repo), tool_response={"results": []}),
+          "tool_name": "mcp__reference-library__search"})
+    (row,) = _ledger(tmp_path, "corpus-first-ledger.jsonl")
+    assert (row["tool"], row["declared_band"], row["empty"]) == ("search", True, True)

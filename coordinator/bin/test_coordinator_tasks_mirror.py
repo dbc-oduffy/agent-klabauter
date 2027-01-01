@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 import shutil
 import subprocess
 import sys
@@ -336,18 +337,18 @@ def test_cli_end_to_end(mod, tmp_path: Path) -> None:
         return
     repo = os.path.join(tmp_root, "cli-e2e")
     os.makedirs(repo, exist_ok=True)
-    init = subprocess.run(
+    init = git_setup.run(
         ["git", "init", "-q", repo], capture_output=True, text=True, **no_console_creationflags()
     )
     if init.returncode != 0:
         _pass("skipped (git init unavailable in this sandbox)")
         return
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, "config", "user.email", "test@example.com"],
         capture_output=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, "config", "user.name", "Test"],
         capture_output=True,
         **no_console_creationflags(),
@@ -439,7 +440,7 @@ def test_empty_sid_refuses_rather_than_guessing(tmp_path: Path) -> None:
     print("--- empty-sid: CLI refuses when the whole env ladder is empty")
     repo = tmp_path / "no-sid"
     repo.mkdir()
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], capture_output=True,
+    git_setup.run(["git", "-C", str(repo), "init", "-q"], capture_output=True,
                    **no_console_creationflags())
 
     env = dict(os.environ)

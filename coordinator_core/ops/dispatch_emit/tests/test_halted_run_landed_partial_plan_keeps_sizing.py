@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_close
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -22,7 +23,7 @@ SIZING_TEXT = "status: sized\nplan: docs/plans/p.md\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=str(repo), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -100,3 +101,28 @@ def test_every_row_landed_still_queues_the_close_with_no_incomplete_input(tmp_pa
 def test_a_row_already_coded_in_the_plan_is_not_incomplete(tmp_path):
     _, job = _land(tmp_path, ["C2"], {"C1": "coded", "C2": "open", "C3": "open"})
     assert job["inputs"]["incomplete"] == ["C3"], job
+
+
+@pytest.mark.parametrize("tests_status, incomplete", [("pass", []), ("fail", ["C1"])])
+def test_a_partly_changed_row_the_run_finished_is_not_incomplete(tmp_path, tests_status, incomplete):
+    """One of two declared writes changed: the run's met, passing outcome credits the row; failed tests do not."""
+    _git(tmp_path, "init", "-q")
+    plan = _plan_text({"C1": "open"}).replace("    - src/c1.py\n", "    - src/c1.py\n    - src/keep.py\n")
+    record = f"state/warp/{RID}"
+    review = {"criterion": {"status": "met"}, "tests": {"status": tests_status}}
+    for rel, text in (
+        (PLAN, plan), ("src/c1.py", "base\n"), ("src/keep.py", "base\n"),
+        (f"{record}/manifest.json", json.dumps({"rows": [{"id": "C1"}]})),
+        (f"{record}/run-outcome.json", json.dumps({"inline_review": review})),
+    ):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    _git(tmp_path, "add", "--", PLAN, "src", record)
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    (tmp_path / "src/c1.py").write_text("landed\n", encoding="utf-8")
+    _git(tmp_path, "commit", "-q", "-am", "hand land")
+    sha = _git(tmp_path, "rev-parse", "HEAD")
+
+    evidence = op._close_inputs(tmp_path, PLAN, sha, [sha], RID)
+
+    assert evidence.get("incomplete", []) == incomplete, evidence

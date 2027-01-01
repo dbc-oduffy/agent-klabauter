@@ -14,6 +14,7 @@ from pathlib import Path
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv(queue_append._QUEUE_APPEND_OUTPUT_ROOT_ENV, str(tmp_path))
+    monkeypatch.setattr(queue_append, "_lesson_temp_roots", lambda: [str(tmp_path)])
     monkeypatch.delenv(op_latency.ROUTE_ENV, raising=False)
 
 

@@ -55,7 +55,7 @@ _HOLO_ITEM_10 = (
     "Get-ChildItem control -Name; Get-ChildItem gpu_sidecar -Name; Get-ChildItem docs -Name; "
     "Get-Content pyproject.toml; Get-Content control/server/package.json; "
     "Get-Content docs/reference/architecture.md -TotalCount 130; "
-    "rg -n -i 'SHeaP|example-retrieval-repo-ue-addon-d1' research_notes docs state "
+    "rg -n -i 'SHeaP|project-rag-ue-addon-d1' research_notes docs state "
     "scratch/warp/pipeline-research-20261122T145344-9ab17c -g '*.md' -m 3\""
 )
 _HOLO_ITEM_8 = (

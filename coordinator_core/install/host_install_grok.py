@@ -40,7 +40,7 @@ from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDec
 TRUSTED_FILE = "trusted_folders.toml"
 LOCK_FILE = "trusted_folders.toml.lock"
 
-#: mcp status values (field name mirrors host_install_agy.AgyApply so setup.py consumes both alike).
+#: mcp status values (field name mirrors host_install_agy.AgyApply so a caller consumes both alike).
 MCP_WRITTEN = "written"
 MCP_CURRENT = "current"
 MCP_WOULD_WRITE = "would-write"
@@ -217,7 +217,7 @@ def apply(
     created = False
     try:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o644)
             created = True
         except FileExistsError:
             fd = os.open(lock, os.O_RDWR)
@@ -291,12 +291,13 @@ class PluginApply:
 
 
 def _run_grok(argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, str]:
+    from coordinator_core.install.timeouts import HOST_PLUGIN_CLI_SECS
     from coordinator_core.win_portability import no_console_creationflags
 
     try:
         done = subprocess.run(
             list(argv), env=dict(env), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=90, **no_console_creationflags(),
+            timeout=HOST_PLUGIN_CLI_SECS, **no_console_creationflags(),
         )
     except subprocess.TimeoutExpired:
         return 124, f"{argv[1:3]} timed out"
@@ -437,7 +438,7 @@ def _managed_fault(managed: Path, want: Optional[str]) -> Optional[str]:
 def _managed_lock(managed: Path, wait: float) -> Iterator[None]:
     """Hold the managed copy's rebuild lock; raises OSError when another process keeps it for `wait` seconds."""
     managed.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(managed.with_name(f"{managed.name}.refresh.lock"), os.O_CREAT | os.O_RDWR)
+    fd = os.open(managed.with_name(f"{managed.name}.refresh.lock"), os.O_CREAT | os.O_RDWR, 0o644)
     try:
         deadline = time.monotonic() + wait
         while not _try_lock(fd):

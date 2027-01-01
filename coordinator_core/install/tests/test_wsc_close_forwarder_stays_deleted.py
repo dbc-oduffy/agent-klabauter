@@ -40,11 +40,15 @@ def test_wsc_close_forwarder_and_cmd_sibling_stay_deleted() -> None:
     # value here is that on a checkout-less fleet box this reads the PUBLISHED
     # mirror's `coordinator/bin/`, which is the tree whose forwarder absence
     # actually matters there. The class-less form is gate-blind and would read
-    # a live-tree path that box does not have.
-    agent_klabauter_root, _resolution_class = coordinator_engine_root_with_class()
-    bin_dir = Path(agent_klabauter_root) / "coordinator" / "bin"
+    # a live-tree path that box does not have. A box with no published engine
+    # resolves to None; the checkout this test runs from is read either way.
+    engine_root, _resolution_class = coordinator_engine_root_with_class()
+    bin_dirs = {Path(__file__).resolve().parents[3] / "coordinator" / "bin"}
+    if engine_root is not None:
+        bin_dirs.add(Path(engine_root).resolve() / "coordinator" / "bin")
+    assert all(d.is_dir() for d in bin_dirs), bin_dirs
     resurrected = [
-        str(p) for p in (bin_dir / "wsc-close.py", bin_dir / "wsc-close.cmd") if p.exists()
+        str(d / name) for d in bin_dirs for name in ("wsc-close.py", "wsc-close.cmd") if (d / name).exists()
     ]
     assert not resurrected, (
         "wsc-close.py/.cmd resurrected in coordinator/bin/ without a "

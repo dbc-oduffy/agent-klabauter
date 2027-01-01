@@ -12,12 +12,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import checkpoint_hunks
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import rewrite_input
 from coordinator_core.ipc import dispatch_message
 from coordinator_core.ops.dispatch_emit import adopted_draft
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
-from coordinator_core.ops.dispatch_emit import run_token, stage_wait, terminal_commit
+from coordinator_core.ops.dispatch_emit import hand_edit_record, run_token, stage_wait, terminal_commit
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -28,6 +29,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     record_dir,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -44,7 +46,7 @@ DRAFT_LINE, DECLARED_LINE, COTENANT_LINE = "DRAFT = 1", "DECLARED = 1", "COTENAN
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout
@@ -80,8 +82,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def submitted(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The ask submitted through the `engine_ask.submit` op; its gates answer with an allow naming a script."""
+    from coordinator_core.ops import engine_ask_submit as op
     from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_TOKEN_ENV
 
+    for name in ("COORDINATOR_SESSION_ID", "CODEX_THREAD_ID"):
+        monkeypatch.setenv(name, "sess-1")
+    monkeypatch.delenv(HEADLESS_EM_TOKEN_ENV, raising=False)
+    monkeypatch.setattr(op, "_registered_host", lambda sid: {"session_id": sid, "provider": "codex", "role": "em"})
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("sess-1", "em", {}))
     script = repo / SCRIPT
     script.write_bytes(b"export const meta = {}\n")
@@ -98,7 +106,7 @@ def submitted(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _run_edit(root: Path) -> None:
-    _write(root, DECLARED, f"BASE = 0\n{DECLARED_LINE}\n")
+    journaled_write(root, RUN, DECLARED, f"BASE = 0\n{DECLARED_LINE}\n")
 
 
 def _declare(root: Path, declared: list) -> None:
@@ -114,25 +122,44 @@ def _export(root: Path, check: str) -> int:
 def test_submit_records_only_the_named_draft(submitted: Path) -> None:
     recorded = json.loads((record_dir(submitted, RUN) / "run.json").read_text(encoding="utf-8"))["adopted_draft"]
     assert set(recorded) == {DRAFT}
-    assert adopted_draft.adopted_paths(submitted, RUN) == frozenset({DRAFT})
+    assert adopted_draft.adopted_paths(submitted, RUN) == adopted_draft.unchanged_paths(submitted, RUN) == {DRAFT}
+    _write(submitted, DRAFT, f"BASE = 0\n{DRAFT_LINE}\nLATER = 1\n")
+    assert adopted_draft.unchanged_paths(submitted, RUN) == frozenset()
 
 
-def test_overlay_carries_the_adopted_hunks_and_not_the_cotenant_path(submitted: Path) -> None:
+def _export_delta(root: Path, check: str, monkeypatch: pytest.MonkeyPatch) -> tuple:
+    """`(exit code, paths the export leg treats as the run's own)`; the leg runs on the live worktree."""
+    seen: list = []
+    real = cov.run_in_export
+
+    def spy(root_, run_id, paths, argv, overrides=None, **kw):
+        seen.extend(paths)
+        return real(root_, run_id, paths, argv, overrides, **kw)
+
+    monkeypatch.setattr(cov, "run_in_export", spy)
+    return _export(root, check), set(seen)
+
+
+def test_overlay_carries_the_adopted_hunks_and_not_the_cotenant_path(
+    submitted: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _declare(submitted, [DECLARED])
     _run_edit(submitted)
     check = (
         "import sys;r=lambda p:open(p,encoding='utf-8').read();"
-        f"sys.exit(0 if '{DRAFT_LINE}' in r('{DRAFT}') and '{DECLARED_LINE}' in r('{DECLARED}') "
-        f"and '{COTENANT_LINE}' not in r('{COTENANT}') else 1)"
+        f"sys.exit(0 if '{DRAFT_LINE}' in r('{DRAFT}') and '{DECLARED_LINE}' in r('{DECLARED}') else 1)"
     )
-    assert _export(submitted, check) == 0
+    code, own = _export_delta(submitted, check, monkeypatch)
+    assert code == 0
+    assert {DRAFT, DECLARED} <= own and COTENANT not in own
 
 
-def test_overlay_without_the_adoption_drops_the_draft(repo: Path) -> None:
+def test_overlay_without_the_adoption_drops_the_draft(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _declare(repo, [DECLARED])
     _run_edit(repo)
-    check = f"import sys;sys.exit(0 if '{DRAFT_LINE}' not in open('{DRAFT}',encoding='utf-8').read() else 1)"
-    assert _export(repo, check) == 0
+    code, own = _export_delta(repo, "pass", monkeypatch)
+    assert code == 0
+    assert DECLARED in own and DRAFT not in own
 
 
 def _stage_green_verify(root: Path) -> str:
@@ -163,6 +190,8 @@ def test_checkpoint_and_terminal_commit_land_declared_and_adopted_and_withhold_t
     _blobs, withheld = checkpoint_hunks.checkpoint_own_blobs(root, RUN, list(PATHS), "", why)
     assert withheld == [COTENANT] and why[COTENANT] == checkpoint_hunks.NO_PRINT_REASON, why
 
+    # What the stage does for a draft the ask names (`ask_stage`).
+    hand_edit_record.record_adopted(root, RUN, sorted(adopted_draft.unchanged_paths(root, RUN)))
     monkeypatch.setattr(terminal_commit, "_ship_cited_sizing", lambda *a, **k: {})
     monkeypatch.setattr(terminal_commit, "_ledger_gate", lambda *a, **k: (None, None, []))
     out = terminal_commit._handler(

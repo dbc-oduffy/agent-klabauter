@@ -12,7 +12,7 @@ import pytest
 from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.codex_runner import review
 from coordinator_core.codex_runner import workflow as agents
-from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS
+from coordinator_core.install.project_rag_mcp_timeout import PROJECT_RAG_MCP_TOOL_TIMEOUT_MS
 from coordinator_core.ops.workflow_fire import headless_agents
 from typing import TYPE_CHECKING
 
@@ -312,7 +312,7 @@ def test_claude_alternate_structured_output(tmp_path: Path, monkeypatch: pytest.
     original = agents.subprocess.Popen
     monkeypatch.setattr(agents.shutil, "which", lambda *_a, **_k: "claude")
     def launch(argv, **kwargs) -> Popen[str]:
-        assert argv[:5] == ["claude", "-p", "--output-format", "stream-json", "--verbose"]
+        assert argv[:6] == ["claude", "-p", "--disable-slash-commands", "--output-format", "stream-json", "--verbose"]
         assert "--json-schema" in argv
         return original([sys.executable, str(script)], **kwargs)
     monkeypatch.setattr(agents.subprocess, "Popen", launch)
@@ -376,7 +376,7 @@ def _claude_argv_with_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, o
     return seen[0]
 
 
-def test_empty_mcp_servers_grants_no_example_retrieval_repo_and_loads_no_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_empty_mcp_servers_grants_no_project_rag_and_loads_no_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
     argv = _claude_argv_with_options(tmp_path, monkeypatch, {"mcpServers": []})
     assert "--strict-mcp-config" in argv
@@ -385,7 +385,7 @@ def test_empty_mcp_servers_grants_no_example_retrieval_repo_and_loads_no_server(
     assert not (tmp_path / "agent" / "mcp.json").exists()
 
 
-def test_absent_mcp_servers_still_grants_example_retrieval_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_absent_mcp_servers_still_grants_project_rag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
     argv = _claude_argv_with_options(tmp_path, monkeypatch, {})
     assert "--mcp-config" in argv and "mcp__project-rag__project_symbol" in argv
@@ -483,6 +483,17 @@ def test_default_xs_lane_opts_launch_claude_with_worker_scope(tmp_path: Path, mo
     assert "--strict-mcp-config" in argv
 
 
+def test_a_claude_worker_finds_the_settings_bin_when_the_engine_path_lacks_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings_bin = tmp_path / "settings" / "bin"
+    settings_bin.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_bin.parent))
+    monkeypatch.setenv("PATH", "base")
+    _, env = _scoped_launch(tmp_path, monkeypatch, None)
+    assert env["PATH"].split(os.pathsep)[-2:] == ["base", str(settings_bin)]
+
+
 def test_unresolved_plugin_root_launches_as_before_with_an_advisory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -494,7 +505,7 @@ def test_unresolved_plugin_root_launches_as_before_with_an_advisory(
     assert "worker scope not applied" in caplog.text
 
 
-def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_claude_worker_argv_grants_project_rag_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     argv = _claude_argv(tmp_path, monkeypatch, "claude")
     granted = argv[argv.index("--allowedTools") + 1:]
     assert argv[:5] == ["claude", "-p", "--output-format", "stream-json", "--verbose"]
@@ -509,7 +520,7 @@ def test_claude_worker_loads_only_the_servers_its_grant_names(tmp_path: Path, mo
     config = Path(argv[argv.index("--mcp-config") + 1])
     assert config == (tmp_path / "agent" / "mcp.json").resolve()
     assert json.loads(config.read_text(encoding="utf-8")) == {
-        "mcpServers": {"project-rag": {**_RAG_ENTRY, "timeout": EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS}}}
+        "mcpServers": {"project-rag": {**_RAG_ENTRY, "timeout": PROJECT_RAG_MCP_TOOL_TIMEOUT_MS}}}
     assert argv.index("--mcp-config") > argv.index("--allowedTools") + len(headless_agents.CLAUDE_WORKER_RAG_TOOLS)
 
 
@@ -530,12 +541,19 @@ def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
     assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
 
 
-def test_claude_worker_rag_grant_covers_every_tool_the_prefetch_prompt_names() -> None:
+def test_claude_worker_rag_grant_covers_every_lookup_the_prefetch_prompt_names() -> None:
     from coordinator_core.ops.dispatch_emit import pipeline_compose
 
-    named = set(headless_agents.re.findall(r"project_[a-z_]+", pipeline_compose._RAG_PREFETCH_TASK))
+    prompt = pipeline_compose._RAG_PREFETCH_TASK
     granted = {t.removeprefix("mcp__project-rag__") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS}
-    assert named and named <= granted
+    split = {t.rpartition("__")[2] for t in headless_agents.CLAUDE_WORKER_SPLIT_TOOLS}
+    for lookup, tool, split_tool in (
+        ("semantic search", "project_semantic_search", "search"),
+        ("symbol lookups", "project_symbol", "symbol"),
+        ("folder outlines", "project_subsystem_profile", "outline"),
+    ):
+        assert lookup in prompt and tool in granted and split_tool in split
+    assert set(headless_agents.re.findall(r"project_[a-z_]+", prompt)) <= granted
     assert {"project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
             "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol"} <= granted
 
@@ -1361,6 +1379,18 @@ def test_clamp_max_length_truncates_over_long_capped_strings() -> None:
     assert len(clamped["tldr"]["decisions"][0]["anchor"]) == 240 and clamped["tldr"]["decisions"][0]["anchor"].endswith("...")
     assert clamped["tldr"]["decisions"][1] == {"item": "short", "anchor": "kept"}
     assert headless_agents.clamp_max_length({"n": 5}, {"type": "object", "properties": {"n": {"type": "integer"}}}) == {"n": 5}
+
+
+@pytest.mark.parametrize("schema, given, read", [
+    ({"type": "integer", "minimum": 0}, "None", 0),
+    ({"type": "integer", "minimum": 0}, "several", "several"),
+    ({"type": "integer"}, "none", "none"),
+    ({"type": "integer", "minimum": 1}, "none", "none"),
+    ({"type": "string"}, "none", "none"),
+])
+def test_none_is_zero_only_where_the_schema_asks_for_a_tally(schema, given, read) -> None:
+    counts = {"type": "object", "additionalProperties": schema}
+    assert headless_agents.clamp_max_length({"rules": given}, counts) == {"rules": read}
 
 
 def test_clamp_max_length_coerces_string_decisions_and_caps_max_items_for_return_tldr() -> None:

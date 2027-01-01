@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet import _memo_push_pending
 from coordinator_core.ops.fleet._memo_anchor import anchor_names
 from coordinator_core.ops.fleet.memo_send import _memo_send
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, check=True, **no_console_creationflags()
     )
 
@@ -71,7 +72,7 @@ def _make_claude_home(tmp_path: Path, receiver_repos: dict[str, Path]) -> Path:
     return claude_home
 
 
-def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em", cc: str | None = None) -> Path:
+def _write_draft(sender_repo: Path, topic: str, *, to: str = "project-rag-em", cc: str | None = None) -> Path:
     outbox = sender_repo / "state" / "memo-outbox"
     outbox.mkdir(parents=True, exist_ok=True)
     draft_path = outbox / f"{topic}.md"
@@ -163,7 +164,7 @@ class TestSendDeliversLocallyWhateverBoxTheEmIsOn:
         )
         _live_on_another_box(home, "cockpit-em-far", cc_repo)
         _live_on_another_box(home, "rag-em-far", to_repo)
-        _write_draft(sender, "far-cc", to="example-retrieval-repo-em", cc="example-cockpit-repo-em")
+        _write_draft(sender, "far-cc", to="project-rag-em", cc="example-cockpit-repo-em")
 
         result = _memo_send({"dry_run": False, "topic": "far-cc"}, repo_root=sender)
 

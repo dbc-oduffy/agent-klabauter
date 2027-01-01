@@ -195,6 +195,14 @@
       "undeclared_required": []
     },
     {
+      "module": "coordinator_core/baton_assemble/apply.py",
+      "directive_id": "",
+      "cli": "session-claim-cli",
+      "unresolved": true,
+      "unaccepted": [],
+      "undeclared_required": []
+    },
+    {
       "module": "coordinator_core/ceremony_common/tail.py",
       "directive_id": "",
       "cli": "coordinator-ceremony-hook",
@@ -246,6 +254,14 @@
       "module": "coordinator_core/consolidate_assemble/__init__.py",
       "directive_id": "d-worktree-prune",
       "cli": "worktree-prune",
+      "unresolved": true,
+      "unaccepted": [],
+      "undeclared_required": []
+    },
+    {
+      "module": "coordinator_core/consolidate_assemble/render.py",
+      "directive_id": "",
+      "cli": "",
       "unresolved": true,
       "unaccepted": [],
       "undeclared_required": []

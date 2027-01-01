@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_write_set as rws
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops import warp_run_deliverable
 from coordinator_core.session import claim_index, liveness
@@ -164,7 +165,7 @@ def test_missing_manifest_is_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def _git(tmp_path, *args) -> None:
-    subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True,
+    git_setup.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

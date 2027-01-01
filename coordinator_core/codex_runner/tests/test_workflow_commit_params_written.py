@@ -30,7 +30,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def spawn(argv, prompt, *, env, repo_root, stdout, stderr, **_kw) -> "Popen[bytes]":
         existed_at_spawn.append(chan.params_path(repo_root, _RUN_ID).exists())
-        child = subprocess.Popen([sys.executable, str(script)], env=env, stdout=stdout, stderr=stderr, cwd=repo_root)
+        child = subprocess.Popen([sys.executable, str(script)], env=env, stdout=stdout, stderr=stderr, cwd=repo_root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 

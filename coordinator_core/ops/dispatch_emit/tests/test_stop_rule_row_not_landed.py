@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ _LINE = f"{STOP_RULE_TRAILER}: L7"
 
 def test_plan_route_committer_writes_the_stop_rule_line():
     script = _GOLDEN.read_text(encoding="utf-8")
-    assert "const stopped = done.filter((i) => _stoppedBy.includes(i));" in script
+    assert re.search(r"const stopped = done\.filter\(\(i\) => _\w+\.includes\(i\)\);", script)
     assert f"'\\n{STOP_RULE_TRAILER}: ' + stopped.join(', ')" in script
 
 

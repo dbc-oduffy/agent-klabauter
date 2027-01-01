@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -18,7 +19,7 @@ SCRIPT = "scratch/warp/run1.workflow.mjs"
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags()
     )
     d = tmp_path / "scratch" / "warp"

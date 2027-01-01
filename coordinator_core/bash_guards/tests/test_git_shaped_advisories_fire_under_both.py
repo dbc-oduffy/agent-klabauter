@@ -2,16 +2,13 @@
 Bucket B): the ADVISORY_REWRITE-band entries widened from
 ``matchers=("Bash",)`` to ``matchers=COMMAND_TOOL_NAMES`` in this chunk and
 still live -- ``validate-commit``, ``reap-stale-git-lock``,
-``git-no-optional-locks``, ``block-dev-repo-sentinel-removal-advisory``.
-(A fifth such entry was deleted -- see
+``git-no-optional-locks``.
+(The indirect dev-repo advisory retired under R6. An earlier entry was deleted too -- see
 docs/plans/2026-08-21-the-advisory-band-gets-smaller-cheaper-and-honest.md
 C5 -- and its own dialect-parity test class along with it.)
 
-None of these four guards' own detection bodies read ``tool_name`` (three
-match a foreign binary's argv/text spelled identically under both dialects;
-the fourth, ``block-dev-repo-sentinel-removal-advisory``, was ALREADY fully
-dialect-aware via ``dialect_from_tool_name`` before this chunk -- see that
-entry's own registration comment in ``dispatch.py``). The only thing this
+All three match a foreign binary's argv/text spelled identically under
+both dialects. The only thing this
 chunk's widening changes is whether the chain-entry ``matchers`` gate lets a
 ``PowerShell``-tagged payload reach the guard's ``fn`` at all -- so every
 test below builds the LIVE chain via ``dispatch._build_guard_chain`` (same

@@ -1,7 +1,7 @@
 """ASSERTION and EXECUTION legs for distill.scope's `run_git` site in the composition gate
 (`_LEGITIMIZED_SITES`, keyed `"distill.scope"`, in test_no_uncounted_spawn_on_budgeted_path.py).
 
-The site is `run_watermark.changed_since`'s git fallback: with a watermark and no example-retrieval-repo
+The site is `run_watermark.changed_since`'s git fallback: with a watermark and no project-rag
 doc_files view, it issues exactly ONE `git diff --name-only` per run, never one per file.
 The counter patches `subprocess.Popen` itself (seam-independent), so a hidden extra spawn shows.
 """
@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from coordinator_core import run_watermark
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from pathlib import Path
 
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def _repo(tmp_path) -> str:
     def git(*a) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+        git_setup.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     git("init", "-q")
     git("config", "user.email", "t@t")
     git("config", "user.name", "t")
@@ -28,7 +29,7 @@ def _repo(tmp_path) -> str:
     (tmp_path / "docs" / "a.md").write_text("a\n")
     git("add", ".")
     git("commit", "-qm", "base")
-    base = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    base = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     for name in ("b.md", "c.md", "d.md"):
         (tmp_path / "docs" / name).write_text(name)
     git("add", ".")

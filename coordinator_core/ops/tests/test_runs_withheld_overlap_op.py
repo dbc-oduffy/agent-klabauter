@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.authz.classification import OP_CLASSIFICATION, OpClass
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
 from coordinator_core.git import run as git_run
@@ -26,7 +27,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -318,7 +319,8 @@ def test_stale_rerun_of_this_cadence_test_file_runs_it_by_name(rerun_repo: Path,
     monkeypatch.setattr(test_leg_run, "_run_once", observe)
     out = ledger_stale_rerun.rerun_stale_tests(repo, run_dir, run_id, [rel])
     assert out["green"] is True and out["tests_run"] == 2, (out, calls)
-    assert len(calls) == 1 and calls[0][1]["touched"] == [rel] and calls[0][2]["tests_run"] == 2
+    assert len(calls) == 1 and calls[0][0] == [] and calls[0][1]["touched"] == [rel], calls
+    assert calls[0][2]["tests_run"] == 2
     record = json.loads((run_dir / STALE_RERUN_RECORD_NAME).read_text(encoding="utf-8"))
     assert "peer_edits" not in record
     edited_at = datetime.fromtimestamp((repo / rel).stat().st_mtime, tz=timezone.utc)

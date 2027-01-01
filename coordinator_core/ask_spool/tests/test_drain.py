@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, record
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -537,7 +538,7 @@ def _live_refire(root, run_id, sizing=SIZING, live=True):
 
     from coordinator_core.ops.dispatch_emit import run_token
 
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _write_submission(root, run_id, session_id="other", tool_use_id="zz", sizing_rel=sizing)
     old = time.time() - 6 * 3600
     os.utime(root / "scratch" / "warp" / run_id, (old, old))
@@ -877,7 +878,7 @@ def _token_of_ask(root, run_id, text, session="sess1", minted_at=None):
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / "scratch" / "warp" / run_id).mkdir(parents=True, exist_ok=True)
     run_token.mint(
         root, run_id, f"scratch/warp/{run_id}.workflow.mjs", session_id=session, marker=True,
@@ -1613,8 +1614,12 @@ def test_a_run_minted_but_never_emitted_is_re_emitted_from_its_deferred_params_t
 
 
 def test_the_default_re_emit_runs_the_real_emit_on_the_spilled_params_without_an_import_error(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     run_id, rd = _never_emitted(tmp_path)
+    write_run_stage_at(rd, "minted", now="2026-12-01T20:00:00Z")
+    os.utime(rd, (_REEMIT_NOW - 1000, _REEMIT_NOW - 1000))
     fire = _Fire()
 
     counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire)
@@ -1625,6 +1630,48 @@ def test_the_default_re_emit_runs_the_real_emit_on_the_spilled_params_without_an
     assert fire.calls == [run_id]
     assert counts["refired"] == 1 and counts["closed"] == 0
     assert _reemit_notices(tmp_path) == ["reemitted", "refired"]
+    os.utime(rd, (_REEMIT_NOW - 1000, _REEMIT_NOW - 1000))
+    drain.run(str(tmp_path), now=_REEMIT_NOW + 1, fire=fire)
+    assert fire.calls == [run_id]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_re_emit_cannot_erase_a_concurrent_owner_start(tmp_path, failed):
+    from coordinator_core.ops.dispatch_emit import ask_contract, handoff_start
+
+    run_id, rd = _never_emitted(tmp_path)
+    _write_submission(tmp_path, run_id, session_id=_REEMIT_OWNER)
+    fire = _Fire()
+
+    def owner_starts(root, params):
+        result = _Reemit(root, run_id)(root, params)
+        with ask_contract.run_stage_section(rd):
+            handoff_start.record_owner(root, run_id, _REEMIT_OWNER)
+        assert handoff_start.recovery(rd)["starting"] == "owner"
+        if failed:
+            raise RuntimeError("late failure")
+        return result
+
+    drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=owner_starts)
+    assert not fire.calls
+    assert handoff_start.recovery(rd)["starting"] == "owner"
+
+
+def test_re_emit_does_not_assume_a_new_owner_is_the_same_run(tmp_path):
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    run_id, rd = _never_emitted(tmp_path)
+    fire = _Fire()
+
+    def change_owner(root, params):
+        result = _Reemit(root, run_id)(root, params)
+        path = rd / ask_contract.RUN_STAGE_FILE
+        stage = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**stage, "session_id": "different"}), encoding="utf-8")
+        return result
+
+    drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=change_owner)
+    assert not fire.calls
 
 
 def test_a_re_emit_still_in_flight_is_retried_next_drain_and_never_closed_or_fired(tmp_path):

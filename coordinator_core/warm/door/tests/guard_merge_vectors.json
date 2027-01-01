@@ -119,5 +119,32 @@
       {"code": 0, "stdout": "[1]", "stderr": ""}
     ],
     "expected": {"code": 0, "stdout": "{\"decision\":\"block\"} trailing\n[1]", "stderr": ""}
+  },
+  {
+    "name": "a refusal in another code page refuses",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout_b64": "eyJkZWNpc2lvbiI6ImJsb2NrIiwicmVhc29uIjoiZvxyIG5pY2h0cyJ9", "stderr": ""},
+      {"code": 0, "stdout": "{}", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"decision\":\"block\",\"reason\":\"f�r nichts\"}\n", "stderr": ""}
+  },
+  {
+    "name": "a refusal in another code page refuses after an empty answer",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout": "{}", "stderr": ""},
+      {"code": 0, "stdout_b64": "eyJkZWNpc2lvbiI6ImJsb2NrIiwicmVhc29uIjoiZvxyIG5pY2h0cyJ9", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"decision\":\"block\",\"reason\":\"f�r nichts\"}\n", "stderr": ""}
+  },
+  {
+    "name": "broken UTF-8 is replaced as Python does",
+    "event": "PreToolUse",
+    "parts": [
+      {"code": 0, "stdout_b64": "eyJyZWFzb24iOiLigiDwn5gg4IAg7aCAIPSQgCDDIP/AgCDwnyJ9", "stderr": ""},
+      {"code": 0, "stdout": "{}", "stderr": ""}
+    ],
+    "expected": {"code": 0, "stdout": "{\"reason\":\"� � �� ��� ��� � ��� �\"}\n", "stderr": ""}
   }
 ]

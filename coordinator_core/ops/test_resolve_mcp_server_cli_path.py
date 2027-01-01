@@ -21,7 +21,7 @@ def test_resolves_cli_path_and_project_root(tmp_path: Path) -> None:
         {
             "project-rag": {
                 "command": "python3",
-                "args": ["-u", "/opt/example-retrieval-repo/server.py", "/repos/myproject"],
+                "args": ["-u", "/opt/project-rag/server.py", "/repos/myproject"],
             }
         },
     )
@@ -29,7 +29,7 @@ def test_resolves_cli_path_and_project_root(tmp_path: Path) -> None:
     result = resolve_cli_path_and_root(path, "project-rag")
 
     assert result == {
-        "cli_path": "/opt/example-retrieval-repo/server.py",
+        "cli_path": "/opt/project-rag/server.py",
         "project_root": "/repos/myproject",
     }
 

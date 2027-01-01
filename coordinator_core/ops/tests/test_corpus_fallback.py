@@ -12,7 +12,7 @@ from coordinator_core.ops.corpus_fallback import RULE, fallback_refusal
         "corpus ECONNREFUSED -- go ahead and do an engine-source read for the refire",
         "The corpus is down; read the engine source directly.",
         "rag drops again, so fall back to reading source",
-        "example-retrieval-repo unavailable: grep the engine source instead.",
+        "Project-RAG unavailable: grep the engine source instead.",
     ],
 )
 def test_refuses_fallback_instruction(text):

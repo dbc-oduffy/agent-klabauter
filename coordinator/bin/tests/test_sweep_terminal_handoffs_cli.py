@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 # Spawns real `git` processes (the fixture repo) and a fresh interpreter for
 # the import-graph probe; runs at cadence gates, not per-commit.
@@ -68,19 +69,19 @@ def _init_repo(root: Path) -> Path:
         ["config", "user.email", "t@t"],
         ["config", "user.name", "t"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", *argv], cwd=str(root), check=True,
             capture_output=True, text=True, env=_GIT_ENV, timeout=15,
             **no_console_creationflags(),
         )
     (root / "state" / "handoffs").mkdir(parents=True, exist_ok=True)
     (root / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "-A"], cwd=str(root), check=True,
         capture_output=True, text=True, env=_GIT_ENV, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "seed"], cwd=str(root), check=True,
         capture_output=True, text=True, env=_GIT_ENV, timeout=15,
         **no_console_creationflags(),
@@ -291,12 +292,12 @@ class TestDryRunCensus:
             (repo / "state" / "handoffs" / "2026-01-01_census-fixture.md").write_text(
                 _TERMINAL_HANDOFF, encoding="utf-8"
             )
-            subprocess.run(
+            git_setup.run(
                 ["git", "add", "-A"], cwd=str(repo), check=True,
                 capture_output=True, text=True, env=_GIT_ENV, timeout=15,
                 **no_console_creationflags(),
             )
-            subprocess.run(
+            git_setup.run(
                 ["git", "commit", "-q", "-m", "seed handoff"], cwd=str(repo), check=True,
                 capture_output=True, text=True, env=_GIT_ENV, timeout=15,
                 **no_console_creationflags(),

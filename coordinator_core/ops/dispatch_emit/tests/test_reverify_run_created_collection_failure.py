@@ -43,7 +43,8 @@ def test_a_run_created_test_absent_at_the_candidate_reaches_the_mirror_and_runs(
     out = cov.verify(root, RUN, head, [GOOD], touched=[GOOD])
 
     assert out.verdict == "green", out
-    assert "1 passed" in out.detail and GOOD in out.detail
+    assert "1 passed" in out.detail and out.seeds == (GOOD,)
+    assert any(GOOD in a for a in out.argv), out.argv
 
 
 def test_a_path_head_holds_is_never_named_even_when_in_the_write_set(tmp_path):

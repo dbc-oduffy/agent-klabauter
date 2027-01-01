@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -49,7 +51,9 @@ def _fleet_stub(monkeypatch, value):
     """Stubs the fleet record and installs the resolver the CLI entry
     (`coordinator/bin/sizing-assemble.py`) installs, since the engine itself
     never reads the record. `resolve_mode` calls its own bound
-    `read_fleet_mode`, so both names are patched."""
+    `read_fleet_mode`, so both names are patched. `lib` is importable only from
+    `coordinator/bin`, where the real command runs."""
+    monkeypatch.setitem(sys.modules, "lib", ModuleType("lib"))
     fn = lambda: value if value is not None else {}
     monkeypatch.setattr(fleet_mode_module, "read_fleet_mode", fn)
     monkeypatch.setattr(mode_resolution_module, "read_fleet_mode", fn)

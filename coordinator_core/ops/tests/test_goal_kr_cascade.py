@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.goal_kr_cascade import discharge_goal_kr
+from coordinator_core.testing import git_setup
 
 # _goal runs a real git init; needs a real process.
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -42,7 +43,7 @@ def _plan(tmp_path: Path, derived_from: str) -> Path:
 
 
 def _goal(tmp_path: Path) -> Path:
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=tmp_path, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

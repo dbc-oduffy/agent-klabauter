@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL
@@ -71,7 +72,7 @@ def test_a_revise_added_row_is_read_as_late_for_dispatch(repo, monkeypatch) -> N
         "deliverable_id": "dlv-xs-abc123",
     }
     (repo / SIZING_REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
     rl.start(repo, "ra1")
     rl.bind(repo, "ra1", SIZING_REL)
     before = rl.late_rows(repo, "ra1", served=[])

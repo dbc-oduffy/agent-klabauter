@@ -216,11 +216,11 @@ class TestRegistryHomeHonorsMachineLocalImpl:
         monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
 
         impl_script = self._make_mocked_settings_home(
-            tmp_path, 'schema = 1\n"repos.project_rag" = "/abs/path/to/example-retrieval-repo"\n'
+            tmp_path, 'schema = 1\n"repos.project_rag" = "/abs/path/to/project-rag"\n'
         )
         monkeypatch.setenv("MACHINE_LOCAL_IMPL", str(impl_script))
 
-        assert read_registry_repos() == {"repos.project_rag": "/abs/path/to/example-retrieval-repo"}
+        assert read_registry_repos() == {"repos.project_rag": "/abs/path/to/project-rag"}
 
     def test_read_publish_mirrors_honors_machine_local_impl_override(self, tmp_path, monkeypatch):
         unrelated_home = tmp_path / "unrelated-claude-home"
@@ -436,7 +436,7 @@ class TestSuggestNearestReceiver:
     def test_agent_klabauter_em_suggests_agent_klabauter_em(self):
         all_repos = {
             "repos.agent_klabauter": "/abs/path/to/agent-klabauter",
-            "repos.project_rag": "/abs/path/to/example-retrieval-repo",
+            "repos.project_rag": "/abs/path/to/project-rag",
         }
 
         suggestion = suggest_nearest_receiver("agent-klabauter-em", all_repos)
@@ -447,7 +447,7 @@ class TestSuggestNearestReceiver:
         assert suggest_nearest_receiver("anything-em", {}) is None
 
     def test_wildly_unrelated_id_returns_none(self):
-        all_repos = {"repos.project_rag": "/abs/path/to/example-retrieval-repo"}
+        all_repos = {"repos.project_rag": "/abs/path/to/project-rag"}
 
         suggestion = suggest_nearest_receiver("xyz-completely-unrelated-zzz", all_repos)
 
@@ -549,7 +549,7 @@ class TestCanonicalReceiverId:
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
         self._make_manifest(tmp_path, claude_home, central_ids=[_DOE_EM])
 
-        assert canonical_receiver_id("example-retrieval-repo-em") == "example-retrieval-repo-em"
+        assert canonical_receiver_id("project-rag-em") == "project-rag-em"
 
     def test_manifest_absent_is_passthrough_noop(self, tmp_path, monkeypatch):
         missing_home = tmp_path / "no-content-root-home"
@@ -557,7 +557,7 @@ class TestCanonicalReceiverId:
         monkeypatch.setenv("CLAUDE_HOME", str(missing_home))
 
         assert canonical_receiver_id("claude-central-em") == "claude-central-em"
-        assert canonical_receiver_id("  Example-Retrieval-Repo-EM  ") == "example-retrieval-repo-em"
+        assert canonical_receiver_id("  Project-Rag-EM  ") == "project-rag-em"
 
     def test_ambiguous_central_ids_raises(self, tmp_path, monkeypatch):
         claude_home = _make_claude_home(
@@ -822,23 +822,38 @@ class TestPublishMirrorReroute:
         assert mirror_source_owner("gadget-em", tmp_path / "gadget") is None
         assert mirror_source_owner("gadget-em") is None
 
-    def test_depersonalized_module_still_derives_the_source_not_the_mirror(self):
-        # external-constraint: the codename seed is source-only and never published; the mirror skips.
-        CODENAME_TO_PLACEHOLDER = pytest.importorskip(
-            "coordinator_core.percolate.codename_provenance_seed"
-        ).CODENAME_TO_PLACEHOLDER
+    def test_published_text_has_no_source_name_and_never_reroutes_to_a_mirror(self, tmp_path):
+        # external-constraint: the publish engine and store are source-only; the mirror skips.
+        engine = pytest.importorskip("coordinator_core.percolate.engine")
+        store = pytest.importorskip("coordinator_core.percolate.store")
         import coordinator_core.ops.fleet._memo_resolver as module
 
-        src = Path(module.__file__).read_text(encoding="utf-8")
-        for key in sorted(CODENAME_TO_PLACEHOLDER, key=len, reverse=True):
-            src = src.replace(key, CODENAME_TO_PLACEHOLDER[key])
-        namespace = {"__name__": "coordinator_core.ops.fleet._memo_resolver_depersonalized"}
-        exec(compile(src, "_memo_resolver_depersonalized.py", "exec"), namespace)
-
-        assert namespace["mirror_source_owner"]("agent-klabauter-em") == mirror_source_owner(
-            "agent-klabauter-em"
+        source_path = Path(module.__file__)
+        repo_root = source_path.parents[3]
+        store_path = repo_root / "setup" / "percolate-hooks" / "percolate-store.yaml"
+        if not store_path.is_file():
+            pytest.skip("publish store is source-only")
+        params = engine._resolve_transform_params(
+            store.resolve_target(store.load_store(store_path), "agent-klabauter")
         )
-        assert namespace["mirror_source_owner"]("agent-klabauter-em") != "agent-klabauter-em"
+        source = source_path.read_text(encoding="utf-8")
+        published = engine._apply_content_transforms(
+            source, params, source_path.relative_to(repo_root).as_posix()
+        )
+        namespace = {
+            "__name__": "coordinator_core.ops.fleet._memo_resolver_published",
+            "__file__": str(source_path),
+        }
+        exec(compile(published, "_memo_resolver_published.py", "exec"), namespace)
+
+        assert mirror_source_owner("agent-klabauter-em") == "agent-klabauter-em"
+        assert "agent-klabauter" not in published.lower()
+        for receiver, path in (
+            ("agent-klabauter-em", None),
+            ("klabauter-em", None),
+            ("anything-em", tmp_path / "agent-klabauter"),
+        ):
+            assert namespace["mirror_source_owner"](receiver, path) is None
 
     def test_owned_klabauter_mirror_and_its_owner_both_resolve_to_agent_klabauter(self, tmp_path, monkeypatch):
         mirror = tmp_path / "agent-klabauter"
@@ -924,7 +939,7 @@ class TestReceiverCheckoutDefect:
         repo.mkdir()
         (repo / ".git").mkdir()
         assert receiver_checkout_defect(repo) is None
-        assert undeliverable_checkout_refusal("example-retrieval-repo-em", repo) is None
+        assert undeliverable_checkout_refusal("project-rag-em", repo) is None
 
     def test_flat_plugin_manifest_marker_is_publish_mirror(self, tmp_path):
         repo = tmp_path / "coordinator-claude"
@@ -970,7 +985,7 @@ class TestExplicitGitRepoReceiver:
     def test_em_id_is_never_read_as_a_path(self):
         from coordinator_core.ops.fleet._memo_resolver import explicit_git_repo_path
 
-        assert explicit_git_repo_path("example-retrieval-repo-em") is None
+        assert explicit_git_repo_path("project-rag-em") is None
 
 
 class TestUnregisteredSelfIdentityIsItsOwnLowercaseName:

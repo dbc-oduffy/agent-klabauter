@@ -54,6 +54,12 @@ def _resolved_base(base: str) -> Optional[Path]:
         return None
 
 
+def _maybe_junction(path: Path) -> bool:
+    """True for a junction. Before Python 3.12 nothing in `os.path` can tell, so Windows answers True and takes the full resolve."""
+    isjunction = getattr(os.path, "isjunction", None)
+    return os.name == "nt" if isjunction is None else isjunction(path)
+
+
 def _contained_child(base: Path, segment: str) -> Optional[Path]:
     """`contained_path(base / segment, [base])` for a `safe_id` segment, with `base` resolved once per process: a plain
     child of a resolved base is contained by construction, so only a link at the child takes the full resolve.
@@ -63,15 +69,16 @@ def _contained_child(base: Path, segment: str) -> Optional[Path]:
         return contained_path(base / segment, [base])
     child = resolved / segment
     try:
-        if child.is_symlink() or child.is_junction():
+        if child.is_symlink() or _maybe_junction(child):
             return contained_path(base / segment, [base])
     except OSError:
         return None
     return child
 
 
-def _record_dir(repo_root: Path, run_id: str) -> Path:
-    """`ask_contract.record_dir` without its per-call memo; raises ValueError on an unsafe run id or an escape."""
+def _record_dir(repo_root: Path, run_id: str, *, state_present: bool = False) -> Path:
+    """`ask_contract.record_dir` without its per-call memo; raises ValueError on an unsafe run id or an escape.
+    `state_present`: the caller has seen the state directory, so its stat is skipped."""
     if not isinstance(run_id, str) or not safe_id(run_id):
         raise ValueError(f"run_id {run_id!r} is not a single safe path segment")
     root = Path(repo_root)
@@ -79,7 +86,7 @@ def _record_dir(repo_root: Path, run_id: str) -> Path:
     if state is None:
         raise ValueError(f"record dir for {run_id!r} escapes {RECORD_DIR_ROOT}")
     # A measurement can create the state directory while the active run still lives in scratch.
-    if state.is_dir() and (not (state / MEASURED_REV_RECORD).is_file()
+    if (state_present or state.is_dir()) and (not (state / MEASURED_REV_RECORD).is_file()
                            or any((state / name).is_file() for name in RUN_RECORD_FILES)):
         return state
     scratch = _contained_child(root / RUN_DIR_ROOT, run_id)

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_rows
+from coordinator_core.testing import git_setup
 from coordinator_core.backlog_grind_assemble.tests.test_grind_rows import _write_profile
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
@@ -36,7 +37,7 @@ EVIDENCE = f"state/queue-grind/{PROFILE}/evidence/{RUN}/{ROW}.done.md"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

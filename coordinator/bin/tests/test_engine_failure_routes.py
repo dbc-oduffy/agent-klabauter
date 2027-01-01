@@ -123,7 +123,7 @@ def assert_four_parts(text: str, *, tool_hint: str) -> list:
     assert tool_hint in what and "did not run" in what, what
     assert "because the coordinator engine was not found" in what, what
     assert effect == "The work did not run.", effect
-    assert "setup.py" in action, action
+    assert "agent-klabauter install" in action, action
     assert detail == "Detail: " + EF.LOG_NAME, detail
     for fragment in _RAW_FRAGMENTS:
         assert fragment not in text, (fragment, text)

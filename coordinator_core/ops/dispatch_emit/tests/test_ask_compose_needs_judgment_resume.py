@@ -36,8 +36,10 @@ def test_pull_halt_carries_plan_rulings_and_rule_and_refire() -> None:
     start = script.index("else if (_pullPlan && !_halted.next_action)")
     clause = script[start : script.index("\n", start)]
     assert "plan: _pullPlan, rulings: _pullRulings, blocking_findings: _pullBlocking" in clause
-    assert "kind: 'rule_and_refire'" in clause
-    assert "revise:" in clause and "refire:" in clause
+    assert "_ruleNext(_pullPlan, _pullRulings)" in clause
+    rule = script[script.index("const _ruleNext = ") :].splitlines()[0]
+    assert "kind: 'rule_and_refire'" in rule
+    assert "revise:" in rule and "refire:" in rule
 
 
 def test_revise_leg_returns_the_readiness_judgment_fields() -> None:

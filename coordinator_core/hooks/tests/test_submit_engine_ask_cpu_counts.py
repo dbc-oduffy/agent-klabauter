@@ -67,4 +67,6 @@ def test_a_changed_plan_text_runs_the_ruling_detector_again(submits: list[dict])
 def test_the_second_submit_lists_none_of_the_directories_it_has_a_pointer_for(submits: list[dict]) -> None:
     second = submits[1]
     callers = [line for line in second["listing_callers"] if line.split(" <- ")[0] in probe.FORBIDDEN_LISTINGS]
-    assert second["forbidden_listings"] == 0, f"{second['forbidden_listings']} listings: {callers}"
+    # The one allowed listing: an undated record name is looked for in each month folder (5cf83a48692).
+    assert callers == ["state/sizings <- output_tree_layout._month_dirs x1"], callers
+    assert second["forbidden_listings"] == 1, f"{second['forbidden_listings']} listings: {callers}"

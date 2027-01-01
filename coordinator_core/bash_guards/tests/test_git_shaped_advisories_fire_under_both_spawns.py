@@ -5,6 +5,7 @@ import time
 import pytest
 
 from coordinator_core.bash_guards import dispatch
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -34,7 +35,7 @@ class TestValidateCommitBothDialects:
         root = str(tmp_path)
 
         def _git(*args) -> None:
-            subprocess.run(
+            git_setup.run(
                 ["git", *args],
                 cwd=root,
                 check=True,

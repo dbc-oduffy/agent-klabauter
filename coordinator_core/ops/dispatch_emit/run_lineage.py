@@ -51,7 +51,7 @@ def chain_kin(
     except (OSError, ValueError, KeyError, TypeError):
         tokens = {}
 
-    # trap: `run_id`'s own record can be rebound within the call; `read_run_once` keys on its (mtime_ns, size).
+    # trap: `run_id`'s own record can be rebound within the call; `read_run_once` keys on its (inode, mtime_ns, size).
     def sizings_of(rid: str) -> set[str]:
         try:
             rec = read_run_once(record_dir(root, rid)) or {}
@@ -92,7 +92,7 @@ def _stamp(run_id: str) -> str:
 
 def read_run_once(dir_: Path) -> Optional[dict]:
     """`requirements_ledger.read_run(dir_)`, read and parsed once per `call_io_scope` while run.json's
-    (mtime_ns, size) is unchanged. Callers never mutate the result."""
+    (inode, mtime_ns, size) is unchanged. Callers never mutate the result."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 
@@ -103,7 +103,7 @@ def read_run_once(dir_: Path) -> Optional[dict]:
         st = os.stat(target)
     except OSError:
         return None
-    return call_io_scope.memo("run-json", f"{target}\0{st.st_mtime_ns}\0{st.st_size}", lambda: rl.read_run(dir_))
+    return call_io_scope.memo("run-json", f"{target}\0{st.st_ino}\0{st.st_mtime_ns}\0{st.st_size}", lambda: rl.read_run(dir_))
 
 
 def _record_root_index(base: Path) -> tuple[list, dict]:

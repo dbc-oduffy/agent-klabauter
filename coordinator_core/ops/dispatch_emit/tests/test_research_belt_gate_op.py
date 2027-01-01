@@ -1338,6 +1338,8 @@ _BELT_SELF_LINES = [
     "- FINDING: unsourced, cite lacks a sha pin",
     "- FINDING: the UGroomAsset cite does not bear on the change; drop the row",
     "- MISS: engine_domain_status probe was not run",
+    "- MISS: reference-library `status` was refused",
+    "- FINDING: mcp__reference-library__status gave no queryable corpus",
     "- FINDING: belt-self: unsourced undisclosed row",
 ]
 

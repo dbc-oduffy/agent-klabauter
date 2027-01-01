@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core import dispatch_abandon
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks import halted_record_commit_full_path as bench
 from coordinator_core.git import commit as commit_mod
 from coordinator_core.git import sshsig
@@ -25,7 +26,7 @@ HALTED = {"halted": "ledger-check", "reason": "sizing refused: route is not spec
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -61,8 +62,12 @@ def ssh_repo(repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_incident_shaped_halted_call_lands_its_record(repo) -> None:
     out = terminal_commit._handler(_params(), repo_root=repo / ".git")
 
-    assert out["committed"] is True
-    assert _git(repo, "merge-base", "--is-ancestor", out["sha"], "HEAD") == ""
+    # the record lands; `committed` speaks for product only, and product.py is withheld
+    assert out["committed"] is False and out["withheld"] == {"product.py": "halt-record-only"}, out
+    halt = out["halt_commit"]
+    assert halt["committed"] is True and "state/warp/ask-bench/halted.json" in halt["paths"], out
+    assert _git(repo, "merge-base", "--is-ancestor", halt["sha"], "HEAD") == ""
+    assert "product.py" not in _git(repo, "show", "--name-only", "--format=", halt["sha"]).split()
 
 
 def test_short_deadline_before_commit_v2_replies_committed_false_naming_the_step(repo) -> None:

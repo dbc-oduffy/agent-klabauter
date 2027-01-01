@@ -709,10 +709,10 @@ def _find_ts_pkg() -> str | None:
         return _TS_PKG_CACHE
     from coordinator_core.machine_resolver import registry_get
 
-    example_retrieval_repo = registry_get("repos.project_rag") or None
+    project_rag = registry_get("repos.project_rag") or None
     candidates = []
-    if example_retrieval_repo is not None:
-        candidates.append(Path(example_retrieval_repo) / "vendor/scip-typescript/node_modules/typescript")
+    if project_rag is not None:
+        candidates.append(Path(project_rag) / "vendor/scip-typescript/node_modules/typescript")
     for c in candidates:
         if c.exists():
             _TS_PKG_CACHE = str(c)

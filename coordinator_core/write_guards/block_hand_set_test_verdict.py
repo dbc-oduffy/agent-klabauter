@@ -27,16 +27,12 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
+from coordinator_core.session import machinery_paths
+from coordinator_core.write_guards._slash_normalize import collapse_slashes
 from coordinator_core.write_guards._subagent_identity import _resolve_subagent_identity
-from coordinator_core.write_guards.block_foreign_family_sidecar_write import (
-    _extract_file_path,
-    _normalize_path,
-    _split_sidecar_leaf,
-)
 
 CLASS = "hard-deny"
 MATCHERS = ["Write", "Edit", "MultiEdit"]
-#: Next free HARD-DENY slot after block_foreign_family_sidecar_write's 31.
 PRIORITY = 32
 GENERATES = []
 
@@ -46,6 +42,19 @@ _VERDICT_LINE_RE = re.compile(
     r"^(?:test_verdict\s*:|status\s*:\s*['\"]?(?:pass|fail|failed|error|errored|not_run)\b)",
     re.MULTILINE,
 )
+
+
+_SIDECAR_LEAF_RE = machinery_paths.subagent_share_leaf_pattern()
+
+
+def _leaf_agent_id(normalized_path: str) -> Optional[str]:
+    """The agent id of a `<label>.<agent_id>.md` leaf under `subagent-share/<session>/`, else None."""
+    match = _SIDECAR_LEAF_RE.search(normalized_path)
+    leaf = match.group("leaf") if match else ""
+    if not leaf.casefold().endswith(".md"):
+        return None
+    label, _, agent_id = leaf[: -len(".md")].partition(".")
+    return agent_id if label and agent_id else None
 
 
 def _verdict_lines(text: Any) -> List[str]:
@@ -107,12 +116,12 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
         return None
-    file_path = _extract_file_path(payload)
+    file_path = tool_input.get("file_path") or ""
     if not file_path:
         return None
-    normalized = _normalize_path(file_path)
-    leaf_info = _split_sidecar_leaf(normalized)
-    if leaf_info is None:
+    normalized = collapse_slashes(file_path)
+    leaf_id = _leaf_agent_id(normalized)
+    if leaf_id is None:
         return None
     disk_path = file_path
     if not os.path.isabs(disk_path) and payload.get("cwd"):
@@ -126,7 +135,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     resolved = _resolve_subagent_identity(raw_agent_id, payload.get("session_id") or "")
     if not resolved:
         return None
-    leaf_id = leaf_info["agent_id"].casefold()
+    leaf_id = leaf_id.casefold()
     for own_id in (resolved, raw_agent_id):
         if own_id and leaf_id == own_id.casefold():
             return None

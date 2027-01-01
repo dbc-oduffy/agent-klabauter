@@ -6,6 +6,9 @@ import ast
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from coordinator_core.ops import refusal_brief
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.land_run_refusal_shape import ensure_fact_and_next
 
@@ -17,7 +20,7 @@ _PARK_PARAMS = {
     "halted_by": {
         "halted": "parked",
         "reason": "writes overlap live run X",
-        "next_action": "Check: dispatch.stage_wait_status {...}; start with dispatch.minted_run start.",
+        "next_action": "Check: dispatch.stage_wait_status {...}; start with dispatch.resume_paused {...}.",
     }
 }
 
@@ -44,6 +47,39 @@ def test_next_action_dict_projects_call():
     assert out["next"] == "dispatch.foo {}"
 
 
+@pytest.mark.parametrize("key", ["next", "next_action"])
+@pytest.mark.parametrize("action", ["dispatch.x {}", {"call": "dispatch.x {}"}, {"fire": "dispatch.x {}"}])
+@pytest.mark.parametrize("where", ["reply", "reply_record", "caller_record"])
+def test_next_is_found_in_every_recorded_shape(key, action, where):
+    reply, params = {"refused": "r"}, {}
+    if where == "reply":
+        reply[key] = action
+    elif where == "reply_record":
+        reply["halted_by"] = {key: action}
+    else:
+        params["halted_by"] = {key: action}
+    out = ensure_fact_and_next(reply, params)
+    expected = action if (where, key) == ("reply", "next") else "dispatch.x {}"
+    assert out["next"] == expected
+    assert refusal_brief.brief(out)["next"] == "dispatch.x {}"
+
+
+def test_own_next_is_never_replaced_by_the_no_action_text():
+    own = {"kind": "recheck", "run_id": "r"}
+    assert ensure_fact_and_next({"refused": "r", "next": own}, {})["next"] == own
+
+
+def test_typed_none_yields_to_a_recorded_action_and_stays_without_one():
+    reply = {"refused": "r", "next": {"none": "nothing"}}
+    assert ensure_fact_and_next(dict(reply), _PARK_PARAMS)["next"] == _PARK_PARAMS["halted_by"]["next_action"]
+    assert ensure_fact_and_next(dict(reply), {})["next"] == {"none": "nothing"}
+
+
+def test_reply_next_action_precedes_its_halt_record():
+    reply = {"refused": "r", "next_action": "mine", "halted_by": {"next": "theirs"}}
+    assert ensure_fact_and_next(reply, {})["next"] == "mine"
+
+
 def test_non_refusal_reply_untouched():
     reply = {"committed": True, "sha": "abc", "refused": None}
     assert ensure_fact_and_next(reply, {}) is reply
@@ -61,6 +97,14 @@ def test_parked_reply_copies_halt_reason_and_next_action():
     out = ensure_fact_and_next({"refused": "parked"}, _PARK_PARAMS)
     assert out["fact"] == "writes overlap live run X"
     assert out["next"] == _PARK_PARAMS["halted_by"]["next_action"]
+
+
+def test_halted_parked_reply_copies_halt_reason_and_next_action():
+    out = ensure_fact_and_next({"committed": True, "refused": None, "halted": "parked"}, _PARK_PARAMS)
+    assert out["fact"] == "writes overlap live run X"
+    assert out["next"] == _PARK_PARAMS["halted_by"]["next_action"]
+    bare = ensure_fact_and_next({"committed": True, "refused": None, "halted": "parked"}, {})
+    assert bare["fact"] and bare["next"]
 
 
 def _handler_body() -> ast.FunctionDef:

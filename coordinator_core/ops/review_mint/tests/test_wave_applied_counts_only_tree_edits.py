@@ -19,9 +19,9 @@ from coordinator_core.ops.review_mint.wave_bookkeeping import bookkeep_wave
 from coordinator_core.win_portability import no_console_creationflags
 
 _MEMOS = (
-    "2026-11-04-example-retrieval-repo-ue-addon-em-review-wave-applied-count-overstates.md, "
-    "2026-11-05-example-retrieval-repo-ue-addon-em-engine-review-applied-count-not-in-tree.md, "
-    "2026-11-05-example-retrieval-repo-ue-addon-em-review-applied-not-in-diff.md"
+    "2026-11-04-project-rag-ue-addon-em-review-wave-applied-count-overstates.md, "
+    "2026-11-05-project-rag-ue-addon-em-engine-review-applied-count-not-in-tree.md, "
+    "2026-11-05-project-rag-ue-addon-em-review-applied-not-in-diff.md"
 )
 EDITED = "a.py"
 NAMED = "b.py"

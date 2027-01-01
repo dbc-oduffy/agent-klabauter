@@ -857,7 +857,7 @@ from coordinator_core.bash_guards._helpers import (
     prefix_denies,
     scan_tokens_until_separator,
 )
-from coordinator_core.write_guards.block_subagent_plan_body_write import (
+from coordinator_core.write_guards._subagent_identity import (
     _resolve_subagent_identity,
 )
 from coordinator_core.subagent_sandbox.engine import load_policy
@@ -871,7 +871,7 @@ from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 # `a<name>-<16hex>` agent_id instead of the bash-canonical `<name>@session-<short>` form.
 # For NAMED-TEAMMATE dispatches that keys the wrong back-pointer dir, subagent_type
 # resolves empty, and this guard FAILS OPEN where legacy bash DENIES. This module imports
-# the ALREADY-CORRECT canonical resolver (write_guards.block_subagent_plan_body_write._resolve_subagent_identity)
+# the ALREADY-CORRECT canonical resolver (write_guards._subagent_identity._resolve_subagent_identity)
 # instead, per the same workaround that guard already uses -- see its own docstring.
 CLASS = "hard-deny"
 #: (2026-08-07, C6 of
@@ -2675,7 +2675,7 @@ _DEFAULT_HEADER_LINE = "BLOCKED: Bash outside allowlist."
 #: header, and TWO sessions across nineteen days went looking for the
 #: executor in `_helpers._CONFINED_FINDINGS_AGENTS` -- the one set that
 #: cannot contain it, because leg 3 never names a type anywhere. The report
-#: (`2026-08-20-example-retrieval-repo-em-executor-confined-under-the-reviewer-
+#: (`2026-08-20-project-rag-em-executor-confined-under-the-reviewer-
 #: allowlist.md`) was accurate the whole time and read as unreproducible.
 #:
 #: These REPLACE the header rather than adding a line, so the prose byte

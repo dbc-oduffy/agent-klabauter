@@ -4,7 +4,7 @@ coordinator_core._hook_envelope — return-envelope builders for hook op returns
 Placement: this module lives at the coordinator_core package ROOT, not under
 coordinator_core.hooks, and that placement is a hot-path property rather than a
 filing preference. It is a dependency-free leaf — five pure dict builders (plus
-`no_advisory` and the `contextlib`/`typing`-only measurement seam below), no
+`no_advisory` and the measurement seam below), no
 third-party or intra-repo imports — but importing it from `coordinator_core.hooks`
 drags in that package's __init__, which eagerly imports 13 hook modules for their
 register_op() side effects (deliberately; see that __init__'s docstring for the
@@ -49,9 +49,7 @@ Spec backlink: pln-pcore-04-advisory-hook-ops-mak-b219a8 § D2
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
-from typing import Iterator
 
 _capture_sink: contextvars.ContextVar[list[tuple[str, dict]] | None] = contextvars.ContextVar(
     "_hook_envelope_capture_sink", default=None
@@ -64,14 +62,18 @@ def _record(builder_name: str, envelope: dict) -> None:
         sink.append((builder_name, envelope))
 
 
-@contextlib.contextmanager
-def capture_session() -> Iterator[list[tuple[str, dict]]]:
-    sink: list[tuple[str, dict]] = []
-    token = _capture_sink.set(sink)
-    try:
-        yield sink
-    finally:
-        _capture_sink.reset(token)
+class capture_session:
+    """`with capture_session() as sink:` collects (builder name, envelope) of every builder call inside it."""
+
+    __slots__ = ("_token",)
+
+    def __enter__(self) -> list[tuple[str, dict]]:
+        sink: list[tuple[str, dict]] = []
+        self._token = _capture_sink.set(sink)
+        return sink
+
+    def __exit__(self, *_exc) -> None:
+        _capture_sink.reset(self._token)
 
 
 #: Provenance marker prefixed to every agent-facing advisory this module emits
@@ -82,7 +84,7 @@ def capture_session() -> Iterator[list[tuple[str, dict]]]:
 #: coordinator guard from arbitrary content that reached the same stream. Our
 #: guards therefore habituate agents to obeying unattributed tool-output
 #: imperatives — which is the fleet-side half of the injection report
-#: example-retrieval-repo-em filed on 2026-08-04 (a harness-emitted message claiming a
+#: project-rag-em filed on 2026-08-04 (a harness-emitted message claiming a
 #: third-party edit and instructing concealment; five firings, all disclosed
 #: only because the dispatching EM hand-wrote an anti-injection line into every
 #: brief). Marking our own traffic is what lets the dispatched-agent rule be

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot as snap
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -18,12 +19,12 @@ DIRTY = 400
 CLEAN = 400
 BUDGET_S = 0.050
 # Ceiling for the 800-file fixture, not the 74k-entry real index: it guards against a regression to
-# heavy per-file work, and the real-index figure comes from benchmarks/review_undeclared_edits_scan.py.
+# heavy per-file work.
 REVIEW_BUDGET_S = 0.200
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags()
     )
 

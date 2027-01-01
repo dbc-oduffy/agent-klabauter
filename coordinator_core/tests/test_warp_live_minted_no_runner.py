@@ -110,6 +110,26 @@ def test_a_launch_record_proves_a_runner(repo, dirs):
     assert warp_live.runner_unproven(repo, "r1", now=_late(record)) is False
 
 
+ENGINE_KEY = json.dumps(["/repo", "dlv-x", "predecessor", "warp-old"])
+
+
+def test_an_engine_recovery_key_is_no_call_and_proves_no_runner(repo, dirs):
+    record = _mint(repo)
+    _submit(repo, "r1", tool_use_id=ENGINE_KEY)
+    assert warp_live.runner_unproven(repo, "r1", now=record["minted_at"] + GRACE - 5) is False
+    assert warp_live.runner_unproven(repo, "r1", now=_late(record)) is True
+
+
+def test_a_launched_engine_resume_keeps_its_runner(repo, dirs):
+    record = _mint(repo)
+    _submit(repo, "r1", tool_use_id=ENGINE_KEY)
+    Path(launch_records.record_path(str(dirs[0]), "s1", "w1")).write_text(
+        json.dumps({"scriptPath": SCRIPT, "fired_at": record["minted_at"] + 1, "tool_use_id": "toolu_9"}),
+        encoding="utf-8",
+    )
+    assert warp_live.runner_unproven(repo, "r1", now=_late(record)) is False
+
+
 def test_a_launch_result_in_the_transcript_proves_a_runner(repo, dirs, tmp_path):
     record = _mint(repo)
     transcript = tmp_path / "t.jsonl"

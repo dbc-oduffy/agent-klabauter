@@ -14,7 +14,7 @@ Plan 2026-10-17-terminal-commit-under-200ms (K1) appends
 Negative-spec:
     - Does NOT copy the benchmark driver: it is imported.
     - Never drops ``asyncio`` from ``_ABSENT``: a reappearing importer is found with
-      ``python -m coordinator_core.benchmarks.terminal_commit_ab --asyncio-importers``.
+      ``python -X importtime``.
 """
 
 from __future__ import annotations

@@ -12,7 +12,7 @@ over-clears something it should not -- a fixture only ever catches a failure mod
 someone already imagined. This module is the oracle for that gap (AC27/C12 GATE): it
 loads gate_eval.py exactly as it existed immediately before C4 and immediately after
 C7 landed, runs BOTH over the IDENTICAL live+archived data for every `awaiting_gate`
-baton in coordinator-content-repo, agent-klabauter, example-cockpit-repo, example-retrieval-repo, and
+baton in coordinator-content-repo, agent-klabauter, example-cockpit-repo, project-rag, and
 Example-market-data-repo, and reports every verdict delta for human attribution against
 the four named widenings.
 
@@ -99,7 +99,7 @@ from coordinator_core.reconcile.handoff_corpus import (  # noqa: E402
 )
 
 REPO_KEYS: Tuple[Tuple[str, str], ...] = (
-    ("repos.content_root", "DoE-claude"),
+    ("repos.content_root", "coordinator-content-repo"),
     ("repos.agent_klabauter", "agent-klabauter"),
     ("repos.project_opticon", "example-cockpit-repo"),
     ("repos.project_rag", "project-rag"),

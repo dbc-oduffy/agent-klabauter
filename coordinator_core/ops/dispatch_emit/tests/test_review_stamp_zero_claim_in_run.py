@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_stamp as m
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.review_mint.roster import DELIVERY_NOT_ROSTERED
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -24,7 +25,7 @@ _NOT_MET = {"status": "not_met", "observation": "register row T10 open", "sideca
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 

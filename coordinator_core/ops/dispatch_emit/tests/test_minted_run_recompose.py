@@ -172,6 +172,33 @@ def test_emit_refuses_conflicting_authority_before_replacing_a_bound_script(repo
     assert ledger.route_from_lineage(repo, run_id) == route
 
 
+def test_public_start_on_stale_refused_workflow_recomposes_the_retired_run(repo, monkeypatch):
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    script = f"scratch/warp/{run_id}.workflow.mjs"
+    path = repo / script
+    transcript = repo / "transcript.jsonl"
+    transcript.write_text(json.dumps({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_a", "is_error": True, "content": "refused"},
+    ]}}) + "\n", encoding="utf-8")
+    warp_live.record_submission(repo, run_id, session_id=SID, transcript_path=str(transcript),
+                                script_path=script, sizing_rel=None, tool_use_id="toolu_a")
+    assert warp_live.live_run_for_session(repo, SID) is None
+    assert not run_token.is_live(repo, run_id)
+    assert run_token._read_rec(repo, run_id, retired=True)
+    path.with_name(path.name + ".emitted.json").write_text(json.dumps({"engine_sha": "a" * 40}), encoding="utf-8")
+    monkeypatch.setattr(halt_resume_record, "engine_sha", lambda: "b" * 40)
+    assert minted_run.script_emitted_under_other_engine(repo, script)
+    before = _run_dirs(repo)
+    answer = _call(repo, run_id, action="start")
+    assert answer.get("ok") and answer["run_id"] == run_id and answer["action"] == "recompose", answer.get("refusal")
+    assert _run_dirs(repo) == before
+    assert run_token.admits(repo, run_id, run_token.escrowed(repo, run_id), script)
+
+
 def test_recompose_carries_the_recorded_block_keeps_the_run_id_and_rebinds_the_token(repo, monkeypatch):
     params = _inline_params(repo, ARGS, monkeypatch)
     run_id = _mint(repo, params)

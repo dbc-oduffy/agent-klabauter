@@ -9,9 +9,7 @@ them across with none of these flags present (the portability gap this chunk
 closes).
 
 NOT the sole native-git spawn path for `ceremony.scoped_git_commit` as a whole:
-`_handler`'s push-drain leg (`commit_pipeline._drain_pending_push_after_sync` ->
-`auto_push.drain_pending_push` -> `coordinator_core/hooks/auto_push.py`'s
-`_run_git`/`push_once`/`_is_ancestor`/`_invoke_cockpit_publish`), claim release
+claim release
 (`coordinator_core/session/scope.py :: _git_run`), `coordinator_core/git/
 divergence.py :: _run_git`, and `coordinator_core/git/repo_root.py ::
 _spawn_rev_parse` all spawn `git` without going through this module's `_git()`.
@@ -67,7 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
-from coordinator_core.git.push_stall import PUSH_STALL_MARKER  # re-exported: auto_push reads it from the leaf
+from coordinator_core.git.push_stall import PUSH_STALL_MARKER  # re-exported from the leaf
 from coordinator_core.git.agent_provenance import (
     caller_warning,
     resolve_caller_provenance,
@@ -1336,7 +1334,7 @@ def directory_pathspec_diagnostic(path: str) -> str:
 
 # The sole-publisher
 # suppression axis is gravestoned. `_AUTO_PUSH_SUPPRESS_ENV`'s only reader
-# was `auto_push.main()` (deleted, Finding 4); `git_hook_install.
+# was the auto-push hook's `main()` (deleted); `git_hook_install.
 # ensure_post_commit_hook` stopped passing `skip_env` for post-commit once
 # C7 made its body `exit 0`, so the write-side env var reached no consumer
 # either way. `deferred_publisher_span()`/`_deferred_publisher_active` had
@@ -1746,7 +1744,7 @@ def _trailer_value(msg_text: str, prefix: str) -> Optional[str]:
     `_check_deliverable_id_precedence` raise a conflict against a value no
     consumer could ever read, and let `commit_authored_new_file` accept a
     message whose asserted trailer was unjoinable. Spec: cross-repo/inbox/
-    2026-08-26-example-retrieval-repo-em-chunk-trailer-misplacement-defeats-presence-
+    2026-08-26-project-rag-em-chunk-trailer-misplacement-defeats-presence-
     check.md.
     """
     for line in _extract_trailer_block(msg_text):
@@ -3100,11 +3098,13 @@ def _hash_worktree_blobs(
     if not paths:
         return GitResult(returncode=0, stdout="", stderr="")
 
+    from coordinator_core.git.commit import FilterUnsupported, _autocrlf_once, _unset_checkin_bytes
+
     root = Path(cwd)
     in_process_shas: Dict[str, str] = {}
     refused: List[str] = []
-    autocrlf_true: Optional[bool] = None
     common_dir = resolve_git_common_dir(root)
+    autocrlf = _autocrlf_once(root)
 
     for path in paths:
         try:
@@ -3119,14 +3119,15 @@ def _hash_worktree_blobs(
         if b"\r" not in content:
             in_process_shas[path] = write_object(common_dir, b"blob", content)
             continue
-        if autocrlf_true is None:
-            autocrlf_true = _repo_autocrlf_true(root)
-        if autocrlf_true and _text_attribute_pinned(root, normalized) is None:
-            in_process_shas[path] = write_object(
-                common_dir, b"blob", _autocrlf_checkin_normalize(content)
-            )
+        if _text_attribute_pinned(root, normalized) is not None:
+            refused.append(path)
             continue
-        refused.append(path)
+        try:
+            form = _unset_checkin_bytes(root, normalized, content, autocrlf)
+        except FilterUnsupported:
+            refused.append(path)
+            continue
+        in_process_shas[path] = write_object(common_dir, b"blob", form)
 
     if refused:
         spawn_result = _hash_object_stdin_paths(refused, cwd=root, timeout=timeout)
@@ -4020,8 +4021,8 @@ def _commit_scoped_unfolded(
     # immediately above does not cover: `compute_missing_trailer_args` treats
     # an already-present `Deliverable-Id:` as settled and resolves nothing,
     # so a value the caller typed into `msg_file` itself reaches the commit
-    # object unread. Reported by example-retrieval-repo-em (cross-repo/inbox/2026-08-20-
-    # example-retrieval-repo-em-wave-commit-deliverable-id-is-per-session.md): a wave
+    # object unread. Reported by project-rag-em (cross-repo/inbox/2026-08-20-
+    # project-rag-em-wave-commit-deliverable-id-is-per-session.md): a wave
     # commit agent wrote the BRANCH NAME `work/machine-a/2026-08-16to18` into
     # this trailer and the commit exited 0, and `close-out-and-stamp`'s
     # trailer join then silently could not reach the chunk.
@@ -4337,14 +4338,17 @@ def _commit_scoped_unfolded(
 
 def _fold_atlas_freshness(
     root: Path, path_list: List[str]
-) -> Tuple[List[str], Dict[str, bytes], list]:
-    """Plan and apply the atlas drift repair for `path_list`.
+) -> Tuple[List[str], Dict[str, bytes], list, Optional[Dict[str, int]]]:
+    """Set each atlas page's `files:` count to that of HEAD's tree with `path_list` applied.
 
-    Returns `(paths_with_repaired_pages, {page: prior_bytes}, facts)`. Spawn-free: `added` is read
-    off HEAD's tree spine in-process. Any failure records a best-effort `fold_error` and returns
-    the original paths with nothing written.
+    Returns `(paths_with_repaired_pages, {page: prior_bytes}, facts, counts)`; `counts` is None
+    when nothing was recounted. Any failure records a best-effort `fold_error` and returns the
+    original paths with nothing written.
     """
-    from coordinator_core.cartography import atlas_catchup, atlas_freshness as af
+    if not (root / "docs/architecture/file-index.md").is_file():
+        return path_list, {}, [], None
+    from coordinator_core.cartography import atlas_freshness as af
+    from coordinator_core.cartography.atlas_catchup import atlas_recount_needed
 
     written: List[str] = []
     prior: Dict[str, bytes] = {}
@@ -4352,33 +4356,35 @@ def _fold_atlas_freshness(
         deleted = [p for p in path_list if not (root / p).exists()]
         head = _head_blobs(root, path_list)
         added = [p for p in path_list if head.get(p) is None and p not in deleted]
-        plans, facts = af.plan_repair(root, path_list, deleted, added)
-        pending = atlas_catchup.read_pending(root)
-        if pending:
-            merged = {pl.page_relpath: pl.files_delta for pl in plans}
-            for page, delta in pending.items():
-                merged[page] = merged.get(page, 0) + delta
-            plans = [af.RepairPlan(pg, d) for pg, d in merged.items()]
-        for plan in plans:
+        facts = list(af.plan_repair(root, path_list, deleted, added))
+        head_sha = _git_state_head_sha(root)
+        if not head_sha or not atlas_recount_needed(root, added, deleted):
+            return path_list, {}, facts, None
+        counts = af.recount(root, head_sha, added, deleted)
+        if counts is None:
+            facts.append(af.ActedFact("", "", "fold_error", "the atlas recount could not read HEAD"))
+            return path_list, {}, facts, None
+        plans = []
+        for page, count in counts.items():
+            if page in path_list:
+                continue
             try:
-                prior[plan.page_relpath] = (root / plan.page_relpath).read_bytes()
+                data = (root / page).read_bytes()
             except OSError:
                 continue
+            if af.recorded_files_count(data) not in (None, count):
+                prior[page] = data
+                plans.append(af.RepairPlan(page, count))
         written = af.apply_repair(root, plans)
-        by_page = {pl.page_relpath: pl.files_delta for pl in plans}
-        at = af._today()
-        facts = list(facts) + [
-            af.ActedFact(pg, "", "repaired", f"files: {by_page.get(pg, 0):+d}", at) for pg in written
-        ]
+        facts += [af.ActedFact(page, "", "repaired", f"files: {counts[page]}") for page in written]
     except Exception as exc:  # noqa: BLE001 -- the fold never blocks a commit
         _restore_pages(root, prior, written)
         try:
             af.record_acted(root, [af.ActedFact("", "", "fold_error", f"{type(exc).__name__}: {exc}"[:300])], "")
         except Exception:  # noqa: BLE001
             pass
-        return path_list, {}, []
-    existing = set(path_list)
-    return [*path_list, *[p for p in written if p not in existing]], {p: prior[p] for p in written if p in prior}, facts
+        return path_list, {}, [], None
+    return [*path_list, *written], {p: prior[p] for p in written}, facts, counts
 
 
 def _restore_pages(root: Path, prior: Dict[str, bytes], pages: Sequence[str]) -> None:
@@ -4407,9 +4413,10 @@ def commit_scoped(
     root = Path(cwd)
     prior: Dict[str, bytes] = {}
     facts: list = []
+    counts: Optional[Dict[str, int]] = None
     parent_sha = _git_state_head_sha(root) or ""
     if path_list:
-        path_list, prior, facts = _fold_atlas_freshness(root, path_list)
+        path_list, prior, facts, counts = _fold_atlas_freshness(root, path_list)
     try:
         result = _commit_scoped_unfolded(path_list, msg_file, cwd, **kwargs)
     except BaseException:
@@ -4434,11 +4441,13 @@ def commit_scoped(
             af.record_acted(root, facts, head if len(head) == 40 else "unknown")
         except Exception:  # noqa: BLE001 -- the ledger is advisory; the commit already landed
             pass
-    if len(head) == 40:
+    # Only a commit that recounted settles; new mapping rules are left for catch-up to read.
+    if counts is not None and len(head) == 40 and "docs/architecture/file-index.md" not in path_list:
         try:
             from coordinator_core.cartography import atlas_catchup
 
-            atlas_catchup.settle_commit(root, list(prior), head, parent_sha)
+            behind = atlas_catchup.differences(root, head, counts) if counts else {}
+            atlas_catchup.settle_commit(root, behind, head, parent_sha)
         except Exception:  # noqa: BLE001 -- the commit already landed; catch-up re-derives from the range
             pass
     return result

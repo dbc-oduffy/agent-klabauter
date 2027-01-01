@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Build a pinned diagnostic Codex into one host-selected settings profile.
 
 Run on Darwin with --source pointing to a clean dedicated rust-v0.171.0

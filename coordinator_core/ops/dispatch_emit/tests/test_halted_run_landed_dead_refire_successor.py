@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run as hr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ NEWER = "warp-2026-12-10-x-7e8b17-20261210T180000-aaaaaa"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=str(repo), check=True, capture_output=True, text=True, env=dict(os.environ), **no_console_creationflags(),
     ).stdout.strip()

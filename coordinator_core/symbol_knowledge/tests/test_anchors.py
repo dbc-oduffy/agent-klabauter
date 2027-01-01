@@ -1,4 +1,4 @@
-"""Tests for coordinator_core.symbol_knowledge.anchors against a synthetic example-retrieval-repo store."""
+"""Tests for coordinator_core.symbol_knowledge.anchors against a synthetic project-rag store."""
 
 from __future__ import annotations
 

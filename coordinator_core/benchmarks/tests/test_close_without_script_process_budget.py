@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 K_INVOCATIONS = 10
 SAMPLES = 5
 BUDGET_MS = 500.0
-NET_SPAWNS = 7.0
+NET_SPAWNS = 4.0
 SPAWN_JITTER = 1.0  # procs_per_call is a mean over k and moves by ~0.5 between samples
 
 _DRIVER = "coordinator_core.benchmarks.close_without_script_full_path"

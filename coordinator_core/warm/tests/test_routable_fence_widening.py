@@ -103,7 +103,8 @@ def test_the_widening_is_not_silently_enormous():
         if hook_http.op_for_path(_path(op)) is not None
         and not any(op.startswith(p) for p in hook_http.ROUTABLE_OP_PREFIXES)
     ]
-    assert len(newly_admitted) < 200, (
+    # 2026-12-22: 206 after a re-read of the nine newest; each only reads, and one runs `git worktree list`.
+    assert len(newly_admitted) < 210, (
         f"{len(newly_admitted)} ops newly routable -- if the classification map grew "
         "this much, re-read whether every one of them should be reachable over HTTP."
     )

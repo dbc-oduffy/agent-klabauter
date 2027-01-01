@@ -11,35 +11,29 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.git import run as git_run
 from coordinator_core.ops.fleet import _common, _index_resync_drain
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet._common import Move, archive_and_commit
 from coordinator_core.ops.fleet._index_resync_pending import list_pending, pending_dir
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
-_REAL_DRAIN = _index_resync_drain.drain_pending_resyncs
+_REAL_DRAIN = _index_resync_drain.drain_pending_resyncs_sync
 SRC_REL = "state/handoffs/baton.md"
 DST_REL = "archive/handoffs/baton.md"
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True,
         check=True, **no_console_creationflags(),
     )
-
-
-class _FakeProc:
-    def __init__(self, returncode: int, stderr: bytes) -> None:
-        self.returncode = returncode
-        self._stderr = stderr
-
-    async def communicate(self):
-        return b"", self._stderr
 
 
 def _archive_with_exhausted_resync(tmp_path: Path, monkeypatch) -> Path:
@@ -56,25 +50,27 @@ def _archive_with_exhausted_resync(tmp_path: Path, monkeypatch) -> Path:
     _git(["commit", "-q", "-m", "seed"], root)
     (root / "peer_work.py").write_text("x = 2\n", encoding="utf-8")
 
-    real_create = asyncio.create_subprocess_exec
+    real_run_git = git_run.run_git
 
-    async def _exhaust_restore(*args, **kwargs):
-        if len(args) >= 2 and args[0] == "git" and args[1] == "restore":
-            return _FakeProc(128, b"fatal: Unable to create '.git/index.lock': File exists.")
-        return await real_create(*args, **kwargs)
+    def _exhaust_restore(args, **kwargs):
+        if args[0] == "restore":
+            return SimpleNamespace(
+                returncode=128, stdout="", timed_out=False,
+                stderr="fatal: Unable to create '.git/index.lock': File exists.")
+        return real_run_git(args, **kwargs)
 
-    async def _no_drain(*_a, **_k):
+    def _no_drain(*_a, **_k):
         return {"restored": [], "discharged": [], "kept": {}}
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _exhaust_restore)
-    monkeypatch.setattr(_index_resync_drain, "drain_pending_resyncs", _no_drain)
+    monkeypatch.setattr(git_run, "run_git", _exhaust_restore)
+    monkeypatch.setattr(_index_resync_drain, "drain_pending_resyncs_sync", _no_drain)
     monkeypatch.setattr(_common, "_INDEX_RETRY_MAX_ATTEMPTS", 2)
     monkeypatch.setattr(_common, "_INDEX_RETRY_INITIAL_SLEEP_S", 0.001)
     monkeypatch.setattr(_common, "_INDEX_RETRY_BACKOFF_CAP_S", 0.001)
 
     move = Move(src=root / SRC_REL, dst=root / DST_REL, candidate_id=SRC_REL)
     acted, failed = asyncio.run(archive_and_commit(root, [move], "archive baton"))
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", real_create)
+    monkeypatch.setattr(git_run, "run_git", real_run_git)
 
     assert failed == [] and len(acted) == 1
     assert acted[0].get("index_resync_failed")
@@ -84,7 +80,7 @@ def _archive_with_exhausted_resync(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _drain(root: Path) -> dict:
-    return asyncio.run(_REAL_DRAIN(root))
+    return _REAL_DRAIN(root)
 
 
 def _peer_commit(root: Path) -> list[str]:

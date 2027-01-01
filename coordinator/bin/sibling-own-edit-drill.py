@@ -17,14 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
-
-import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import ensure_engine_on_path  # noqa: E402
-
-ensure_engine_on_path(__file__)
 
 RUN_A = "ask-20261219T000000-aaaaaa"
 RUN_B = "ask-20261219T000001-bbbbbb"
@@ -99,7 +93,7 @@ def _make_repo(root: Path, runs: tuple, files: dict) -> None:
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=_NO_WINDOW, stdout=subprocess.DEVNULL)
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(text.encode("utf-8"))
@@ -457,9 +451,21 @@ def _run(work: Path) -> int:
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="sibling-own-edit-drill-", ignore_cleanup_errors=True) as work:
-        return _run(Path(work))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: PLC0415
+
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="sibling-own-edit-drill-")
+    try:
+        return _run(work)
+    finally:
+        rmtree_or_raise(work, label="sibling-own-edit-drill")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: sibling-own-edit-drill.py [-h]\nrun the sibling-run edit-attribution drill in a temp repo; exits 1 on failure")
+        sys.exit(0)
     sys.exit(main())

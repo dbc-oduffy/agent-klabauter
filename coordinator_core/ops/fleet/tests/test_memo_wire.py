@@ -95,9 +95,9 @@ def test_symbols_and_signatures() -> None:
 # AC2 -------------------------------------------------------------------
 
 def test_registered_receiver_resolves(registry) -> None:
-    target = resolve_receiver("example-retrieval-repo-em")
+    target = resolve_receiver("project-rag-em")
     assert isinstance(target, ReceiverTarget)
-    assert target.name == "example-retrieval-repo-em"
+    assert target.name == "project-rag-em"
     assert target.receiver_repo_path == registry["receiver"]
     assert target.inbox_dir == registry["receiver"] / "cross-repo" / "inbox"
     assert str(registry["receiver"]) in target.all_repos.values()
@@ -107,7 +107,7 @@ def test_unknown_receiver_refused_with_suggestion(registry) -> None:
     refusal = resolve_receiver("project-rg-em")
     assert isinstance(refusal, WireRefusal)
     assert refusal.message.startswith("memo.send: UNKNOWN RECEIVER — 'project-rg-em'")
-    assert "Did you mean 'example-retrieval-repo-em'?" in refusal.message
+    assert "Did you mean 'project-rag-em'?" in refusal.message
     assert "machine-local set repos.<name>" in refusal.message
 
 
@@ -190,7 +190,7 @@ def test_undeliverable_checkout_refused(registry) -> None:
 def test_unreadable_registry_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = _make_claude_home(tmp_path, {}, local_text="this is = = not [valid toml\n")
     monkeypatch.setenv("CLAUDE_HOME", str(home))
-    refusal = resolve_receiver("example-retrieval-repo-em")
+    refusal = resolve_receiver("project-rag-em")
     assert isinstance(refusal, WireRefusal)
     assert refusal.message.startswith("memo.send: machine-local registry could not be read: ")
     assert "no folder-scan fallback" in refusal.message
@@ -212,7 +212,7 @@ def test_ambiguous_receiver_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_delivery_target_filename_and_not_self_send(registry, tmp_path: Path) -> None:
     sender = _make_repo(tmp_path, "sender")
     target = resolve_delivery_target(
-        "example-retrieval-repo-em", sender_worktree=sender, from_id="Sender EM",
+        "project-rag-em", sender_worktree=sender, from_id="Sender EM",
         topic="a-topic", today="2026-09-30",
     )
     assert isinstance(target, DeliveryTarget)
@@ -223,7 +223,7 @@ def test_delivery_target_filename_and_not_self_send(registry, tmp_path: Path) ->
 
 def test_delivery_target_self_send_exactly_when_receiver_is_sender(registry) -> None:
     target = resolve_delivery_target(
-        "example-retrieval-repo-em", sender_worktree=registry["receiver"], from_id="example-retrieval-repo-em",
+        "project-rag-em", sender_worktree=registry["receiver"], from_id="project-rag-em",
         topic="a-topic", today="2026-09-30",
     )
     assert isinstance(target, DeliveryTarget)
@@ -232,7 +232,7 @@ def test_delivery_target_self_send_exactly_when_receiver_is_sender(registry) -> 
 
 def test_empty_slug_from_is_refusal_not_raise(registry, tmp_path: Path) -> None:
     refusal = resolve_delivery_target(
-        "example-retrieval-repo-em", sender_worktree=tmp_path, from_id="!!!",
+        "project-rag-em", sender_worktree=tmp_path, from_id="!!!",
         topic="a-topic", today="2026-09-30",
     )
     assert isinstance(refusal, WireRefusal)
@@ -291,9 +291,9 @@ def _stage(worktree: Path, reldir: str, topic: str, text: str) -> None:
 
 
 def test_read_staged_to_canonical_and_legacy(tmp_path: Path) -> None:
-    _stage(tmp_path, ".coordinator-local/memo-outbox", "t1", '---\nto: "example-retrieval-repo-em"\n---\n\nbody\n')
+    _stage(tmp_path, ".coordinator-local/memo-outbox", "t1", '---\nto: "project-rag-em"\n---\n\nbody\n')
     _stage(tmp_path, "state/memo-outbox", "t2", "---\nto: other-em\n---\n\nbody\n")
-    assert read_staged_to(tmp_path, "t1") == "example-retrieval-repo-em"
+    assert read_staged_to(tmp_path, "t1") == "project-rag-em"
     assert read_staged_to(tmp_path, "t2") == "other-em"
 
 

@@ -1,4 +1,4 @@
-"""resolve_provisioned_interpreter: pin read via example-retrieval-repo's reader module in-process, never PATH."""
+"""resolve_provisioned_interpreter: pin read via project-rag's reader module in-process, never PATH."""
 from __future__ import annotations
 
 import subprocess
@@ -82,7 +82,7 @@ def test_set_but_missing_root_advisory_names_the_set_value_not_unset(tmp_path: P
 def test_unset_key_advisory_says_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     import coordinator_core.machine_resolver as resolver
 
-    monkeypatch.delenv("MACHINE_LOCAL_REPOS_EXAMPLE_RETRIEVAL_REPO", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REPOS_PROJECT_RAG", raising=False)
     monkeypatch.setattr(resolver, "registry_get", lambda key: None)
     got = resolve_provisioned_interpreter()
     assert got.path is None
@@ -91,7 +91,7 @@ def test_unset_key_advisory_says_unset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_set_key_is_read_in_process_without_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     gone = str(tmp_path / "nope")
-    monkeypatch.setenv("MACHINE_LOCAL_REPOS_EXAMPLE_RETRIEVAL_REPO", gone)
+    monkeypatch.setenv("MACHINE_LOCAL_REPOS_PROJECT_RAG", gone)
     monkeypatch.setenv("PATH", "")
     got = resolve_provisioned_interpreter()
     assert "unset" not in got.reason and gone in got.reason
@@ -100,14 +100,14 @@ def test_set_key_is_read_in_process_without_cli(monkeypatch: pytest.MonkeyPatch,
 def test_pin_read_leaves_sys_path_and_modules_untouched(tmp_path: Path) -> None:
     root = _fake_rag(
         tmp_path,
-        "import sys\nsys.path.insert(0, 'rag-sentinel-path')\nimport example_retrieval_repo_probe_mod\n"
+        "import sys\nsys.path.insert(0, 'rag-sentinel-path')\nimport project_rag_probe_mod\n"
         f"def read_pin(root):\n    return {sys.executable!r}\n",
     )
-    (tmp_path / "example_retrieval_repo_probe_mod.py").write_text("")
+    (tmp_path / "project_rag_probe_mod.py").write_text("")
     sys.path.insert(0, str(tmp_path))
     before = list(sys.path)
     try:
         assert resolve_provisioned_interpreter(root).path == sys.executable
-        assert sys.path == before and "example_retrieval_repo_probe_mod" not in sys.modules
+        assert sys.path == before and "project_rag_probe_mod" not in sys.modules
     finally:
         sys.path.remove(str(tmp_path))

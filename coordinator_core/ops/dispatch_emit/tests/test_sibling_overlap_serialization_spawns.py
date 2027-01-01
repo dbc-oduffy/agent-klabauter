@@ -39,6 +39,7 @@ def test_two_processes_claiming_same_path_exactly_one_wins(tmp_path: Path) -> No
         subprocess.Popen(
             [sys.executable, "-c", _CHILD, str(root), str(tmp_path), rid],
             stdout=subprocess.PIPE, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         for rid in ("p1", "p2")
     ]

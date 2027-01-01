@@ -46,9 +46,9 @@ GENERATES = []
 _PATH_KEYS = ("file_path", "notebook_path")
 
 _DENY_REASON = (
-    "{path} is outside this run's repo ({run_repo}) and holds no cross-repo grant.\n"
-    "Use instead: declare it in the row's `writes:` and re-emit with cross-repo approval, "
-    "or, for an EM-authorized audit write, in the row's `cross_repo_audit_writes:`."
+    "{path} is outside this run's repo ({run_repo}), with no cross-repo grant.\n"
+    "Use instead: the row's `writes:` plus cross-repo approval, "
+    "or `cross_repo_audit_writes:` for an EM-authorized audit."
 )
 
 

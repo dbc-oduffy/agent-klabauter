@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.frontmatter.primitives import split_frontmatter
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_stamp
 from coordinator_core.ops.dispatch_emit import terminal_commit
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
@@ -45,7 +46,7 @@ prime_exit_criterion:
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

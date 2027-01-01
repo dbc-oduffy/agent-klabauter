@@ -54,7 +54,7 @@ def test_non_listed_directory_untouched(tmp_path: Path) -> None:
     assert unlisted.exists() and rag.exists()
 
 
-def test_example_retrieval_repo_row_is_never_applied(tmp_path: Path) -> None:
+def test_project_rag_row_is_never_applied(tmp_path: Path) -> None:
     settings = tmp_path / "settings"
     rag = _file(settings / "project-rag" / "idx.db", 10 * MB, age_hours=500)
     cls = (CacheClass("rag", "settings_home", "project-rag", None, 1),)

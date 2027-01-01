@@ -51,3 +51,10 @@ def test_executor_heavy_is_repaired_in_wave_and_regates_clean(tmp_path: Path, mo
     assert regated["classes"]["EXECUTOR_HEAVY"]["status"] == "PASS", regated["classes"]["EXECUTOR_HEAVY"]
     assert regated["classes"]["TEST_RUNNER_OUT_OF_ROLE"]["status"] == "PASS"
     assert _verdict(regated)["pull_class"] != "substantive"
+
+
+@pytest.mark.parametrize("spine", [shapes.PURE_RETYPE, shapes.BUILD_CLASS], ids=["PURE_RETYPE", "BUILD_CLASS"])
+def test_a_writes_empty_verification_row_is_em_performed_and_not_pulled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spine) -> None:
+    shapes.agents(tmp_path, monkeypatch, ROLES["without_build_measure_role"])
+    gated = shapes.gate(tmp_path, spine.replace("change_kind: config-edit", "change_kind: verification"))
+    assert gated["classes"]["EXECUTOR_HEAVY"]["status"] == "PASS", gated["classes"]["EXECUTOR_HEAVY"]

@@ -1,8 +1,8 @@
 """Publish's git enumerations never walk untracked `state/warp` run scratch.
 
-Pins the three publish.py enumerations that read untracked files (`_dirty_paths_under`'s `-uall`
-status, `_dirty_publisher_paths`'s `ls-files -o`, `_identity_scan_rels`'s changed-set scope): with
-10,000 untracked `state/warp` files beside 3 changed paths, each reports the changed set only.
+Pins the two publish.py enumerations that read untracked files (`_dirty_paths_under`'s `-uall`
+status, `_identity_scan_rels`'s changed-set scope): with 10,000 untracked `state/warp` files beside
+3 changed paths, each reports the changed set only.
 
 Run: python -m pytest coordinator/bin/tests/test_publish_enumeration_excludes_state_warp.py -q
 """
@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process]
 
@@ -37,7 +38,7 @@ publish = _load("publish_enumeration_excludes_state_warp_under_test", "publish.p
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()
 
@@ -76,14 +77,6 @@ def test_dirty_paths_under_reports_the_changed_set_not_the_run_scratch(repo) -> 
 
     assert sorted(got) == changed
     assert not any(p.startswith("state/warp") for p in got)
-
-
-def test_dirty_publisher_paths_reports_the_changed_publisher_set_only(repo) -> None:
-    _change_three(repo)
-
-    got = publish._dirty_publisher_paths(repo, _git(repo, "rev-parse", "HEAD"))
-
-    assert got == ["coordinator/lib/percolate/new.py"]
 
 
 def test_identity_scan_rels_is_the_changed_set_plus_seeds(repo) -> None:

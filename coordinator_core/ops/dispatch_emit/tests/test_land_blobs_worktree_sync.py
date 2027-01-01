@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_blobs_worktree_sync as wsync
+from coordinator_core.testing import git_setup
 
 
 X = "pkg/shared.py"
@@ -35,7 +36,7 @@ def _draft_repo(tmp_path, status):
     from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=root, input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=root, input=data, capture_output=True, check=True,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode().strip()
 
     root = tmp_path / "repo"

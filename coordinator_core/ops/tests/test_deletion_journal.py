@@ -9,6 +9,7 @@ import psutil
 import pytest
 
 from coordinator_core.codex_runner import roster
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import deletion_citations, deletion_journal, deletion_log
 from coordinator_core.ops.deletion_journal import DeletionJournal, codex_scratch_in_use, trigger_scope
 from coordinator_core.warm import entry_seam
@@ -22,7 +23,7 @@ def _settings_home(tmp_path, monkeypatch) -> None:
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
 
 
 @pytest.fixture

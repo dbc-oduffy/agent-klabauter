@@ -47,7 +47,7 @@ def test_stuck_lsof_subprocess_run_blocks_past_timeout(fake_lsof, monkeypatch):
 
     def call():
         try:
-            subprocess.run(["lsof"], capture_output=True, timeout=1)
+            subprocess.run(["lsof"], capture_output=True, timeout=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             pass
         done.set()
@@ -59,6 +59,7 @@ def test_stuck_lsof_subprocess_run_blocks_past_timeout(fake_lsof, monkeypatch):
         never_exits.set()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the child hangs; the budget must end the wait")
 def test_spawn_abandoned_returns_none_within_budget(fake_lsof):
     started = time.monotonic()
     assert proc_read.spawn_abandoned(["lsof"], 1) is None
@@ -96,6 +97,7 @@ def test_holders_finds_other_process_and_excludes_self(tmp_path):
     child = subprocess.Popen(
         [sys.executable, "-c", f"import time; f=open({str(held)!r}); print('ready', flush=True); time.sleep(30)"],
         stdout=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         assert child.stdout.readline().strip() == b"ready"
@@ -108,6 +110,7 @@ def test_holders_finds_other_process_and_excludes_self(tmp_path):
         child.wait()
 
 
+@pytest.mark.deliberate_wall_clock(reason="a read stands still; the deadline must end it")
 def test_holders_stops_at_deadline():
     started = time.monotonic()
     proc_read.holders("/nonexistent/path", 0.0)
@@ -120,6 +123,7 @@ def _drain_flight():
         thread.join(2)
 
 
+@pytest.mark.deliberate_wall_clock(reason="the read is blocked; the deadline must end it")
 @pytest.mark.parametrize("which", ["open_files", "cwds", "holders"])
 def test_blocked_readers_raise_within_deadline(which):
     block = threading.Event()
@@ -138,6 +142,7 @@ def test_blocked_readers_raise_within_deadline(which):
         _drain_flight()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the first read is stuck; the second call must not wait for it")
 def test_second_call_while_prior_read_stuck_raises_at_once_without_new_thread():
     block = threading.Event()
     try:

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_close
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ LEGS = ("coded-stamp", "plan-reconciliation")
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

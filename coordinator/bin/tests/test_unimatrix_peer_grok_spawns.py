@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,16 @@ _spec.loader.exec_module(pg)
 SID = "01a1c000-0000-7000-8000-00000000c0c0"
 
 
+def _summaries(home, rows) -> None:
+    """The summary.json grok writes per root session, which enrollment requires."""
+    for row in rows:
+        path = home / "sessions" / urllib.parse.quote(row["cwd"], safe="") / row["session_id"] / "summary.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"info": {"id": row["session_id"]}}), encoding="utf-8")
+
+
 def registry(tmp_path, rows):
+    _summaries(tmp_path, rows)
     (tmp_path / "active_sessions.json").write_text(json.dumps(rows), encoding="utf-8")
     return tmp_path
 

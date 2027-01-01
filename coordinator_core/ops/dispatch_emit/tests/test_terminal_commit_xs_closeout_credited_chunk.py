@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -20,7 +21,7 @@ INDEX = "docs/plans/INDEX.evidence.yaml"
 
 
 def _git(root, *a) -> None:
-    subprocess.run(["git", *a], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

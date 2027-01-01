@@ -14,8 +14,8 @@ DR-242, it makes the frontmatter record accurate, so the gate then passes
 honestly on its own terms — `supersede` afterwards runs completely
 unmodified (AC5).
 
-Reported by example-retrieval-repo-em (source_memo:
-2026-08-11-example-retrieval-repo-em-handoff-lineage-terminal-unroutable.md), who hit
+Reported by project-rag-em (source_memo:
+2026-08-11-project-rag-em-handoff-lineage-terminal-unroutable.md), who hit
 both this gap and the `baton_assemble` predecessor_id defect (this plan's C2,
 a separate module) in one chain.
 

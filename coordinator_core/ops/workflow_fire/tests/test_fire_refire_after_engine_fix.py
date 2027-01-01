@@ -82,7 +82,9 @@ def test_authority_refused_mint_keeps_its_run_and_fires_later_from_a_verified_em
     stdout, _, _ = _dispatch_argv(
         ["engine_ask.submit", json.dumps(params), "--repo", str(root), "--bare"], str(root.parent), allow_warm=False)
     minted = json.loads(stdout)
-    assert minted["status"] == "emit_pending" and not started
+    # A submit that outlives the emit answers with the refused start instead of `emit_pending`.
+    assert minted.get("status") == "emit_pending" or (minted.get("fire_params") and minted.get("fire_error")), minted
+    assert not started
     assert run_token._read_rec(root, minted["run_id"]) is not None
     refused = minted_run._start(root, minted["run_id"])
     for _ in range(45):

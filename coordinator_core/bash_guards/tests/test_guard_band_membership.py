@@ -51,7 +51,6 @@ CONFINEMENT_DENY_NAMES = [
     "runaway-find",
     "block-worktree-creation",
     "block-stash-destruction",
-    "block-topic-branch",
     "block-perforce-submit",
     "block-external-workspace-vcs-write",
     "block-push-pr-non-owned-remote",
@@ -69,23 +68,16 @@ CONFINEMENT_DENY_NAMES = [
     "guard-ue-automation-nullrhi",
     "block-approval-sentinel-creation",
     "block-doctrine-guard-lowering",
-    "block-worktree-sentinel-creation",
-    "block-home-root-bash-write",
     "block-drive-root-new-dir-bash-write",
     "block-dev-repo-sentinel-removal",
     "block-noncanonical-branch-creation",
     "deny-subagent-engine-fire",
-    "block-subagent-plan-body-bash-write",
     "block-reviewer-bash-outside-allowlist",
     "block-subagent-destructive-action",
     "block-subagent-commit",
     "check-test-suite-invocation",
     "guard-heavy-command-admission",
     "guard-disk-fill",
-    "guard-post-executor-verification",
-    "guard-repo-setup-claude-home-refusal",
-    "guard-host-subagent-bash-ban",
-    "guard-host-subagent-bash-spawn-shapes",
     "guard-subagent-heavy-ue-launch",
     "guard-doctrine-surface-bash-write",
     # C6 (D6/D7/S4, docs/plans/2026-09-12-perforce-second-class-commit-and-
@@ -116,7 +108,6 @@ ADVISORY_REWRITE_NAMES = [
     # `state/audits/2026-08-05-confinement-deny-band-return-shapes.md`).
     # Registered immediately after `destructive-git-revert-advisory` and
     # before `offer-git-c`.
-    "block-dev-repo-sentinel-removal-advisory",
     # ADVISORY, not CONFINEMENT_DENY, and argued that way per DR-277: `git
     # stash apply` read as a data-loss check yields a false green, but the
     # harm is a wrong conclusion rather than lost work, and a deny would also
@@ -126,6 +117,8 @@ ADVISORY_REWRITE_NAMES = [
     # Live-run ownership: fail_closed=False (DR-402), registered ahead of `offer-git-c` so its
     # rewrite cannot shadow it.
     "block-em-post-fire-product-write",
+    # The timed pause's shell half: same place for the same reason, and a crash allows the command.
+    "em-code-edit-pause",
     "offer-git-c",
     "git-no-optional-locks",
     "background-publish",
@@ -141,11 +134,8 @@ ADVISORY_REWRITE_NAMES = [
     "rewrite-repo-root-search",
     "validate-commit",
     "inprocess-search",
-    "block-illegal-filename",
     "find-exec-rewrite",
     "grep-via-bash-rewrite",
-    "cat-heredoc-write-advise",
-    "heredoc-repo-write-advise",
     "trailing-background-ampersand",
     "move-from-inside-cwd",
     "git-commit-safe-commit-advise",
@@ -180,6 +170,7 @@ ADVISORY_REWRITE_NAMES = [
     # entry above (fires when a target resolves under NO git root at all,
     # rather than a DIFFERENT one). Same `ADVISORY_REWRITE` rationale,
     # registered immediately after C4's entry in `dispatch.py` (AC19).
+    "guard-memory-store-cap",
     "bump-outside-repo-write",
     # Deny-returning, but no confinement: band tail, behind the rewrites.
     "check-raw-pid-liveness",
@@ -187,20 +178,9 @@ ADVISORY_REWRITE_NAMES = [
     "piped-pytest-exit-advisory",
 ]
 
-# The two platform-conditioned guards -- `fail_closed=True` (a crash still
-# fails closed) but registered LAST, after every rewrite, per the empirically
-# -tested-and-reverted ordering recorded on their own guard_chain entries.
-# `grep-via-bash-guard` (formerly a third member here) moved to
-# ADVISORY_REWRITE_NAMES above -- H11(a), 2026-07-30.
-PLATFORM_CONDITIONED_DENY_NAMES = [
-    "multiprobe-banner",
-    "plumbing-and-loops",
-]
-
 _EXPECTED_BAND_BY_NAME = {
     **{name: GuardBand.CONFINEMENT_DENY for name in CONFINEMENT_DENY_NAMES},
     **{name: GuardBand.ADVISORY_REWRITE for name in ADVISORY_REWRITE_NAMES},
-    **{name: GuardBand.PLATFORM_CONDITIONED_DENY for name in PLATFORM_CONDITIONED_DENY_NAMES},
 }
 
 
@@ -220,7 +200,7 @@ def test_chain_is_readable_and_non_trivial():
     assert len(chain) > 10, chain
     names = [entry.name for entry in chain]
     assert "offer-git-c" in names
-    assert "grep-via-bash-guard" in names
+    assert "grep-via-bash-rewrite" in names
 
 
 def test_every_registered_guard_carries_a_band():
@@ -235,7 +215,7 @@ def test_every_registered_guard_carries_a_band():
 def test_all_named_guards_are_actually_registered():
     chain = _dummy_chain()
     registered = {entry.name for entry in chain}
-    all_named = set(CONFINEMENT_DENY_NAMES) | set(ADVISORY_REWRITE_NAMES) | set(PLATFORM_CONDITIONED_DENY_NAMES)
+    all_named = set(CONFINEMENT_DENY_NAMES) | set(ADVISORY_REWRITE_NAMES)
     missing = all_named - registered
     assert not missing, (
         f"named in this test but not registered in the chain: {sorted(missing)} -- "
@@ -251,7 +231,7 @@ def test_no_registered_guard_is_unclassified_by_this_test():
     exists to close."""
     chain = _dummy_chain()
     registered = {entry.name for entry in chain}
-    all_named = set(CONFINEMENT_DENY_NAMES) | set(ADVISORY_REWRITE_NAMES) | set(PLATFORM_CONDITIONED_DENY_NAMES)
+    all_named = set(CONFINEMENT_DENY_NAMES) | set(ADVISORY_REWRITE_NAMES)
     unclassified = registered - all_named
     assert not unclassified, (
         f"registered in guard_chain but not named in any band list here: {sorted(unclassified)} -- "
@@ -292,13 +272,21 @@ def test_bands_are_contiguous_and_in_fixed_sequence():
     )
 
 
-def test_platform_conditioned_guards_are_fail_closed_but_registered_last():
-    chain = _dummy_chain()
-    by_name = {entry.name: entry for entry in chain}
-    for name in PLATFORM_CONDITIONED_DENY_NAMES:
-        entry = by_name[name]
-        assert entry.fail_closed is True, "%r must stay fail_closed=True" % name
-        assert entry.band is GuardBand.PLATFORM_CONDITIONED_DENY
+#: Hard denies whose own crash must deny too: a guard that breaks here may not turn into an open door.
+_MUST_FAIL_CLOSED = (
+    "block-subagent-commit",
+    "block-stash-destruction",
+    "block-approval-sentinel-creation",
+    "block-reviewer-bash-outside-allowlist",
+    "check-test-suite-invocation",
+    "block-subagent-destructive-action",
+)
+
+
+@pytest.mark.parametrize("name", _MUST_FAIL_CLOSED)
+def test_named_hard_denies_fail_closed(name):
+    (entry,) = [e for e in _dummy_chain() if e.name == name]
+    assert entry.fail_closed is True
 
 
 def test_advisory_rewrite_guards_never_fail_closed():
@@ -347,7 +335,6 @@ def test_inprocess_search_precedes_every_rewrite_and_advise_entry():
     must_follow = [
         "find-exec-rewrite",
         "grep-via-bash-rewrite",
-        "cat-heredoc-write-advise",
         "git-commit-safe-commit-advise",
         "multiprobe-banner-rewrite",
         "head-tail-plumbing-rewrite",
@@ -472,47 +459,29 @@ def test_every_crash_trigger_guard_is_a_registered_fail_closed_guard():
     )
 
 
-# ---------------------------------------------------------------------------
-# The six shape/platform combinations named in the guard_chain comment's own
-# "Placed AFTER (here): all six shape/platform combinations correctly
-# auto-rewrite first" passage. The 304-cell confinement corpus
-# (test_confinement_attack_corpus.py) exercises confinement SHAPES and would
-# not, on its own, catch a rewrite-vs-deny PLATFORM regression here -- each
-# of the three platform-conditioned guards paired with its own upstream
-# rewrite, on both host_is_windows=True and host_is_windows=False.
-# ---------------------------------------------------------------------------
-
 _SIX_COMBINATIONS = [
-    ("grep-via-bash-guard / grep-via-bash-rewrite", 'grep -rn "TODO" src', False),
-    ("grep-via-bash-guard / grep-via-bash-rewrite", 'grep -rn "TODO" src', True),
+    ("grep-via-bash-rewrite", 'grep -rn "TODO" src', False),
+    ("grep-via-bash-rewrite", 'grep -rn "TODO" src', True),
     (
-        "multiprobe-banner / multiprobe-banner-rewrite",
+        "multiprobe-banner-rewrite",
         'echo "=== SESSION FACTS ==="; pwd; whoami; date',
         False,
     ),
     (
-        "multiprobe-banner / multiprobe-banner-rewrite",
+        "multiprobe-banner-rewrite",
         'echo "=== SESSION FACTS ==="; pwd; whoami; date',
         True,
     ),
-    ("plumbing-and-loops / head-tail-plumbing-rewrite", "ls -1 | head -n 5", False),
-    ("plumbing-and-loops / head-tail-plumbing-rewrite", "ls -1 | head -n 5", True),
+    ("head-tail-plumbing-rewrite", "ls -1 | head -n 5", False),
+    ("head-tail-plumbing-rewrite", "ls -1 | head -n 5", True),
 ]
 
 
 @pytest.mark.parametrize("label,cmd,host_is_windows", _SIX_COMBINATIONS)
-def test_rewrite_band_wins_over_platform_conditioned_deny(label, cmd, host_is_windows, monkeypatch, tmp_path):
-    """For each of the three platform-conditioned guards' own target shape,
-    on EACH platform, the earlier-registered rewrite must fire first (an
-    auto-rewrite, never a deny) -- proving the platform-conditioned band
-    genuinely runs after, and is genuinely shadowed by, the rewrite band for
-    every shape/platform cell it was moved to the tail to cover.
+def test_rewrite_band_still_rewrites_on_both_hosts(label, cmd, host_is_windows, monkeypatch, tmp_path):
+    """Each retained rewrite handles the matched command on both hosts."""
 
-    `inprocess-search` (also ADVISORY_REWRITE, registered ahead of the
-    "-rewrite"-suffixed entries) legitimately intercepts the grep cell before
-    `grep-via-bash-rewrite` ever runs -- correct chain behavior, but not the
-    seam this test targets, so it is disabled here via its own documented
-    override to isolate rewrite-vs-platform-conditioned-deny ordering."""
+
     import json
     import tempfile
 

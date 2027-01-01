@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import research_close
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import op as op_module, rag_use
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import is_mechanical
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
@@ -64,7 +65,7 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
     for batch in BATCHES:
         (r / f"scratch/run/batch-{batch}.json").write_text("{}", encoding="utf-8")
     for args in (["init", "-q"], ["add", "-A"]):
-        subprocess.run(["git", *args], cwd=r, check=True, capture_output=True, creationflags=_NOWIN)
+        git_setup.run(["git", *args], cwd=r, check=True, capture_output=True, creationflags=_NOWIN)
     return r
 
 
@@ -102,19 +103,19 @@ def test_cadence_halt_on_two_of_n_agents_reemits_exactly_those_two(repo, tmp_pat
 
 def test_cadence_halt_without_rerun_emit_keeps_the_prose(repo, tmp_path, monkeypatch):
     out = _close(repo, tmp_path, monkeypatch, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [_agent("readers:1", 1)]})
-    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo ({rag_use.HALT_PROJECT_RAG_CADENCE})"
+    assert out["next_action"] == f"re-run stage {RUN} with project-rag ({rag_use.HALT_PROJECT_RAG_CADENCE})"
 
 
 def test_cadence_halt_without_labels_keeps_the_prose(repo, tmp_path, monkeypatch):
     out = _close(repo, tmp_path, monkeypatch, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [{"label": ""}]},
                  rerun_emit=_rerun_emit(repo))
-    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo ({rag_use.HALT_PROJECT_RAG_CADENCE})"
+    assert out["next_action"] == f"re-run stage {RUN} with project-rag ({rag_use.HALT_PROJECT_RAG_CADENCE})"
 
 
 def test_other_halt_kinds_keep_the_prose(repo, tmp_path, monkeypatch):
-    out = _close(repo, tmp_path, monkeypatch, {"halted": "example_retrieval_repo_unused", "agents": [_agent("readers:1", 0)]},
+    out = _close(repo, tmp_path, monkeypatch, {"halted": "project_rag_unused", "agents": [_agent("readers:1", 0)]},
                  rerun_emit=_rerun_emit(repo))
-    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
+    assert out["next_action"] == f"re-run stage {RUN} with project-rag (project_rag_unused)"
 
 
 _CADENCE = {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [_agent("readers:1", 1)]}
@@ -153,9 +154,9 @@ def test_ungrounded_scouts_run_on_a_cadence_halt_keeps_the_halt(repo, tmp_path, 
 
 def test_grounded_scouts_run_on_another_halt_kind_keeps_the_halt(repo, tmp_path, monkeypatch):
     out = _scouts_close(
-        repo, tmp_path, monkeypatch, _CLEARING, {"halted": "example_retrieval_repo_unused", "agents": [_agent("readers:1", 0)]})
-    assert out["committed"] is False and out["halted"] == "example_retrieval_repo_unused" and "cadence_gap" not in out
-    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
+        repo, tmp_path, monkeypatch, _CLEARING, {"halted": "project_rag_unused", "agents": [_agent("readers:1", 0)]})
+    assert out["committed"] is False and out["halted"] == "project_rag_unused" and "cadence_gap" not in out
+    assert out["next_action"] == f"re-run stage {RUN} with project-rag (project_rag_unused)"
 
 
 def test_cadence_is_classed_mechanical():

@@ -98,7 +98,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
+
+if TYPE_CHECKING:
+    from coordinator_core.benchmarks.record_corpus import SharedCorpus
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -913,7 +916,7 @@ def _call_land_params(params: dict, root: Path) -> dict:
 def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None) -> dict:
     """Drive `dispatch.land_run` at default params to a mismatch verdict.
 
-    `spawn` is the reverify launch (`reverify_park_probe.replay`'s shape). The default returns
+    `spawn` is the reverify launch. The default returns
     success and starts nothing, so the step parks in-process. The reply's park fields and the
     land-legs record's `outcome` are what the row reports. `halted_json_on_park` is whether this
     call created a `halted.json` (the product park path, not a later warp commit stage).
@@ -1067,19 +1070,47 @@ def real_record_params(source_root: Path, run_id: str) -> dict:
     }
 
 
-def seed_real_record(source_root: Path, clone: Path, run_id: str) -> None:
-    """Copy the run's `state/warp` and `scratch/warp` record, the halt-withheld index and its built
-    sentinel, and each path the run's `halted.json` withheld that the live worktree still holds (the
-    shared dirty tree the run saw: present in the clone, uncommitted)."""
+def _copy_live_tree(src: Path, dst: Path) -> None:
+    if src.is_dir():
+        try:
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        except shutil.Error as exc:  # a live-tree file that vanished mid-copy is not part of the record
+            if not all(isinstance(e[2], str) and "No such file" in e[2] for e in exc.args[0]):
+                raise
+
+
+def lend_index(source_root: Path, root: Path, stack: ExitStack) -> None:
+    """Move the process's one halt-withheld index copy into `root` until `stack` unwinds; `root` must
+    not hold an index yet. A live index that fails to seed twice is copied into `root` instead."""
+    from coordinator_core.benchmarks import record_corpus
     from coordinator_core.ops.dispatch_emit.halted_withheld_index import INDEX_DIR
 
-    for rel in (f"state/warp/{run_id}", f"scratch/warp/{run_id}", INDEX_DIR):
-        if (source_root / rel).is_dir():
-            try:
-                shutil.copytree(source_root / rel, clone / rel, dirs_exist_ok=True)
-            except shutil.Error as exc:  # a live-tree file that vanished mid-copy is not part of the record
-                if not all(isinstance(e[2], str) and "No such file" in e[2] for e in exc.args[0]):
-                    raise
+    for attempt in (1, 2):
+        try:
+            corpus = record_corpus.shared_corpus(source_root, (INDEX_DIR,))
+            break
+        except FileNotFoundError as exc:  # a peer changed the live index during the seed
+            if attempt == 2:
+                print(f"halt-index fallback: shared seed failed twice ({exc}); copying per case", file=sys.stderr)
+                _copy_live_tree(source_root / INDEX_DIR, root / INDEX_DIR)
+                return
+    corpus.attach(root)
+    stack.callback(corpus.detach, root)
+
+
+def seed_real_record(source_root: Path, clone: Path, run_id: str, stack: ExitStack | None = None) -> None:
+    """Copy the run's `state/warp` and `scratch/warp` record, the halt-withheld index and its built
+    sentinel, and each path the run's `halted.json` withheld that the live worktree still holds (the
+    shared dirty tree the run saw: present in the clone, uncommitted). With `stack`, the index is lent
+    (`lend_index`) until `stack` unwinds instead of copied."""
+    from coordinator_core.ops.dispatch_emit.halted_withheld_index import INDEX_DIR
+
+    for rel in (f"state/warp/{run_id}", f"scratch/warp/{run_id}"):
+        _copy_live_tree(source_root / rel, clone / rel)
+    if stack is None:
+        _copy_live_tree(source_root / INDEX_DIR, clone / INDEX_DIR)
+    else:
+        lend_index(source_root, clone, stack)
     for name in (f"{run_id}.workflow.mjs", f"{run_id}.workflow.mjs.emitted.json"):
         src = source_root / "scratch" / "warp" / name
         if src.is_file():
@@ -1113,18 +1144,39 @@ def seed_measured_blobs(source_root: Path, clone: Path, run_id: str) -> int:
     """Write each `measured-rev.json` blob (the bytes the run's review measured: its own dirty product)
     into the clone's worktree as the run left it, read from `source_root`'s object store; a blob the
     store no longer holds, or a path outside the worktree, is skipped. Returns the files written."""
-    written = 0
     blobs = _json_of(source_root / "state" / "warp" / run_id / "measured-rev.json").get("blobs") or {}
-    for rel, sha in blobs.items():
-        if not isinstance(rel, str) or not isinstance(sha, str) or Path(rel).is_absolute() or ".." in Path(rel).parts:
+    wanted = [
+        (rel, sha) for rel, sha in blobs.items()
+        if isinstance(rel, str) and isinstance(sha, str) and sha.split() == [sha]
+        and not Path(rel).is_absolute() and ".." not in Path(rel).parts
+    ]
+    if not wanted:
+        return 0
+    shas = list(dict.fromkeys(sha for _, sha in wanted))
+    raw = subprocess.run(["git", "cat-file", "--batch"], cwd=str(source_root), capture_output=True,
+                         input=("\n".join(shas) + "\n").encode(),
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    bodies: dict[str, bytes] = {}
+    pos = 0
+    for sha in shas:  # replies come in request order
+        end = raw.find(b"\n", pos)
+        if end < 0:
+            break
+        header = raw[pos:end].split(b" ")
+        pos = end + 1
+        if len(header) != 3:  # `<name> missing` / `<name> ambiguous`: no body follows
             continue
-        shown = subprocess.run(["git", "cat-file", "blob", sha], cwd=str(source_root), capture_output=True,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if shown.returncode != 0:
+        size = int(header[2])
+        if header[1] == b"blob":
+            bodies[sha] = raw[pos:pos + size]
+        pos += size + 1
+    written = 0
+    for rel, sha in wanted:
+        if sha not in bodies:
             continue
         target = clone / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(shown.stdout)
+        target.write_bytes(bodies[sha])
         written += 1
     return written
 
@@ -1258,13 +1310,13 @@ def run_real_record(run_id: str, source_root: Path, attribute: bool, halted_scal
     with ExitStack() as stack:
         if live_siblings:
             from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-            from coordinator_core.temp_layout import make_managed_temp_dir
+            from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-            workdir = make_managed_temp_dir(prefix="lrrs-")
+            workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrrs-")
             stack.callback(rmtree_or_raise, workdir, label="land-run-real-record-siblings")
             stack.enter_context(fixture_settings_home(workdir))
         clone = enter_record_fixture(stack, source_root, params, prefix="lrrr", label="land_run real-record")
-        seed_real_record(source_root, clone, run_id)
+        seed_real_record(source_root, clone, run_id, stack)
         align_expected_branch(clone, params, source_root)
         halted_in_window = scale_halted_runs(clone, halted_scale)
         seeded = seed_parse_verdicts(clone) if seed_verdicts else 0
@@ -1806,11 +1858,12 @@ def seed_peer_records(source_root: Path, root: Path) -> int:
     return copied
 
 
-def build_halt_landing_fixture(source_root: Path, files: int, case: str, stack: ExitStack) -> tuple:
+def build_halt_landing_fixture(source_root: Path, files: int, case: str, stack: ExitStack, peers: SharedCorpus | None = None) -> tuple:
     """A throwaway repo on `stack` holding `source_root`'s peer records and `files` changed Python and
     test paths named by the run's measured-rev.json, touch journal and manifest write baseline, under a
     `case` halt (`HALT_CASES`). For `dependents_unstarted` every other path has a recorded blob, so
-    eviction splits them into landable and parked. Returns `(root, run_id, params)`."""
+    eviction splits them into landable and parked. With `peers` (a `SharedCorpus` of the peer records),
+    records and index are lent until `stack` unwinds instead of copied. Returns `(root, run_id, params)`."""
     from coordinator_core.benchmarks.isolated_clone import record_fixture_repo
     from coordinator_core.git import commit as git_commit
     from coordinator_core.git import git_objects
@@ -1831,7 +1884,12 @@ def build_halt_landing_fixture(source_root: Path, files: int, case: str, stack: 
     root = stack.enter_context(record_fixture_repo(source_root, (), prefix="lrhl", label="land_run halt-landing"))
     for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
         _git(["config", key, value], root)
-    seed_peer_records(source_root, root)
+    if peers is None:
+        seed_peer_records(source_root, root)
+    else:
+        peers.attach(root)
+        stack.callback(peers.detach, root)
+        lend_index(source_root, root, stack)
     seeds = ["docs/plans/seed.md", "archive/.keep", "pkg/__init__.py", "pkg/tests/__init__.py"]
     _write(root, seeds[0], "seed\n")
     _write(root, seeds[1], "onboarded\n")  # `repo_standing.is_onboarded`: an unonboarded repo withholds every run artifact
@@ -1905,25 +1963,30 @@ def _halt_worker(root: Path, params_file: Path, attribute: bool) -> int:
     return 0
 
 
-def run_halt_landing(source_root: Path, files: int, attribute: bool, cases: tuple = HALT_CASES) -> list:
+def run_halt_landing(source_root: Path, files: int, attribute: bool) -> list:
     """Each halt case landed through the commit in its own fixture repo and fresh interpreter. Rows
     carry `halt_case`; the whole-op row also carries `committed`, `landed_files` (changed fixture paths the
     halt commit holds), `refused`, `sha` and `overrun`."""
+    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+    from coordinator_core.benchmarks.record_corpus import SharedCorpus
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
     rows: list = []
     saved = dict(os.environ)
+    peers_dir = None
     try:
         declare_benchmark_origin()
         os.environ["COORDINATOR_SESSION_ID"] = HALT_SESSION
         os.environ.pop("CLAUDE_SESSION_ID", None)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-        for case in cases:
-            from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-            from coordinator_core.temp_layout import make_managed_temp_dir
-
-            workdir = make_managed_temp_dir(prefix="lrhl-")
+        peers_dir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrhl-peers-")
+        peers = SharedCorpus(source_root, peers_dir, (RECORD_DIR_ROOT,), names=HALT_PEER_RECORDS)
+        for case in HALT_CASES:
+            workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrhl-")
             try:
                 with fixture_settings_home(workdir), ExitStack() as stack:
-                    root, run_id, params = build_halt_landing_fixture(source_root, files, case, stack)
+                    root, run_id, params = build_halt_landing_fixture(source_root, files, case, stack, peers)
                     params_file = workdir / "halt-params.json"
                     params_file.write_text(json.dumps(params), encoding="utf-8")
                     before = run_git(["rev-parse", "HEAD"], cwd=str(root)).stdout.strip()
@@ -1951,6 +2014,8 @@ def run_halt_landing(source_root: Path, files: int, attribute: bool, cases: tupl
     finally:
         os.environ.clear()
         os.environ.update(saved)
+        if peers_dir is not None:
+            rmtree_or_raise(peers_dir, label="land-run-halt-landing-peers")
     return rows
 
 
@@ -2009,9 +2074,9 @@ def main(argv: list) -> int:
     if args.bar_worker:
         return _bar_worker(Path(args.worker_root), Path(args.worker_params))
     if args.script_read_bar:
-        from coordinator_core.temp_layout import make_managed_temp_dir
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        workdir = make_managed_temp_dir(prefix="lrsr-") if args.dir is None else Path(args.dir)
+        workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrsr-") if args.dir is None else Path(args.dir)
         try:
             rows = run_script_read_bar(workdir, cold=args.cold_engine)
         finally:
@@ -2030,9 +2095,9 @@ def main(argv: list) -> int:
         rows = run_real_record(args.real_record, Path(args.source_repo), args.attribute, args.halted_scale, not args.cold_parse, args.live_siblings)
     else:
         if args.dir is None:
-            from coordinator_core.temp_layout import make_managed_temp_dir
+            from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-            workdir = make_managed_temp_dir(prefix="lrlb-")
+            workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="lrlb-")
         else:
             from coordinator_core.temp_layout import mkdtemp_in
             workdir = mkdtemp_in("lrlb-", args.dir)

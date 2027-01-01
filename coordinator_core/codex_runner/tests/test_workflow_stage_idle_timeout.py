@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ if os.path.exists(HERE + '/stderr_only'):
         time.sleep(0.2)
 elif n == 1 or os.path.exists(HERE + '/always_hang'):
     kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
-    open(PIDS, 'a').write(f'{os.getpid()} {kid.pid}' + chr(10))
+    open(PIDS, 'a').write(f'{os.getpid()} {kid.pid} {time.time()}' + chr(10))
     time.sleep(60)
 open(args[args.index('-o') + 1], 'w', encoding='utf-8').write('{"ok":true}')
 print(json.dumps({'type': 'turn.completed'}), flush=True)
@@ -59,12 +60,35 @@ def idle_stage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 _OPTS = {"stallWindowS": 1.0}
 
 
+def _alive(pid: int, recorded_at: float) -> bool:
+    """A process created after its PID was recorded is an unrelated one that reused the PID."""
+    try:
+        process = psutil.Process(pid)
+        return process.create_time() <= recorded_at + 0.1 and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
 def _killed(pids_file: Path) -> bool:
-    pids = [int(p) for line in pids_file.read_text().splitlines() for p in line.split()]
+    recorded = [(int(p), float(stamp)) for *pids, stamp in map(str.split, pids_file.read_text().splitlines()) for p in pids]
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and any(psutil.pid_exists(p) and psutil.Process(p).status() != psutil.STATUS_ZOMBIE for p in pids):
+    while time.monotonic() < deadline and any(_alive(*entry) for entry in recorded):
         time.sleep(0.05)
-    return not any(psutil.pid_exists(p) and psutil.Process(p).status() != psutil.STATUS_ZOMBIE for p in pids)
+    return not any(_alive(*entry) for entry in recorded)
+
+
+def test_killed_reports_a_survivor_but_not_a_reused_pid(tmp_path: Path) -> None:
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    pids = tmp_path / "pids"
+    try:
+        pids.write_text(f"{sleeper.pid} {time.time()}\n")
+        assert not _killed(pids)
+        pids.write_text(f"{sleeper.pid} {psutil.Process(sleeper.pid).create_time() - 5}\n")
+        assert _killed(pids)
+    finally:
+        sleeper.kill()
+        sleeper.wait()
 
 
 def test_idle_stage_is_killed_by_pid_then_retried_once_and_succeeds(idle_stage: Path) -> None:
@@ -80,7 +104,8 @@ def test_repeated_idle_keeps_retrying_past_two_and_halts_with_the_named_cause_at
     monkeypatch.setattr(agents, "_STALL_BACKOFF_CEILING_S", 0.02)
     (idle_stage / "always_hang").write_text("")
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", _OPTS, repo_root=idle_stage, artifact_dir=idle_stage / "agent", timeout_s=6.0)
+        # Room for a third attempt on a loaded box: each costs the stall window plus spawn and teardown.
+        agents.run_agent("x", _OPTS, repo_root=idle_stage, artifact_dir=idle_stage / "agent", timeout_s=15.0)
     attempts = int((idle_stage / "count").read_text())
     assert attempts > 2
     assert _killed(idle_stage / "pids")

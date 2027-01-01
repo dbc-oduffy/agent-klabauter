@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import read_fm_field_unquoted, split_frontmatter
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_status_transition import main
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -34,22 +35,22 @@ def _ensure_git_repo(tmp_path: Path) -> None:
     if (tmp_path / ".git").exists():
         return
     env = {**os.environ, **_GIT_ENV_KEYS}
-    subprocess.run(
+    git_setup.run(
         ["git", "init"], cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
     (tmp_path / ".gitkeep").write_text("", encoding="utf-8")
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "--", ".gitkeep"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", "initial commit"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
@@ -59,12 +60,12 @@ def _ensure_git_repo(tmp_path: Path) -> None:
 def _track(tmp_path: Path, p: Path) -> None:
     env = {**os.environ, **_GIT_ENV_KEYS}
     rel = p.relative_to(tmp_path)
-    subprocess.run(
+    git_setup.run(
         ["git", "add", "--", str(rel)],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-m", f"seed {rel}"],
         cwd=str(tmp_path), capture_output=True, env=env, timeout=15,
         **no_console_creationflags(),

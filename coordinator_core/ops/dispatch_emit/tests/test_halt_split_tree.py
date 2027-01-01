@@ -203,6 +203,7 @@ def test_a_probe_outside_pytest_with_a_temp_root_sends_nothing(tmp_path, monkeyp
     calls = []
     monkeypatch.setattr(hst, "_ALERT_SENDER", None)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("TMPDIR", str(tmp_path.parent))  # a --basetemp may lie outside the box's temp dir
     monkeypatch.setattr(detached_spawn, "spawn_detached", lambda *a, **k: calls.append(a))
     _stub_identify(monkeypatch, {"state": "live", "holder": {"name": "group-em-1"}})
     (tmp_path / ".git").mkdir()

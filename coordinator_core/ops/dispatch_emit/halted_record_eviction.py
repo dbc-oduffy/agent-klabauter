@@ -192,13 +192,17 @@ def _withhold_run_dirt(withheld: dict, written: list, changed: set, landed: set)
 WITHHELD_WITH_PRODUCT = "withheld-with-product"
 
 
-def _reached_withheld(root: Path, rel: str, held: set, texts: dict, deps: dict) -> Optional[str]:
+def _reached_withheld(
+    root: Path, rel: str, held: set, texts: Optional[dict] = None, deps: Optional[dict] = None
+) -> Optional[str]:
     """The first withheld path the test `rel` imports (directly or through repo-local modules, up to
     ``HELPER_IMPORT_HOPS`` hops) or names by path in its text; None when it reaches none. A test that cannot be analysed is refused (fails closed):
     the reason names the test itself. A test absent from the tree reaches nothing. `texts` and `deps` hold
-    each file's text and imports across the tests of one commit."""
+    each file's text and imports across the tests of one commit; a failed read is not held."""
     from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
 
+    texts = {} if texts is None else texts
+    deps = {} if deps is None else deps
     try:
         frontier, seen = [rel], {rel}
         for _ in range(ohc.HELPER_IMPORT_HOPS + 1):

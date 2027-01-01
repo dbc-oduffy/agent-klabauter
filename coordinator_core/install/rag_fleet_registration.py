@@ -1,17 +1,21 @@
-"""Disk-only detector and plan for registering the fleet's repos with example-retrieval-repo.
+"""Disk-only detector and plan for registering the fleet's repos with project-rag.
 
-Registration, indexing and the extractor install run through example-retrieval-repo's own CLI
-under its pinned interpreter; this module only reads: machine-local `repos.*`,
-Example-retrieval-repo's `projects.json`, and a depth-capped extension census. It never writes
-rag's store. `detect_example_retrieval_repo()` returning None means the caller stays silent.
+Registration and indexing run through project-rag's own CLI under its pinned
+interpreter. The extractor install targets that interpreter and `coordinator.python`.
+This module only reads (machine-local keys, project-rag's `projects.json`, a
+depth-capped extension census) and starts no process; it never writes rag's store.
+`detect_project_rag()` returning None means the caller stays silent.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+from coordinator_core._settings_home import settings_home
+from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 #: Structural producers needing no SCIP build and no embed model.
 LITE_PRODUCERS = (
@@ -40,14 +44,14 @@ _NATIVE_LANGUAGES = {".py": "python"}
 
 @dataclass(frozen=True)
 class RagInstall:
-    """A usable example-retrieval-repo: its checkout root and pinned interpreter."""
+    """A usable project-rag: its checkout root and pinned interpreter."""
 
     root: Path
     interpreter: str
 
 
-def detect_example_retrieval_repo() -> RagInstall | None:
-    """The example-retrieval-repo on this box, or None when `repos.project_rag` is unset, its root
+def detect_project_rag() -> RagInstall | None:
+    """The project-rag on this box, or None when `repos.project_rag` is unset, its root
     is missing, or no pinned interpreter resolves."""
     try:
         from coordinator_core.install.provisioned_interpreter import resolve_provisioned_interpreter
@@ -55,9 +59,9 @@ def detect_example_retrieval_repo() -> RagInstall | None:
         resolved = resolve_provisioned_interpreter()
     except Exception:  # noqa: BLE001 -- detection never raises; absence is silent
         return None
-    if not resolved.path or not resolved.example_retrieval_repo_root:
+    if not resolved.path or not resolved.project_rag_root:
         return None
-    root = Path(resolved.example_retrieval_repo_root)
+    root = Path(resolved.project_rag_root)
     if not root.is_dir():
         return None
     return RagInstall(root=root, interpreter=resolved.path)
@@ -72,7 +76,7 @@ def _canon(path: str | Path) -> Path:
 
 def fleet_repo_roots() -> dict[str, Path]:
     """Slug -> root for every existing machine-local `repos.*` checkout, one entry per
-    distinct directory (first key wins), example-retrieval-repo's own repo included."""
+    distinct directory (first key wins), project-rag's own repo included."""
     try:
         from coordinator_core import machine_resolver
 
@@ -96,11 +100,13 @@ def _registry_path() -> Path:
     override = os.environ.get("PROJECT_RAG_REGISTRY_PATH")
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".project-rag" / "projects.json"
+    data_home = os.environ.get("PROJECT_RAG_DATA_HOME", "").strip()
+    base = Path(data_home) if data_home else settings_home() / "project-rag"
+    return base / "projects.json"
 
 
 def registered_roots(rag: RagInstall) -> set[Path]:
-    """Roots in example-retrieval-repo's `projects.json` (`sources[].path`); missing or unreadable => empty."""
+    """Roots in project-rag's `projects.json` (`sources[].path`); missing or unreadable => empty."""
     try:
         data = json.loads(_registry_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -121,7 +127,7 @@ def unregistered_repos(rag: RagInstall) -> list[tuple[str, Path]]:
 
 def remedy_line(slug: str) -> str:
     """Runnable one-line defect report for an unregistered repo."""
-    return f"unregistered with example-retrieval-repo: {slug} — fix: python scripts/setup.py"
+    return f"unregistered with project-rag: {slug} — fix: agent-klabauter install"
 
 
 def fleet_languages(roots) -> set[str]:
@@ -146,27 +152,44 @@ def fleet_languages(roots) -> set[str]:
     return found
 
 
-def _symbol_extract_importable() -> bool:
+def _configured_coordinator_python() -> str | None:
+    """`COORDINATOR_PYTHON`, else machine-local `coordinator.python`, read in-process."""
     try:
-        return importlib.util.find_spec("symbol_extract") is not None
-    except (ImportError, ValueError):
-        return False
+        from coordinator_core import pyresolve
 
-
-def extractor_install_argv(rag: RagInstall, languages: set[str] | None = None) -> list[str] | None:
-    """`[pin, -m, pip, install, <rag>/packaging/symbol-extract[tree-sitter]]`, or None when
-    `symbol_extract` is importable or no fleet language needs it."""
-    if _symbol_extract_importable():
+        return pyresolve.pinned_python_bin_in_process()
+    except Exception:  # noqa: BLE001 -- an unreadable registry means no configured pin
         return None
+
+
+def _extractor_targets(rag: RagInstall) -> list[str]:
+    """Distinct target interpreters, compared by absolute path: a venv's python is a
+    symlink to its base yet holds different packages, so symlinks are not resolved."""
+    targets: dict[str, str] = {}
+    for pin in (rag.interpreter, _configured_coordinator_python()):
+        if not pin:
+            continue
+        path = os.path.expanduser(pin)
+        if os.path.basename(path) == path:
+            path = shutil.which(path) or path
+        targets.setdefault(os.path.normcase(os.path.abspath(path)), path)
+    return list(targets.values())
+
+
+def extractor_install_argv(rag: RagInstall, languages: set[str] | None = None) -> list[list[str]] | None:
+    """One `[target, -m, pip, install, <rag>/packaging/symbol-extract[tree-sitter]]` per target
+    interpreter, or None when no fleet language needs it. The worker probes each target and
+    runs only the installs for those lacking `symbol_extract`."""
     langs = fleet_languages(fleet_repo_roots().values()) if languages is None else languages
     if not langs & set(_EXTRACTOR_LANGUAGES.values()):
         return None
-    return [rag.interpreter, "-m", "pip", "install", f"{rag.root / EXTRACTOR_PACKAGE_REL}[tree-sitter]"]
+    package = f"{rag.root / EXTRACTOR_PACKAGE_REL}[tree-sitter]"
+    return [[target, "-m", "pip", "install", package] for target in _extractor_targets(rag)]
 
 
 def registration_plan(rag: RagInstall) -> dict:
     """JSON-serialisable plan for the detached worker: roots, register/index argv per root,
-    and the extractor argv (or None)."""
+    and the per-interpreter extractor argvs (or None)."""
     roots = fleet_repo_roots()
     cli = [rag.interpreter, str(rag.root / "project_rag_cli.py"), "index"]
     return {
@@ -185,7 +208,7 @@ def registration_plan(rag: RagInstall) -> dict:
         "index_needs_kind": True,
         "index_host": is_index_host(),
         "module_prefix": "project_rag",
-        "extractor_argv": extractor_install_argv(rag, fleet_languages(roots.values())),
+        "extractor_argvs": extractor_install_argv(rag, fleet_languages(roots.values())),
     }
 
 
@@ -271,7 +294,7 @@ def _take_runner_lock(path: Path, owner: str | None) -> bool:
     record = _self_record(owner)
     payload = json.dumps(record)
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:
         pass
     else:
@@ -301,3 +324,23 @@ def release_runner_lock(work_dir: str | Path) -> None:
             path.unlink()
         except OSError:
             pass
+
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="rag-fleet-registration",
+    source_module="coordinator_core.install.rag_fleet_registration",
+    clauses=(
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/rag-fleet-registration/runner.lock",
+                    reason=(
+                        "acquire_runner_lock(): with its .guard and .tmp siblings, in the caller's work_dir; "
+                        "release_runner_lock() deletes it. The plan and status files belong to the callers."
+                    ),
+                ),
+            ),
+        ),
+    ),
+)

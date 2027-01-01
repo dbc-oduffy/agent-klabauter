@@ -74,7 +74,7 @@ works unmodified.
 
 Store location: `.coordinator-local/coordinator-sessions/<session_id>/subagent-zero-tool-use.jsonl`
 — a sibling of the `dispatched-agents.txt` / `push-failures-cursor.txt` per-session
-convention this tree already uses (track_dispatched_agents.py, auto_push.py).
+convention this tree already uses (track_dispatched_agents.py).
 
 Spec backlink: cross-repo/inbox/2026-07-25-coordinator-content-repo-em-zero-tool-use-detection-engine-op-contract.md
 """
@@ -424,7 +424,7 @@ def recounted(record: dict) -> dict:
 
     Trap: SubagentStop can fire before the agent's last transcript line is flushed. A
     Workflow agent whose only call is StructuredOutput was recorded as zero while its
-    transcript, read a moment later, held that call (example-retrieval-repo, 2026-11-15). So a zero
+    transcript, read a moment later, held that call (project-rag, 2026-11-15). So a zero
     is confirmed at read time; only a zero record carries `agent_transcript_path`, so
     the store is never re-read for healthy agents. Pure: the store is not rewritten.
     """

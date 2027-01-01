@@ -93,7 +93,7 @@ from coordinator_core import machine_local_spawn
 from coordinator_core.git.run import GitResult, run_git
 from coordinator_core.owner_safe_rmtree import make_removable
 from coordinator_core.benchmarks.timer import SUBPROCESS_CREATIONFLAGS
-from coordinator_core.temp_layout import managed_tempdir
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -336,19 +336,22 @@ def _onerror_clear_readonly(func, path, exc_info):
 
 
 @contextlib.contextmanager
-def _disposable_clone(scratch_root: Path) -> Iterator[dict]:
+def _disposable_clone(scratch_root: Optional[Path]) -> Iterator[dict]:
     live_mirror = resolve_live_mirror_path()
     if not live_mirror.is_dir():
         raise RuntimeError(
             f"percolate_round_ab: resolved live mirror {live_mirror} does not exist "
             "or is not a directory -- refusing to proceed."
         )
-    tmp_root = scratch_root / f"percolate-round-real-{uuid.uuid4().hex[:12]}"
+    if scratch_root is None:
+        tmp_root = mkdtemp_for_clone(_REPO_ROOT, prefix="prr-")
+    else:
+        from coordinator_core.run_scratch import ensure_root_entry
+
+        tmp_root = scratch_root / f"percolate-round-real-{uuid.uuid4().hex[:12]}"
+        ensure_root_entry(tmp_root, "benchmarks.percolate_round_ab", process_bound=True)
     origin_dir = tmp_root / "origin.git"
     work_dir = tmp_root / "work"
-    from coordinator_core.run_scratch import ensure_root_entry
-
-    ensure_root_entry(tmp_root, "benchmarks.percolate_round_ab", process_bound=True)
     try:
         bare_clone = _git(
             ["clone", "--bare", "--no-hardlinks", str(live_mirror), str(origin_dir)],
@@ -426,8 +429,7 @@ def measure_round_module_gate(
     scratch_root: Optional[Path] = None,
     no_commit: bool = False,
 ) -> dict:
-    root = scratch_root or _default_scratch_root()
-    with _disposable_clone(root) as clone:
+    with _disposable_clone(scratch_root) as clone:
         overrides = {key: str(clone["work_dir"]) for key in _MACHINE_LOCAL_KEYS_TO_REDIRECT}
         shim = _write_machine_local_shim(overrides, clone["tmp_root"] / "ml-shim")
         env = dict(os.environ)
@@ -440,18 +442,10 @@ def measure_round_module_gate(
         return result
 
 
-def _default_scratch_root() -> Path:
-    env_scratch = os.environ.get("CLAUDE_SCRATCHPAD")
-    if env_scratch:
-        return Path(env_scratch)
-    return managed_tempdir(_REPO_ROOT)
-
-
 def measure_real_round_gate(
     target: str = _DEFAULT_TARGET, *, k: int = 1, scratch_root: Optional[Path] = None
 ) -> dict:
-    root = scratch_root or _default_scratch_root()
-    with _disposable_clone(root) as clone:
+    with _disposable_clone(scratch_root) as clone:
         overrides = {key: str(clone["work_dir"]) for key in _MACHINE_LOCAL_KEYS_TO_REDIRECT}
         shim = _write_machine_local_shim(overrides, clone["tmp_root"] / "ml-shim")
         env = dict(os.environ)
@@ -477,8 +471,7 @@ def capture_real_round_phase_breakdown(
     OWN stdout unchanged, so the same regexes this module already has
     apply here too.
     """
-    root = scratch_root or _default_scratch_root()
-    with _disposable_clone(root) as clone:
+    with _disposable_clone(scratch_root) as clone:
         overrides = {key: str(clone["work_dir"]) for key in _MACHINE_LOCAL_KEYS_TO_REDIRECT}
         shim = _write_machine_local_shim(overrides, clone["tmp_root"] / "ml-shim")
         env = dict(os.environ)
@@ -543,12 +536,11 @@ def capture_real_round_phase_breakdown(
 def run_real_round_ab(
     target: str = _DEFAULT_TARGET, *, k: int = 1, scratch_root: Optional[Path] = None
 ) -> dict:
-    root = scratch_root or _default_scratch_root()
     return {
         "target": target,
         "command": real_round_command(target),
-        "gate": measure_real_round_gate(target, k=k, scratch_root=root),
-        "breakdown": capture_real_round_phase_breakdown(target, scratch_root=root),
+        "gate": measure_real_round_gate(target, k=k, scratch_root=scratch_root),
+        "breakdown": capture_real_round_phase_breakdown(target, scratch_root=scratch_root),
     }
 
 
@@ -589,7 +581,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--scratch-root",
         default=None,
-        help="--real only: base directory for the disposable clone (default: $CLAUDE_SCRATCHPAD or the system temp dir).",
+        help="--real only: base directory for the disposable clone (default: this repo's throwaway folder).",
     )
     parser.add_argument(
         "--engine",

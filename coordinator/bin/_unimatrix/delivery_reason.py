@@ -1,5 +1,7 @@
 """The named reasons a Unimatrix send is refused or a roster row cannot receive."""
 
+from __future__ import annotations
+
 REASONS = frozenset({
     "no_leg_listening",
     "transport_face_not_addressable",
@@ -8,6 +10,8 @@ REASONS = frozenset({
     "far_unreachable",
     "target_mismatch",
     "mirror_stale",
+    "no_binding",
+    "no_receipt",
 })
 
 

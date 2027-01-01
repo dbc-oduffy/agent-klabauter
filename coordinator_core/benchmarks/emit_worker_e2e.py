@@ -21,7 +21,7 @@ Before sampling, the engine pool is filled and settled so a first table build is
 `rebuild_ms` is the engine CPU spent after those emits returned until the engine went quiet.
 
 Run: `python coordinator_core/benchmarks/emit_worker_e2e.py [--real-repo] [--samples N] [--k N]`.
-Scratch is a managed temp dir (and, for `--real-repo`, one `scratch/` dir) this script removes.
+Scratch is a throwaway folder (and, for `--real-repo`, one `scratch/` dir) this script removes.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ import shutil
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -317,7 +316,9 @@ def measure(
 ) -> dict:
     """One reading of the door `--plan` emit: process_ms, git_spawns, lines, path; rc must be 0 and the script written."""
     door = door_path()
-    tmp = Path(tempfile.mkdtemp(prefix="emit_worker_e2e_"))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
+
+    tmp = mkdtemp_for_clone(_REPO_ROOT, prefix="emit_worker_e2e_")
     out_dir = (_REPO_ROOT / "scratch" / f"emit_worker_e2e_{os.getpid()}") if real_repo else tmp / "repo" / "out"
     try:
         repo = _REPO_ROOT if real_repo else _build_repo(tmp)
@@ -383,7 +384,7 @@ def measure(
             "platform": sys.platform,
         }
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        rmtree_or_raise(tmp, label="emit-worker-e2e")
         if real_repo:
             shutil.rmtree(out_dir, ignore_errors=True)
 

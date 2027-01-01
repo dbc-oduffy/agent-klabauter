@@ -99,10 +99,12 @@ def test_a_base_absent_path_the_caller_does_not_name_is_not_in_the_result(repo: 
     assert set(got) == {SHARED}
 
 
-def test_a_crlf_new_file_derives_the_lf_image(repo: Path) -> None:
+@pytest.mark.parametrize("autocrlf, image", [("true", b"a = 1\nb = 2\n"), ("false", b"a = 1\r\nb = 2\r\n")])
+def test_a_crlf_new_file_derives_the_image_git_add_stores(repo: Path, autocrlf: str, image: bytes) -> None:
+    _git(["config", "core.autocrlf", autocrlf], repo)
     _put(repo, NEW, b"a = 1\r\nb = 2\r\n")
 
-    assert _derive(repo, NEW)[NEW].image == b"a = 1\nb = 2\n"
+    assert _derive(repo, NEW)[NEW].image == image
 
 
 def test_a_crlf_worktree_over_a_journaled_edit_derives_an_lf_image_without_peer_hunks(repo: Path) -> None:

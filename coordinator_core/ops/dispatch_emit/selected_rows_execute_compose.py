@@ -22,8 +22,9 @@ _OWED_LINE = "(owed to the EM)"
 _POLL_MS = 20000
 _POLL_LIMIT = 720
 
+# A Windows folder named like a runner has a backslash and a further path part after it; an escaped quote does not count.
 _RUNNER = re.compile(
-    r"(?<![\w./-])(?:pytest|vitest|jest|ctest|msbuild|RunUAT|UBT|tsc)(?![\w.-])"
+    r"(?<![\w./-])(?:pytest|vitest|jest|ctest|msbuild|RunUAT|UBT|tsc)(?![\w.-]|\\+[\w.])"
     r"|-m (?:pytest|unittest)\b|\b(?:npm|pnpm|yarn)(?: run)? (?:test|build)\b|\b(?:cargo|go|dotnet) (?:test|build)\b"
     r"|\bnode --test\b|\bmake (?:test|check|build)\b|\bcmake --build\b|\bBuild\.(?:sh|bat)\b|UnrealEditor|\bcommandlet\b"
 )
@@ -110,6 +111,16 @@ def _row_prompt(row: Mapping, spine: Mapping, plan_path: str) -> str:
     )
 
 
+def _tier_alias(row: Mapping) -> str:
+    """The row's model as a Claude tier name.
+
+    trap: a stage writes the stager's own family's model id, which no backend accepts as `model`; a tier name
+    runs on the native Workflow and is mapped to the family's own model by every headless backend."""
+    from coordinator_core.ops.dispatch_emit.em_family import family_model
+
+    return family_model("claude", row["agent_type"], row["model"])
+
+
 def _ordered(rows: Sequence[Mapping]) -> list[Mapping]:
     """Manifest rows with each row after the selected rows it waits on."""
     by_id = {r["id"]: r for r in rows}
@@ -154,7 +165,7 @@ def compose_source(
     selected = {r["id"] for r in ordered}
     for row in ordered:
         rid = str(row["id"])
-        opts = {"label": rid, "phase": "Execute", "agentType": row["agent_type"], "model": row["model"]}
+        opts = {"label": rid, "phase": "Execute", "agentType": row["agent_type"], "model": _tier_alias(row)}
         if row.get("effort"):
             opts["effort"] = row["effort"]
         deps = [d for d in row.get("deps") or () if d in selected]

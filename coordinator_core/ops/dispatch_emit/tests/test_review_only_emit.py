@@ -240,15 +240,12 @@ def _g(repo, *args) -> str:
 _REPO_TEMPLATE: list = []
 
 
-def _real_repo(tmp_path):
+def _real_repo(tmp_path, tmp_path_factory):
     """Copy of a once-built two-commit repo; the 12 build spawns run once per module."""
     import shutil
-    import tempfile
 
     if not _REPO_TEMPLATE:
-        from pathlib import Path
-
-        tpl = Path(tempfile.mkdtemp(prefix="reviewonly-tpl-")) / "repo"
+        tpl = tmp_path_factory.mktemp("reviewonly-tpl") / "repo"
         _REPO_TEMPLATE.append((tpl, *_build_real_repo(tpl)))
     tpl, base, head = _REPO_TEMPLATE[0]
     repo = tmp_path / "repo"
@@ -286,8 +283,8 @@ def _emit_review_only(repo, base) -> str:
 
 
 @pytest.mark.spawns_process
-def test_review_only_emit_pins_the_terminal_sha_and_omits_a_peers_uncommitted_file(tmp_path: Path) -> None:
-    repo, base, head = _real_repo(tmp_path)
+def test_review_only_emit_pins_the_terminal_sha_and_omits_a_peers_uncommitted_file(tmp_path: Path, tmp_path_factory) -> None:
+    repo, base, head = _real_repo(tmp_path, tmp_path_factory)
     (repo / "peer_uncommitted.py").write_text("x\n", encoding="utf-8")
     (repo / "a.py").write_text("peer edit\n", encoding="utf-8")
 
@@ -300,8 +297,8 @@ def test_review_only_emit_pins_the_terminal_sha_and_omits_a_peers_uncommitted_fi
 
 
 @pytest.mark.spawns_process
-def test_review_only_emit_refuses_a_base_that_is_not_an_ancestor_of_head(tmp_path: Path) -> None:
-    repo, base, head = _real_repo(tmp_path)
+def test_review_only_emit_refuses_a_base_that_is_not_an_ancestor_of_head(tmp_path: Path, tmp_path_factory) -> None:
+    repo, base, head = _real_repo(tmp_path, tmp_path_factory)
     _g(repo, "checkout", "-q", "-b", "side", base)
     (repo / "side.py").write_text("s\n", encoding="utf-8")
     _g(repo, "add", "side.py")
@@ -314,18 +311,18 @@ def test_review_only_emit_refuses_a_base_that_is_not_an_ancestor_of_head(tmp_pat
 
 
 @pytest.mark.spawns_process
-def test_review_only_emit_refuses_an_unreadable_ancestry_instead_of_proceeding(tmp_path: Path) -> None:
-    repo, _, _ = _real_repo(tmp_path)
+def test_review_only_emit_refuses_an_unreadable_ancestry_instead_of_proceeding(tmp_path: Path, tmp_path_factory) -> None:
+    repo, _, _ = _real_repo(tmp_path, tmp_path_factory)
 
     with pytest.raises(ValueError, match="unreadable"):
         _emit_review_only(repo, "0" * 40)
 
 
 @pytest.mark.spawns_process
-def test_normal_run_emit_does_not_pin_a_terminal_sha(tmp_path: Path) -> None:
+def test_normal_run_emit_does_not_pin_a_terminal_sha(tmp_path: Path, tmp_path_factory) -> None:
     from coordinator_core.ops.dispatch_emit.emit import emit_script
 
-    repo, _, head = _real_repo(tmp_path)
+    repo, _, head = _real_repo(tmp_path, tmp_path_factory)
     (repo / "p.md").write_text(_SPINE_TEXT.replace("coded", "open"), encoding="utf-8")
 
     script = emit_script(

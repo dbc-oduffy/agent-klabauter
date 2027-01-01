@@ -1,5 +1,5 @@
 
-"""Python port of the bash `check-rag-state.sh` oracle: resolves the example-retrieval-repo content root, checks it is a trusted plugin root, and reads the persisted RAG state marker (absent/stale/fresh)."""
+"""Python port of the bash `check-rag-state.sh` oracle: resolves the project-rag content root, checks it is a trusted plugin root, and reads the persisted RAG state marker (absent/stale/fresh)."""
 
 from __future__ import annotations
 
@@ -101,15 +101,15 @@ def _content_root_error(pointed_root: str) -> Optional[str]:
     if content_root_for(pointed_root) is not None:
         return None
     return (
-        "ERROR: ~/.claude/.coordinator-content-root missing/invalid — re-run "
-        "python3 <agent-klabauter>/scripts/setup.py"
+        "ERROR: ~/.claude/.coordinator-content-root missing/invalid — run "
+        "`agent-klabauter install`"
     )
 
 
 def _trust_error(plugin_root: str) -> str:
     return (
         f"ERROR: {_SITE_LABEL} '{plugin_root}' outside trusted prefix — refusing to "
-        "source; re-run python3 <agent-klabauter>/scripts/setup.py (or set "
+        "source; run `agent-klabauter install` (or set "
         "COORDINATOR_PLUGIN_ROOT_TRUSTED=1 for a sanctioned --plugin-dir spike)"
     )
 

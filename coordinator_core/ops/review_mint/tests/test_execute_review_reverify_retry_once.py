@@ -33,5 +33,5 @@ def test_emitted_wrapper_runs_call_once_bare_and_delegates_when_defined(with_ret
     if with_retry:
         prelude += " var _relayRetryOnce = (l, f) => { delegated++; return f(); };"
     script = f"{prelude} const r = {js}; console.log(JSON.stringify([r, calls.length, delegated]));"
-    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     assert out.strip() == f'["ok",1,{1 if with_retry else 0}]'

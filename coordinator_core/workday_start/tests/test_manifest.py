@@ -104,6 +104,7 @@ def test_refresh_launches_only_after_the_admit_admits(monkeypatch: pytest.Monkey
     assert (code, out) == (0, "structural-index: cold build started")
     assert [c[1] for c in calls] == ["box-memory-snapshot.py", "structural-index-refresh.py"]
     assert "--admit-peak" in calls[0] and "--timeout" in calls[1]
+    assert "--local" in calls[0]  # only the exit code is read: asking the other boxes would cost an ssh each
 
 
 def _window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, minutes: float) -> None:
@@ -309,7 +310,7 @@ def test_snippet_sync_runs_early_when_step0_changed_snippets(tmp_path: Path) -> 
     _touch_marker(tmp_path, 1)
     today = _real_today()
     assert "weekly-verify-snippet-sync" in _weekly_ids(tmp_path, today)[1]
-    changed = ["coordinator\\snippets\\example-retrieval-repo-preamble.md"]
+    changed = ["coordinator\\snippets\\project-rag-preamble.md"]
     assert "weekly-verify-snippet-sync" in _weekly_ids(tmp_path, today, step0_changed_paths=changed)[0]
 
 
@@ -380,7 +381,7 @@ def _gh_run(monkeypatch: pytest.MonkeyPatch, *, rc: int = 0, stdout: str = "", e
     return calls
 
 
-_RELEASE = json.dumps({"tagName": "example-retrieval-repo-index", "publishedAt": "2026-10-28T20:00:00Z"})
+_RELEASE = json.dumps({"tagName": "project-rag-index", "publishedAt": "2026-10-28T20:00:00Z"})
 
 
 def test_newer_index_step_follows_the_structural_step_in_the_default_manifest() -> None:

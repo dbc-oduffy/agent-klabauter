@@ -1733,7 +1733,7 @@ def build_directives(
     stamp's sha. `None`, or an unresolved history, reproduces the plain
     `["--session-id", sid]` call and no ship sha.
 
-    `partition_mandatory` (D, cross-repo/inbox/2026-08-15-example-retrieval-repo-em-
+    `partition_mandatory` (D, cross-repo/inbox/2026-08-15-project-rag-em-
     wsc-review-trail-skips-silently.md): `brief()`'s own resolved
     `decide_review_scale(...).partition_mandatory`. Formerly threaded
     straight to `directives_commit_tail.build_wsc_tail_directive` below — a
@@ -2084,8 +2084,8 @@ def build_review_scale_judgment_point(
     it blocks — the advisory posture and DR-068/2026-07-27 ruling above are
     untouched.
 
-    UNRESOLVED branch carries no `recommendation` (example-retrieval-repo-em memo,
-    cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-partition-
+    UNRESOLVED branch carries no `recommendation` (project-rag-em memo,
+    cross-repo/inbox/2026-08-04-project-rag-em-brightline-partition-
     mandatory-does-not-halt.md, "mechanism 3"): an unresolved decision on a
     chain-terminal close meant the brightline gate had computed a
     `PARTITION-MANDATORY` verdict that a prior call failed to carry forward
@@ -2118,7 +2118,7 @@ def build_review_scale_judgment_point(
     whether the point blocks.
 
     The unresolved branch's disposition enum is DELIBERATELY not a
-    singleton (example-retrieval-repo-em memo, cross-repo/inbox/2026-08-10-example-retrieval-repo-
+    singleton (project-rag-em memo, cross-repo/inbox/2026-08-10-project-rag-
     em-jp-review-scale-null-is-blocked-computation.md, defect 2): dropping
     the recommendation above left `proceed-unresolved` as the sole
     selectable value, so the only recordable answer was the one this
@@ -2772,7 +2772,7 @@ def _parse_review_receipt_timestamp(value: Any) -> Optional[datetime]:
     site is unconditional, so it raises with no claim window in play at
     all. The exception escapes to `brief()`'s structural backstop, which
     computes none of its keys: one hand-authored receipt takes down the
-    whole close. Reported 2026-08-31 by example-retrieval-repo-ue-addon-em with a
+    whole close. Reported 2026-08-31 by project-rag-ue-addon-em with a
     reproduction; theirs was hand-written because the dispatch it belonged
     to lost its provisioned sidecar. UTC is the right assumption rather
     than a guess: every seam-written receipt in this repo is stamped from
@@ -3416,7 +3416,7 @@ _LANDED_RECONCILIATION_INDETERMINATE_KNOWN_LANDED_SUMMARY = (
 # block raised on its absence: the `indeterminate` arm's single disposition
 # resolves `[]`, so blocking here made `d-stamp-plan-implemented` permanently
 # unreachable for the whole spec-dispatch plan shape (cross-repo memo
-# `2026-08-30-example-retrieval-repo-em-landed-reconciliation-gate-blind-to-gated-exit-
+# `2026-08-30-project-rag-em-landed-reconciliation-gate-blind-to-gated-exit-
 # criteria.md`; 3 of 8 `status: landed` plans in the reporting repo). The fact
 # is still SURFACED — the summary line below names it — it just does not gate.
 # What stays `indeterminate` (and stays blocking) is every arm an operator CAN
@@ -3848,8 +3848,8 @@ def build_consumed_handoff_completeness_judgment_point(
     `override-known-in-flight` was the sole arm that resolved anything. An EM
     closing a finished workstream therefore had to assert in-flight-ness —
     the honest answer and the working answer were different answers, which is
-    how an override stops meaning anything. Reported by example-retrieval-repo-em
-    (`cross-repo/archive/2026-08-14-example-retrieval-repo-em-wsc-plan-stamp-gate-is-
+    how an override stops meaning anything. Reported by project-rag-em
+    (`cross-repo/archive/2026-08-14-project-rag-em-wsc-plan-stamp-gate-is-
     circular.md`, option 1 of the three shapes offered there; their own
     same-day correction withdrew the worked example, so weight it as a design
     defect found by reading).
@@ -4578,7 +4578,7 @@ def _accumulate_numstat(text: str, surfaces: set[str]) -> int:
     and YAML was ceremony bookkeeping still contributed a `doctrine` and a
     `config` surface, and four such buckets force `partition_mandatory`
     off rows a reviewer has nothing to read in. That is the same defect
-    the 2026-08-20 memo (`cross-repo/archive/2026-08-20-example-retrieval-repo-em-
+    the 2026-08-20 memo (`cross-repo/archive/2026-08-20-project-rag-em-
     review-gate-doc-only-em-discretion.md`, PM-endorsed) named for
     `code_loc` — a counter feeding the mandate must not measure prose the
     sibling oracle deliberately excludes — applied to the arm that ruling
@@ -4624,7 +4624,7 @@ def _accumulate_code_loc_numstat(text: str) -> int:
     review cost per line as code. Reuses the shared predicate and constant
     rather than defining a second weighting.
 
-    2026-08-20 (cross-repo/inbox/2026-08-20-example-retrieval-repo-em-review-gate-doc-
+    2026-08-20 (cross-repo/inbox/2026-08-20-project-rag-em-review-gate-doc-
     only-em-discretion.md): prose-bearing rows (`_is_prose_bearing_path` —
     markdown and YAML) are EXCLUDED outright, not de-weighted. This is the
     predicate `review_brightline_gate`'s own mandate arms already apply, and
@@ -5468,7 +5468,7 @@ def brief(
     if resolved_code_loc is None:
         resolved_code_loc = measured_code_loc
 
-    # 2026-08-20 (cross-repo/inbox/2026-08-20-example-retrieval-repo-em-review-gate-doc-
+    # 2026-08-20 (cross-repo/inbox/2026-08-20-project-rag-em-review-gate-doc-
     # only-em-discretion.md, item 3): the count of this session's own commits
     # carrying a zero-line reviewable diff — `baton-assemble apply` scaffolds
     # and prose-only commits, both of which present nothing to a reviewer.
@@ -6292,7 +6292,7 @@ def _main_brief(rest: list[str]) -> int:
         # operator to report one. It used to ask for a traceback this backstop
         # never printed, so the only way to obtain it was to call `brief()`
         # in-process from a Python REPL -- which requires reading engine source
-        # to know is possible. Reported 2026-08-31 by example-retrieval-repo-ue-addon-em,
+        # to know is possible. Reported 2026-08-31 by project-rag-ue-addon-em,
         # for whom it cost most of the diagnosis: the advice "re-run" is also
         # wrong for a deterministic input-shaped failure, so an operator
         # following the message verbatim retries a fixed number of times and

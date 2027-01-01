@@ -7,7 +7,7 @@ is correct and these ids must keep failing at send. What was wrong was the
 advisory text AFTER that failure: `suggest_nearest_receiver` fell through to
 `difflib.get_close_matches` at cutoff 0.5, and measured against this box's 20
 registered repos on 2026-08-31, `claude-central-em` scored closest to
-`example-game-workbench-repo-em` and `central-em` to `example-retrieval-repo-em`. The
+`example-game-workbench-repo-em` and `central-em` to `project-rag-em`. The
 most-cited dead address in this repo pointed the operator at an unrelated
 team — a retirement that reads as a typo, which a tired reader will act on.
 
@@ -95,6 +95,8 @@ def test_reader_tolerates_a_non_mapping_field(monkeypatch):
 
 def test_every_retired_id_suggests_its_successor_not_a_fuzzy_match(repos):
     retired = _map_or_skip()
+    # The manifest of the installed plugin names the successor, so its id differs between installs.
+    repos = repos | {R.convention_repo_key(successor): "/x/successor" for successor in retired.values()}
     for dead, successor in retired.items():
         assert R.suggest_nearest_receiver(dead, repos) == successor, (
             f"{dead!r} should suggest its recorded successor {successor!r}"

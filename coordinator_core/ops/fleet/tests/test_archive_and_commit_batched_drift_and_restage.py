@@ -57,6 +57,7 @@ from unittest.mock import patch
 import pytest
 
 import coordinator_core.ops.fleet._common as _common_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet._common import Move, archive_and_commit
 from coordinator_core.ops.ceremony.git_native import GitResult
 from coordinator_core.win_portability import no_console_creationflags
@@ -68,7 +69,7 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     # popup-intentional-last-resort — test-only real-git spawn, mirrors the
     # governed real_git.py fixture's own unguarded pattern; no console window
     # risk on the CI/dev platforms this suite runs on.
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

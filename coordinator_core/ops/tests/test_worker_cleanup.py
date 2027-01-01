@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import json
 import os
 import re
@@ -16,6 +17,8 @@ from coordinator_core.bash_guards import block_kill_by_port_or_tree as kill_guar
 from coordinator_core.codex_runner import workflow
 from coordinator_core.ops import _spawn_ledger as ledger
 from coordinator_core.ops import worker_cleanup as wc
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_scratch_remove_admits_only_codex_tmp_and_tmp(tmp_path):
@@ -34,7 +37,7 @@ def test_scratch_remove_admits_only_codex_tmp_and_tmp(tmp_path):
 
 
 def _child():
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def test_stop_own_child_stops_a_descendant():
@@ -224,12 +227,12 @@ def test_records_are_one_file_per_pid_and_dead_roots_are_reaped(tmp_path):
 def test_invoke_stamps_caller_pid_over_a_spoofed_one():
     root = subprocess.Popen([sys.executable, "-c",
         "import subprocess,sys,time;g=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
-        "print(g.pid,flush=True);time.sleep(60)"], stdout=subprocess.PIPE, text=True)
+        "print(g.pid,flush=True);time.sleep(60)"], stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     grand = int(root.stdout.readline())
     try:
         params = json.dumps({"pid": grand, "caller_pid": root.pid, "root_pid": root.pid})
         out = subprocess.run([sys.executable, "-m", "coordinator_core.invoke", "proc.stop_own_child", params],
-                             capture_output=True, text=True, timeout=60)
+                             cwd=_REPO_ROOT, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert "neither an ancestor nor a descendant" in out.stdout + out.stderr
         assert "REFUSED" in out.stderr
         assert psutil.pid_exists(grand)
@@ -337,7 +340,7 @@ def _orphan() -> int:
     code = ("import subprocess,sys;p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],"
             "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
             "print(p.pid,flush=True)")
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return int(out.stdout.strip())
 
 
@@ -351,7 +354,7 @@ def test_invoke_stamps_caller_session_over_a_spoofed_one(tmp_path):
     path.write_text(json.dumps(row.__dict__), encoding="utf-8")
     params = json.dumps({"pid": victim, "caller_session_id": "victim-sess"})
     out = subprocess.run([sys.executable, "-m", "coordinator_core.invoke", "proc.stop_own_child", params],
-                         capture_output=True, text=True, timeout=60, env=env)
+                         capture_output=True, text=True, timeout=60, env=env, cwd=_REPO_ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert "stopped" not in out.stdout
     assert psutil.pid_exists(victim)
 

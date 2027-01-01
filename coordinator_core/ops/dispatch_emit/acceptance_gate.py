@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.clean_overlay_verify import (
     ORPHAN_STAGE,
     OVERLAY_STAGE,
 )
+from coordinator_core.ops.dispatch_emit.prompt_pointer import strip_glued_pointers
 
 __all__ = [
     "DEMOTE_RED_JS",
@@ -111,6 +112,7 @@ def acceptance_test_command_rows(rows: Iterable[Mapping[str, Any]]) -> list:
         acceptance = row.get("acceptance") if isinstance(row, Mapping) else None
         if not isinstance(acceptance, str) or not acceptance.strip():
             continue
+        acceptance = strip_glued_pointers(acceptance)
         argv = _written_argv(acceptance)
         if not argv:
             continue
@@ -228,7 +230,7 @@ def _normalised(command: Any) -> str:
     `-q`/`--quiet` dropped: the two forms that change neither which tests run nor the exit."""
     if not isinstance(command, str):
         return ""
-    tokens = command.split()
+    tokens = strip_glued_pointers(command).split()
     if tokens and tokens[0] == "with-suite-mutex":
         tokens = tokens[1:]
     return " ".join(t for t in tokens if t not in _QUIET_FLAGS)

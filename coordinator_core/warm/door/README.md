@@ -281,8 +281,12 @@ This does two separate things that happen to share one command:
 
 - **Compiles `door.exe`**, baking neither an engine root nor an
   interpreter: door.c reads `door.engine-root.txt` and `door.python.txt`
-  beside the exe (`write_python_sidecar()`, default `sys.executable`; no
-  interpreter sidecar means `py -3`).
+  beside the exe (`write_python_sidecar()`; no interpreter sidecar means
+  `py -3`). The builder and an install share one rule
+  (`pyresolve.door_interpreter`): the pinned interpreter
+  (`COORDINATOR_PYTHON`, then `coordinator.python`), else the running one, so
+  `door.python.txt` records the pin, or the running interpreter when no usable
+  pin is set. `--python` overrides it.
 - **Writes the sidecar** (`write_sidecar()`) next to the compiled binary,
   resolving `engine_root` once, in Python, so the clone-hash input the
   door's pipe-name derivation uses is byte-identical to what
@@ -573,6 +577,36 @@ A `file_path` rule is matched on every OS both as sent and with `\` read as `/`,
 reduced to `/`. The `external-workspace` probe rules a write out only when no folder of its `file_path` is named
 like a registered external workspace root (spelled or resolved) in the settings home's `machine-local/`
 registry files; a registry it cannot read for certain starts the command.
+
+## `coordinator-invoke --wait`: one process for a whole wait
+
+```
+coordinator-invoke --wait CONDITION... [--for SECONDS]
+```
+
+It takes the place of a shell loop, which starts new processes every round. `door_wait` (`door_core.c`) checks the
+conditions every half second in the one process and never asks the engine, so it also works while the engine is
+stopped. Without `--for` the limit is 600 seconds; the most is 86400.
+
+| Condition | Holds when |
+|---|---|
+| `--file PATH` | the file or folder is there |
+| `--file PATH --contains TEXT` | the file holds the text (at most 4096 bytes); one left from an earlier run counts too |
+| `--file PATH --lines N` | the file has at least N whole lines |
+| `--gone PATH` | the path is certainly not there; one that cannot be looked at does not count |
+| `--pid N` | the process has ended |
+
+With several conditions (at most 16) the first that holds ends the wait and is named.
+
+| Exit | Meaning |
+|---|---|
+| 0 | a condition held |
+| 1 | time over |
+| 2 | wrong arguments, nothing was waited for |
+| 3 | a `--pid` that was not running at the start, or cannot be watched |
+
+On Windows, `--pid` takes the Windows process id. Git Bash's `$!` is another number; `/proc/$!/winpid` holds the right one.
+Only the name `coordinator-invoke` takes `--wait`. Pinned by `tests/test_wait_command.py`.
 
 ## `hook-run --serve`: one process, many hook calls
 

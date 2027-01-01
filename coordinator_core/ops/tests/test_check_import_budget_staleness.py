@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import check_import_budget_staleness as cibs
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Real-git spawn is load-bearing: STALE arm builds a throwaway repo and drives
@@ -21,7 +22,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run_git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,
@@ -44,7 +45,7 @@ def _commit_all(repo: Path, message: str, *, commit_date: str | None = None) -> 
     if commit_date is None:
         _run_git(repo, "commit", "-q", "-m", message)
         return
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(repo),
         check=True,

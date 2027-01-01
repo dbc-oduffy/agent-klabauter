@@ -62,6 +62,10 @@ if token == "-":
     token = skew.compute_client_token(root)
 from coordinator_core.warm import breadcrumb, server
 
+# The fixture root is not the tree this child imported from, so the moved-tree check would read it as
+# swapped on the first request and evict the server.
+server._engine_landing.tree_moved_since_import = lambda _root: False
+
 
 class _Version:
     server_sha = "cut-mechanism"
@@ -210,6 +214,8 @@ def _boot_server(
         env={**os.environ, **(env_extra or {})},
     )
     spawned.append(proc)
+    # Production pairs are detached and reaped by init; a child of this process stays a zombie after exit.
+    threading.Thread(target=proc.wait, daemon=True).start()
     deadline = time.monotonic() + _BOOT_DEADLINE_SECS
     while time.monotonic() < deadline:
         crumb = breadcrumb.read_breadcrumb(engine_root)

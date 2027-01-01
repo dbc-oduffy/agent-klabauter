@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_rows
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
 
 # One test class spawns a real `git` process (in a tmp repo) to observe the
@@ -121,7 +122,7 @@ def _write_schema(schema_path: Path) -> None:
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,

@@ -126,7 +126,7 @@ def test_each_cc_receiver_gets_the_memo_on_its_head_branch(tmp_path, monkeypatch
         "CLAUDE_HOME",
         str(_make_claude_home(tmp_path, {"project_rag": to_repo, "example_cockpit_repo": cc_repo})),
     )
-    _write_draft_with_cc(sender, "cc-file-topic", to="example-retrieval-repo-em", cc="example-cockpit-repo-em")
+    _write_draft_with_cc(sender, "cc-file-topic", to="project-rag-em", cc="example-cockpit-repo-em")
     symrefs = {r: _git(r, "symbolic-ref", "HEAD") for r in (to_repo, cc_repo)}
 
     result = _memo_send({"dry_run": False, "topic": "cc-file-topic"}, repo_root=sender)

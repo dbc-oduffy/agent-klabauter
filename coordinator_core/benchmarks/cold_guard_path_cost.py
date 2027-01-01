@@ -4,7 +4,7 @@ dead engine.
 The door in hook mode falls through to a cold guard child when no engine answers, and bounds it to the 500ms
 hook deadline (`door.c :: hook_fall_through`). This instrument bills that whole leg: the door plus the cold child
 it waits on, as process time (user+kernel CPU across the job-object tree) and spawn count, never wall clock.
-`door_dead_engine_cold_leg.py` bills a non-hook op and reports no spawn count; this one is the hook leg.
+This one is the hook leg.
 
 The engine is "dead" by construction: a stamped hardlink clone of the engine under `scratch/` with no server,
 a private runtime base and a private settings home (nothing lands in the live fail-open log). The door's

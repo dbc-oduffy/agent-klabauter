@@ -72,6 +72,7 @@ from coordinator_core.ops.distill_scope import (
     workflow_input,
     write_scope_manifest,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
@@ -510,15 +511,108 @@ def test_pm_ruling_cohort_specs_reproduces_ruling_as_config(fixture_repo) -> Non
     assert "cross-repo/archive/2026-07-01-memo-one.md" in flat_batched
 
 
-def _warp_run(root: Path, run_id: str, *, terminal: bool = True, halted: str | None = None) -> None:
+def _warp_run(
+    root: Path, run_id: str, *, terminal: bool = True, halted: str | None = None, journal: bool = True,
+    box: str | None = None, writer_box: str | None = None,
+) -> None:
     run = root / "state" / "warp" / run_id
-    _write(run / "run.json", "{}")
+    _write(run / "run.json", json.dumps({"box_id": box} if box else {}))
+    if journal:
+        _write(run / "own-edits.jsonl", "")
     _write(run / "manifest.json", "{}")
     _write(run / "requirements.md", "ask\n")
     if terminal:
         _write(run / "run-outcome.json", "{}")
-    if halted is not None:
-        _write(run / "halted.json", json.dumps({"halted": halted}))
+    if halted is not None or writer_box is not None:
+        _write(run / "halted.json", json.dumps({"halted": halted or "stalled", "writer_box": writer_box}))
+    if terminal and writer_box is not None:  # a halt record voids run-outcome.json; the tracked outcome ends the run
+        _write(root / "state" / "run-evidence" / run_id / "outcome.json", json.dumps({"state": "landed"}))
+
+
+def _clear_boxes(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    from coordinator_core.distill import warp_consumed
+
+    monkeypatch.setattr(warp_consumed, "registry_get", lambda key: value)
+
+
+def _warp_members(root: Path) -> tuple[list[str], list[dict]]:
+    result = _admit_scope(root)
+    return result.manifest["cohorts"]["warp_runs"], result.warp_runs_left_out
+
+
+def test_box_rule_offers_and_leaves_out_runs(fixture_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_boxes(monkeypatch, "box-ok,\nbox-too")
+    _warp_run(fixture_repo, "warp-uncleared", box="box-other")
+    _warp_run(fixture_repo, "warp-uncleared-writer", box="box-ok", writer_box="box-other")
+    _warp_run(fixture_repo, "warp-cleared", box="box-too", journal=False)
+    _warp_run(fixture_repo, "warp-unnamed-here")
+    _warp_run(fixture_repo, "warp-unnamed-away", journal=False, writer_box="box-ok")
+    members, left_out = _warp_members(fixture_repo)
+    assert members == [
+        "state/warp/warp-cleared/distill-record.md",
+        "state/warp/warp-unnamed-here/distill-record.md",
+    ]
+    assert left_out == [
+        {"run": "warp-uncleared", "reason": "box-not-cleared", "box": "box-other"},
+        {"run": "warp-uncleared-writer", "reason": "box-not-cleared", "box": "box-other"},
+        {"run": "warp-unnamed-away", "reason": "no-box-no-local-journal", "box": None},
+    ]
+
+
+def test_unset_cleared_key_clears_no_box(fixture_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_boxes(monkeypatch, None)
+    _warp_run(fixture_repo, "warp-named", box="box-ok")
+    _warp_run(fixture_repo, "warp-unnamed")
+    members, left_out = _warp_members(fixture_repo)
+    assert members == ["state/warp/warp-unnamed/distill-record.md"]
+    assert [(r["run"], r["reason"]) for r in left_out] == [("warp-named", "box-not-cleared")]
+
+
+def test_box_facts_are_cached_but_the_verdict_is_not(fixture_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.distill import warp_consumed
+
+    monkeypatch.setattr(ds, "_RACY_WINDOW_NS", -10**12)
+    reads: list[Path] = []
+    real = warp_consumed.read_box
+    ds._code_fingerprint()
+
+    def counting(path: Path, field: str):
+        reads.append(path)
+        return real(path, field)
+
+    monkeypatch.setattr(warp_consumed, "read_box", counting)
+    _clear_boxes(monkeypatch, None)
+    _warp_run(fixture_repo, "warp-named", box="box-ok")
+    _warp_run(fixture_repo, "warp-unnamed", journal=False)
+
+    def count() -> int:
+        return ds.scannable_count(fixture_repo, cohort_specs=_PM_SPECS)
+
+    before = count()
+    first = [p for p in reads if p.is_file()]
+    reads.clear()
+    assert count() == before
+    assert first and not [p for p in reads if p.is_file()]
+
+    _clear_boxes(monkeypatch, "box-ok")
+    assert count() == before + 1
+    _write(fixture_repo / "state" / "warp" / "warp-unnamed" / "own-edits.jsonl", "")
+    assert count() == before + 2
+
+
+def test_scope_op_writes_the_left_out_runs(fixture_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _git_init(fixture_repo)
+    _clear_boxes(monkeypatch, None)
+    _warp_run(fixture_repo, "warp-named", box="box-ok")
+    _warp_run(fixture_repo, "warp-unnamed", journal=False)
+    reply = _dispatch_scope(fixture_repo, "2026-07-05-10h00")["result"]
+    block = reply["warp_runs_left_out"]
+    assert block["total"] == 2
+    assert block["by_reason"] == {"box-not-cleared": 1, "no-box-no-local-journal": 1}
+    written = json.loads((fixture_repo / block["path"]).read_text(encoding="utf-8"))
+    assert [r["run"] for r in written["runs"]] == ["warp-named", "warp-unnamed"]
+    assert "warp_runs_left_out=2" in reply["summary"] and block["path"] in reply["summary"]
+    assert ds._is_unconsumed_scope_dir((fixture_repo / block["path"]).parent)
 
 
 def _log_consumed_run(root: Path, run_id: str, disposition: str = "DISTILLED") -> None:
@@ -738,7 +832,7 @@ def test_dispatch_message_smoke(fixture_repo, monkeypatch: pytest.MonkeyPatch) -
     import coordinator_core.ipc as ipc
     import coordinator_core.ops  # noqa: F401 — triggers eager registration
 
-    subprocess.run(["git", "init", "-q"], cwd=fixture_repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=fixture_repo, check=True, **no_console_passthrough_kwargs())
 
     msg = {
         "jsonrpc": "2.0",
@@ -807,6 +901,52 @@ def test_handler_cohort_specs_non_dict_row_raises_value_error(fixture_repo) -> N
     with pytest.raises(ValueError, match="cohort_specs"):
         _handler(
             {"run_id": "2026-07-23-01h00", "cohort_specs": ["not-a-dict"]},
+            repo_root=fixture_repo / ".git",
+        )
+
+
+def _handler_cohorts(repo: Path, run_id: str, **params) -> dict:
+    result = _handler({"run_id": run_id, **params}, repo_root=repo / ".git")
+    return json.loads((repo / result["input_json_path"]).read_text(encoding="utf-8"))["cohorts"]
+
+
+def test_handler_name_only_warp_runs_row_equals_the_default_cohort(fixture_repo) -> None:
+    _warp_run(fixture_repo, "warp-open")
+    default = _handler_cohorts(fixture_repo, "2026-07-23-01h00")
+    named = _handler_cohorts(fixture_repo, "2026-07-23-02h00", cohort_specs=[{"name": "warp_runs"}])
+    assert named["warp_runs"] == ["state/warp/warp-open/distill-record.md"] == default["warp_runs"]
+
+
+def test_handler_name_only_rows_resolve_and_mix_with_full_rows(fixture_repo) -> None:
+    _warp_run(fixture_repo, "warp-open")
+    _write(fixture_repo / "cross-repo" / "archive" / "2026-07-03-memo-fate.md", "---\ndistill_fate: commitment\n---\nbody\n")
+    _write(fixture_repo / "archive" / "completed" / "2026-08" / "2026-08-01-done.md", "done\n")
+    default = _handler_cohorts(fixture_repo, "2026-07-23-01h00")
+    full = {"name": "extra", "glob": "archive/completed/**/*.md"}
+    mixed = _handler_cohorts(
+        fixture_repo,
+        "2026-07-23-02h00",
+        cohort_specs=[{"name": "memos"}, {"name": "completed"}, {"name": "warp_runs"}, full],
+    )
+    for name in ("memos", "completed", "warp_runs"):
+        assert default[name], name
+        assert mixed[name] == default[name]
+    assert "extra" in mixed
+
+
+@pytest.mark.parametrize("name", ["handoffs", "nope", ["warp_runs"]])
+def test_handler_name_only_row_with_an_unknown_name_lists_the_accepted_names(fixture_repo, name) -> None:
+    with pytest.raises(ValueError, match="memos, completed, warp_runs"):
+        _handler(
+            {"run_id": "2026-07-23-01h00", "cohort_specs": [{"name": name}]},
+            repo_root=fixture_repo / ".git",
+        )
+
+
+def test_handler_cohort_row_with_more_than_a_name_still_needs_a_glob(fixture_repo) -> None:
+    with pytest.raises(ValueError, match="malformed.*glob"):
+        _handler(
+            {"run_id": "2026-07-23-01h00", "cohort_specs": [{"name": "warp_runs", "mode": "harvest"}]},
             repo_root=fixture_repo / ".git",
         )
 
@@ -1241,7 +1381,7 @@ def _scope_dirs(repo: Path) -> list[str]:
 
 
 def _git_init(repo: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
 
 def _dispatch_scope(repo: Path, run_id: str) -> dict:
@@ -1910,7 +2050,7 @@ def test_pass_complete_holds_only_at_zero_backlog(tmp_path, monkeypatch):
     _write(root / "state" / "distillation-log.md", "## Run seed\n")
     _git_init(root)
     for argv in (["config", "user.email", "t@example.com"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
     scope = _admit_scope(root)
     assert scope.counts["backlog_total"] == 0 and scope.watermark.pass_complete is True
     _heavy_plan(root, "2026-11-01-late")
@@ -2027,7 +2167,7 @@ def _watermarked_repo(tmp_path: Path, monkeypatch) -> Path:
         ["add", "-A"],
         ["commit", "-q", "-m", "seed"],
     ):
-        subprocess.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
+        git_setup.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
     return root
 
 
@@ -2099,6 +2239,97 @@ def test_owed_since_watermark_counts_changed_plus_past_cursor_with_one_changed_s
     assert calls == [1]
 
 
+def test_a_changed_file_deferred_by_packing_stays_owed_past_the_new_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _watermarked_repo(tmp_path, monkeypatch)
+    for _ in range(2):
+        _commit_watermark(root, _slice_scope(root))
+    edited = [_log_rel(_LOG_DAYS[0]), _log_rel(_LOG_DAYS[1])]
+    for rel in edited:
+        _touch(root, rel)
+    for argv in (["add", "-A"], ["commit", "-q", "-m", "edit"]):
+        subprocess.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
+    one_batch = _admit_scope(root, size_of=lambda rel: 600, byte_budget=1000, max_scan_batches=1)
+    assert _batched(one_batch) == edited[:1]
+    _commit_watermark(root, one_batch)
+    assert _batched(_slice_scope(root)) == edited[1:]
+
+
+def test_a_narrowed_cohort_run_keeps_the_deferred_files_it_cannot_see(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core import run_watermark
+
+    root = _watermarked_repo(tmp_path, monkeypatch)
+    base = _slice_scope(root).watermark.base_sha
+    rel = "cross-repo/archive/2026-07-03-memo.md"
+    _write(root / rel, "body\n")
+    key = f"2026-07-03 {rel}"
+    run_dir = root / "state" / "scratch" / "artifact-distillation" / "seed"
+    run_watermark.stage(run_dir, run_watermark.Watermark("distill", base, None, None, False, (key,)))
+    run_watermark.promote(root, run_dir, "distill")
+    narrowed = compute_scope(root, run_id="r", cohort_specs=[], admit=True)
+    assert key in narrowed.watermark.deferred
+    (root / rel).unlink()
+    assert key not in compute_scope(root, run_id="r", cohort_specs=[], admit=True).watermark.deferred
+
+
+@pytest.mark.parametrize("narrowing", ["tighter_glob", "specs_dir", "plans_dir"])
+def test_a_run_narrowed_without_dropping_a_cohort_name_keeps_the_stored_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, narrowing: str
+) -> None:
+    from coordinator_core import run_watermark
+
+    root = _watermarked_repo(tmp_path, monkeypatch)
+    base = _slice_scope(root).watermark.base_sha
+    rel = "cross-repo/archive/2026-07-03-memo.md"
+    _write(root / rel, "body\n")
+    key = f"2026-07-03 {rel}"
+    run_dir = root / "state" / "scratch" / "artifact-distillation" / "seed"
+    run_watermark.stage(run_dir, run_watermark.Watermark("distill", base, None, None, False, (key,)))
+    run_watermark.promote(root, run_dir, "distill")
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "later"], cwd=root, check=True,
+        **no_console_passthrough_kwargs(),
+    )
+    full = compute_scope(root, run_id="r", cohort_specs=list(PM_RULING_2026_08_06_COHORT_SPECS), admit=True)
+    assert full.watermark.base_sha != base
+    kwargs: dict = {"cohort_specs": list(PM_RULING_2026_08_06_COHORT_SPECS)}
+    if narrowing == "tighter_glob":
+        kwargs["cohort_specs"][0] = ds.CohortSpec(name="memos", glob="cross-repo/archive/none-*.md")
+    else:
+        kwargs[narrowing] = "elsewhere"
+    narrowed = compute_scope(root, run_id="r", admit=True, **kwargs)
+    assert narrowed.watermark.base_sha == base
+    if narrowing == "tighter_glob":
+        assert key in narrowed.watermark.deferred
+
+
+def test_a_narrowed_cohort_run_does_not_lose_an_edit_outside_its_cohorts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _watermarked_repo(tmp_path, monkeypatch)
+    done = "archive/completed/2026-07-01-done.md"
+    _write(root / done, _HEAVY)
+    _log(root, "2026-07-20", done)
+    seen: list[str] = []
+    while done not in seen:
+        first = _slice_scope(root)
+        assert _batched(first)
+        seen += _batched(first)
+        _commit_watermark(root, first)
+    while _batched(rest := _slice_scope(root)):
+        _commit_watermark(root, rest)
+    _touch(root, done)
+    for argv in (["add", "-A"], ["commit", "-q", "-m", "edit"]):
+        subprocess.run(["git", *argv], cwd=root, check=True, **no_console_passthrough_kwargs())
+    narrowed = compute_scope(root, run_id="r", cohort_specs=[], admit=True)
+    assert done not in _batched(narrowed)
+    _commit_watermark(root, narrowed)
+    assert _batched(_slice_scope(root)) == [done]
+
+
 def test_unpromoted_runs_leave_the_watermark_absent_and_rescope_identically(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _watermarked_repo(tmp_path, monkeypatch)
     first = _slice_scope(root)
@@ -2146,7 +2377,7 @@ def test_byte_packing_overflow_holds_the_cursor_before_the_first_deferred_file(t
 def _slice_cost(topics: int, batches: int = 1, file_bytes: int = 0):
     """``projected_cost`` of a run of ``topics`` topics in ``batches`` batches over ``file_bytes`` of files."""
     return ds.projected_cost(
-        ds.run_fixed_cost({}),
+        ds.run_fixed_cost(),
         topics=topics,
         batches=batches,
         scan_bytes=ds.scan_bytes_bound(file_bytes, batches),
@@ -2208,7 +2439,7 @@ def test_synthesis_is_priced_per_topic_and_files_open_topics_at_the_corpus_ratio
 
 
 def test_budget_block_projection_is_the_one_shared_projection() -> None:
-    fixed = ds.run_fixed_cost({})
+    fixed = ds.run_fixed_cost()
     base = ds.budget_block(fixed, files=0, batches=0, scan_bytes=0)["projected"]
     full = ds.budget_block(fixed, files=44, batches=2, scan_bytes=8_000)["projected"]
     synth = ds.synthesis_cost(ds.projected_topics(44))
@@ -2217,15 +2448,15 @@ def test_budget_block_projection_is_the_one_shared_projection() -> None:
     assert full == {"agents": shared.agents, "tokens": shared.tokens, "minutes": shared.minutes}
     assert full["agents"] == fixed.agents + 2 * ds._schema.SCAN_BATCH_AGENTS + synth.agents
     assert full["minutes"] == fixed.minutes + 2 * ds._schema.SCAN_BATCH_MINUTES + synth.minutes
-    assert full["tokens"] > fixed.tokens + synth.tokens + ds._prompt_tier.estimate_tokens(8_000)
-    assert fixed.agents >= ds._schema.LOAD_RELAY_AGENTS + ds._schema.SYNTHESIS_FIXED_AGENTS
-    assert fixed.tokens == ds._schema.LOAD_RELAY_TOKENS + ds._schema.SYNTHESIS_FIXED_TOKENS
+    assert full["tokens"] == fixed.tokens + synth.tokens + ds._prompt_tier.estimate_tokens(8_000)
+    assert fixed.agents == ds._schema.SYNTHESIS_FIXED_AGENTS
+    assert fixed.tokens == ds._schema.SYNTHESIS_FIXED_TOKENS
 
 
 def test_a_slice_whose_topics_exceed_the_token_cap_is_over_budget() -> None:
     from coordinator_core.contract import run_budget
 
-    fixed = ds.run_fixed_cost({})
+    fixed = ds.run_fixed_cost()
     cap = run_budget.load("distill")
     over = ds.fit_files(fixed, _paths(1000), lambda _p: 0) + ds._schema.SYNTHESIS_CORPUS_FILES
     block = ds.budget_block(fixed, files=over, batches=1, scan_bytes=0)
@@ -2290,7 +2521,7 @@ def test_default_admission_at_default_args_takes_a_large_backlog_whole_with_the_
 def test_default_slice_admits_about_54_files_and_meets_every_axis_at_default_args():
     from coordinator_core.contract import run_budget
 
-    fixed = ds.run_fixed_cost({})
+    fixed = ds.run_fixed_cost()
     cap = run_budget.load("distill")
     size = 1_000
     admitted = ds.fit_files(fixed, _paths(2000), lambda _p: size)
@@ -2308,11 +2539,12 @@ def test_default_slice_admits_about_54_files_and_meets_every_axis_at_default_arg
 def test_a_backlog_over_the_whole_backlog_bar_is_still_cut():
     from coordinator_core.contract import run_budget
 
-    fixed = ds.run_fixed_cost({})
+    fixed = ds.run_fixed_cost()
     fits = ds.fit_files(fixed, _paths(2000), lambda _p: 1_000)
     assert 0 < fits < 2000
     whole = ds.fit_files(fixed, _paths(30), lambda _p: 14_000)
     assert whole == 30
+    assert ds.fit_files(fixed, _paths(30), lambda _p: 14_000, whole_backlog=False) < 30
     cost = ds.projected_cost(fixed, topics=ds.projected_topics(30), batches=1, scan_bytes=ds.scan_bytes_bound(420_000, 1))
     assert run_budget.load("distill").tokens < cost.tokens <= run_budget.whole_backlog_bar()
 
@@ -2321,7 +2553,7 @@ def test_default_admission_covers_a_backlog_under_the_whole_backlog_bar(tmp_path
     from coordinator_core.contract.run_budget import RunBudget
 
     root = _watermarked_repo(tmp_path, monkeypatch)
-    fixed = ds.run_fixed_cost({})
+    fixed = ds.run_fixed_cost()
     cap = RunBudget(1000, 1_000_000, 10_000)
     monkeypatch.setattr(ds._run_budget, "load", lambda _c, path=None: cap)
     size = 1_000
@@ -2380,7 +2612,7 @@ def test_a_larger_budget_admits_more_batches_than_the_default(tmp_path: Path, mo
     assert len(wide.manifest["batches"]) > narrow and wide.counts["deferred"] < len(_LOG_DAYS) - narrow + 1
 
 
-def test_a_budget_the_fixed_cost_alone_exceeds_still_admits_one_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_budget_one_batch_alone_exceeds_still_admits_one_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.contract.run_budget import RunBudget
 
     root = _watermarked_repo(tmp_path, monkeypatch)
@@ -2388,7 +2620,7 @@ def test_a_budget_the_fixed_cost_alone_exceeds_still_admits_one_batch(tmp_path: 
     scope = _admit_scope(root, batch_size=1)
     block = scope.manifest["budget"]
     assert len(scope.manifest["batches"]) == 1
-    assert block["over_cap_fixed"] is True and block["within"]["agents"] is False
+    assert block["over_cap_fixed"] is False and block["within"]["agents"] is False
 
 
 def test_a_run_narrowed_by_the_budget_is_followed_by_the_files_it_deferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2413,6 +2645,23 @@ def test_the_handler_reports_the_budget_and_records_the_run_in_the_backlog_pass_
     ledger = backlog_pass_ledger.summary(str(root), "distill")
     assert ledger["runs"] == 1 and ledger["open"] is True
     assert ledger["cumulative_tokens"] == result["budget"]["projected"]["tokens"]
+
+
+def test_the_handler_projects_two_agents_for_one_batch_over_a_many_shard_wiki(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.distill_workflow_input import _slug_shards
+
+    monkeypatch.setattr(ds, "registry_get", lambda _key: None)
+    root = _plain_log_repo(tmp_path, 6)
+    for i in range(500):
+        _write(root / "docs" / "wiki" / f"{'g' * 150}-{i:04d}.md", "# g\n")
+
+    result = _handler({"run_id": "r"}, repo_root=root / ".git")
+
+    assert len(_slug_shards({f"{'g' * 150}-{i:04d}": f"docs/wiki/{'g' * 150}-{i:04d}.md" for i in range(500)})) > 10
+    assert (result["counts"]["scannable"], result["counts"]["batches"]) == (6, 1)
+    budget = result["budget"]
+    assert budget["projected"]["agents"] == 2
+    assert budget["over_cap_fixed"] is False and budget["within"]["agents"] is True
 
 
 def test_files_a_tier_split_drops_are_deferred_and_the_watermark_holds_before_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wide_budget) -> None:
@@ -2470,3 +2719,193 @@ def test_handler_default_slice_carries_no_measurement_override(fixture_repo):
 def test_handler_refuses_a_non_positive_or_non_int_override(fixture_repo, bad):
     with pytest.raises(ValueError, match="positive integer"):
         _handler({"run_id": "2026-11-15-22h02", "max_scan_batches": bad}, repo_root=fixture_repo / ".git")
+
+
+# only_named_cohorts
+
+
+_NAMED = [{"name": "notes", "glob": "notes/**/*.md"}]
+
+
+def _only_named_repo(root: Path) -> None:
+    _write(root / "notes" / "2026-07-10-note.md", "note\n")
+    _add_plans(root)
+
+
+def _scoped_paths(manifest: dict) -> set[str]:
+    rows = [*manifest.get("mechanical", []), *manifest["not_admitted"], *manifest["deferred"]]
+    return {p for b in manifest["batches"] for p in b} | {row["path"] for row in rows}
+
+
+def test_only_named_cohorts_leaves_specs_and_plans_out(fixture_repo, wide_budget) -> None:
+    from coordinator_core.ops import backlog_pass_ledger
+
+    _only_named_repo(fixture_repo)
+    _write(fixture_repo / "docs" / "plans" / "2026-11-09-eph.md", "---\nstatus: implemented\ndistill_fate: ephemeral\n---\np\n")
+    spec, plan = "archive/specs/2026-07-01-alpha.md", "docs/plans/2026-11-01-a.md"
+
+    both = _handler({"run_id": "2026-07-23-01h00", "cohort_specs": _NAMED}, repo_root=fixture_repo / ".git")
+    full = json.loads((fixture_repo / both["input_json_path"]).read_text(encoding="utf-8"))
+    assert {spec, plan} <= _scoped_paths(full)
+    ledger = backlog_pass_ledger.summary(str(fixture_repo), "distill")
+
+    only = _handler(
+        {"run_id": "2026-07-23-02h00", "cohort_specs": _NAMED, "only_named_cohorts": True},
+        repo_root=fixture_repo / ".git",
+    )
+    manifest = json.loads((fixture_repo / only["input_json_path"]).read_text(encoding="utf-8"))
+    assert _scoped_paths(manifest) == {"notes/2026-07-10-note.md"}
+    assert set(manifest["cohorts"]) == {"logs", "notes"} == set(manifest["cohort_modes"])
+    absent = {"harvest", "skip", "sidecars", "plans", "harvest_debt", "archived_spec_total", "harvest_debt_warn"}
+    assert not absent & set(only["counts"])
+    assert "harvest" not in only["summary"] and " plans=" not in only["summary"]
+    assert "notes=1" in only["summary"]
+    assert backlog_pass_ledger.summary(str(fixture_repo), "distill") == ledger
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"only_named_cohorts": True},
+        {"only_named_cohorts": "true", "cohort_specs": _NAMED},
+        {"only_named_cohorts": 1, "cohort_specs": _NAMED},
+        {"only_named_cohorts": None, "cohort_specs": _NAMED},
+    ],
+)
+def test_only_named_cohorts_refusals_leave_the_tree_unchanged(fixture_repo, params) -> None:
+    _only_named_repo(fixture_repo)
+    _handler({"run_id": "2026-07-23-01h00"}, repo_root=fixture_repo / ".git")
+    _age_tree(fixture_repo / "state" / "scratch" / "artifact-distillation" / "2026-07-23-01h00", 48 * _HOUR_NS)
+
+    def tree() -> dict[str, bytes]:
+        return {p.as_posix(): p.read_bytes() for p in fixture_repo.rglob("*") if p.is_file()}
+
+    before = tree()
+    with pytest.raises(ValueError, match="only_named_cohorts"):
+        _handler({"run_id": "2026-07-23-02h00", **params}, repo_root=fixture_repo / ".git")
+    assert tree() == before
+
+
+def test_compute_scope_refuses_only_named_cohorts_without_cohort_specs(fixture_repo) -> None:
+    with pytest.raises(ValueError, match="only_named_cohorts"):
+        compute_scope(fixture_repo, run_id="r", only_named_cohorts=True)
+
+
+def test_only_named_with_the_full_cohort_set_keeps_the_stored_deferred_plans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wide_budget
+) -> None:
+    root = _watermarked_repo(tmp_path, monkeypatch)
+    _commit_watermark(root, _admit_scope(root))
+    for day in _LOG_DAYS:
+        _touch(root, _log_rel(day))
+    subprocess.run(["git", "commit", "-qam", "edit"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    narrow = _admit_scope(root, batch_size=1, max_scan_batches=1)
+    _commit_watermark(root, narrow)
+    held = narrow.watermark
+    assert held.deferred
+
+    only = _admit_scope(root, only_named_cohorts=True)
+
+    assert not _batched(only)
+    assert set(held.deferred) <= set(only.watermark.deferred)
+    assert (only.watermark.base_sha, only.watermark.cursor) == (held.base_sha, held.cursor)
+
+
+def test_only_named_run_hides_no_unscanned_file_from_the_next_full_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wide_budget
+) -> None:
+    root = _watermarked_repo(tmp_path, monkeypatch)
+    _write(root / "notes" / "2026-12-01-note.md", "note\n")
+    only = compute_scope(
+        root,
+        run_id="r",
+        cohort_specs=[CohortSpec(name="notes", glob="notes/**/*.md")],
+        admit=True,
+        only_named_cohorts=True,
+    )
+    assert _batched(only) == ["notes/2026-12-01-note.md"]
+    _commit_watermark(root, only)
+
+    assert _batched(_admit_scope(root)) == [_log_rel(d) for d in _LOG_DAYS]
+
+
+# ---------------------------------------------------------------------------
+# Lifted run records: priced without a scan agent
+# ---------------------------------------------------------------------------
+
+_RECORD_COUNT = 1_477
+
+
+def _handler_over(root: Path, pattern: str, name: str) -> dict:
+    """``_handler`` at default arguments over ``_RECORD_COUNT`` small files at ``pattern``."""
+    for i in range(_RECORD_COUNT):
+        _write(root / pattern.format(f"run-{i:04d}"), '{"status": "ok"}\n')
+    return _handler(
+        {
+            "run_id": "2026-07-23-01h00",
+            "cohort_specs": [{"name": name, "glob": pattern.format("*")}],
+            "only_named_cohorts": True,
+        },
+        repo_root=root / ".git",
+    )
+
+
+def test_the_default_slice_takes_every_run_record_and_prices_it_without_scan_agents(fixture_repo) -> None:
+    from coordinator_core.distill.run_cost import project_run_cost
+
+    out = _handler_over(fixture_repo, "state/warp/{}/halted.json", "run_records")
+
+    assert out["counts"]["scannable"] == _RECORD_COUNT and out["counts"]["deferred"] == 0
+    projected = out["budget"]["projected"]
+    assert 5 <= projected["agents"] <= 10
+    assert projected["tokens"] <= 200_000
+    manifest = json.loads((fixture_repo / out["input_json_path"]).read_text(encoding="utf-8"))
+    consumer = ds.workflow_input(manifest, fixture_repo)
+    assert project_run_cost(consumer, fixture_repo)["projected"] == projected
+
+
+def test_as_many_ordinary_files_are_still_cut_to_the_scan_priced_slice(fixture_repo) -> None:
+    out = _handler_over(fixture_repo, "notes/{}.md", "notes")
+
+    assert 0 < out["counts"]["scannable"] < 100
+    assert out["counts"]["scannable"] + out["counts"]["deferred"] == _RECORD_COUNT
+
+
+@pytest.mark.parametrize(
+    ("rel", "lifted"),
+    [
+        ("state/warp/r/run-outcome.json", True),
+        ("state/warp/r/halted.json", True),
+        ("state/warp/r/run.json", True),
+        ("state/warp/r/distill-record.md", False),
+        ("state/warp/r/other.json", False),
+        ("state/warp/run.json", False),
+        ("state/warp/r/sub/run.json", False),
+        ("notes/r/run.json", False),
+    ],
+)
+def test_only_the_named_records_directly_under_a_run_dir_are_lifted(rel: str, lifted: bool) -> None:
+    assert ds.is_lifted_run_record(rel) is lifted
+
+
+def test_distill_record_files_keep_the_scan_price_in_the_fit() -> None:
+    records = [f"state/warp/r{i:04d}/distill-record.md" for i in range(500)]
+    fit = ds.fit_files(ds.run_fixed_cost(), records, lambda _p: 1_000)
+    assert fit == ds.fit_files(ds.run_fixed_cost(), _paths(500), lambda _p: 1_000)
+    assert ds.scan_shape([records[:3]], lambda _p: 10) == (0, 1, 30)
+
+
+def test_a_mixed_slice_adds_the_record_price_to_the_scan_price() -> None:
+    fixed = ds.run_fixed_cost()
+    alone = ds.projected_cost(fixed, topics=4, batches=1, scan_bytes=1_000)
+    mixed = ds.projected_cost(fixed, topics=4, batches=1, scan_bytes=1_000, records=_RECORD_COUNT)
+    extra = ds.record_synthesis_cost(_RECORD_COUNT)
+
+    assert (extra.agents, extra.tokens) == (5, 18 * ds._schema.SYNTHESIS_PER_TOPIC_TOKENS)
+    assert (mixed.agents, mixed.tokens, mixed.minutes) == (
+        alone.agents + extra.agents,
+        alone.tokens + extra.tokens,
+        alone.minutes + extra.minutes,
+    )
+    record = "state/warp/r/run.json"
+    assert ds.scan_shape([[record], [record, "a.md"]], lambda _p: 10) == (2, 1, 10)

@@ -16,7 +16,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_commit_pending_e2e
     _xs_arm,
 )
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _FIXED = "judge returned not_met with no reason"
 
@@ -53,7 +53,7 @@ def test_a_present_reason_is_untouched():
 
 def test_a_met_with_nothing_observed_is_still_demoted():
     out = _rules({"status": "met", "observation": "X", "observed": []})
-    assert out["status"] == "indeterminate" and out["reason"] == "met demoted: nothing observed"
+    assert out["status"] == "indeterminate" and out["reason"] == "met demoted: nothing observed, no captured falsifier output"
 
 
 def test_the_refire_reason_carries_the_judge_observation():

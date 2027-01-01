@@ -1,4 +1,4 @@
-"""rag_health.repo_verdict: example-retrieval-repo's persisted per-repo health verdict, both sides of each decision."""
+"""rag_health.repo_verdict: project-rag's persisted per-repo health verdict, both sides of each decision."""
 from __future__ import annotations
 
 import json

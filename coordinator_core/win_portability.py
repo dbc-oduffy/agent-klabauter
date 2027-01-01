@@ -430,7 +430,7 @@ def leaf_spawn_creationflags() -> dict:
     the windowless console propagates down the whole subtree.
 
     NAMED SITES THAT MUST NEVER MIGRATE onto this primitive:
-    ``spawn-hidden.py :: _NO_WINDOW`` and ``auto_push.py ::
+    ``spawn-hidden.py :: _NO_WINDOW`` and ``detached_spawn.py ::
     _windows_detached_flags`` -- both already carry their own, deliberately
     different, hand-tuned creation-flag composition for reasons specific to
     each site (see each site's own docstring), and neither is a "just use
@@ -459,7 +459,6 @@ def leaf_spawn_creationflags() -> dict:
 
 
 _CREATE_NEW_CONSOLE = 0x00000010
-_DETACHED_PROCESS = 0x00000008
 _CREATE_NO_WINDOW = 0x08000000
 STARTF_FORCEOFFFEEDBACK = 0x00000080
 
@@ -501,6 +500,7 @@ def install_console_less_spawn_default() -> None:
         import _winapi
     except ImportError:
         return
+    _DETACHED_PROCESS = 0x00000008
     if getattr(_winapi.CreateProcess, "_console_less_default", False):
         return
     orig = _winapi.CreateProcess

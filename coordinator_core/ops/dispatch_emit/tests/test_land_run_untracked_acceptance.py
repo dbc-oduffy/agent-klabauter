@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import (  # noqa: F401
     DLV,
     NODE,
@@ -53,7 +54,7 @@ def test_an_untracked_row_lands_the_path_as_an_index_deletion_with_the_file_kept
 def test_an_ordinary_row_with_a_modified_tracked_path_still_lands_a_modification(repo):  # noqa: F811
     _track_a(repo)
     _plan(repo, "a.py differs from HEAD")
-    _write(repo, "a.py", "a = 2\n")
+    journaled_write(repo, "run1", "a.py", "a = 2\n")
 
     out = _call(repo)
 

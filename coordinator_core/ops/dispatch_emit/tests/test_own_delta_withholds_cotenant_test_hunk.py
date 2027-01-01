@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -37,7 +38,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, **no_console_creationflags(),
     ).stdout.decode("utf-8")
@@ -110,7 +111,11 @@ def test_an_unread_own_write_source_keeps_the_seed_path_at_worktree_bytes(repo, 
 
 
 def test_an_empty_own_write_set_keeps_the_seed_path_at_worktree_bytes(repo, monkeypatch):
-    (repo / RECORD_DIR_ROOT / RUN / "manifest.json").write_text(json.dumps({"review_declared_paths": []}), encoding="utf-8")
+    record = repo / RECORD_DIR_ROOT / RUN
+    for entry in record.iterdir():
+        if entry.is_file():
+            entry.unlink()
+    (record / "manifest.json").write_text(json.dumps({"review_declared_paths": []}), encoding="utf-8")
     monkeypatch.setattr(cov, "_printed_writes", lambda *_a, **_k: [])
 
     _paths, overrides = cov.own_delta(repo, RUN, [TEST_B])

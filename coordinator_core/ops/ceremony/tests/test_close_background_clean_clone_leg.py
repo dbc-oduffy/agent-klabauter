@@ -55,7 +55,7 @@ def test_terminal_sha_spawns_the_runner_module_detached(tmp_path: Path, monkeypa
         assert "start_new_session" not in kw
     else:
         assert kw["start_new_session"] is True
-        assert "creationflags" not in kw
+        assert kw.get("creationflags", 0) == 0
 
 
 def test_a_spawn_failure_is_this_legs_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -26,7 +27,7 @@ def _git(repo: Path, *args: str, when: str | None = None) -> str:
     env = dict(os.environ)
     if when:
         env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
          *args],
         cwd=str(repo), env=env, capture_output=True, text=True, creationflags=NO_WINDOW,

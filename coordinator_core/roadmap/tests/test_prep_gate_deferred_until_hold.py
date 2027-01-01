@@ -27,7 +27,7 @@ def _spine(hold: str) -> str:
         "  surface: docs/x.md\n"
         "  writes: ['<surface-resolved-in-chunk>']\n"
         "  external_gate:\n"
-        "    - owner_repo: example-retrieval-repo\n"
+        "    - owner_repo: project-rag\n"
         "      condition: they land the op\n"
         "      requires: landed-work\n"
         f"{hold}"

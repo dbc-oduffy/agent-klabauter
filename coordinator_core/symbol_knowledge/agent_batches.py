@@ -15,7 +15,7 @@ Negative-spec:
     raises into the spawner and always records a final outcome.
   - Batches only the symbols it is handed (tier 0 already fetched and found empty upstream); it never
     fetches or substitutes tier 0. Symbols over the context budget are deferred, not truncated.
-  - Emits no ``symbol_description`` line: that needs a SCIP key resolved through example-retrieval-repo, and no
+  - Emits no ``symbol_description`` line: that needs a SCIP key resolved through project-rag, and no
     in-process resolver exists; no local SCIP and no qualname key stands in.
 """
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_remainder_contract as c
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_remainder_verify as v
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete, pytest.mark.cadence]
@@ -17,7 +18,7 @@ RUN = "run-c2"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
         cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

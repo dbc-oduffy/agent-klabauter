@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.ops.dispatch_emit import prompt_fragments as _prompt_fragments
+
+
+_DOCBLOCK = re.compile(r"^/\*\n(?: \*[^\n]*\n)+ \*/\n", re.M)
+
+
+def strip_docblocks(js: str) -> str:
+    """``js`` without its multi-line `/* ... */` doc blocks that open on a line of their own at column 0."""
+    return _DOCBLOCK.sub("", js)
 
 
 def strip_comment_lines(js: str) -> str:

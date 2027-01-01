@@ -205,8 +205,8 @@ def test_exact_send_resolves_recipient_once_and_never_folds(tmp_path, monkeypatc
         assert resp["ok"] and "resolved_to" not in resp
         fold_inputs.assert_not_called()
         resolve.assert_called_once()
-        # The plain CLI sender also needs a reply-address lookup.
-        assert rows.call_count == 2
+        # One snapshot serves the plain sender's reply-address lookup and the send.
+        assert rows.call_count == 1
     run(tmp_path, monkeypatch, body)
 
 

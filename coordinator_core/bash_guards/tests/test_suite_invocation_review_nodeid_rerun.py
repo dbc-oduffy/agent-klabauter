@@ -33,10 +33,12 @@ def _isolate_leg_zero(request, monkeypatch):
         monkeypatch.setattr(adm, "test_run_verdict", lambda *a, **k: adm.TestRunVerdict(True))
 
 
-def _verdict(cmd: str, subagent: bool = True):
+def _verdict(cmd: str, subagent: bool = True, agent_type: "str | None" = None) -> "str | None":
     payload = {"tool_name": "Bash", "session_id": "s", "cwd": _REPO, "tool_input": {"command": cmd}}
     if subagent:
         payload["agent_id"] = "agent-1"
+    if agent_type:
+        payload["agent_type"] = agent_type
     res = guard.check(payload)
     return None if res is None else res.verdict_kind
 
@@ -55,7 +57,7 @@ def test_node_id_only_rerun_is_admitted(cmd):
 
 
 def test_a_non_test_runner_subagent_is_refused_the_node_id_rerun(real_verdict):
-    assert _verdict(_WRAP + f"pytest -rfE {_ID_A}") == "deny"
+    assert _verdict(_WRAP + f"pytest -rfE {_ID_A}", agent_type="coordinator:code-reviewer") == "deny"
 
 
 @pytest.mark.parametrize(

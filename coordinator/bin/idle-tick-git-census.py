@@ -13,7 +13,7 @@ prints one JSON line per pass: git_status, git_diff, git_fetch, git_other, run_d
 
 `--check` exits 1 when any pass after the first reports a nonzero git_status, git_diff, git_fetch or
 run_dir_listings. A pass's `now` advances by one tick interval so the engine's own throttle never hides work.
-The fixture lives under `paths.scratch_root` and is removed on exit.
+The fixture lives in the engine tree's throwaway folder and is removed on exit.
 """
 
 from __future__ import annotations
@@ -345,12 +345,10 @@ def main(argv: Optional[list] = None) -> int:
     print(json.dumps({"engine": str(Path(coordinator_core.__file__).resolve().parent)}), file=sys.stderr)
 
     if args.fixture:
-        from coordinator_core.temp_layout import scratch_root
+        import coordinator_core
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
-        base = scratch_root() / f"idle-tick-census-{os.getpid()}"
-        from coordinator_core.run_scratch import ensure_root_entry
-
-        ensure_root_entry(base, "idle-tick-git-census", process_bound=True)
+        base = mkdtemp_for_clone(Path(coordinator_core.__file__).resolve().parents[1], prefix="itc-")
         try:
             with fixture_environment(base):
                 rows = run_passes(build_fixture(base, args.minted), args.passes, args.force_drain, args.attribute)

@@ -7,30 +7,10 @@ chunk D9 / AC11. Extended by chunk C12 of
 to gate the `coordinator/bin/query-*.py` CLASS -- see "C12: gate the class,
 not the named interpreters individually" below.
 
-C12 reconciliation (do not re-derive, cite): C12's brief flagged that
-`coordinator_core/benchmarks/import_budget.py` already exists, already
-gates three of this file's named entrypoints (four at C12 authorship, six as
-of C3 of `docs/plans/2026-08-25-the-post-commit-leg-stops-pushing-into-a-wall.md`,
-four again as of C3 of `docs/plans/2026-08-25-the-staged-rollback-gate-dies-
-without-blocking-a-commit.md` -- that chunk removed the `detect_staged_
-rollback_fired` and `ops_detect_staged_rollback` rows along with the op and
-CLI trampoline they measured, `hooks_auto_push` survives untouched -- see
-this file's own `_TARGETS` tuple for the current count) via a
-wall-clock-refusing,
-`len(sys.modules)`-delta mechanism, and asked whoever executes C12 to either
-(a) extend that mechanism to the newly-in-scope class or (b) reverse its
-documented wall-clock refusal. THIS FILE ALREADY independently mirrors (a)'s
-`module_count_ceiling` pattern -- it predates `import_budget.py`'s manifest
-route and gates by the same deterministic module-set-cardinality logic, just
-against hand-written `_Target` rows instead of `import-budget-manifest.json`
-entries. C12's `writes:` scope covers this file and
-`import-budget-manifest.json` but NOT `import_budget.py` itself, so (a) is
-applied here as: extend THIS file's own already-existing mirror of that
-pattern (`_Target` / `module_count_ceiling`) to the query-*.py class, via
-`_discover_query_bin_scripts()` below, rather than editing the out-of-scope
-sibling module. No reversal of the wall-clock refusal (b) is made; the
-secondary CPU-time guard here stays the pre-existing catastrophic-only floor,
-unchanged in kind.
+The gate is deterministic module-set cardinality (`_Target` /
+`module_count_ceiling`), never wall-clock; the CPU-time guard is a
+catastrophic-only floor. The `coordinator/bin/query-*.py` class is enrolled by
+`_discover_query_bin_scripts()` below.
 
 C12: gate the class, not the named interpreters individually. `coordinator/
 bin/query-*.py` (12 scripts at C12 authorship) was previously ungated on
@@ -72,14 +52,6 @@ tool call:
     1. `preuse-bash-dispatch.py`      -> coordinator_core.bash_guards.dispatch.evaluate_payload_json
     2. `preuse-write-dispatch.py`     -> coordinator_core.write_guards.engine.evaluate_payload_json
     3. `postuse-advisory-dispatch.py` -> coordinator_core.hooks.postuse_advisory_dispatch
-
-Plus a fourth, in-tree module import (C3 of
-`docs/plans/2026-08-25-the-post-commit-leg-stops-pushing-into-a-wall.md`,
-dispatch brief `state/dispatch-briefs/2026-08-25-the-post-commit-leg-stops-
-pushing-into-a-wall/C3.md`): `coordinator_core.hooks.auto_push`, the
-post-commit hook's own payload module, gated as a plain `import` (not the
-FULL trampoline form) since the post-commit leg's `sh` rung invokes this
-module directly rather than through a separate CLI trampoline file.
 
 HISTORICAL, REMOVED 2026-08-25 (C3 of `docs/plans/2026-08-25-the-staged-
 rollback-gate-dies-without-blocking-a-commit.md`): this file used to also
@@ -169,8 +141,8 @@ chance of catching it, and only past a wide catastrophic threshold, not a tight
 one -- see the "Secondary guard" test docstrings below.
 
 The CPU floor is a catastrophic-blowup tripwire only, and is inert BY DESIGN on
-sub-20ms rows: `write_guards_engine` (~15.6ms idle against a 150ms floor, ~9.6x)
-and `hooks_auto_push` (15.6-31.3ms idle against 150ms, ~4.8-9.6x). The floor is
+sub-20ms rows: `write_guards_engine` (~15.6ms idle against a 150ms floor, ~9.6x).
+The floor is
 deliberately that wide there -- spawn noise and the ~15.6ms Windows tick are a
 large fraction of so small a signal -- so it cannot fire before
 `module_count_ceiling` and `heavy_modules_expected_absent` have; on those rows the
@@ -430,43 +402,6 @@ _TARGETS: Sequence[_Target] = (
         # gap between this ceiling and the other three is the finding.
         cpu_floor_ms=600.0,
     ),
-    _Target(
-        name="hooks_auto_push",
-        import_path="coordinator_core.hooks.auto_push",
-        # C3 of `docs/plans/2026-08-25-the-post-commit-leg-stops-pushing-into-a-wall.md`
-        # (dispatch brief `state/dispatch-briefs/2026-08-25-the-post-commit-leg-stops-
-        # pushing-into-a-wall/C3.md`). The post-commit leg's own payload module -- the
-        # second-highest-frequency hook in the repo (module docstring's "why a _Target
-        # row" section, plan Problem statement), previously absent from this file
-        # entirely. Fired as a plain `import` (not the FULL CLI-trampoline form,
-        # matching `bash_guards_dispatch`'s and `write_guards_engine`'s shape):
-        # the post-commit `sh` rung imports
-        # this module directly, with no separate trampoline file to exec.
-        # Measured 64 modules on this machine/Python version post-C1 (fresh-subprocess
-        # sys.modules before/after diff, idle box). Smaller absolute baseline needs
-        # relatively more margin than a flat percentage would give it (module
-        # docstring, same rationale as `write_guards_engine`'s comment) -- ~15% /
-        # 10-module margin, matching `write_guards_engine`'s own ~15% convention.
-        module_count_ceiling=74,
-        # Measured 0 `sys.path` growth on this machine at this baseline (a bare module
-        # import, no trampoline `sys.path.insert`). Small fixed margin, not a
-        # percentage of zero, matching `bash_guards_dispatch`'s convention.
-        sys_path_entry_ceiling=2,
-        # `pydantic` and `asyncio` confirmed absent from this target's measured import
-        # set, matching the convention of every other plain-`import` target in this
-        # file (`bash_guards_dispatch`, `write_guards_engine`).
-        heavy_modules_expected_absent=("pydantic", "asyncio"),
-        # Idle min-of-3 CPU time measured 15.6-31.3ms on this machine (Windows
-        # scheduler-tick quantisation dominates a sample this light, the same quantum
-        # `write_guards_engine`'s own comment names). ~9.6x headroom over the min
-        # sample, matching `write_guards_engine`'s multiplier for the same reason: the
-        # smallest baselines in this file need the widest proportional floor since
-        # spawn noise is a larger fraction of the signal. This is a structural bound
-        # from this target's OWN measurement, not a threshold derived from C2's
-        # separately-measured timer figures (module docstring's "Why a _Target row,
-        # not a new probe" section of the C3 plan makes this distinction explicit).
-        cpu_floor_ms=150.0,
-    ),
 )
 
 def _discover_query_bin_scripts() -> Sequence[Path]:
@@ -556,8 +491,13 @@ def _probe_env() -> dict:
     quarantine, CI, or any other environment this file runs under -- not a
     test-only workaround.
     """
+    from coordinator_core.testing import hub_witness
+
     env = dict(os.environ)
     env["COORDINATOR_ENGINE_ROOT"] = str(_REPO_ROOT)
+    # trap: conftest's hub witness loads itself and multiprocessing into every child; no real hook carries it.
+    for name in (hub_witness.FILE_ENV, hub_witness.HUB_ENV):
+        env.pop(name, None)
     return env
 
 
@@ -776,10 +716,9 @@ def test_hot_path_hook_import_budget_axes_are_complete() -> None:
     fails at construction time -- this test pins that property as a running,
     readable assertion rather than leaving it as an inspection-only fact of
     the dataclass shape (module docstring's RATCHET paragraph, AC10)."""
-    assert len(_TARGETS) >= 5, (
-        f"expected at least the 3 original hook targets plus "
-        f"`hooks_auto_push` plus at least one discovered `query-*.py` "
-        f"target; found {len(_TARGETS)}."
+    assert len(_TARGETS) >= 4, (
+        f"expected at least the 3 hook targets plus at least one discovered "
+        f"`query-*.py` target; found {len(_TARGETS)}."
     )
     for target in _TARGETS:
         assert isinstance(target.module_count_ceiling, int) and target.module_count_ceiling > 0, (
@@ -811,7 +750,7 @@ def test_hot_path_hook_import_budget_gate_catches_a_planted_regression() -> None
     NOT a separate, weaker check: it is the production assertion logic,
     exercised against a known-bad input.
 
-    Covers every row in `_TARGETS`, including `hooks_auto_push` and the
+    Covers every row in `_TARGETS`, including the
     query-bin family, without a dedicated per-target demonstration:
     `_assert_module_ceiling` is the exact function
     `test_hot_path_hook_import_modules` calls for every entry in `_TARGETS`,

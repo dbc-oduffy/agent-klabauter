@@ -21,7 +21,7 @@ LEG = "peer_hunk_gate.co_declared_peer_holds"
 def _call(repo) -> dict:
     params = {
         "script_path": "run.mjs", "incomplete_chunks": [], "inline_review": _REVIEWED, "session_id": _SID,
-        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True}]},
+        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "a.py"}]},
     }
     return terminal_commit._handler(params, repo_root=repo / ".git")
 
@@ -74,7 +74,11 @@ def test_an_overrunning_chain_answers_a_named_halt_with_nothing_landed(repo, mon
 
     monkeypatch.setattr(terminal_commit, "_landing_integrity_gate", overrun)
     head = _head(repo)
-    status_before = _git(repo, "status", "--porcelain", "--untracked-files=all")
+    def dirt() -> list:
+        status = _git(repo, "status", "--porcelain", "--untracked-files=all").splitlines()
+        return [ln for ln in status if not ln.endswith(("/outcome.json", "/usage.json"))]
+
+    status_before = dirt()
     out = _call(repo)
     assert out["committed"] is False
     assert out["refused"] == land_deadline.REFUSED, out
@@ -82,7 +86,7 @@ def test_an_overrunning_chain_answers_a_named_halt_with_nothing_landed(repo, mon
     assert out["leg_costs"], "the leg ledger rides the reply"
     assert _head(repo) == head
     assert _git(repo, "diff", "--cached", "--name-only").strip() == ""
-    assert _git(repo, "status", "--porcelain", "--untracked-files=all") == status_before
+    assert dirt() == status_before
 
 
 def test_the_unmoved_head_costs_no_git_spawn(repo, monkeypatch):

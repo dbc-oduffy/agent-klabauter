@@ -47,6 +47,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.completion_record_integrity import HollowCompletionRecordError
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
 from coordinator_core.ops.ceremony import completion_entry
 from coordinator_core.win_portability import no_console_creationflags
@@ -65,7 +66,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

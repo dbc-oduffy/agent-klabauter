@@ -14,6 +14,7 @@ from coordinator_core.agent_pipe import start_context
 from coordinator_core.agent_pipe.start_context import (AGY_LEAN_HOME_OMISSIONS, agy_omits_mcp, depth_reduction,
                                                        depth_reduction_env, profile_for, reduction, reduction_env)
 from coordinator_core.codex_runner import workflow
+from coordinator_core.rag_servers import LOOKUP_SERVERS
 
 FLAGS_JSON = (Path(__file__).resolve().parents[3] / "docs" / "research" / "family-worker-start-context"
               / "2026-11-30-start-tokens" / "outputs" / "flags.json")
@@ -32,10 +33,12 @@ CODEX_BASE = (
     "--disable", "tool_suggest", "--disable", "browser_use", "--disable", "computer_use", "--disable", "goals",
     "-c", 'web_search="disabled"',
 )
-VIBE_READ = ("--enabled-tools", "read_file", "--enabled-tools", "re:^project_rag.*")
+VIBE_RAG = ("--enabled-tools", "re:^project_rag.*", "--enabled-tools", "re:^this_repo.*",
+            "--enabled-tools", "re:^reference_library.*")
+VIBE_READ = ("--enabled-tools", "read_file", *VIBE_RAG)
 VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file",
              "--enabled-tools", "write_file", "--enabled-tools", "edit",
-             "--enabled-tools", "search_replace", "--enabled-tools", "re:^project_rag.*")
+             "--enabled-tools", "search_replace", *VIBE_RAG)
 VIBE_RELAY = ("--enabled-tools", "bash", "--enabled-tools", "read_file")
 VIBE_DEPTH_ENV = (
     ("VIBE_ENABLE_BACKGROUND_PROCESSES", "false"), ("VIBE_INCLUDE_COMMIT_SIGNATURE", "false"),
@@ -45,6 +48,16 @@ RESOLVABLE_MISTRAL_TIERS = (1, 2, 3)
 
 def test_relay_set_equals_the_workflow_invoke_only_set():
     assert start_context.RELAY_AGENT_TYPES == workflow._INVOKE_ONLY_AGENT_TYPES
+
+
+class _OsNamed:
+    """`os` with another `name`, for one module's binding; the process-global `os` is untouched."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> object:
+        return getattr(os, attr)
 
 
 @pytest.mark.parametrize("agent_type, expected", [
@@ -106,7 +119,7 @@ def test_vibe_argv_per_profile(profile, argv):
     assert reduction("mistral", profile) == argv
 
 
-def test_vibe_read_and_code_keep_the_example_retrieval_repo_tools_the_stage_calls():
+def test_vibe_read_and_code_keep_the_project_rag_tools_the_stage_calls():
     for profile in ("read", "code"):
         assert "re:^project_rag.*" in reduction("vibe", profile)
     assert "re:^project_rag.*" not in reduction("vibe", "relay")
@@ -163,7 +176,7 @@ def test_no_entry_carries_a_guard_auth_sandbox_or_launcher_flag(family, profile)
 def test_argv_is_identical_on_windows_and_posix(monkeypatch, family, profile):
     posix = (reduction(family, profile), reduction_env(family, profile),
              depth_reduction(family, profile, 2), depth_reduction_env(family, profile, 2))
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(start_context, "os", _OsNamed("nt"), raising=False)
     monkeypatch.setattr("sys.platform", "win32")
     assert (reduction(family, profile), reduction_env(family, profile),
             depth_reduction(family, profile, 2), depth_reduction_env(family, profile, 2)) == posix
@@ -185,8 +198,8 @@ def test_lookups_spawn_nothing_and_read_no_file(monkeypatch):
                 depth_reduction(family, profile, tier)
                 depth_reduction_env(family, profile, tier)
     for profile in start_context.PROFILES:
-        agy_omits_mcp(profile, has_example_retrieval_repo=True)
-        agy_omits_mcp(profile, has_example_retrieval_repo=False)
+        agy_omits_mcp(profile, has_project_rag=True)
+        agy_omits_mcp(profile, has_project_rag=False)
 
 
 def test_unknown_family_and_profile_are_refused():
@@ -235,6 +248,10 @@ def test_every_measured_flag_appears_in_flags_json_with_a_positive_saving(family
         for tier in RESOLVABLE_MISTRAL_TIERS:
             used |= _units(depth_reduction(family, profile, tier))
             used |= {f"{k}={v}" for k, v in depth_reduction_env(family, profile, tier)}
+    if family == "mistral":
+        # The split servers' patterns grant what the measured project_rag one grants; they reduce nothing themselves.
+        assert "--enabled-tools re:^project_rag.*" in saved
+        used -= {f"--enabled-tools re:^{name.replace('-', '_')}.*" for name in LOOKUP_SERVERS}
     assert used
     assert used <= saved, sorted(used - saved)
 
@@ -281,7 +298,7 @@ def test_agy_lean_home_omissions_and_unreducible_note():
     assert "mcp_config.json" in note
 
 
-@pytest.mark.parametrize("profile, has_example_retrieval_repo, expected", [
+@pytest.mark.parametrize("profile, has_project_rag, expected", [
     ("relay", True, True),
     ("relay", False, True),
     ("read", True, False),
@@ -289,14 +306,14 @@ def test_agy_lean_home_omissions_and_unreducible_note():
     ("code", True, False),
     ("code", False, True),
 ])
-def test_agy_omits_mcp_matrix(profile, has_example_retrieval_repo, expected):
-    assert agy_omits_mcp(profile, has_example_retrieval_repo=has_example_retrieval_repo) is expected
+def test_agy_omits_mcp_matrix(profile, has_project_rag, expected):
+    assert agy_omits_mcp(profile, has_project_rag=has_project_rag) is expected
 
 
 @pytest.mark.parametrize("bad_profile", ("admin", "", "none"))
 def test_agy_omits_mcp_refuses_unknown_profile(bad_profile):
     with pytest.raises(ValueError, match="profile"):
-        agy_omits_mcp(bad_profile, has_example_retrieval_repo=True)
+        agy_omits_mcp(bad_profile, has_project_rag=True)
 
 
 @pytest.mark.parametrize("family", ("vibe", "mistral"))

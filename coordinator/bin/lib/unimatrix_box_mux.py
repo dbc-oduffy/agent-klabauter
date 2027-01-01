@@ -78,6 +78,15 @@ def _roster():
     return _sibling(BIN / "unimatrix-roster.py", "unimatrix_roster")
 
 
+def _door_to(host):
+    """The `cloud_door` module when `host` is the box behind this cloud session's door, else None. Every ssh passes
+    here, so nothing is loaded where no door is named."""
+    if not os.environ.get("UNIMATRIX_CLOUD_DOOR_URL"):
+        return None
+    door = _roster()._core_module("cloud_door")
+    return door if door.serves(host) else None
+
+
 def _liveness():
     return _sibling(BIN / "unimatrix-liveness.py", "unimatrix_box_mux_liveness")
 
@@ -147,7 +156,11 @@ def ssh_argv(box, key, host, extra=()) -> list:
     SSH_AUTH_SOCK/1Password is never consulted), batch mode, HostKeyAlias=<box>, keepalive. An address dialled for a
     named box (`is_address_route`) is checked strictly against the pinned host key; anything else is accept-new.
 
-    `extra` leads the options: ssh keeps the first value of a repeated -o, so a caller's keepalive overrides the default."""
+    `extra` leads the options: ssh keeps the first value of a repeated -o, so a caller's keepalive overrides the default.
+    The box behind a cloud session's door gets the HTTPS leg instead, which stands where ssh stands."""
+    door = _door_to(host)
+    if door:
+        return door.argv()
     strict = "yes" if is_address_route(box, host) else "accept-new"
     return ["ssh", *extra, "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "AddressFamily=inet",
             "-o", f"HostKeyAlias={box}", "-o", f"StrictHostKeyChecking={strict}", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
@@ -542,7 +555,7 @@ class BrokerChannel(DirectChannel):
         try:
             rec = self._lock()
             # A broker whose record lacks follows_host dials its own --host whatever the request says.
-            if not rec.get("follows_host") and is_address_route(self.box, self.host):
+            if not rec.get("follows_host") and self.box != box_of(self.host):
                 return super().run(command, data, timeout)
             req = json.dumps({"cmd": command, "data": _b64(data), "timeout": timeout, "host": self.host}).encode() + b"\n"
             with socket.create_connection(("127.0.0.1", rec["port"]), timeout=timeout + 5) as s:
@@ -627,6 +640,10 @@ def channel(box, *, key, host, home=None, extra=(), direct=False, mux_options=No
     is 'posix' (a Windows or unrecorded far box gets no Control* option, whatever `mux_options` the caller
     passes); Windows gives the broker-backed channel, which under a test home refuses to start a broker for a box
     or key the C1 guard calls real."""
+    door = _door_to(host)
+    if door:
+        # The program stands for the key: a send carrier is kept for as long as this file is the same.
+        return DirectChannel(box, str(door.program()), host)
     if direct or not (IS_WIN if win is None else win):
         if mux_options is None:
             mux_options = lambda h: _roster().mux_options(h, key)
@@ -720,12 +737,18 @@ def verified_route(remote, *, key, alias_answers=None, connect=None, read_key=No
     return found if found != host else None
 
 
-def for_remote(remote, *, key, ip_hosts=None, connect=None, read_key=None, verify=None, **kw):
+def for_remote(remote, *, key, peer=None, ip_hosts=None, connect=None, read_key=None, verify=None, **kw):
     """`channel` for an ssh `remote` (alias or user@host): an IP remote is mapped to its member host name first.
 
-    When that host name fails a TCP connect, the channel dials the box's first host-key-verified listed address
-    (`verified_host`) with the box id, so HostKeyAlias, unchanged."""
+    `peer` is the ssh name of the box that is meant, when `remote` is another way to it (a tunnel): the host is
+    that of `remote`, the box id (HostKeyAlias) that of `peer`. When the host name fails a TCP connect, the channel
+    dials the box's first host-key-verified listed address (`verified_host`) with the box id, so HostKeyAlias,
+    unchanged."""
     host, box = resolve_remote(remote, ip_hosts)
+    if peer:
+        box = resolve_remote(peer, ip_hosts)[1]
+    if _door_to(host):  # its certificate names the door; there is no address and no host key to check
+        return channel(box, key=key, host=host, **kw)
     host = verified_host(host, box, key, connect=connect, read_key=read_key, verify=verify)
     return channel(box, key=key, host=host, **kw)
 

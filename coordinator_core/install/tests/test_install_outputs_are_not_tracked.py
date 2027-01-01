@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -22,7 +23,7 @@ GENERATED = [
 
 
 def _git(*argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(REPO_ROOT), *argv], capture_output=True, text=True, check=False, **no_console_creationflags())
+    return git_setup.run(["git", "-C", str(REPO_ROOT), *argv], capture_output=True, text=True, check=False, **no_console_creationflags())
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -49,4 +50,4 @@ def test_installed_door_lands_in_settings_home_bin_not_the_tree():
     from coordinator_core.install import door_install
 
     src = Path(door_install.__file__).read_text(encoding="utf-8")
-    assert "build_or_advise(engine_root, output=dest_exe)" in src
+    assert "build_or_advise(engine_root, python_bin=interpreter, output=dest_exe)" in src

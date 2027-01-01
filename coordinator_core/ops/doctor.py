@@ -110,6 +110,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from coordinator_core.data_root import content_root_for, content_root_or_private
+from coordinator_core.rag_servers import SERVERS
 from coordinator_core.session.declared_writes import declare_write
 
 _HOOK_SEAM_MARKER = "COORDINATOR HOOK SEAM"
@@ -350,7 +351,7 @@ def _check_sibling_resolution() -> Layer:
         agent_klabauter_root = coordinator_engine_root()
     except RuntimeError as exc:
         status = "broken"
-        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 1)
+        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a project-rag EM (audit row 1)
         from coordinator_core._settings_home import settings_home
         repair = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "machine-local.py"
         registry = Path(os.environ.get("MACHINE_LOCAL_REGISTRY_DIR") or settings_home() / "machine-local") / "registry.local.toml"
@@ -359,7 +360,7 @@ def _check_sibling_resolution() -> Layer:
     else:
         if not os.path.isdir(os.path.join(agent_klabauter_root, "coordinator_core")):
             status = "broken"
-            # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 2)
+            # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a project-rag EM (audit row 2)
             findings.append(
                 Finding(
                     "broken",
@@ -373,7 +374,7 @@ def _check_sibling_resolution() -> Layer:
     resolved_root = read_content_root()
     if not resolved_root:
         status = "broken"
-        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 3)
+        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a project-rag EM (audit row 3)
         findings.append(
             Finding(
                 "broken",
@@ -393,7 +394,7 @@ def _check_sibling_resolution() -> Layer:
                 if hooks_json is None
                 else f"has no hooks/hooks.json at {hooks_json}"
             )
-            # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 3)
+            # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a project-rag EM (audit row 3)
             findings.append(
                 Finding(
                     "broken",
@@ -546,7 +547,7 @@ def _check_hook_registration() -> Layer:
         findings.extend(doc_findings)
     else:
         statuses.append("unknown")
-        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 1/whole-file basis)
+        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a project-rag EM (audit row 1/whole-file basis)
         findings.append(
             Finding("broken", "hooks.json: cannot check — content root unresolved.")
         )
@@ -643,7 +644,7 @@ def _fix_bare_hook_commands(fix_report: List[str]) -> None:
 
     content_root = content_root_for(read_content_root())
     if content_root is None:
-        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a example-retrieval-repo EM (audit row 1/whole-file basis)
+        # foreign-identity: NOT-REACHABLE — doctor op, never invoked by a project-rag EM (audit row 1/whole-file basis)
         fix_report.append("--fix: skipped hooks.json wrap — content root unresolved.")
         return
 
@@ -1025,7 +1026,7 @@ def _check_shim_freshness() -> Layer:
                 Finding(
                     "broken",
                     f"installed shim '{shim_path}' content-differs from source "
-                    f"'{source_path}' — run python3 {agent_klabauter_root}/scripts/setup.py to refresh it",
+                    f"'{source_path}' — run `agent-klabauter install` to refresh it",
                 )
             )
     return Layer(name, status, findings)
@@ -1315,14 +1316,33 @@ def _check_settings_home_unmoved() -> Layer:
     return Layer(name, "ok", [Finding("info", "\n".join(format_legacy_home_lines(report)))])
 
 
-def _check_example_retrieval_repo_mcp_timeout() -> Layer:
-    """Read-only: does the user `.claude.json` example-retrieval-repo entry carry the per-call MCP timeout?
+def _check_retired_plugin() -> Layer:
+    """Report-only: the plugin under its old name. Broken while Claude Code still lists it; never touched by `--fix`."""
+    from coordinator_core.install.plugin_root_trust import RETIRED_MARKET, RETIRED_PLUGIN_KEY, retired_plugin_leftovers
+
+    name = "Old coordinator-claude plugin"
+    registered, copies = retired_plugin_leftovers(_config_dir())
+    findings = []
+    if registered:
+        findings.append(Finding(
+            "broken",
+            f"{RETIRED_PLUGIN_KEY} is still listed in {', '.join(registered)}. The engine does not use it and it must "
+            f"be removed: claude plugin uninstall {RETIRED_PLUGIN_KEY}, then claude plugin marketplace remove {RETIRED_MARKET}",
+        ))
+    if copies:
+        findings.append(Finding("info", f"Unused copy of the old plugin, to be removed: {', '.join(copies)}"))
+    return Layer(name, "broken" if registered else "ok", findings)
+
+
+def _check_project_rag_mcp_timeout() -> Layer:
+    """Read-only: does each code-index entry of the user `.claude.json` carry the per-call MCP timeout?
 
     An absent file or entry is `ok` with a note (nothing to fence); an unreadable file is `unknown`.
     """
     name = "project-rag-mcp-timeout"
-    from coordinator_core.install.example_retrieval_repo_mcp_timeout import (
-        EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS,
+    from coordinator_core.install.project_rag_mcp_timeout import (
+        PROJECT_RAG_MCP_TOOL_TIMEOUT_MS,
+        unfenced,
         user_claude_json_path,
         verdict,
     )
@@ -1337,14 +1357,14 @@ def _check_example_retrieval_repo_mcp_timeout() -> Layer:
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     result = verdict(servers if isinstance(servers, dict) else {})
     if result["status"] == "absent":
-        return Layer(name, "ok", [Finding("info", f"no example-retrieval-repo entry in {path}; nothing to fence.")])
+        return Layer(name, "ok", [Finding("info", f"no project-rag entry in {path}; nothing to fence.")])
     if result["status"] == "ok":
         return Layer(name, "ok", [])
     return Layer(name, "broken", [Finding(
         "broken",
-        f"example-retrieval-repo entry in {path} has no in-range timeout (1000..{EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS} ms; found "
+        f"{', '.join(unfenced(servers))} entry in {path} has no in-range timeout (1000..{PROJECT_RAG_MCP_TOOL_TIMEOUT_MS} ms; found "
         f"{result['timeout']!r}); a hung call blocks interactive sessions for the client default. "
-        "Re-run scripts/setup.py (step project-rag-mcp-timeout) to stamp it.",
+        "Run `agent-klabauter install` to stamp it.",
     )])
 
 
@@ -1369,7 +1389,7 @@ def _check_agy_runtime() -> Layer:
 
     findings: List[Finding] = []
     if not hooks_path.is_file():
-        findings.append(Finding("broken", f"agy hooks.json missing at {hooks_path}; run setup.py --host agy --enroll-runtime."))
+        findings.append(Finding("broken", f"agy hooks.json missing at {hooks_path}; run `agent-klabauter install`."))
     else:
         try:
             hooks_doc = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -1382,7 +1402,7 @@ def _check_agy_runtime() -> Layer:
 
     pjson = plugin_tree / "plugin.json"
     if not pjson.is_file():
-        findings.append(Finding("broken", f"agy-plugin missing plugin.json at {pjson}; re-run --host agy --enroll-runtime."))
+        findings.append(Finding("broken", f"agy-plugin missing plugin.json at {pjson}; run `agent-klabauter install`."))
     else:
         try:
             manifest = json.loads(pjson.read_text(encoding="utf-8"))
@@ -1396,7 +1416,7 @@ def _check_agy_runtime() -> Layer:
                 findings.append(Finding("broken", f"agy-plugin at {plugin_tree} has 0 skills (generated from wrong plugin root?)."))
 
     if not mcp_path.is_file():
-        findings.append(Finding("broken", f"agy mcp_config.json missing at {mcp_path}; run setup.py --host agy --enroll-runtime."))
+        findings.append(Finding("broken", f"agy mcp_config.json missing at {mcp_path}; run `agent-klabauter install`."))
     else:
         try:
             mcp_doc = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -1404,8 +1424,8 @@ def _check_agy_runtime() -> Layer:
             findings.append(Finding("broken", f"agy mcp_config.json unreadable/unparseable ({exc})."))
         else:
             servers = mcp_doc.get("mcpServers") if isinstance(mcp_doc, dict) else None
-            if not isinstance(servers, dict) or "project-rag" not in servers:
-                findings.append(Finding("broken", f"agy mcp_config.json at {mcp_path} lacks example-retrieval-repo entry."))
+            if not isinstance(servers, dict) or servers.keys().isdisjoint(SERVERS):
+                findings.append(Finding("broken", f"agy mcp_config.json at {mcp_path} lacks project-rag entry."))
 
     return Layer(name, "broken" if findings else "ok", findings)
 
@@ -1427,8 +1447,9 @@ def run_doctor(
     report.layers.append(_check_spotlight_exclusion())
     report.layers.append(_check_box_identity())
     report.layers.append(_check_settings_home_unmoved())
+    report.layers.append(_check_retired_plugin())
     report.layers.append(_check_agy_runtime())
-    report.layers.append(_check_example_retrieval_repo_mcp_timeout())
+    report.layers.append(_check_project_rag_mcp_timeout())
     from coordinator_core.ops.doctor_release_age import _check_release_age
 
     report.layers.append(_check_release_age())

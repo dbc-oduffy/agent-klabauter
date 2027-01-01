@@ -1,6 +1,5 @@
 """A node where a `dedupe` or `discard` verdict enters never tells its verifier to fail a covered row, and the
-Python and emitted-script twins agree on which nodes those are. The end-to-end replays live in
-test_grind_covered_replay.py."""
+Python and emitted-script twins agree on which nodes those are."""
 import re
 
 import yaml

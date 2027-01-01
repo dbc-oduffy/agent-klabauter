@@ -314,10 +314,10 @@ def measure_land_run(workdir: Path, count: int) -> Row:
 def run(sizes: Sequence[int], axes: Sequence[str]) -> List[Row]:
     from coordinator_core.benchmarks import fixture_settings_home
     from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     rows: List[Row] = []
-    workdir = make_managed_temp_dir(prefix="sdips-")
+    workdir = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="sdips-")
     try:
         with fixture_settings_home(workdir):
             for n in sizes:

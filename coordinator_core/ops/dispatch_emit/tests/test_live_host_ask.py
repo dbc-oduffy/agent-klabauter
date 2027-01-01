@@ -9,7 +9,7 @@ from coordinator_core.ops.dispatch_emit import live_host_ask as lh
 from coordinator_core.ops.dispatch_emit import research_emit as re_
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
 
-ROUTE = {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
+ROUTE = {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"}
 LIVE = [
     "Read-only inventory of builds and process ids on the Gipsy box",
     "Which Unreal versions are installed on the Tangerine workstation?",

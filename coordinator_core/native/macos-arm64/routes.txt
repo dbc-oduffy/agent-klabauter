@@ -1,0 +1,5 @@
+sha256 0e70cbb3375a7be0e213ccc3555591efffff9765fb75ecc88f1e25677413ed60
+source cd77db77628adf34cd1ad15ce4705eeea6ca8fc4
+command hook-run
+serve
+starter 5c1254ca3887ab76a5283e9fda1e35ebed3fc8ac65abe893a63848b53d19509c

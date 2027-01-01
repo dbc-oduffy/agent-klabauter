@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, halted_run, kept_work, resume_snapshot
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import _unauthored_test_halt_js
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.phase_ledger import UNAUTHORED_TEST_HALT, invalidated
@@ -160,7 +161,7 @@ def test_the_composed_halt_stops_only_when_a_test_is_unauthored() -> None:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args], cwd=str(root), check=True,
         capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

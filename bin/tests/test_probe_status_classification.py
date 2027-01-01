@@ -192,7 +192,7 @@ def test_the_guard_reads_the_sentence_not_just_the_length() -> None:
     )
     assert _names_no_action(stale_generation) is True
     assert _names_no_action(never_published) is True
-    assert _names_no_action("Re-run scripts/setup.py from agent-klabauter.") is False
+    assert _names_no_action("Run `agent-klabauter install`.") is False
 
 
 def test_the_guard_exempts_a_skipped_cannot_tell_row() -> None:

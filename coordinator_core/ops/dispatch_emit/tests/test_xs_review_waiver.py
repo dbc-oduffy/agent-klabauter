@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.fanout_cost import AGENT_CALL_RE
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -67,7 +68,7 @@ def test_falsifier_ran_comes_from_the_scoped_test_leg(result, declares: bool, ra
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=a@b", "-c", "user.name=t", *args], check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -137,8 +138,9 @@ def test_the_xs_script_carries_its_one_code_reviewer_beside_the_executor(monkeyp
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="x.mjs",
-        in_run_commit=True, **REVIEW_KW,
+        in_run_commit=True, writes=["pkg/foo.py"], **REVIEW_KW,
     )
-    assert len(AGENT_CALL_RE.findall(script)) == 2
+    # executor, reviewer, and the conditional legs: stage read, ledger replan, verdict relay, halt commit
+    assert len(AGENT_CALL_RE.findall(script)) == 6
     assert script.count("agentType:'coordinator:code-reviewer'") + script.count("agentType: 'coordinator:code-reviewer'") == 1
     assert "engineOp('verify.host_test_leg', { ..." in script

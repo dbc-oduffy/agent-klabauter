@@ -146,7 +146,7 @@ def _sidecar_root_string(engine_root: Path) -> str:
     return str(root.resolve())
 
 
-def write_sidecar(output_exe: Path, engine_root: Path) -> Path:
+def write_sidecar(output_exe: Path, engine_root: Path, *, replace_owner: bool = False) -> Path:
     """Writes the engine-root sidecar next to `output_exe`, in the exact
     format `door.c :: read_sidecar_utf8` requires: one line, UTF-8, no
     BOM -- see `_sidecar_root_string` for what that line is exactly
@@ -173,23 +173,50 @@ def write_sidecar(output_exe: Path, engine_root: Path) -> Path:
     from coordinator_core.warm.door.sidecar_guard import check_box_sidecar_write
 
     check_box_sidecar_write(output_exe.parent, engine_root)
+    if os.name == "nt":
+        check_owner_record(output_exe.parent, replace_owner=replace_owner)
     path = _write_sidecar_atomic(
         output_exe.parent / SIDECAR_FILENAME,
         (_sidecar_root_string(engine_root) + "\n").encode("utf-8"),
     )
     if os.name == "nt":
-        write_owner_sid_sidecar(output_exe)
+        write_owner_sid_sidecar(output_exe, replace_owner=replace_owner)
     return path
 
 
-def write_owner_sid_sidecar(output_exe: Path) -> Path:
+def check_owner_record(directory: Path, *, replace_owner: bool = False) -> None:
+    """Raise ``DoorSidecarRefused`` when `directory` holds a well-formed owner-SID
+    record of another account: replacing it renames the warm pipe, after which
+    that account's own engine no longer starts. A malformed record is not one."""
+    from coordinator_core.warm import election
+    from coordinator_core.warm.door.sidecar_guard import DoorSidecarRefused
+
+    record = directory / OWNER_SID_SIDECAR_FILENAME
+    try:
+        recorded = record.read_bytes()[:4097].rstrip(b" \t\r\n").decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        return
+    own = election.current_user_sid()
+    # Mirrors election._read_owner_sid's accept rule: this file is also loaded beside an older engine.
+    well_formed = 4 < len(recorded) < 256 and recorded.startswith("S-1-") and not recorded[4:].strip("0123456789-")
+    if well_formed and recorded != own and not replace_owner:
+        raise DoorSidecarRefused(
+            f"{record} names engine owner {recorded}; this account is {own}. Nothing was written. "
+            f"Run as that account, or, if this account is the new owner, use build.py --replace-owner "
+            f"or delete that file."
+        )
+
+
+def write_owner_sid_sidecar(output_exe: Path, *, replace_owner: bool = False) -> Path:
     """Writes the owner-SID record (`OWNER_SID_SIDECAR_FILENAME`) beside
     `output_exe`: one line, the SID of the user running this build, which the
     door and `election.engine_owner_sid` read to name the warm pipe. The first
     write links a finished temp into place (a reader never sees a partial
-    file); a changed record goes through `_write_sidecar_atomic`."""
+    file); a changed record goes through `_write_sidecar_atomic`. Another account's
+    record is refused without `replace_owner` (`check_owner_record`)."""
     from coordinator_core.warm import election
 
+    check_owner_record(output_exe.parent, replace_owner=replace_owner)
     record = output_exe.parent / OWNER_SID_SIDECAR_FILENAME
     content = (election.current_user_sid() + "\n").encode("utf-8")
     if not record.exists():
@@ -205,12 +232,21 @@ def write_owner_sid_sidecar(output_exe: Path) -> Path:
     return _write_sidecar_atomic(record, content)
 
 
+def default_python_bin() -> Path:
+    """The interpreter a door is built for when none is named: the configured
+    `coordinator.python`, else this interpreter (`pyresolve.door_interpreter`)."""
+    # Lazy: door_install loads a mirror's build.py by file path.
+    from coordinator_core.pyresolve import door_interpreter
+
+    return door_interpreter()[0]
+
+
 def write_python_sidecar(output_exe: Path, python_bin: Path | None = None) -> Path:
     """Writes the interpreter sidecar (`PYTHON_SIDECAR_FILENAME`) beside
-    `output_exe`: one line, the absolute path of `python_bin` (default: this
-    interpreter, detected, never a literal), same atomic discipline as
-    `write_sidecar`. door.c ignores it when the file it names is gone."""
-    interpreter = os.path.abspath(str(python_bin if python_bin is not None else sys.executable))
+    `output_exe`: one line, the absolute path of `python_bin` (default:
+    `default_python_bin()`), same atomic discipline as `write_sidecar`. door.c
+    ignores it when the file it names is gone."""
+    interpreter = os.path.abspath(str(python_bin if python_bin is not None else default_python_bin()))
     return _write_sidecar_atomic(
         output_exe.parent / PYTHON_SIDECAR_FILENAME, (interpreter + "\n").encode("utf-8")
     )
@@ -372,7 +408,7 @@ def write_provenance(
     provenance = {
         "engine_stamp": _resolve_engine_stamp(engine_root, engine_stamp),
         "require_warm": require_warm,
-        "python_bin": portable_python_bin(Path(python_bin or sys.executable)),
+        "python_bin": portable_python_bin(Path(python_bin or default_python_bin())),
         "rendered_source_sha256": rendered_source_sha256,
         "compile_flags": [_portable_flag(flag) for flag in (compile_flags or [])],
         "door_c_sha256": source_sha256(_SOURCE),
@@ -556,6 +592,7 @@ def build(
     engine_stamp: str | None = None,
     require_warm: bool = False,
     windowless: bool = True,
+    replace_owner: bool = False,
 ) -> Path:
     """Compiles `door.exe` and writes its sidecar for `engine_root`, so a
     local build stays one command. `windowless` also links the same
@@ -580,8 +617,10 @@ def build(
             "The door must be built against a published engine, never a live working tree."
         )
 
-    python_bin = Path(python_bin) if python_bin is not None else Path(sys.executable)
+    python_bin = Path(python_bin) if python_bin is not None else default_python_bin()
     output = Path(output) if output is not None else _SOURCE.parent / "door.exe"
+    if os.name == "nt":
+        check_owner_record(output.parent, replace_owner=replace_owner)
 
     kind, compiler_path = _find_compiler(compiler)
     source_text = _SOURCE.read_text(encoding="utf-8")
@@ -602,7 +641,7 @@ def build(
         for target, gui in variants:
             _compile(kind, compiler_path, generated, target, windowless=gui)
 
-    write_sidecar(output, engine_root)
+    write_sidecar(output, engine_root, replace_owner=replace_owner)
     write_python_sidecar(output, python_bin)
     for target, gui in variants:
         write_provenance(
@@ -635,7 +674,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--python", type=Path, default=None,
-        help="Python interpreter recorded in the door.python.txt sidecar (default: this interpreter).",
+        help=(
+            "Python interpreter recorded in the door.python.txt sidecar (default: the configured "
+            "coordinator.python, else this interpreter)."
+        ),
     )
     parser.add_argument(
         "--compiler", default=None,
@@ -655,6 +697,10 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--require-warm", action="store_true", help="Bake private REQUIRED warm-only mode (Windows only; no bootstrap or cold replay).")
+    parser.add_argument(
+        "--replace-owner", action="store_true",
+        help="Replace an owner-SID record that names another account (Windows). That account's engine then stops starting.",
+    )
     args = parser.parse_args(argv)
     if args.verify and args.require_warm:
         parser.error("--verify does not verify private REQUIRED artifacts")
@@ -673,6 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         compiler=args.compiler,
         output=args.output,
         require_warm=args.require_warm,
+        replace_owner=args.replace_owner,
     )
     print(f"door build: wrote {output}")
     return 0

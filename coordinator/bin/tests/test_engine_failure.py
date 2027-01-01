@@ -80,9 +80,9 @@ def test_every_cause_has_a_distinct_four_part_message_without_raw_text(ef, home)
     assert len(set(texts)) == len(ef.CAUSES)
 
 
-def test_not_found_names_setup_script_and_where_it_looked(ef) -> None:
+def test_not_found_names_the_installer_and_where_it_looked(ef) -> None:
     text = ef.message("t", None, effect=ef.EFFECT_NOT_RUN, cause=ef.NOT_FOUND)
-    assert "scripts/setup.py" in text and "cloud_setup.py" in text
+    assert "`agent-klabauter install`" in text and "`agent-klabauter cloud-setup`" in text
     assert "COORDINATOR_ENGINE_ROOT" in text and "repos.agent_klabauter" in text
     assert not any(line.lstrip().startswith("/") for line in text.split("\n"))
 

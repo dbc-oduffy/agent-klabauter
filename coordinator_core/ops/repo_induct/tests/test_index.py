@@ -22,7 +22,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("PROJECT_RAG_REGISTRY_PATH", str(registry))
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     monkeypatch.setattr("coordinator_core._settings_home.settings_home", lambda: tmp_path / "home")
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: reg.RagInstall(root=rag_root, interpreter="py"))
+    monkeypatch.setattr(reg, "detect_project_rag", lambda: reg.RagInstall(root=rag_root, interpreter="py"))
     monkeypatch.setattr(reg, "extractor_install_argv", lambda rag, langs=None: None)
     return repo, registry
 
@@ -75,9 +75,9 @@ def test_dead_or_finished_worker_still_spawns(env, tmp_path):
 
 def test_no_rag_fails_with_named_reason(env, monkeypatch):
     repo, _ = env
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: None)
+    monkeypatch.setattr(reg, "detect_project_rag", lambda: None)
     rec = _index.index_step(repo, "repos.myrepo", spawn=lambda *a: True)
-    assert rec["status"] == "failed" and "example_retrieval_repo_not_detected" in rec["detail"]
+    assert rec["status"] == "failed" and "project_rag_not_detected" in rec["detail"]
 
 
 def test_spawn_failure_is_failed(env):

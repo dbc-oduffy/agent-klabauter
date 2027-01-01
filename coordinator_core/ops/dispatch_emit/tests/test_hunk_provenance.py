@@ -66,6 +66,12 @@ def world(tmp_path, monkeypatch):
             state["owner"] = list(ids)
 
         @staticmethod
+        def halted(run: str):
+            d = tmp_path / "state" / "warp" / run
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "halted.json").write_text(json.dumps({"status": "halted", "run_id": run}), encoding="utf-8")
+
+        @staticmethod
         def store(data: bytes) -> str:
             return put(data)
 
@@ -252,6 +258,8 @@ def _settle(world, monkeypatch, *, non_live: bool, owners=(PEER,)):
 
 
 def test_non_live_owner_settles_the_path_to_the_own_hunks(world, monkeypatch):
+    """The owner is halted: a non-live owner with no blob record is named only when halted."""
+    world.halted(PEER)
     found, settled, seen = _settle(world, monkeypatch, non_live=True)
     assert found == []
     assert settled == {PATH: {"blob": "b" * 40, "owner": PEER, "lines": "2"}}
@@ -312,6 +320,8 @@ def _peer_world(world, monkeypatch, *, live_owner: bool):
 
 @pytest.mark.parametrize("live_owner", [True, False])
 def test_peer_split_keeps_only_the_own_hunks_whatever_the_owner_liveness(world, monkeypatch, live_owner):
+    """The non-live owner is halted: with no blob record only a halted one is still named."""
+    world.halted(PEER)
     seen = _peer_world(world, monkeypatch, live_owner=live_owner)
     split, unsettled = hp.peer_split(world.root, ME, [PATH])
     assert split == {PATH: {"blob": "c" * 40, "owner": PEER, "lines": "2,1"}} and unsettled == {}
@@ -496,8 +506,10 @@ def test_a_non_predecessors_kept_blob_is_not_this_runs_work(world, monkeypatch):
 def test_own_measured_past_finished_owner_is_own_only_when_finished_and_not_withholding(
     world, monkeypatch, measured, non_live, halted, own
 ):
+    """The non-live owner is halted: with no blob record only a halted one is still named."""
     from coordinator_core.ops.dispatch_emit import measured_rev
 
+    world.halted(PEER)
     monkeypatch.setattr(measured_rev, "touched_paths", lambda root, run: [PATH] if measured else [])
     monkeypatch.setattr(hp, "_declares", lambda root, run, path: True)
     monkeypatch.setattr(hp, "_non_live", lambda root, owner: non_live)
@@ -521,7 +533,7 @@ def test_own_hunk_refusal_text_reaches_the_peer_split_reason(world, monkeypatch)
     world.head(_text({}))
     world.tree(_text({2: "PEER", 8: "OWN"}))
     refusal = f"{PATH}: hunk (1, 1, 1, 1) is not a current difference from HEAD"
-    monkeypatch.setattr(hp, "attribute_run_hunks", lambda root, run, path: {"refused": refusal})
+    monkeypatch.setattr(hp, "attribute_run_hunks", lambda root, run, path, **k: {"refused": refusal})
     monkeypatch.setattr(hp, "_unproduced", lambda *a, **k: (_ for _ in ()).throw(ValueError("coarse")))
     monkeypatch.setattr(hp, "_halted_holder", lambda *a, **k: None)
     monkeypatch.setattr(hp, "_never_rewritten", lambda *a, **k: False)

@@ -118,8 +118,8 @@ def test_null_or_unmapped_agent_type_never_passes(env):
     assert out["ue_phase"]["agents"] == []
 
 
-def test_example_retrieval_repo_outage_in_the_phase_aborts_despite_a_retrieval(env):
-    env.add("a1", "coordinator:plan-reviewer", [UE_TOOL], final="The example-retrieval-repo server was down for the review.")
+def test_project_rag_outage_in_the_phase_aborts_despite_a_retrieval(env):
+    env.add("a1", "coordinator:plan-reviewer", [UE_TOOL], final="The project-rag server was down for the review.")
     out = env("review")
     assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
     assert out["halted_by"]["phase"] == "review"
@@ -153,6 +153,17 @@ def test_structural_call_counts_when_the_semantic_lane_is_not_ok(env, monkeypatc
     assert "halted_by" not in out
     assert out["ue_phase"]["semantic_lane_down"] is True
     assert out["ue_phase"]["agents"][0]["retrievals"] == 1 and out["ue_phase"]["agents"][0]["structural_calls"] == 1
+
+
+@pytest.mark.parametrize("tool,counted", [
+    ("mcp__this-repo__outline", 1), ("mcp__this-repo__symbol", 1), ("mcp__reference-library__relations", 1),
+    ("mcp__this-repo__search", 0), ("mcp__index-builder__build", 0), ("mcp__github__symbol", 0),
+])
+def test_split_server_structural_calls_count_like_the_old_ones(env, monkeypatch, tool, counted):
+    monkeypatch.setattr("coordinator_core.ops.dispatch_emit.rag_health.repo_verdict",
+                        lambda _root, **_kw: {"verdict": "down"})
+    env.add("a1", "coordinator:plan-author", [tool])
+    assert env("plan")["ue_phase"]["agents"][0]["structural_calls"] == counted
 
 
 @pytest.mark.parametrize("verdict", [None, "health_unreadable", "health_unknown_repo"])

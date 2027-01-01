@@ -29,6 +29,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
 )
 from coordinator_core.bash_guards._dialect import Dialect, dialect_from_tool_name
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core.bash_guards._verdict import record_silent
 from coordinator_core.bash_guards._write_bump_applicability import _all_temp_roots
 from coordinator_core.bash_guards._write_bump_sink_shapes import _host_is_windows, resolve_relative
 from coordinator_core.bash_guards.bump_outside_repo_write import _is_under, _iter_write_sink_candidates
@@ -196,11 +197,11 @@ def _deny(literal: str, landing: Any) -> Any:
     from coordinator_core.guard_messages.render import render
 
     where = "a path it cannot resolve" if landing is _UNKNOWN else landing
-    summary = "This write lands at %s, outside the repo and scratch: %s is a symlink, or sits under one, that points there." % (
-        where,
+    summary = "%s is a symlink path to %s, outside repo/scratch." % (
         literal,
+        where,
     )
-    offer = "to fake a named interpreter, copy it (shutil.copy2 or cp onto a new regular file); never symlink it and then write through the link"
+    offer = "copy it (`shutil.copy2` or `cp` to a new file); never symlink it and write through"
     record = AlternativeRecord(
         verdict_kind="deny",
         guard_name=GUARD_NAME,
@@ -216,7 +217,10 @@ def _deny(literal: str, landing: Any) -> Any:
 def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     try:
         tool_name = payload.get("tool_name") or ""
-        if tool_name not in MATCHERS or dialect_from_tool_name(tool_name) is Dialect.POWERSHELL:
+        if tool_name not in MATCHERS:
+            return None
+        if dialect_from_tool_name(tool_name) is Dialect.POWERSHELL:
+            record_silent(GUARD_NAME, "PowerShell write sinks and links are not parsed")
             return None
         tool_input = payload.get("tool_input") or {}
         cmd = (tool_input.get("command") if isinstance(tool_input, dict) else None) or ""

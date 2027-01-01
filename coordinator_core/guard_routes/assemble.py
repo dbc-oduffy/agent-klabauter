@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.deny_registry import RUST_ONLY_GUARDS
 from coordinator_core.guard_routes.keys import ROUTES_DIR, ROUTES_INDEX, route_key
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +41,35 @@ _README_HEADER = (
     "Channel mechanics (sentinels, env vars, in-session unlock) are in\n"
     "`guard-override-keys.md`, one directory up.\n"
 )
+
+#: Guards in neither Python roster: route key -> (section file stem, entry body).
+_NATIVE_GUARDS: Dict[str, Tuple[str, str]] = {
+    route_key("block-perforce-discard"): (
+        "bash-confinement-deny",
+        "- Native: `%s` (Bash and PowerShell; Rust only)\n" % RUST_ONLY_GUARDS["block-perforce-discard"]
+        + "- Purpose: refuses the p4 revert, clean and reconcile -w that throw away unsubmitted work, "
+        "and an option word that cannot be read.\n"
+        "- Instead: leave the files open, name the changelist in the report, and leave the revert to a person.\n"
+        "- Override: none; no setting lifts it\n",
+    ),
+    route_key("block-perforce-take"): (
+        "bash-confinement-deny",
+        "- Native: `%s` (Bash and PowerShell; Rust only)\n" % RUST_ONLY_GUARDS["block-perforce-take"]
+        + "- Purpose: refuses the p4 sync, flush, resolve, unlock, unshelve -f and forced spec edits that "
+        "overwrite files or drop workspace state.\n"
+        "- Instead: preview with -n where the verb has one, or leave it to a person.\n"
+        "- Override: none; no setting lifts it\n",
+    ),
+    route_key("refuse-needless-park"): (
+        "stop-park",
+        "- Native: `crates/agent-klabauter-hosts/src/parts/stopping/mod.rs` (Stop, once per stop; workers are exempt)\n"
+        "- Purpose: refuses a stop whose final message leaves work waiting on the PM.\n"
+        "- Instead: ask coordinator:apm or a peer and go on.\n"
+        "- Waiting on the PM: a `PM-hands:` line names what only the PM can do, a login, licence or spend,\n"
+        "  or a ruling (direction, scope, priority) the APM left open; a ruling line names the APM.\n"
+        "- Kill switch: `COORDINATOR_HOOK_STOP_REFUSE_FALSE_PM_PARK_DISABLED=1`\n",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -369,7 +399,7 @@ def _render_entry(g: _Guard, grantable: FrozenSet[str], advisory_sentinel: Froze
 
 
 def render_folder() -> Dict[str, str]:
-    """Return ``{filename: text}`` for the whole folder; pure function of the live rosters."""
+    """Return ``{filename: text}`` for the whole folder; pure function of the live rosters and native table."""
     from coordinator_core.bash_guards import dispatch as _dispatch
     from coordinator_core.session import em_guard_grant as _grant
 
@@ -378,8 +408,13 @@ def render_folder() -> Dict[str, str]:
     advisory = frozenset(_dispatch._SENTINEL_ELIGIBLE_ADVISORY_GUARDS)
 
     by_stem: Dict[str, List[str]] = {}
+    entries: Dict[str, str] = {}
     for key in sorted(guards):
         by_stem.setdefault(_section_stem(guards[key]), []).append(key)
+        entries[key] = _render_entry(guards[key], grantable, advisory)
+    for key, (stem, body) in sorted(_NATIVE_GUARDS.items()):
+        by_stem.setdefault(stem, []).append(key)
+        entries[key] = "## %s\n\n%s" % (key, body)
 
     files: Dict[str, str] = {}
     key_to_file: Dict[str, str] = {}
@@ -387,8 +422,8 @@ def render_folder() -> Dict[str, str]:
         parts: List[List[str]] = []
         current: List[str] = []
         used = 2
-        for key in by_stem[stem]:
-            text = _render_entry(guards[key], grantable, advisory)
+        for key in sorted(by_stem[stem]):
+            text = entries[key]
             need = len(text.splitlines()) + 1
             if current and used + need > _MAX_SECTION_LINES:
                 parts.append(current)
@@ -398,7 +433,7 @@ def render_folder() -> Dict[str, str]:
         parts.append(current)
         for i, keys in enumerate(parts, 1):
             fname = "%s.md" % stem if len(parts) == 1 else "%s-%d.md" % (stem, i)
-            body = "\n".join(_render_entry(guards[k], grantable, advisory) for k in keys)
+            body = "\n".join(entries[k] for k in keys)
             files[fname] = "# Guard routes: %s\n\n%s" % (fname[:-3], body)
             for k in keys:
                 key_to_file[k] = fname

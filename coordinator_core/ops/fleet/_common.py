@@ -216,10 +216,8 @@ _SESSION_ID_ENV_KEYS: tuple = (
 #   config file on Windows (home of credential helpers) — see the
 #   config-file-location-risk paragraph below for the honest framing of
 #   what this key actually accepts.
-# - MSYSTEM, OS: coordinator_core/hooks/auto_push.py's _is_windows_bash()
-#   reads these to select the PowerShell-SSH push branch under a
-#   agent-klabauter-initiated commit; without them that branch is never selected on
-#   Windows.
+# - MSYSTEM, OS: shell and platform identity, so a child can tell Git Bash on
+#   Windows (`install/shell_rc_guard.py` reads MSYSTEM).
 #
 # COMSPEC was here and is NOT: it
 # names the interpreter Windows uses for shell=True/os.system()/ShellExecute
@@ -696,11 +694,6 @@ def _message_with_hookless_trailers(
 # `git commit`, a scheduled sync sweep, or another ceremony's own push step),
 # never by itself. See each function's own docstring for the same note at
 # its call site.
-#
-# `auto_push.py` itself is untouched — it is in a DIFFERENT plan's scope
-# (`pln-the-commit-op-stops-asking-git-f5a8a9`, landed `f9a44e039`) and is
-# actively edited by a concurrent session; only the call from this module is
-# removed, never the callee.
 
 
 # ---------------------------------------------------------------------------
@@ -2448,7 +2441,9 @@ def archive_and_commit_sync(
                         continue
                     mode, dst_sha = head_entry[0], head_entry[1]
                 assembled[dst_rel] = (mode, dst_sha)
-                if src_rel != dst_rel:
+                # A src whose directory HEAD lacks has nothing to delete, and the
+                # spine rewrite declines a deletion under a missing directory.
+                if src_rel != dst_rel and parent in head_spine:
                     assembled[src_rel] = _ABSENT
 
         # A restage_src=False move whose src carries no HEAD tree entry never

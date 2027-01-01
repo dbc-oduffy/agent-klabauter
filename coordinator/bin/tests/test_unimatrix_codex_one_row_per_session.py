@@ -9,6 +9,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -338,10 +339,13 @@ def test_recovered_binding_is_adopted_and_resolves_to_the_exact_codex_face(tmp_p
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     claude_path = sessions / "claude.json"
+    claude_start = router._roster().proc_start(os.getpid())
+    if sys.platform == "darwin":  # the Claude harness stamps procStart in UTC
+        claude_start = time.asctime(time.gmtime(psutil.Process().create_time()))
     claude = {
         "name": THREAD_A, "sessionId": THREAD_B, "vendor": "claude", "box": box,
         "cwd": str(tmp_path),
-        "procStart": router._roster().proc_start(os.getpid()),
+        "procStart": claude_start,
         "pid": os.getpid(), "messagingSocketPath": "unrelated-claude-endpoint",
     }
     claude_path.write_text(json.dumps(claude), encoding="utf-8")

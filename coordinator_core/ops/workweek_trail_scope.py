@@ -99,7 +99,7 @@ Spec backlink: docs/plans/2026-06-23-chain-end-review-coverage-gate.md § C2
 Central-reg: this op is a PLAIN MODULE (no @register_op) — direct-import
 trampoline variant (template-variant #1; see coordinator-content-repo
 tasks/2026-07-16-clean-slate-recon/r1-doe-port-template.md § 1, exemplified by
-coordinator_core.hooks.auto_push / coordinator_core.ops.handoff_gate_aging).
+coordinator_core.ops.handoff_gate_aging).
 NOT wired into ops/__init__.py / _registry_map.py / ipc.py /
 authz/classification.py — no registration action needed.
 """

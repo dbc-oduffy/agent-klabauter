@@ -46,13 +46,14 @@ import pytest
 from coordinator_core.ops.fleet._memo_anchor import anchor_names, read_pin
 from coordinator_core.ops.fleet.memo_heal import _memo_heal_inbox
 from coordinator_core.ops.fleet.memo_send import _memo_send
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check,
         **no_console_creationflags(),
     )
@@ -112,7 +113,7 @@ def _make_settings_home(tmp_path: Path, receiver_repos: Dict[str, Path], name: s
     return home
 
 
-def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em", body: str = "Body prose.\n") -> Path:
+def _write_draft(sender_repo: Path, topic: str, *, to: str = "project-rag-em", body: str = "Body prose.\n") -> Path:
     outbox = sender_repo / "state" / "memo-outbox"
     outbox.mkdir(parents=True, exist_ok=True)
     draft_path = outbox / f"{topic}.md"
@@ -136,7 +137,7 @@ def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-
     return draft_path
 
 
-def _deliver(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em", body: str = "Body prose.\n") -> dict:
+def _deliver(sender_repo: Path, topic: str, *, to: str = "project-rag-em", body: str = "Body prose.\n") -> dict:
     _write_draft(sender_repo, topic, to=to, body=body)
     result = _memo_send({"dry_run": False, "topic": topic}, repo_root=sender_repo)
     assert result["exit_code"] == 0, result

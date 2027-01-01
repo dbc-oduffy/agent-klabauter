@@ -1,4 +1,4 @@
-"""Registered-band argument builder and one-shot corrected retry for the prior-art prevet's project_semantic_search calls.
+"""Registered-band argument builder and one-shot corrected retry for the prior-art prevet's semantic-search calls.
 
 Pure functions: the caller supplies the registry reader and the call; nothing here touches a server,
 a path or a shell. `python -m coordinator_core.ops.dispatch_emit.semantic_search_prevet --self-check`
@@ -12,14 +12,13 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-TOOL = "project_semantic_search"
 # Keys that scope a call to one repo; a server refuses them beside `bands`.
 REPO_KEYS = ("repo", "project_root")
 INPUT_INVALID = "input_invalid"
 
 #: The agent-facing statement of build_args/call_with_one_retry; the grind pre-vet prompt carries it verbatim.
 PREVET_SEARCH_RULE = (
-    "A project_semantic_search call names only bands project_rag_instructions lists as registered, and never "
+    "A semantic search names only sources or bands the code-index server lists as registered, and never "
     "repo beside bands; an input_invalid reply is your malformed call: fix the args and retry once, then keep, "
     "never escalate."
 )

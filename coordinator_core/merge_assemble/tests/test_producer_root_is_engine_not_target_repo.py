@@ -2,7 +2,7 @@
 coordinator_core.merge_assemble.tests.test_producer_root_is_engine_not_target_repo
 — regression guard for the defect three consumer repos reported on
 2026-09-02 (cross-repo/inbox/2026-09-02-coordinator-content-repo-em-*,
--example-retrieval-repo-em-*, -example-retrieval-repo-ue-addon-em-*).
+-project-rag-em-*, -project-rag-ue-addon-em-*).
 
 `_dispatch_in_process` resolved its producer as
 `resolve_cli_script_root(repo_root) / "<script>.py"`, i.e.

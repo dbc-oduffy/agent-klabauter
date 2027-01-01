@@ -509,7 +509,7 @@ def _em_environment_points(env: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def _rag_directive() -> list[dict[str, Any]]:
-    """REQ-W8: is the example-retrieval-repo state stale or unknown (author machine profile only)?"""
+    """REQ-W8: is the project-RAG state stale or unknown (author machine profile only)?"""
     from coordinator_core.ops.check_rag_state import check_rag_state
 
     state, _ = check_rag_state()
@@ -520,7 +520,7 @@ def _rag_directive() -> list[dict[str, Any]]:
             "d-rag-staleness-regen",
             "generate-repomap",
             [],
-            f"example-retrieval-repo state={state!r} — regenerate repomap. `generate-repomap` regenerates "
+            f"project-RAG state={state!r} — regenerate repomap. `generate-repomap` regenerates "
             "the repomap only; it is not a substitute for the full `/update-docs` skill.",
         )
     ]

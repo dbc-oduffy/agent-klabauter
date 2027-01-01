@@ -12,6 +12,7 @@ from typing import Any, Optional
 _BIN = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BIN))
 sys.path.insert(0, str(_BIN.parent.parent))
+from coordinator_core.testing import git_setup
 _spec = importlib.util.spec_from_file_location("percolate_round_f7scope", _BIN / "percolate-round.py")
 assert _spec and _spec.loader
 _mod = importlib.util.module_from_spec(_spec)
@@ -28,7 +29,7 @@ _DECLARATIONS = "rows:\n  agent-klabauter:\n    deny: []\n  agent-klabauter-coor
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
+    return git_setup.run(["git", *args], cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _repo(tmp_path: Path) -> Path:

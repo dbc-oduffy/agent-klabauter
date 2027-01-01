@@ -28,6 +28,8 @@ def test_a_ledger_resume_gate_verdict_with_the_parked_reply_parks_and_never_halt
     assert halt["waits_on"] == [_BLOCKER]
     assert _BLOCKER in halt["reason"] and "stage refused" not in str(halt)
     assert "run_token._wake_stage_waiters spools the resume" in halt["next_action"]
+    assert 'start with dispatch.resume_paused {"run_id": "run-1"}' in halt["next_action"]
+    assert "dispatch.minted_run" not in halt["next_action"]
     assert handle._no_executor(out)
     assert out["result"]["halt_commit"] is not None
 

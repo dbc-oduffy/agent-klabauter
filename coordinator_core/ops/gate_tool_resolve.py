@@ -6,7 +6,7 @@ five DoD tools `gate.validate_invocable`'s dimension modules shell out to
 WHY THIS IS NOT A `pyproject.toml` DEPENDENCY
     `docs/decisions/2026-07-21-coordinator-core-dependency-and-environment-
     boundary.md` D1 ("required, plainly declared, no extras") and D2
-    (provisioned onto the machine by `scripts/setup.py`) govern IMPORTED
+    (provisioned onto the machine at install) govern IMPORTED
     runtime dependencies of `coordinator_core` -- pydantic, psutil. D1's own
     rationale is explicit that it is about import-time behaviour: "no
     conditional-import fallback anywhere in coordinator_core". mypy, ruff,

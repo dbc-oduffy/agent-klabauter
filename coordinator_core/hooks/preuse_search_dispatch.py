@@ -1,17 +1,17 @@
 """coordinator_core.hooks.preuse_search_dispatch — PreToolUse(Read, Grep, Glob)
-door: advisories steering structural questions to example-retrieval-repo where it answers.
+door: advisories steering structural questions to project-rag where it answers.
 
 Grep scope leg: `guard_grep_tool_scope.evaluate` denies a Grep whose target is not scoped; it runs
 right after the tool-name check, before the session-id checks, and any failure is silence.
 
 Launch record: `em_turn_count.record_launch` updates the EM session's record and adds no text.
-Read gets no example-retrieval-repo advice.
+Read gets no project-rag advice.
 
 Two kinds of advisory fire for Grep/Glob, both `context_only` (never a
 permission decision), both fail open to `no_advisory()`:
 
   1. General — the first Grep/Glob per (session, agent) against a repo that
-     example-retrieval-repo answers for names the structural tools once.
+     project-rag answers for names the structural tools once.
   2. Shape — a Grep whose pattern matches a `SHAPES` row (file outline,
      definition, config key, call site, bare identifier) names the exact
      tool for that shape, once per (session, agent, shape). The table is the
@@ -19,13 +19,12 @@ permission decision), both fail open to `no_advisory()`:
 
 "Answers for this repo" means a `.project-rag/graph.db` found walking up from
 the search root (`tool_input.path`, else `cwd`), via the same walk
-`example_retrieval_repo_detect` uses, or a `graph.db` under the settings home's
+`project_rag_detect` uses, or a `graph.db` under the settings home's
 `project-rag/indexes/<repo-name>/root/` for the enclosing git repo. An MCP server
 being configured is not enough; a repo without an index adds nothing to the call.
 
 Hot path: fires on every Grep/Glob, so the budget is file stats only — no git
-spawn, no staleness probe (the advisory names `project_staleness_check`
-instead of computing it). Sentinels live in the indexed repo's git common dir
+spawn, no staleness probe. Sentinels live in the indexed repo's git common dir
 under `.coordinator-local/coordinator-sessions/<session_id>/`; when that cannot be resolved the
 op stays silent rather than firing on every call.
 
@@ -34,7 +33,7 @@ Kill-switch: env COORDINATOR_HOOK_PREUSE_SEARCH_DISPATCH_DISABLED=1.
 Op contract: `params` is the flat PreToolUse payload dict (`tool_name`,
 `tool_input`, `session_id`, `cwd`, `agent_id`, …).
 
-Spec backlink: state/cross-repo/inbox/2026-09-25-coordinator-content-repo-em-example-retrieval-repo-adoption-hooks.md
+Spec backlink: state/cross-repo/inbox/2026-09-25-coordinator-content-repo-em-project-rag-adoption-hooks.md
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ from coordinator_core._hook_envelope import context_only, no_advisory, payload_o
 from coordinator_core.bash_guards.leg_attribution import leg
 from coordinator_core.hooks import guard_grep_tool_scope
 from coordinator_core.hooks._preuse_phases import check_deadline, run_phased, told_unjudged
-from coordinator_core.hooks.example_retrieval_repo_detect import find_example_retrieval_repo_dir
+from coordinator_core.hooks.project_rag_detect import find_project_rag_dir
 from coordinator_core.hooks.support.git_common_dir import resolve_git_common_dir
 from coordinator_core.hooks.support.session_hub import (
     ensure_session_dir,
@@ -62,13 +61,13 @@ from coordinator_core import request_cwd
 
 _KILL_SWITCH = "COORDINATOR_HOOK_PREUSE_SEARCH_DISPATCH_DISABLED"
 _SEARCH_TOOLS = frozenset({"Read", "Grep", "Glob"})
-_GENERAL_SENTINEL = "example-retrieval-repo-search-nudged"
-_GREP_AFTER_NUDGE_COUNT = "example-retrieval-repo-grep-after-nudge-count"
+_GENERAL_SENTINEL = "project-rag-search-nudged"
+_GREP_AFTER_NUDGE_COUNT = "project-rag-grep-after-nudge-count"
 _AGENT_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9_-]")
 
 _GENERAL_ADVICE = (
-    "this repo has a code index: project_symbol, project_symbol_callers, "
-    "project_semantic_search. Grep stays right for literal text."
+    "this repo has a code index: use project-rag symbol, caller and "
+    "semantic search first. Grep stays right for literal text."
 )
 
 _WB = r"(?:\\b)?"
@@ -141,28 +140,28 @@ SHAPES: Tuple[SearchShape, ...] = (
     SearchShape(
         "outline",
         _match_outline,
-        "File outline: project_code_outline(path=...).{sidx}",
+        "File outline: this-repo outline(path=...).{sidx}",
     ),
     SearchShape(
         "definition",
         _match_definition,
-        "`{symbol}` definition: project_symbol(symbol_name=\"{symbol}\").{sidx}",
+        "`{symbol}` definition: this-repo symbol(name=\"{symbol}\").{sidx}",
     ),
     SearchShape(
         "config-key",
         _match_config_key,
-        "`{symbol}` config key: project_symbol(symbol_name=\"{symbol}\").{sidx}",
+        "`{symbol}` config key: this-repo symbol(name=\"{symbol}\").{sidx}",
     ),
     SearchShape(
         "call-site",
         _match_call_site,
-        "Callers of `{symbol}`: project_symbol_callers(symbol_name=\"{symbol}\").",
+        "Callers of `{symbol}`: this-repo relations(target=\"{symbol}\", kind=\"calls\", direction=\"in\").",
     ),
     SearchShape(
         "bare-identifier",
         _match_bare_identifier,
-        "`{symbol}`: project_symbol(symbol_name=\"{symbol}\") for its "
-        "definition, project_symbol_callers for callers.",
+        "`{symbol}`: this-repo symbol(name=\"{symbol}\") for its "
+        "definition, relations(target, kind=\"calls\", direction=\"in\") for callers.",
     ),
 )
 
@@ -209,7 +208,7 @@ def _settings_indexed_repo_root(search_root: str) -> Optional[str]:
 
 
 def _indexed_repo_root(search_root: str) -> Optional[str]:
-    rag_dir = find_example_retrieval_repo_dir(search_root)
+    rag_dir = find_project_rag_dir(search_root)
     if rag_dir and os.path.isfile(os.path.join(rag_dir, "graph.db")):
         return os.path.dirname(rag_dir)
     return _settings_indexed_repo_root(search_root)
@@ -296,6 +295,12 @@ def _chain(params: dict) -> dict:
     if tool_name == "Read":
         return no_advisory()
 
+    if isinstance(agent_id, str) and agent_id:
+        from coordinator_core.hooks.guard_engine_corpus_only import is_marked
+
+        if is_marked(params):
+            return no_advisory()
+
     search_root = _search_root(params, tool_input)
     check_deadline("index_detect")
     with leg("index_detect"):
@@ -332,7 +337,7 @@ def _chain(params: dict) -> dict:
             check_deadline("sentinel_claim")
             with leg("sentinel_claim"):
                 shape_claimed = _claim_once(
-                    session_dir, session_id, f"example-retrieval-repo-shape-{shape.shape_id}{suffix}")
+                    session_dir, session_id, f"project-rag-shape-{shape.shape_id}{suffix}")
             if shape_claimed:
                 parts.append(shape.advice.format(
                     symbol=symbol, sidx=_structural_index_hint(indexed_root)))

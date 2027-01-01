@@ -35,31 +35,41 @@ def _golden() -> str:
     return _GOLDEN.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def _waits(text: str) -> list[list[str]]:
+def _waits(text: str, rows: str) -> list[list[str]]:
     return [
-        re.findall(r"_rows\['([^']+)'\]", m.group(1))
-        for m in re.finditer(r"_reviewGroups\[\d+\] = \(async \(\) => \{ await Promise\.all\(\[(.*?)\]\)\.catch", text)
+        re.findall(rf"{re.escape(rows)}\['([^']+)'\]", m.group(1))
+        for m in re.finditer(r"[\w$]+\[\d+\] = \(async \(\) => \{ await Promise\.all\(\[(.*?)\]\)\.catch", text)
     ]
 
 
 def _ac1(text: str) -> None:
-    barrier = text.index(_BARRIER)
-    launches = [m.start() for m in re.finditer(r"_reviewGroups\[\d+\] = \(async", text)]
+    """The reference script is minified, so each binding is found by its shape, not its name."""
+    found = re.search(r"await Promise\.all\(Object\.values\(([\w$]+)\)\);", text)
+    assert found, "no all-rows barrier"
+    barrier, rows = found.start(), found.group(1)
+    launches = [m.start() for m in re.finditer(r"[\w$]+\[\d+\] = \(async \(\) => \{ await Promise\.all\(\[", text)]
     assert launches and all(at < barrier for at in launches), "a review group launches after the all-rows barrier"
-    every_row = set(re.findall(r"_rows\['([^']+)'\] = _runRow", text))
-    waits = _waits(text)
+    every_row = set(re.findall(rf"{re.escape(rows)}\['([^']+)'\] = ", text))
+    waits = _waits(text, rows)
     assert len(waits) == len(launches)
     assert all(w and set(w) <= every_row for w in waits), "a group awaits a row no launch declares"
     assert text.index("phase('Review prep')") > barrier
 
 
 def _ac2(text: str) -> None:
-    launch = text.index("let _verifyTestRun = null;")
-    assert launch < text.index("phase('Review prep')") < text.index("phase('Review wave')")
     judge = text.index("phase('Verify')")
-    assert text.index("phase('Review re-verify')") < judge
+    verify = re.match(r"phase\('Verify'\);\s*([\w$]+) = await ([\w$]+);", text[judge:])
+    assert verify, "Verify does not open by awaiting the test run already launched"
+    result, run = verify.groups()
+    launch = re.search(rf"let {re.escape(run)} = null;", text)
+    assert launch, "the test run is not declared ahead of its launch"
+    assert launch.start() < text.index("phase('Review prep')") < text.index("phase('Review wave')")
+    reverify = text.index("phase('Review re-verify')")
+    assert reverify < judge
+    review = re.search(r"([\w$]+) = [\w$]+ \? null : await [\w$]+\(\);", text[reverify:judge])
+    assert review, "the re-verify result is not bound before Verify"
     block = text[judge:]
-    assert "JSON.stringify(_testResult)" in block and "JSON.stringify(_reviewReverify)" in block
+    assert f"JSON.stringify({result})" in block and f"JSON.stringify({review.group(1)})" in block
 
 
 def _ac3(text: str) -> None:
@@ -130,14 +140,14 @@ def _compose(waves=_WAVES, plan_path="docs/plans/p.md", **kwargs) -> str:
 def test_a_group_whose_file_a_later_wave_rewrites_waits_for_that_row():
     text = _compose()
     _ac1(text)
-    first, second, third = _waits(text)
+    first, second, third = _waits(text, "_rows")
     assert first == ["C1", "C3"]
     assert second == ["C2"] and "C3" in third
 
 
 def test_the_surface_no_row_declares_goes_to_the_last_group_which_waits_for_every_row():
     text = _compose()
-    first, second, third = _waits(text)
+    first, second, third = _waits(text, "_rows")
     assert sorted(third) == ["C1", "C2", "C3"]
     found = [m.group(1) for m in re.finditer(r'"slice_prefix":"[^"]+","paths":(\[[^\]]*\])', text)]
     paths = [json.loads(p) for p in found if "<" not in p]

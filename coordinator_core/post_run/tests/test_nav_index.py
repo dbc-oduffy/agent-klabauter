@@ -62,7 +62,7 @@ def test_an_untouched_dir_with_an_index_is_not_rewritten(tmp_path: Path) -> None
 
 
 def test_every_subdir_index_a_rebuilt_index_links_exists(tmp_path: Path) -> None:
-    # example-retrieval-repo 2026-11-15: root linked observability/_index.md and semantic-search/_index.md,
+    # project-rag 2026-11-15: root linked observability/_index.md and semantic-search/_index.md,
     # never written, so linkfix reported both dead on every run.
     wiki = tmp_path / "wiki"
     a = _w(wiki / "one" / "a.md", "# A\n")

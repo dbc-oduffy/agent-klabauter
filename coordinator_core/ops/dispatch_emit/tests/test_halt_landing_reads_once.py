@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import call_io_scope
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import delivery_credit, halted_record_request, halted_run
 from coordinator_core.ops.dispatch_emit import run_lineage, stranded_sibling
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
@@ -39,7 +40,7 @@ sys.addaudithook(_audit)
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), input=data, capture_output=True, check=True, creationflags=_NO_WINDOW
     ).stdout.decode().strip()
 

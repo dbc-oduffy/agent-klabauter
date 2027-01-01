@@ -9,7 +9,7 @@ script) runs the children itself. Composition stays pure: nothing here touches d
 Args contract: the driver starts each child with `workflow({ scriptPath }, args)`, where `args` is
 the JSON object of the child's `carried_in` keys read from the running state (the manifest's
 `prelude_args`, the caller's `args`, then each earlier child's `carried_out`). A child returns JSON
-text of exactly its `carried_out` keys; the driver parses it and merges it into the state.
+text of its `carried_out` keys (one missing is undefined); the driver parses it and merges it into the state.
 
 Trap: `args` is the second positional argument; an `args:` key inside the first argument reaches the child as
 `null` (probe wf_ad120ff7-a74), so every child refuses to start on a non-object `args`. A child never calls
@@ -24,7 +24,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Callable, Iterable, Mapping
 
 from coordinator_core.ops.dispatch_emit.invoke_form import bind_settings_home
 from coordinator_core.ops.dispatch_emit.js_helper_prune import declared_names
@@ -109,16 +109,19 @@ def child_js(group: PhaseGroup) -> str:
     head = f"export const meta = {{ name: 'ask-phase-{group.name}', description: 'Ask phase child {group.name}' }};\n"
     take = (
         f"if (args === null || typeof args !== 'object') throw new Error('ask-phase-{group.name} started without its args');\n"
-        f"let {{ {', '.join(group.carried_in)} }} = args;\n"
+        f"let {{ {', '.join(group.carried_in)} }} = _phaseTake(args);\n"
         if group.carried_in
         else ""
     )
-    give = "return JSON.stringify({ " + ", ".join(group.carried_out) + " });\n"
-    return head + take + group.body_js.rstrip("\n") + "\n" + give
+    give = "return JSON.stringify(await _phaseCross({ " + ", ".join(group.carried_out) + " }));\n"
+    return head + _CROSS_JS + _TAKE_JS + take + group.body_js.rstrip("\n") + "\n" + give
 
 
 def build_manifest(
-    groups: Iterable[PhaseGroup], record_dir: str, prelude_args: Mapping[str, object] | None = None
+    groups: Iterable[PhaseGroup],
+    record_dir: str,
+    prelude_args: Mapping[str, object] | None = None,
+    deliver: Callable[[str], str] = bind_settings_home,
 ) -> tuple[dict[str, object], dict[str, str]]:
     """The phase manifest ``{children: [{rel, sha, carried_in, carried_out}], prelude_args}`` and ``{rel: child text}``."""
     groups = list(groups)
@@ -127,7 +130,7 @@ def build_manifest(
     children: list[dict[str, object]] = []
     files: dict[str, str] = {}
     for g in groups:
-        text = bind_settings_home(child_js(g))
+        text = deliver(child_js(g))  # the whole child: its args and return lines hold the carried names' spelling
         if len(text.encode("utf-8")) > ASK_CHILD_CEILING_BYTES:
             raise ValueError(f"phase child {g.name!r} exceeds {ASK_CHILD_CEILING_BYTES} bytes; split the group")
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -139,7 +142,46 @@ def build_manifest(
     return {"children": children, "prelude_args": dict(prelude_args or {})}, files
 
 
-_DRIVER_JS = r"""
+# JSON writes `{}` for a promise (the row map holds one per row; a leg may be joined a phase later), so each boundary sends a
+# promise's outcome and the next child makes it a promise again. What JSON still cannot carry is refused by name.
+_CROSS_JS = """async function _phaseCross(state) {
+  const settle = (p) => p.then((value) => ({ _phasePromise: { value } }), (e) => ({ _phasePromise: { error: String((e && e.message) || e), name: (e && e.name) || 'Error' } }));
+  const sent = {};
+  for (const [key, given] of Object.entries(state)) {
+    let value = given && typeof given.then === 'function' ? await settle(given) : given;
+    if (value && typeof value === 'object' && Object.values(value).some((v) => v && typeof v.then === 'function')) {
+      value = Array.isArray(value) ? value.slice() : Object.assign({}, value);
+      for (const k of Object.keys(value)) if (value[k] && typeof value[k].then === 'function') value[k] = await settle(value[k]);
+    }
+    JSON.stringify(value, (_k, v) => {
+      if (typeof v === 'function' || v instanceof Set || v instanceof Map || v instanceof RegExp || v instanceof Error || (v && typeof v.then === 'function')) throw new Error('phase state ' + key + ' holds a value JSON cannot carry');
+      return v;
+    });
+    sent[key] = value;
+  }
+  return sent;
+}
+"""
+
+_TAKE_JS = """function _phaseTake(state) {
+  const revive = (v) => {
+    const s = v && typeof v === 'object' ? v._phasePromise : null;
+    if (!s) return v;
+    if (!('error' in s)) return Promise.resolve(s.value);
+    const failed = Promise.reject(Object.assign(new Error(s.error), { name: s.name }));
+    failed.catch(() => {});
+    return failed;
+  };
+  const taken = {};
+  for (const [key, value] of Object.entries(state)) {
+    taken[key] = revive(value);
+    if (taken[key] === value && value && typeof value === 'object') for (const k of Object.keys(value)) value[k] = revive(value[k]);
+  }
+  return taken;
+}
+"""
+
+_DRIVER_JS = _CROSS_JS + r"""
 // Runs each phase child in order at this script's depth; every child gets only its carried_in keys and returns JSON text of its carried_out keys.
 async function _runPhaseChildren(manifest, args) {
   const state = Object.assign({}, manifest.prelude_args, args && typeof args === 'object' ? args : {});
@@ -154,7 +196,7 @@ async function _runPhaseChildren(manifest, args) {
       if (!(key in state)) throw new Error('phase child ' + child.rel + ' needs ' + key + ', which no earlier phase returned');
       childArgs[key] = state[key];
     }
-    const text = await workflow({ scriptPath: root + '/' + child.rel }, childArgs);
+    const text = await workflow({ scriptPath: root + '/' + child.rel }, await _phaseCross(childArgs));
     let out;
     try {
       out = JSON.parse(text);
@@ -162,10 +204,9 @@ async function _runPhaseChildren(manifest, args) {
       throw new Error('phase child ' + child.rel + ' returned non-JSON text');
     }
     if (out === null || typeof out !== 'object' || Array.isArray(out)) throw new Error('phase child ' + child.rel + ' returned no JSON object');
-    for (const key of child.carried_out) {
-      if (!(key in out)) throw new Error('phase child ' + child.rel + ' did not return ' + key);
-      state[key] = out[key];
-    }
+    if (!child.carried_out.some((key) => key in out)) throw new Error('phase child ' + child.rel + ' returned none of its carried_out keys');
+    // JSON drops a key whose value is undefined, so a missing key is that value.
+    for (const key of child.carried_out) state[key] = out[key];
   }
   return state;
 }
@@ -182,6 +223,7 @@ def split(
     groups: Iterable[PhaseGroup],
     record_dir: str,
     prelude_args: Mapping[str, object] | None = None,
+    deliver: Callable[[str], str] = bind_settings_home,
 ) -> tuple[str, dict[str, str]]:
     """``(parent_js, {child_rel: child_js})``: the parent holds ``parent_prelude``, the manifest and the driver, no stage body.
 
@@ -189,7 +231,7 @@ def split(
     ``prelude_args`` seeds the state (run id, repo root, ledger refs) and, when given, bounds what each group may carry in.
     The parent's final state is the script's return value.
     """
-    manifest, files = build_manifest(groups, record_dir, prelude_args)
+    manifest, files = build_manifest(groups, record_dir, prelude_args, deliver)
     manifest_js = "const _PHASE_MANIFEST = " + json.dumps(manifest, ensure_ascii=True, separators=(",", ":")) + ";\n"
     parent = (
         parent_prelude.rstrip("\n")

@@ -189,8 +189,8 @@ class TestItem3NudgeDispatchBriefFiringShape:
 
 
 class TestSentinelGuardsZeroAlternativeIsLegal:
-    @pytest.mark.parametrize("guard", ["block_worktree_sentinel_creation", "block_approval_sentinel_creation"])
-    def test_sentinel_guard_names_no_alternative_and_still_passes(self, guard) -> None:
+    def test_sentinel_guard_names_no_alternative_and_still_passes(self) -> None:
+        guard = "block_approval_sentinel_creation"
         result = altlive.LIVE_TRIGGERS[guard]()
         assert result is not None, "%s's registered trigger did not fire" % guard
         spec = fs.REGISTRY[guard]

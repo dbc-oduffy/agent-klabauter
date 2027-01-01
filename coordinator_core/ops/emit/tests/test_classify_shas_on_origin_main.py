@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops.emit.resolvers import classify_shas_on_origin_main, sha_on_origin_main
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 import pytest
@@ -16,7 +17,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

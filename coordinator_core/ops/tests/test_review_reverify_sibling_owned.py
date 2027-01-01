@@ -17,6 +17,7 @@ import pytest
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.session.machinery_paths import share_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.dispatch_emit import land_run
@@ -194,7 +195,7 @@ HALTED_RUN = f"ask-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-3e1743"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
 

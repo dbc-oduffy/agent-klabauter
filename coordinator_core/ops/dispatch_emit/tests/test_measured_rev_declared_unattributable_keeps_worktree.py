@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import measured_rev, own_edit_journal, sibling_claims
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.spawns_process
 
@@ -21,7 +22,7 @@ HEAD_LINES = "A = 1\nB = 2\nC = 3\nD = 4\nE = 5\nF = 6\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                          capture_output=True, check=True, text=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()
@@ -54,7 +55,8 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, declared: bool) -
         "foreign_at_baseline": {SHARED: dirt_blob}, "rows": [{"id": "C1", "writes": writes}]}))
     _put(root, f"state/warp/{PEER}/manifest.json", json.dumps({
         "review_declared_paths": ["unrelated.py"], "rows": [{"id": "C1", "writes": ["unrelated.py"]}]}))
-    own_edit_journal.append(root / "state" / "warp" / PEER, SHARED, "edit", "F = 6\n", "F = 6\nPEER = 1\n")
+    # the peer journals an edit that replays on nothing: its line in the tree has no provable owner
+    own_edit_journal.append(root / "state" / "warp" / PEER, SHARED, "edit", "nowhere\n", "gone\n")
     monkeypatch.setattr(sibling_claims, "_unlanded_run_ids", lambda *a, **k: [PEER])
     return root
 

@@ -133,7 +133,7 @@ def test_guard_module_discovery_is_non_trivial():
     nothing."""
     assert len(_GUARD_MODULES) > 20, _GUARD_MODULES
     names = {modname for modname, _ in _GUARD_MODULES}
-    assert "coordinator_core.bash_guards.guard_grep_via_bash" in names
+    assert "coordinator_core.bash_guards.guard_head_tail_rewrite" in names
     assert "coordinator_core.write_guards.engine" in names
 
 

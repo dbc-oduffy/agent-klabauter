@@ -6,7 +6,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from coordinator_core.session_hub_path import session_dir_for
-from coordinator_core.write_guards import guard_concrete_path_citations as cites
 from coordinator_core.write_guards import guard_doctrine_surface_edits as doctrine
 
 
@@ -45,20 +44,3 @@ def test_identity_scan_runs_once_per_interval_with_a_session_dir(monkeypatch, tm
         doctrine.check(_payload(tmp_path / "a.txt", "sid-live"))
     assert len(calls) == 1
     assert (session_dir_for(tmp_path / ".git", "sid-live") / "repo-identity-gate.log").is_file()
-
-
-def test_carve_outs_parsed_once_until_the_file_changes(monkeypatch, tmp_path):
-    from coordinator_core.ops.session.abs_path_carve_outs import CARVE_OUTS_FILENAME
-
-    parses: list = []
-    real = cites.load_carve_outs
-    monkeypatch.setattr(cites, "load_carve_outs", lambda r: parses.append(1) or real(r))
-    cites._CARVE_OUTS_CACHE.clear()
-    (tmp_path / CARVE_OUTS_FILENAME).write_text("[registry_keys]\nkeys = ['a.b']\n", encoding="utf-8")
-    first = cites._carve_outs_cached(tmp_path)
-    for _ in range(4):
-        assert cites._carve_outs_cached(tmp_path) is first
-    assert len(parses) == 1
-    (tmp_path / CARVE_OUTS_FILENAME).write_text("[registry_keys]\nkeys = ['a.b', 'c.d']\n", encoding="utf-8")
-    assert cites._carve_outs_cached(tmp_path).keys == frozenset({"a.b", "c.d"})
-    assert len(parses) == 2

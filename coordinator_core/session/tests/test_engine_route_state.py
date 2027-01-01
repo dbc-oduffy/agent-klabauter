@@ -175,7 +175,9 @@ def _native(monkeypatch, tmp_path, live=None, records=(), driver_live=True):
     monkeypatch.setattr(poll, "session_workflow_run_ids", lambda s: [])
     monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: live)
     monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: tmp_path / "fires")
-    monkeypatch.setattr(fire, "_list_records", lambda d: list(records))
+    monkeypatch.setattr(
+        fire, "open_records_of_run",
+        lambda d, run_id: [r for r in records if r.get("run_id") == run_id and r.get("state") != "exited"])
     monkeypatch.setattr(fire, "_driver_live", lambda record: driver_live)
     monkeypatch.setattr(fire, "_log_size_bytes", lambda p: 0)
 
@@ -219,7 +221,7 @@ def test_native_no_token_no_prior_is_unfired_and_never_reads_the_registry(monkey
     from coordinator_core.ops.workflow_fire import fire
 
     _native(monkeypatch, tmp_path, records=[_fire_record()])
-    monkeypatch.setattr(fire, "_list_records", lambda d: pytest.fail("registry read without a prior id"))
+    monkeypatch.setattr(fire, "open_records_of_run", lambda d, run_id: pytest.fail("registry read without a prior id"))
     assert session_route_phase(tmp_path, "codex-sid") == "unfired"
 
 
@@ -293,7 +295,7 @@ def test_exited_bound_fire_yields_to_current_owned_stage(tmp_path, monkeypatch):
     registry.mkdir()
     monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
     monkeypatch.setattr(fire, "_driver_live", lambda _: True)
-    monkeypatch.setattr(fire, "_list_records", lambda _: pytest.fail("listed the fire registry"))
+    monkeypatch.setattr(fire, "open_records_of_run", lambda _, run_id: pytest.fail("listed the fire registry"))
 
     store.bind_run(owner, tmp_path, run_id, fire_id="old-fire")
     write_run_stage(tmp_path, run_id, "staged")
@@ -361,7 +363,7 @@ def test_native_prior_fire_requires_the_same_caller_and_repo(
         return read_record(path)
 
     monkeypatch.setattr(fire, "_read_record", read_one)
-    monkeypatch.setattr(fire, "_list_records", lambda _: pytest.fail("listed the fire registry"))
+    monkeypatch.setattr(fire, "open_records_of_run", lambda _, run_id: pytest.fail("listed the fire registry"))
     receipt = {
         "fire_id": "native-fire", "run_id": "ask-native", "executor": "headless",
         "caller_session_id": caller, "repo_root": str(tmp_path if same_repo else tmp_path / "other"),
@@ -437,7 +439,7 @@ def test_native_stage_index_miss_uses_admission_or_stays_unknown(tmp_path, monke
     registry.mkdir()
     monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
     monkeypatch.setattr(fire, "_driver_live", lambda _: True)
-    monkeypatch.setattr(fire, "_list_records", lambda _: pytest.fail("listed the fire registry"))
+    monkeypatch.setattr(fire, "open_records_of_run", lambda _, run_id: pytest.fail("listed the fire registry"))
     receipt = {
         "fire_id": fire_id, "run_id": run_id, "executor": "headless",
         "caller_session_id": session_id, "repo_root": str(tmp_path), "script_path": str(script),

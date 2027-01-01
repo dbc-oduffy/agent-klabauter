@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks import commit_leg_profile as clp
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -15,7 +16,7 @@ _KEYS = {"mode", "sign", "paths", "head", "committed", "sha", "parent_ms", "chil
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -60,7 +61,7 @@ def test_report_pins_keys_and_commit(tiny_repo) -> None:
 def test_sign_off_writes_clone_local_config(tiny_repo) -> None:
     _git(tiny_repo, "config", "commit.gpgsign", "true")
     clp.build_report(tiny_repo, "phased", 1, "off")
-    out = subprocess.run(["git", "-C", str(tiny_repo), "config", "--local", "commit.gpgsign"],
+    out = git_setup.run(["git", "-C", str(tiny_repo), "config", "--local", "commit.gpgsign"],
                          capture_output=True, text=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     assert out.strip() == "false"

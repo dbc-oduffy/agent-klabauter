@@ -26,23 +26,24 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 from coordinator_core.workstream_complete import directives_memo_lifecycle
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=root,
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=root, check=True, **no_console_passthrough_kwargs())
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "README.md"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, **no_console_passthrough_kwargs())
 
 
 def test_memo_paths_dirty_detects_dirty_memo_file(tmp_path):

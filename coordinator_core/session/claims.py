@@ -2130,7 +2130,7 @@ def claim_plan(
     behind. It used to: the refusal text said "claim refused, not left
     half-applied" while the claim dir stayed on disk and sat in
     ``list-claims-by-session`` until an operator went looking
-    (cross-repo/inbox/2026-08-20-example-retrieval-repo-em-ledger-derived-path-claim-
+    (cross-repo/inbox/2026-08-20-project-rag-em-ledger-derived-path-claim-
     narrowed.md). The claim-taking mkdir is the first step of a two-step
     op, so an aborted op unwinds it rather than reporting a refusal it
     did not perform — decided AFTER, and made possible only by, the

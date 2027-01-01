@@ -152,16 +152,15 @@ def test_codename_free_ladder_reaches_both_twins_via_real_delegation(tmp_path, m
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_module_imports_from_a_staged_package_holding_only_its_leaf(tmp_path) -> None:
+def test_module_imports_from_a_staged_package_holding_only_itself(tmp_path) -> None:
     """The publish pre-swap gate binds the staged tree as the `coordinator_core` package and imports
-    `coordinator_core.data_root` from it. Importing it needs no package module but the leaf
-    `_content_root_primitive`: a heavier module-level import once kept the engine row from publishing."""
+    `coordinator_core.data_root` from it. Importing it needs no other package module: a heavier
+    module-level import once kept the engine row from publishing."""
     staging = tmp_path / "staging"
     package = staging / "coordinator_core"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("", encoding="utf-8")
-    for name in ("data_root.py", "_content_root_primitive.py"):
-        shutil.copy2(Path(dr_mod.__file__).with_name(name), package / name)
+    shutil.copy2(dr_mod.__file__, package / "data_root.py")
 
     proc = subprocess.run(
         [sys.executable, "-c", "import importlib; importlib.import_module('coordinator_core.data_root'); print('GATE_OK')"],

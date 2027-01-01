@@ -1459,7 +1459,7 @@ def test_checkpoint_js_runs_once_per_threshold_under_node() -> None:
         "_settled.push(2); _settled.push(3); _checkpoint(); _checkpoint();\n"
         "console.log(JSON.stringify(_checkpointsReported.map((c) => c.percent)));\n"
     )
-    out = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     assert json.loads(out.strip().splitlines()[-1]) == [25, 50, 75]
 
 
@@ -1481,7 +1481,7 @@ def test_checkpoint_js_fires_on_budget_spent_before_rows_and_reports_the_run_cou
         "_settled.push({ outcome: 'committed' }); _checkpoint();\n"
         "console.log(JSON.stringify({ r: _checkpointsReported, total: _spentTotal() }));\n"
     )
-    out = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     seen = json.loads(out.strip().splitlines()[-1])
     reported = seen["r"]
     assert [(c["percent"], c["trigger"]) for c in reported] == [(25, "budget")]

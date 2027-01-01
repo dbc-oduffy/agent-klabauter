@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.run import GitResult
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import merge_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD
 from coordinator_core.session.record_homes import home_rel
@@ -18,7 +19,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

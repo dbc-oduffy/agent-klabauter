@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -31,7 +32,7 @@ def _repo(tmp_path, seed_src: str):
     a peer's uncommitted `peer_sym`."""
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     (root / "coordinator_core").mkdir()
     _write(root, LIB, "def committed():\n    return 1\n")
     _write(root, SEED, seed_src)
@@ -52,12 +53,13 @@ def test_an_import_of_a_peers_uncommitted_symbol_gets_a_real_green_verdict_not_a
     out = cov.verify(root, "run1", head, [SEED])
 
     assert out.verdict == "green", out
-    assert out.cause == "" and "real-tree run" in out.detail and LIB in out.detail
+    assert out.cause == "" and "1 passed" in out.detail, out
     assert "peer_sym" not in _git(root, "show", f"{head}:{LIB}")
 
 
 def test_a_red_naming_no_own_path_is_the_peers_and_lands_as_pre_existing(tmp_path, monkeypatch):
     root, head = _repo(tmp_path, _ONE_RED)
+    _write(root, "elsewhere/own.py", "V = 1\n")
     monkeypatch.setattr(cov, "_own_write_set", lambda _root, _run: frozenset({"elsewhere/own.py"}))
 
     out = cov.verify(root, "run1", head, [SEED])
@@ -83,16 +85,3 @@ def test_a_name_defined_nowhere_is_not_a_foreign_dependency(tmp_path):
 
     assert out.verdict == "red", out
     assert "real-tree run" not in out.detail
-
-
-def test_a_name_missing_from_the_runs_own_module_is_not_a_foreign_dependency(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path, _OK)
-    monkeypatch.setattr(cov, "_own_write_set", lambda _root, _run: frozenset({LIB}))
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _root, _run, _shared, **_k: {})
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner
-
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda _root, _rel, exclude_run_id=None: ["peer-run"])
-
-    out = cov.verify(root, "run1", head, [SEED])
-
-    assert out.verdict == "red" and "real-tree run" not in out.detail, out

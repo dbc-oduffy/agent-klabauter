@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import pytest
+
 from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
 from coordinator_core.ops.dispatch_emit.requirements_ledger import _ledger_of, ledger_ids
 
 REVISE = "workflow.revise:ask-20990101T000000-aaaaaa:out_of_scope"
 
 
-def _row(rid: str, status: str, ref: str | None = None) -> dict:
-    row = {"id": rid, "source_text": rid, "anchor": "ask", "surface": "internal", "status": status}
+def _row(rid: str, status: str, ref: str | None = None, anchor: str = "plan-row:C1") -> dict:
+    row = {"id": rid, "source_text": rid, "anchor": anchor, "surface": "internal", "status": status}
     if ref:
         row["ruling"] = {"source": "pm", "quote": "q", "ref": ref}
     return row
@@ -38,6 +40,15 @@ def test_ledger_ids_equals_ledger_of_split():
 def test_all_ruled_out_register_has_no_items():
     rows = [_row("R1", "deferred", REVISE)]
     assert ledger_ids(rows) == ((), ("R1",))
+
+
+@pytest.mark.parametrize("anchor", ["ask", "pm_verbatims", "pm_verbatims turn 2"])
+@pytest.mark.parametrize("status", ["deferred", "waived"])
+def test_a_row_of_the_original_ask_stays_owed_whatever_its_ruling(anchor, status):
+    rows = [_row("R1", status, REVISE, anchor), _row("R2", "deferred", REVISE)]
+    ledger = _ledger_of(rows, False, None)
+    assert ledger_ids(rows) == (("R1",), ("R2",))
+    assert ledger.unauthenticated_dispositions == ("R1",)
 
 
 def test_manifest_round_trips_both_fields():

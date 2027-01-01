@@ -179,3 +179,49 @@ def _forbid_subprocess(*args, **kwargs):
     """Fail loud if the port ever regresses to spawning a subprocess -- the
     whole point of C5 is that _run_bootstrap no longer shells out at all."""
     raise AssertionError("_run_bootstrap must not spawn a subprocess (C5 native port)")
+
+
+def _register_marketplace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, *plugins: str) -> None:
+    config_dir = tmp_path / "claude-config-registered"
+    location = config_dir / "plugins" / "marketplaces" / name
+    (location / ".claude-plugin").mkdir(parents=True)
+    (location / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": name, "plugins": [{"name": p} for p in plugins]}), encoding="utf-8"
+    )
+    (config_dir / "plugins" / "known_marketplaces.json").write_text(
+        json.dumps({name: {"installLocation": str(location)}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+
+
+def test_bootstrap_enables_no_game_dev_key_the_coordinator_marketplace_does_not_ship(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register_marketplace(monkeypatch, tmp_path, "agent-coordinator", "coordinator")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    ok, _message = mod._run_bootstrap("unused-plugin-root", str(project))
+
+    enabled = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))["enabledPlugins"]
+    assert ok is True
+    assert sorted(enabled) == sorted(mod._BOOTSTRAP_KEYS)
+    assert not any(key.endswith(("@coordinator-claude", "@agent-coordinator")) for key in enabled)
+
+
+def test_bootstrap_enables_the_game_dev_key_of_the_registered_coordinator_marketplace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register_marketplace(monkeypatch, tmp_path, "my-coordinator", "coordinator", "game-dev")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    ok, _message = mod._run_bootstrap("unused-plugin-root", str(project))
+
+    enabled = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))["enabledPlugins"]
+    assert ok is True
+    assert sorted(enabled) == sorted((*mod._BOOTSTRAP_KEYS, "game-dev@my-coordinator"))
+
+    ok, message = mod._run_bootstrap("unused-plugin-root", str(project))
+    assert ok is True
+    assert "already carries UE override" in message

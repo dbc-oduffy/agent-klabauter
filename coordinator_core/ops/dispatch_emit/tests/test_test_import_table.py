@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import dispatch_row_lint, test_import_table as table
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.test_caller_widen import (
     GOLDEN_GREP,
     TEST_PATHSPECS,
@@ -31,7 +32,7 @@ FILES = {
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
          "-c", "core.autocrlf=false", *args],
         cwd=root, capture_output=True, text=True, check=True, creationflags=_NO_WINDOW,

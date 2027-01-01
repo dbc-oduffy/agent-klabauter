@@ -1082,7 +1082,7 @@ def _apply_note_correction(fm_text: str, params: dict) -> str:
 # disk, so the original remains fully readable (append-only correction, not
 # an in-place amend).
 #
-# Spec: cross-repo/inbox/2026-08-12-example-retrieval-repo-em-git-index-lock-reaper.md
+# Spec: cross-repo/inbox/2026-08-12-project-rag-em-git-index-lock-reaper.md
 # was actioned with a `negotiate` disposition (actioned_note) that was
 # reversed by PM ruling within the hour — the existing "cannot re-action"
 # refusal correctly protects the audit trail, but there was no legitimate

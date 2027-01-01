@@ -1,4 +1,4 @@
-"""Tests for rea_ledger.canonical against the example-retrieval-repo unknown-revision v1 vectors (1fd7164e7c)."""
+"""Tests for rea_ledger.canonical against the project-rag unknown-revision v1 vectors (1fd7164e7c)."""
 
 from __future__ import annotations
 

@@ -6,7 +6,7 @@ packageability contract (coordinator-content-repo coordinator/docs/wiki/install-
 the per-point completeness rules that JSON-schema `required`/`type` shape alone
 can't express: functional-probe present per system_prerequisites/direct_deps
 entry, required_env_vars present-even-if-empty, entry-point contract properties
-declared on standalone_setup_script/programmatic_entry_point, tested_platforms
+declared on programmatic_entry_point/standalone_setup_command/standalone_setup_script, tested_platforms
 declared, every configurable_locations[] entry carries discovery.candidates +
 default + override.
 
@@ -323,20 +323,49 @@ def _stat_declared_paths(
             )
 
 
+def _check_point2_declared_command(manifest: dict, failures: _Failures) -> None:
+    """A declared `standalone_setup_command` carries, for at least one platform,
+    an argument list; every declared platform leg is a non-empty list of
+    non-empty strings."""
+    if not _has_key(manifest, "standalone_setup_command"):
+        return
+    block = manifest["standalone_setup_command"]
+    legs = (
+        {key: block[key] for key in _SETUP_SCRIPT_PATH_KEYS if key in block}
+        if isinstance(block, dict)
+        else {}
+    )
+    if not legs:
+        failures.add(
+            "point-2",
+            "standalone_setup_command declares no posix or windows argument list",
+            "declare standalone_setup_command.posix and/or .windows as a non-empty "
+            "list of non-empty strings.",
+        )
+    for key, argv in legs.items():
+        if isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv):
+            continue
+        failures.add(
+            "point-2",
+            f"standalone_setup_command.{key} is declared as {argv!r}, which is not "
+            f"a non-empty list of non-empty strings",
+            f"declare standalone_setup_command.{key} as an argument list, or remove "
+            f"the key if that platform is served another way.",
+        )
+
+
 def _check_point2(manifest: dict, failures: _Failures, repo_root: str) -> None:
     """Point 2: entry-point contract properties.
 
-    Witness precedence: when both programmatic_entry_point.entry_point_contract
-    and standalone_setup_script.entry_point_contract are present,
-    programmatic_entry_point is the authoritative Point-2 witness;
-    standalone_setup_script.entry_point_contract is the Point-2 fallback only
-    when programmatic_entry_point is absent.
+    Witness precedence: programmatic_entry_point, when present; else
+    standalone_setup_command, when present; else standalone_setup_script.
 
-    The declared-path stat runs regardless of which witness wins: a
-    non-resolving setup script is a defect whether or not a programmatic entry
-    point also exists.
+    The declared-path stat and the command shape check run regardless of which
+    witness wins: a broken declaration is a defect whether or not a
+    programmatic entry point also exists.
     """
     _check_point2_declared_paths(manifest, failures, repo_root)
+    _check_point2_declared_command(manifest, failures)
     if _has_key(manifest, "programmatic_entry_point"):
         if not _truthy(manifest, "programmatic_entry_point", "entry_point_contract"):
             failures.add(
@@ -364,21 +393,26 @@ def _check_point2(manifest: dict, failures: _Failures, repo_root: str) -> None:
             )
         return
 
-    if not _truthy(manifest, "standalone_setup_script", "entry_point_contract"):
+    witness = (
+        "standalone_setup_command"
+        if _has_key(manifest, "standalone_setup_command")
+        else "standalone_setup_script"
+    )
+    if not _truthy(manifest, witness, "entry_point_contract"):
         failures.add(
             "point-2",
-            "standalone_setup_script.entry_point_contract is missing",
-            "add an entry_point_contract object on standalone_setup_script "
+            f"{witness}.entry_point_contract is missing",
+            f"add an entry_point_contract object on {witness} "
             "(non_interactive_flag, check_only_flag, deterministic_exit) "
             "documenting the chain-walk invocation, or declare a top-level "
             "programmatic_entry_point instead.",
         )
         return
     has_noninteractive = _truthy(
-        manifest, "standalone_setup_script", "entry_point_contract", "non_interactive_flag"
+        manifest, witness, "entry_point_contract", "non_interactive_flag"
     )
     has_checkonly = _truthy(
-        manifest, "standalone_setup_script", "entry_point_contract", "check_only_flag"
+        manifest, witness, "entry_point_contract", "check_only_flag"
     )
     if not has_noninteractive and not has_checkonly:
         failures.add(

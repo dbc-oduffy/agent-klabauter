@@ -20,6 +20,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from coordinator_core.win_portability import no_console_creationflags
+
 OWNER_ENV = "COORDINATOR_ENGINE_CHILD_OWNER"
 LEDGER_KEY = "engine-children"
 HANDBACKS_FILE = "handbacks.jsonl"
@@ -199,16 +201,34 @@ def _child_env(env: Optional[Mapping[str, str]]) -> dict:
     return out
 
 
+def _output_passthrough_kwargs(popen_kw: dict) -> dict:
+    """`popen_kw`, with stderr wired on Windows when the caller wired no std stream.
+
+    A no-window child given no std stream writes into its own hidden console; wiring one stream makes
+    CPython hand it the parent's handles.
+    """
+    if sys.platform != "win32" or popen_kw.keys() & {"stdin", "stdout", "stderr"}:
+        return popen_kw
+    try:
+        os.fstat(2)
+    except OSError:
+        return popen_kw
+    return {**popen_kw, "stderr": 2}
+
+
 def spawn_recorded(argv, owner: Optional[str], *, keep_tree: bool = False, **popen_kw: Any) -> "subprocess.Popen":
     """Spawn `argv` like `subprocess.Popen(argv, **popen_kw)` and record the child under `owner`'s ledger.
 
-    `owner` None spawns exactly as `subprocess.Popen` would, with no ledger write and no job object. A recorded
+    On Windows the child gets no console window unless the caller passes its own `creationflags` or
+    `startupinfo`, which win. `owner` None adds nothing else: no ledger write and no job object. A recorded
     child's env never carries COORDINATOR_ENGINE_CHILD_OWNER. Returns the Popen; when the ledger cannot be
     written the child still runs and the Popen carries `engine_child_unrecorded` (the reason), else None.
     With `keep_tree` the caller must end the child with `end_tree`, which also reaches what it left running.
     """
     argv = list(argv)
     proc: Any
+    popen_kw = {**no_console_creationflags(), **popen_kw}
+    popen_kw = _output_passthrough_kwargs(popen_kw)
     if owner is None:
         proc = subprocess.Popen(argv, creationflags=popen_kw.pop("creationflags", 0), **popen_kw)
         setattr(proc, "engine_child_unrecorded", None)
@@ -263,6 +283,7 @@ def _record(proc: Any, path: Path, entry: dict) -> None:
 
 def _spawn_windows(argv: list, owner: str, path: Path, popen_kw: dict, keep_tree: bool = False) -> "subprocess.Popen":
     create, _open, assign, _term, resume, close = _win_api()
+    popen_kw = _output_passthrough_kwargs(popen_kw)
     flags = int(popen_kw.pop("creationflags", 0))
     flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     name = f"coordinator-engine-child-{_safe(owner)}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -422,8 +443,12 @@ def _reap_posix(entry: dict, live: Optional[float]) -> dict:
                 time.sleep(0.02)
             try:
                 killpg(pgid, sigkill)
-            except (ProcessLookupError, PermissionError):
-                pass  # macOS answers EPERM, not success, for a group holding only zombies
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                # macOS: a group holding only an unwaited zombie answers EPERM.
+                if _alive(pid):
+                    raise
             return {"pid": pid, "outcome": "reaped", "via": "pgid"}
         os.kill(pid, sigkill)
         return {"pid": pid, "outcome": "reaped", "via": "root_pid"}

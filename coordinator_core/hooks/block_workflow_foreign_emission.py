@@ -67,8 +67,8 @@ REMEDIATION STRING NAMES THE S1-SHIPPED LAUNCHER (per this row's own body):
 own `_emitter_invocation`/`_emitter_root_candidates` (a `CLAUDE_PLUGIN_ROOT`/
 pointer-probing `python3 <path>` prefix) is REPLACED with
 `_emitter_launcher_invocation`, which names
-`<settings-home>/bin/emit-dispatch-workflow` — the launcher
-`scripts/setup.py` writes for every warm-allowlisted entrypoint (this
+`<settings-home>/bin/emit-dispatch-workflow` — the command
+`agent-klabauter install` provides there (this
 package's own W4-C9 arrival record and S1-C9's "Register slice 1" row). No
 on-disk probing is needed: `coordinator_core._settings_home.settings_home()`
 resolves the same settings-home root the launcher itself lives under,
@@ -77,6 +77,9 @@ checkout.
 
 Session id is read from `params` only — never `os.environ` — per this
 package's established payload-only-input convention.
+
+The Workflow chain can supply the admitted script's immutable byte snapshot
+to both receipt guards, with its original path for receipt and resume checks.
 
 Forwarder contract. `evaluate(payload, env=None, repo_root=None) -> dict` is the one body behind
 the registered op and the seam a thin external hook script forwards to. `payload` is the hook
@@ -101,7 +104,10 @@ from typing import Mapping, Optional
 
 from coordinator_core._hook_envelope import deny, no_advisory, payload_of
 from coordinator_core._settings_home import settings_home
-from coordinator_core.hooks.allow_emitted_workflow_fire import resolve_script_path
+from coordinator_core.hooks.allow_emitted_workflow_fire import (
+    receipt_script_snapshot,
+    resolve_script_path,
+)
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.ops.workflow_fire.receipt import fire_token_matches
@@ -359,24 +365,30 @@ def _evaluate(params: dict, env: Mapping) -> dict:
 
     script_path = tool_input.get("scriptPath")
     inline_script = tool_input.get("script")
+    snapshot = receipt_script_snapshot(params)
 
-    if not script_path:
+    if snapshot is not None:
+        script = snapshot.path
+    elif not script_path:
         if not isinstance(inline_script, str) or not inline_script.strip():
             return no_advisory()
         if _every_agent_call_is_read_only(inline_script):
             return no_advisory()
         return _resolved_deny(_no_receipt_deny_reason("this inline script"))
-
-    script = resolve_script_path(script_path, params.get("cwd"))
-    if not script.is_file():
-        return no_advisory()
+    else:
+        script = resolve_script_path(script_path, params.get("cwd"))
+        if not script.is_file():
+            return no_advisory()
 
     receipt_path = script.with_name(script.name + ".emitted.json")
     if not receipt_path.is_file():
         if _is_pinned_distill_harvest(script):
             return no_advisory()
         try:
-            script_text = script.read_text(encoding="utf-8", errors="replace")
+            script_text = (
+                snapshot.content.decode("utf-8", errors="replace")
+                if snapshot is not None else script.read_text(encoding="utf-8", errors="replace")
+            )
         except Exception:
             return no_advisory()
         if _every_agent_call_is_read_only(script_text):
@@ -391,7 +403,9 @@ def _evaluate(params: dict, env: Mapping) -> dict:
         return no_advisory()
 
     try:
-        actual_sha = hashlib.sha256(script.read_bytes()).hexdigest()
+        actual_sha = (
+            snapshot.sha256 if snapshot is not None else hashlib.sha256(script.read_bytes()).hexdigest()
+        )
     except Exception:
         return no_advisory()
 

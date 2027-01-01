@@ -7,6 +7,7 @@ import pytest
 from coordinator_core.bash_guards import check_test_suite_invocation as guard
 from coordinator_core.group_em import box_registry, nomination, suite_grant
 from coordinator_core.session import grant
+from coordinator_core.session import grant_scope  # noqa: F401 - trap: a first import under the `repo` stub binds the stub for good
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
 
@@ -133,6 +134,8 @@ def carried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     sid = "11111111-2222-3333-4444-555555555555"
     sdir = repo / ".coordinator-local" / "coordinator-sessions" / sid
     sdir.mkdir(parents=True)
+    # On a cloud box the suite needs no grant, so none would be minted.
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: sid)
     monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(sdir))
     monkeypatch.setattr(core, "ensure_session", lambda s, cwd=None: str(sdir))

@@ -81,6 +81,7 @@ from typing import Optional, Tuple
 import pytest
 
 from coordinator_core.testing.content_root import resolve_content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.testing.golden import assert_matches_golden, is_capturing, load_golden
 
 # Real-git spawn is load-bearing: fixtures build a real git repo
@@ -236,7 +237,7 @@ created: 2026-06-01
 
 # Fresh memo with HTML-comment preamble (installer-seeded baton shape).
 _PREAMBLE_MEMO = """\
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 kind: fyi
@@ -249,7 +250,7 @@ created: 2026-06-01
 
 # In-progress memo with HTML-comment preamble.
 _IN_PROGRESS_PREAMBLE_MEMO = """\
-<!-- example_retrieval_repo_setup baton v2 -->
+<!-- project_rag_setup baton v2 -->
 <!-- generated: 2026-01-01 -->
 ---
 kind: fyi
@@ -323,7 +324,7 @@ def _init_git_repo(path: Path) -> None:
 
     The branch is a work branch: memo.transition refuses to commit on main/master."""
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-b", "work/parity", str(path)],
         capture_output=True, check=True,
         creationflags=_CFLAGS,
@@ -333,7 +334,7 @@ def _init_git_repo(path: Path) -> None:
         ["user.name", "Parity Test"],
         ["commit.gpgsign", "false"],
     ):
-        subprocess.run(
+        git_setup.run(
             ["git", "config"] + cfg_args,
             cwd=str(path), capture_output=True, check=True,
             creationflags=_CFLAGS,
@@ -541,11 +542,11 @@ def _write_memo(path: Path, content: str) -> None:
         capture_output=True, text=True, check=True, creationflags=_CFLAGS,
     ).stdout.strip()
     rel = str(path.relative_to(Path(repo)))
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, "add", "--", rel],
         check=True, capture_output=True, creationflags=_CFLAGS,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo, "commit", "-m", "deliver memo", "--", rel],
         check=True, capture_output=True, creationflags=_CFLAGS, env=env,
     )
@@ -691,7 +692,7 @@ class TestClaimParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         _assert_oracle_parity(js_content, py_content, "claim preamble")
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
         assert "<!-- generated: 2026-01-01 -->" in py_content
 
 
@@ -877,7 +878,7 @@ class TestActionParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         _assert_oracle_parity(js_content, py_content, "action preamble")
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
 
     def test_action_all_digit_realized_by_quoted(self, tmp_path):
         """realized_by='12345678' (all digits, valid hex SHA) is QUOTED in both paths.
@@ -1270,7 +1271,7 @@ class TestReleaseParity:
 
         py_content = py_file.read_text(encoding="utf-8")
         _assert_oracle_parity(js_content, py_content, "release preamble")
-        assert "<!-- example_retrieval_repo_setup baton v2 -->" in py_content
+        assert "<!-- project_rag_setup baton v2 -->" in py_content
 
 
 # ---------------------------------------------------------------------------

@@ -44,7 +44,7 @@ def test_extra_target_param_is_refused_and_writes_nothing(tmp_path: Path, monkey
     draft = sender_repo / "state" / "memo-outbox" / "own-inbox-topic.md"
 
     result = _memo_send(
-        {"dry_run": False, "topic": "own-inbox-topic", extra: "example-retrieval-repo-em"},
+        {"dry_run": False, "topic": "own-inbox-topic", extra: "project-rag-em"},
         repo_root=sender_repo,
     )
 

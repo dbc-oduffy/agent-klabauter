@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -82,7 +83,7 @@ def _git_engine(tmp_path: Path, committed: bytes, subdir: str = ""):
     env_args = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for argv in (["init", "-q"], ["add", "-A"], [*env_args, "commit", "-q", "-m", "x"]):
-        subprocess.run(["git", "-C", str(top), *argv], check=True, creationflags=flags)
+        git_setup.run(["git", "-C", str(top), *argv], check=True, creationflags=flags)
     return engine
 
 
@@ -117,7 +118,7 @@ def test_file_untracked_at_head_is_absent(tmp_path):
     engine = _git_engine(tmp_path, b"rich\n")
     (engine / "bin" / "statusline.py").unlink()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "-C", str(engine), "-c", "user.name=t", "-c", "user.email=t@t",
+    git_setup.run(["git", "-C", str(engine), "-c", "user.name=t", "-c", "user.email=t@t",
                     "commit", "-q", "-am", "rm"], check=True, creationflags=flags)
     (engine / "bin" / "statusline.py").write_bytes(b"rich\n")
     doe = tmp_path / "doe"

@@ -36,6 +36,7 @@ from coordinator_core.cartography.file_index import (
     build_file_index,
     list_untracked_files,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -50,7 +51,7 @@ def git_repo_with_untracked(tmp_path: Path) -> Path:
     root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(root),
             capture_output=True,
@@ -117,7 +118,7 @@ def test_list_untracked_files_empty_when_tree_clean(tmp_path):
     root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
 
     _git("init", "-b", "main")
     _git("config", "user.email", "cartography-test@agent-klabauter.test")

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.git import checkpoint_hunks as ch
+from coordinator_core.testing import git_setup
 from coordinator_core.git import git_objects
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, run_credit, run_hunk_claims, run_write_prints
@@ -21,7 +22,7 @@ MSG = "checkpoint(wave 1): 1 row — C1\n\nCheckpoint-Plan: docs/plans/p.md\nChe
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env={**os.environ, **_ENV}, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, env={**os.environ, **_ENV}, **no_console_creationflags())
 
 
 def _repo(tmp_path: Path) -> Path:

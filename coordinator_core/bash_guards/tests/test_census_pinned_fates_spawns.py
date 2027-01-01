@@ -8,6 +8,7 @@ to a log-only advisory through ``machine_profile.apply_guard_level``.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,11 +16,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import deny_registry, machine_profile
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import (
     block_approval_sentinel_creation,
     block_subagent_destructive_action as sub_guard,
     check_test_suite_invocation,
     dispatch,
+    guard_disk_fill,
     guard_em_post_fire_shell_write,
 )
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
@@ -47,7 +50,7 @@ def _resolvable_home(_clean_bump_env, monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=cwd, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -159,7 +162,9 @@ def fired(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "mkdir -p {sp}/tree && cp -R . {sp}/tree",
     ],
 )
-def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path, cmd) -> None:
+def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path, monkeypatch, cmd) -> None:
+    # guard-disk-fill refuses a tree copy on a nearly full volume, whoever asks.
+    monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda _path: shutil._ntuple_diskusage(10**12, 0, 10**12))
     sp = tmp_path / "scratchpad"
     sp.mkdir()
     cmd = cmd.format(sp=f'"{sp.as_posix()}"')
@@ -170,7 +175,8 @@ def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path
 def test_em_write_to_a_live_run_owned_path_is_advised_not_denied(repo, fired) -> None:
     assert deny_registry.guard_deny_class("block-em-post-fire-product-write") is None
     result = dispatch.evaluate_payload_json(json.dumps(_payload("echo x > owned.py", repo)))
-    assert result is None
+    assert not _denies(result)
+    assert "workflow.revise" in json.dumps(result)
 
 
 def test_neither_leg_routes_the_delete_to_the_other(repo) -> None:
@@ -221,9 +227,17 @@ def test_xargs_remote_delete_is_guide_only(repo) -> None:
     assert not _denies(resolved)
 
 
-@pytest.mark.parametrize("cmd", ["python -m pytest $FILES", "pytest $F -q", "python -m pytest $(cat list.txt)"])
-def test_variable_held_pytest_path_list_still_blocks(repo, cmd) -> None:
+@pytest.mark.parametrize("cmd", ["python -m pytest $FILES", "pytest $F -q"])
+def test_variable_held_pytest_path_list_is_allowed_with_an_opaque_advisory(repo, cmd) -> None:
     assert deny_registry.guard_deny_class("check-test-suite-invocation") == "box-degrading"
+    record = check_test_suite_invocation.check(_payload(cmd, repo))
+    resolved = machine_profile.apply_guard_level("check-test-suite-invocation", envelope_of(record))
+    assert not _denies(resolved)
+    assert "cannot be counted by this guard" in json.dumps(resolved)
+
+
+def test_command_substituted_pytest_path_list_still_blocks(repo) -> None:
+    cmd = "python -m pytest $(cat list.txt)"
     record = check_test_suite_invocation.check(_payload(cmd, repo))
     resolved = machine_profile.apply_guard_level("check-test-suite-invocation", envelope_of(record))
     assert _denies(resolved)

@@ -34,8 +34,7 @@ from coordinator_core.telemetry import spawn_counter
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-#: Path the profile script (`coordinator_core/benchmarks/land_reverify_step_profile.py`) sets so the
-#: scenario writes its measured row there; the tests themselves never need it.
+#: Path a profiling run sets so the scenario writes its measured row there; the tests never need it.
 OUT_ENV = "LAND_REVERIFY_PROFILE_OUT"
 BAR_MS = 500.0
 _NOOP_CHILD = "# detached overlay stand-in: the verdict is written by the seam, never by this process\n"

@@ -189,7 +189,7 @@ def _ended_without_marker(root: Path, run_id: str, record: Path, names: set) -> 
     """True, False, or the evidence path the ending rests on (ended only if HEAD tracks it)."""
     from coordinator_core.ops.dispatch_emit import ask_contract
     from coordinator_core.ops.dispatch_emit.land_run import _RECORDED_EXIT_OUTCOMES
-    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
+    from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_locate
 
     stage = None
     if ask_contract.RUN_STAGE_FILE in names:
@@ -202,7 +202,7 @@ def _ended_without_marker(root: Path, run_id: str, record: Path, names: set) -> 
             return True
     if stage == "landed":
         return True
-    rel = outcome_rel(run_id)
+    rel = outcome_locate(root, run_id)
     if not (root / rel).is_file():
         return False
     state = _load_object(root / rel).get("state")

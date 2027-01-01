@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, record
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -42,7 +43,7 @@ def _live_token_of_ask(root: Path, run_id: str, text: str, session: str) -> None
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 
-    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     run_token.mint(
         root, run_id, f"scratch/warp/{run_id}.workflow.mjs", session_id=session, marker=True,
         ask_sha256=normalized_ask_hash(text),

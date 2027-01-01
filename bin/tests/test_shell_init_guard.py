@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -183,3 +184,27 @@ def test_main_fail_open_on_internal_exception(_guard_module, monkeypatch, capsys
     assert rc == 0
     assert captured.out.splitlines() == [_DEFAULT_LINE, _FAILGLOB_LINE]
     assert captured.err == ""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or sys.platform == "win32", reason="needs a POSIX bash")
+def test_baked_rc_block_sets_the_cap_and_failglob_with_no_python(monkeypatch, tmp_path):
+    """The block the installer writes from this emitter works where no interpreter is on PATH."""
+    from coordinator_core.ops import install_shell_init_guard_seam as seam
+
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(_REPO_ROOT))
+    monkeypatch.delenv(_ENV_VAR, raising=False)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    rc_path = tmp_path / "rc"
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    result = subprocess.run(
+        [shutil.which("bash"), "--noprofile", "--norc", "-c",
+         '. "$1"; ulimit -S -f; shopt -q failglob && echo on', "_", str(rc_path)],
+        env={"PATH": str(empty)},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert (result.stdout.split(), result.stderr) == (["8388608", "on"], "")

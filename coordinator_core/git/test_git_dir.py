@@ -6,7 +6,43 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from coordinator_core.git.git_dir import resolve_git_common_dir  # noqa: E402
+from coordinator_core.git.git_dir import (  # noqa: E402
+    checkout_is_shallow,
+    resolve_git_common_dir,
+)
+
+
+def _git_dir(path: Path) -> Path:
+    path.mkdir(parents=True)
+    (path / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    return path
+
+
+def test_shallow_file_in_plain_clone_is_shallow(tmp_path):
+    dot_git = _git_dir(tmp_path / ".git")
+    assert checkout_is_shallow(tmp_path) is False
+    (dot_git / "shallow").write_text("0" * 40 + "\n", encoding="utf-8")
+    assert checkout_is_shallow(tmp_path) is True
+
+
+def test_linked_worktree_reads_the_common_dir_shallow_file(tmp_path):
+    common = _git_dir(tmp_path / "main" / ".git")
+    private = _git_dir(common / "worktrees" / "wt")
+    (private / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {private}\n", encoding="utf-8")
+
+    assert checkout_is_shallow(worktree) is False
+    (common / "shallow").write_text("0" * 40 + "\n", encoding="utf-8")
+    assert checkout_is_shallow(worktree) is True
+
+
+def test_no_git_dir_is_unknown_not_full(tmp_path):
+    assert checkout_is_shallow(tmp_path) is None
+    assert checkout_is_shallow(tmp_path / "missing") is None
+    (tmp_path / ".git").write_text("not a pointer\n", encoding="utf-8")
+    assert checkout_is_shallow(tmp_path) is None
 
 
 def test_plain_clone_dot_git_dir_returned_as_is(tmp_path):

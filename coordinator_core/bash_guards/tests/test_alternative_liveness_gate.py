@@ -13,7 +13,7 @@ reachable. Alternatives and rungs are read from record members; message prose
 is never parsed.
 
 BAND ATTRIBUTION (2026-07-29 PM ruling): guard ownership is split by guard --
-this session owns the advisory/rewrite guards (`guard_grep_via_bash`/
+this session owns the advisory/rewrite guards (`check_grep_via_bash_rewrite`/
 `guard_multiprobe_banner`/`guard_plumbing_and_loops` plus the BX-16
 rewrite/advisory family + `check_offer_git_c` in `dispatch_checks.py`); a
 peer session owns chain structure and the confinement (hard-deny) guards.
@@ -27,7 +27,6 @@ Spec backlink: coordinator_core/bash_guards/_alternative_liveness.py
 from __future__ import annotations
 
 import os
-import shutil
 from typing import Dict
 
 import pytest
@@ -180,12 +179,7 @@ def test_write_guard_named_alternatives_are_not_dead(guard) -> None:
 
 
 @pytest.mark.parametrize("guard", sorted(altlive.LIVE_TRIGGERS))
-def test_registered_trigger_fires(guard, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    if guard == "block_topic_branch":
-        (tmp_path / ".git").mkdir()
-        (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-        (tmp_path / ".git" / "config").write_text('[remote "origin"]\n\turl = x\n', encoding="utf-8")
-        monkeypatch.chdir(tmp_path)
+def test_registered_trigger_fires(guard) -> None:
     result = altlive.fire_guard(guard)
     assert result.fired, (
         "%s's registered trigger did not fire (error=%r) -- broken registry row, "
@@ -261,17 +255,13 @@ KNOWN_DEAD_OFFERS: Dict[str, int] = {}
 EXPECTED_LIVE_FLOORS: Dict[str, int] = {
     "block_approval_sentinel_creation": 0,  # deny offers only the commit_v2 AdaptableOffer
     "block_dev_repo_sentinel_removal": 1,
-    "block_illegal_filename": 2,
     "block_noncanonical_branch_creation": 1,
     "block_stash_destruction": 1,
-    "block_subagent_plan_body_bash_write": 1,
-    "block_topic_branch": 1,
     "block_worktree_creation": 3,
     # 1, not 2: plan 2026-10-27-commit-guard-denials-name-commit-v2-94603e step C5
     # removed the `git add -- path/to/file` offer (the post-fire guard denies it);
     # commit_v2 is the one route.
     "check_blanket_git_add": 1,
-    "check_cat_heredoc_write_advise": 1,
     "check_destructive_git_clean": 2,
     "check_destructive_git_revert": 3,
     "check_destructive_git_revert_advisory": 2,
@@ -280,7 +270,6 @@ EXPECTED_LIVE_FLOORS: Dict[str, int] = {
     "check_git_commit_safe_commit_advise": 2,
     "check_grep_via_bash_rewrite": 2,
     "check_head_tail_plumbing_rewrite": 2,
-    "check_heredoc_repo_write_advise": 1,
     "check_multiprobe_banner_rewrite": 2,
     "check_no_verify": 1,
     "check_offer_git_c": 2,
@@ -288,23 +277,17 @@ EXPECTED_LIVE_FLOORS: Dict[str, int] = {
     "check_stale_write": 1,
     "guard_grep_via_bash": 1,
     "guard_inprocess_search": 2,
-    "guard_multiprobe_banner": 2,
-    "guard_plumbing_and_loops": 2,
     "guard_powershell_via_bash": 1,
 }
 
 
-#: Guards whose alternatives name a binary only an installed door provides, so their grading
-#: depends on the box rather than the package; `..._agent_klabauter_corpus.py` runs them.
+#: Their alternatives name a binary only an installed door provides, so their grading
+#: depends on the box rather than the package.
 _INSTALLED_BINARY_GUARDS = frozenset({"check_raw_pid_liveness"})
 
 
 @pytest.mark.parametrize("guard", sorted(set(altlive.LIVE_TRIGGERS) - _INSTALLED_BINARY_GUARDS))
 def test_named_alternatives_are_not_dead(guard) -> None:
-    assert_named_alternatives_are_not_dead(guard)
-
-
-def assert_named_alternatives_are_not_dead(guard) -> None:
     ev = altlive.evaluate_guard(guard)
     if not ev.fire.fired:
         pytest.skip("covered by test_registered_trigger_fires; not re-asserted here")
@@ -321,8 +304,6 @@ def assert_named_alternatives_are_not_dead(guard) -> None:
 
     unverifiable = [v for _alt, v in ev.verdicts if v.status is altlive.VerdictStatus.UNVERIFIABLE]
     expected = EXPECTED_UNVERIFIABLE_COUNTS.get(guard, 0)
-    if guard == "check_raw_pid_liveness" and shutil.which("session-liveness-cli"):
-        expected = 0
     assert len(unverifiable) == expected, (
         "%s: expected %d UNVERIFIABLE alternative(s), got %d (%s) -- update "
         "EXPECTED_UNVERIFIABLE_COUNTS if this is a real, reviewed change"
@@ -359,8 +340,7 @@ RUNG_FLOORS: Dict[str, str] = {
     "block_editor_kill_by_name": "DDD",
     "block_empty_source_push": "DCC",
     "block_external_workspace_vcs_write": "BDD",
-    "block_home_root_bash_write": "BDD",
-    "block_illegal_filename": "ACC",
+    "block_kill_by_port_or_tree": "BDD",
     "block_noncanonical_branch_creation": "ACC",
     "block_perforce_submit": "DCC",
     "block_push_pr_non_owned_remote": "DCC",
@@ -368,13 +348,9 @@ RUNG_FLOORS: Dict[str, str] = {
     "block_stash_destruction": "BCC",
     "block_subagent_commit": "DCC",
     "block_subagent_destructive_action": "CCC",
-    "block_subagent_plan_body_bash_write": "CCC",
-    "block_topic_branch": "CCC",
     "block_whole_filesystem_scan": "DDD",
     "block_worktree_creation": "ACC",
-    "block_worktree_sentinel_creation": "DCC",
     "check_blanket_git_add": "BCC",
-    "check_cat_heredoc_write_advise": "CCC",
     "check_destructive_git_clean": "BCC",
     "check_destructive_git_revert": "ACC",
     "check_destructive_git_revert_advisory": "BCC",
@@ -383,35 +359,36 @@ RUNG_FLOORS: Dict[str, str] = {
     "check_git_commit_safe_commit_advise": "BCC",
     "check_grep_via_bash_rewrite": "CCC",
     "check_head_tail_plumbing_rewrite": "ACC",
-    "check_heredoc_repo_write_advise": "CCC",
     "check_multiprobe_banner_rewrite": "CCC",
     "check_no_verify": "CCC",
     "check_offer_git_c": "ACA",
+    "check_move_from_inside_cwd": "BDD",
     "check_raw_pid_liveness": "BCC",
     "check_runaway_find": "BCB",
     "check_stale_write": "ACA",
+    "em_code_edit_pause": "BDD",
     "guard_deploy_dirty_tree": "ADA",
     "guard_disk_fill": "DDD",
     "guard_doctrine_surface_bash_write": "DCC",
     "guard_grep_via_bash": "CCC",
     "guard_heavy_command_admission": "DCC",
-    "guard_host_subagent_bash_ban": "BCC",
-    "guard_host_subagent_bash_spawn_shapes": "BCC",
     "guard_inprocess_search": "BBB",
-    "guard_multiprobe_banner": "ACC",
-    "guard_plumbing_and_loops": "ACC",
-    "guard_post_executor_verification": "BDD",
     "guard_powershell_via_bash": "CCC",
     "guard_codex_exec_windows_sandbox": "BCC",
     "guard_msys_ps_wait": "BCC",
     "guard_recursive_grep_repo_root": "BCC",
-    "guard_repo_setup_claude_home_refusal": "BCC",
     "guard_self_clone_into_repo": "BCC",
     "guard_subagent_heavy_ue_launch": "CCC",
-    "guard_ue_automation_nullrhi": "BBB",
+    "guard_ue_automation_nullrhi": "BCC",
     "guard_uncapped_pytest_plugin": "BDD",
     "p4_verb_fence": "DCC",
     "rewrite_repo_root_search": "ADD",
+    "block_clone_shaped_cruft": "BCC",
+    "block_doctrine_guard_lowering": "DCC",
+    "block_held_push": "ADD",
+    "block_symlink_escape_bash_write": "BDD",
+    "deny_subagent_engine_fire": "CCC",
+    "refuse_unrecordable_detached_spawn": "BDD",
 }
 
 #: (guard, caller class) pairs allowed to grade below their floor. Empty: no
@@ -429,10 +406,8 @@ EM_TEXT_OFFER_GAPS = frozenset(
         "block_editor_kill_by_name",
         "block_whole_filesystem_scan",
         "block_worktree_creation",
-        "block_worktree_sentinel_creation",
         "check_no_verify",
         "guard_grep_via_bash",
-        "guard_post_executor_verification",
         "guard_powershell_via_bash",
     }
 )
@@ -449,17 +424,19 @@ def _fired_record(guard):
     return result.envelope
 
 
+def test_removal_warning_names_the_way_out_without_denying():
+    record = _fired_record("check_move_from_inside_cwd")
+    assert record.verdict_kind == "advisory"
+    assert "Windows cannot remove it. Run `cd <a directory outside the one being removed>` first." in record.em_text
+    assert not altlive.em_text_gaps(record)
+
+
 def test_rung_floors_name_exactly_the_registered_guards() -> None:
     assert set(RUNG_FLOORS) == set(altlive.LIVE_TRIGGERS)
 
 
 @pytest.mark.parametrize("guard", sorted(altlive.LIVE_TRIGGERS))
-def test_no_guard_caller_pair_grades_below_its_rung_floor(guard, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy) -> None:
-    if guard == "block_topic_branch":
-        (tmp_path / ".git").mkdir()
-        (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-        (tmp_path / ".git" / "config").write_text('[remote "origin"]\n\turl = x\n', encoding="utf-8")
-        monkeypatch.chdir(tmp_path)
+def test_no_guard_caller_pair_grades_below_its_rung_floor(guard, policy) -> None:
     record =_fired_record(guard)
     assert isinstance(record, AlternativeRecord), (
         "%s returned %s, not an AlternativeRecord -- the rung is computed from record members"
@@ -475,11 +452,39 @@ def test_no_guard_caller_pair_grades_below_its_rung_floor(guard, tmp_path: Path,
         )
 
 
-_EM_RUNG_AB_FLOORS = 30
+_EM_RUNG_AB_FLOORS = {
+    "block_approval_sentinel_creation",
+    "block_drive_root_new_dir_bash_write",
+    "block_external_workspace_vcs_write",
+    "block_noncanonical_branch_creation",
+    "block_stash_destruction",
+    "block_worktree_creation",
+    "check_blanket_git_add",
+    "check_destructive_git_clean",
+    "check_destructive_git_revert",
+    "check_destructive_git_revert_advisory",
+    "check_destructive_rm",
+    "check_find_exec_rewrite",
+    "check_git_commit_safe_commit_advise",
+    "check_head_tail_plumbing_rewrite",
+    "check_offer_git_c",
+    "check_move_from_inside_cwd",
+    "check_runaway_find",
+    "check_stale_write",
+    "guard_codex_exec_windows_sandbox",
+    "guard_deploy_dirty_tree",
+    "guard_inprocess_search",
+    "guard_msys_ps_wait",
+    "guard_recursive_grep_repo_root",
+    "guard_self_clone_into_repo",
+    "guard_ue_automation_nullrhi",
+    "guard_uncapped_pytest_plugin",
+    "rewrite_repo_root_search",
+}
 
 
 def test_em_rung_a_and_b_floors_are_not_edited_down() -> None:
-    em_ab = sum(1 for floor in RUNG_FLOORS.values() if floor[0] in "AB")
+    em_ab = {k for k, floor in RUNG_FLOORS.items() if floor[0] in "AB"}
     assert em_ab >= _EM_RUNG_AB_FLOORS, (
         "EM rung A/B floors were edited down -- a downgrade needs an ACKNOWLEDGED_RUNG_DROPS entry"
     )
@@ -595,15 +600,12 @@ class TestMetaGateProvenToFail:
         assert verdict.status is altlive.VerdictStatus.DEAD
 
     def test_dead_override_not_read_by_guard_is_caught(self) -> None:
-        # check_raw_pid_liveness's real trigger genuinely never reads this
-        # made-up var, so the behavioral re-fire must reproduce an
-        # IDENTICAL verdict -- DEAD.
         alt = altlive.Alternative(
             altlive.AlternativeKind.OVERRIDE, "COORDINATOR_ALLOW_TOTALLY_MADE_UP", "COORDINATOR_ALLOW_TOTALLY_MADE_UP"
         )
-        baseline = altlive.fire_guard("check_raw_pid_liveness")
+        baseline = altlive.fire_guard("block_dev_repo_sentinel_removal")
         assert baseline.fired
-        verdict = altlive.probe_override(alt, "check_raw_pid_liveness", baseline)
+        verdict = altlive.probe_override(alt, "block_dev_repo_sentinel_removal", baseline)
         assert verdict.status is altlive.VerdictStatus.DEAD
 
     def test_live_command_alternative_passes(self) -> None:
@@ -619,11 +621,11 @@ class TestMetaGateProvenToFail:
 
     def test_live_override_read_by_guard_passes(self) -> None:
         alt = altlive.Alternative(
-            altlive.AlternativeKind.OVERRIDE, "COORDINATOR_OVERRIDE_RAW_PID_LIVENESS", "COORDINATOR_OVERRIDE_RAW_PID_LIVENESS"
+            altlive.AlternativeKind.OVERRIDE, "COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL", "COORDINATOR_OVERRIDE_DEV_REPO_SENTINEL"
         )
-        baseline = altlive.fire_guard("check_raw_pid_liveness")
+        baseline = altlive.fire_guard("block_dev_repo_sentinel_removal")
         assert baseline.fired
-        verdict = altlive.probe_override(alt, "check_raw_pid_liveness", baseline)
+        verdict = altlive.probe_override(alt, "block_dev_repo_sentinel_removal", baseline)
         assert verdict.status is altlive.VerdictStatus.LIVE
 
     def test_key_specific_trigger_not_reading_its_var_is_still_dead(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -672,6 +674,7 @@ class TestCapabilityManifestOracle:
         refs = [m for m in record.members if isinstance(m, CapabilityRef)]
         assert not [r for r in refs if "in-process" in r.capability_id], refs
         assert any(isinstance(m, AdaptableOffer) and "subagent" in m.template for m in record.members)
+
 
     def test_planted_t8_shape_defect_is_not_corroborated_by_prose_coincidence(self) -> None:
         """The SAME marker word ("in-process") that a DIFFERENT guard's
@@ -838,12 +841,8 @@ class TestRecordAlternatives:
 EXPECTED_OURS = frozenset(
     {
         "guard_grep_via_bash",
-        "guard_multiprobe_banner",
-        "guard_plumbing_and_loops",
         "check_find_exec_rewrite",
         "check_grep_via_bash_rewrite",
-        "check_cat_heredoc_write_advise",
-        "check_heredoc_repo_write_advise",
         "check_git_commit_safe_commit_advise",
         "check_multiprobe_banner_rewrite",
         "check_head_tail_plumbing_rewrite",
@@ -862,10 +861,10 @@ def test_pre_clamp_levels_restores_the_clamp_on_exit() -> None:
     """The floor resolution is scoped to the probe call; a deny-registry-absent guard clamps again after."""
     from coordinator_core import machine_profile
 
-    assert machine_profile.resolved_level("block-home-root-bash-write") == "log"
+    assert machine_profile.resolved_level("block-noncanonical-branch-creation") == "log"
     with altlive.pre_clamp_levels():
-        assert machine_profile.resolved_level("block-home-root-bash-write") == "floor"
-    assert machine_profile.resolved_level("block-home-root-bash-write") == "log"
+        assert machine_profile.resolved_level("block-noncanonical-branch-creation") == "floor"
+    assert machine_profile.resolved_level("block-noncanonical-branch-creation") == "log"
 
 
 def test_every_registered_guard_has_exactly_one_band() -> None:
@@ -885,9 +884,9 @@ def test_ours_band_matches_the_pm_ruling_no_silent_drift() -> None:
 
 
 def test_report_output_is_band_attributable() -> None:
-    evaluations = altlive.evaluate_all(["guard_grep_via_bash", "block_worktree_creation"])
+    evaluations = altlive.evaluate_all(["check_grep_via_bash_rewrite", "block_worktree_creation"])
     report = altlive.format_report(evaluations)
-    assert "[ours] guard_grep_via_bash" in report
+    assert "[ours] check_grep_via_bash_rewrite" in report
     assert "[peer] block_worktree_creation" in report
     assert "--- per-band breakdown ---" in report
     assert "ours: " in report

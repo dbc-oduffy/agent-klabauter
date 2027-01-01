@@ -10,12 +10,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_export as le
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True,
         capture_output=True,

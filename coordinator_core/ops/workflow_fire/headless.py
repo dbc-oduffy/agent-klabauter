@@ -18,6 +18,7 @@ import time
 import uuid
 
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import auto_resume_gate
 from coordinator_core.ops.workflow_fire import backend_preflight, fire, intended_stop, peer_delivery
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.budget_ledger import BudgetLedger
@@ -39,6 +40,11 @@ def _save(path: Path, value: dict) -> None:
 
 def _save_record(path: Path, record: dict) -> None:
     from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
+
+    if record.get('request_generation') and record.get('state') == 'exited':
+        from coordinator_core.ops.workflow_fire.latest_run_state import retain_landed_revision
+
+        retain_landed_revision(record)
 
     def publish() -> bytes:
         try:
@@ -131,7 +137,8 @@ def _record_owner_exit(record_path: Path, reason: dict, exit_code: int) -> None:
     detail = reason['detail']
     if _PARENT_LOST:
         lost_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(_PARENT_LOST['at']))
-        detail = f"{detail}; parent lost at {lost_at}"
+        from coordinator_core.timestamps import with_age
+        detail = f"{detail}; parent lost at {with_age(lost_at)}"
         reason = {**reason, 'detail': detail}
     try:
         print(f"[headless] owner exit: {reason['kind']} {detail} (exit_code={exit_code})", file=sys.stderr, flush=True)
@@ -334,10 +341,17 @@ def _publish_owned_fire(record: dict, repo: Path, fire_id: str, run_id: str | No
         record['registration_generation'] = owner.generation
     if not run_id:
         return
+    handled = False
     try:
-        from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+        from coordinator_core.ops.dispatch_emit.ask_contract import publish_request_fire, stamp_run_fire
 
-        stamp_run_fire(repo, run_id, fire_id, owner.generation if owner is not None else None)
+        if owner is not None:
+            generation, handled = publish_request_fire(repo, run_id, fire_id, owner,
+                                                       record.get('reservation_order', record.get('reserved_at')))
+            if generation is not None:
+                record['request_generation'] = generation
+        if not handled:
+            stamp_run_fire(repo, run_id, fire_id, owner.generation if owner is not None else None)
     except Exception:  # noqa: BLE001
         pass
     if owner is None:
@@ -557,6 +571,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         record.update(pid=child.pid, pid_birth=pid_birth, state='running', started_at=time.time(), log_path=str(log), command=command,
                       execution_started=None, driver_receipt_path=str(artifacts / 'process.json'))
         _reserve_admission(record, admission, child.pid)
+        auto_resume_gate.bind(record.get('run_id'), child.pid, pid_birth)
         fire._write_record(record_path, record)
         if bound is not None:
             bound.remaining_ns()
@@ -645,6 +660,62 @@ def _staged_diff_text(repo: Path, run_id: object, record: dict | None = None) ->
     return f'\nrow/field diff against the retained baseline (never landed or reconciled):\n{text}' if text else ''
 
 
+#: Host ops whose own process writes run-stage.json; a heartbeat read-modify-write beside one can undo its stage.
+_STAGE_WRITER_OPS = frozenset({'dispatch.emit', 'gate.host_run', 'dispatch.ask_stage', 'dispatch.host_land_run',
+                               'dispatch.land_run', 'dispatch.terminal_commit'})
+
+
+def _run_record_dir(record: dict) -> Path | None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    run_id = {**record, **(record.get('emitted_root') or {})}.get('run_id')
+    return ask_contract.record_dir(Path(record['repo_root']), run_id) if run_id else None
+
+
+def _event_step(event: dict) -> str:
+    from coordinator_core.ops.dispatch_emit import run_step
+
+    if event.get('type') == 'invoke':
+        return run_step.phase_for_op(event.get('op'))
+    if event.get('type') == 'agent':
+        options = event.get('options') or {}
+        return run_step.phase_for_step(options.get('phase'), options.get('label'))
+    return run_step.phase_for_step(event.get('phase'), None)
+
+
+def _writes_run_stage(event: dict) -> bool:
+    try:
+        if event.get('type') == 'invoke':
+            return event.get('op') in _STAGE_WRITER_OPS
+        return _event_step(event) == 'committing'
+    except Exception:  # noqa: BLE001 -- a malformed event fails in its own worker, not here
+        return False
+
+
+def _stamp_run_step(record: dict, event: dict) -> None:
+    """Stamp the step a phase, agent or invoke event starts on the run's stage record; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_contract
+
+        directory = _run_record_dir(record)
+        if directory is not None:
+            ask_contract.stamp_agent_dispatch_at(directory, _event_step(event))
+    except Exception:  # noqa: BLE001 -- a liveness stamp never fails the run
+        pass
+
+
+def _touch_run_step(record: dict) -> None:
+    """Heartbeat the run's stage record after a reply; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_contract
+
+        directory = _run_record_dir(record)
+        if directory is not None:
+            ask_contract.touch_run_activity(directory)
+    except Exception:  # noqa: BLE001 -- a liveness stamp never fails the run
+        pass
+
+
 def _land_route(operation: str, params: dict, record: dict, script: str, repo: Path) -> tuple[str, dict]:
     """The op and params a land reaches the wrapper with: a private-engine fire's wrapper accepts only `dispatch.land_run`,
     so the action is sent there with the run's token (escrowed when the action carries none) or refused naming the run."""
@@ -685,6 +756,7 @@ def _land(result, script: str, repo: Path, *, artifacts: Path | None = None, tim
                 f"writes against the retained baseline for owner disposition: {_staged_report(repo, params.get('run_id') or record.get('run_id'))}"
                 f"{_staged_diff_text(repo, params.get('run_id') or record.get('run_id'), record)}")
         operation, params = _land_route(operation, params, record, script, repo)
+        _stamp_run_step(record, {'type': 'invoke', 'op': operation})
     return _invoke_source(operation, params, str(repo), artifacts, timeout)
 
 
@@ -991,6 +1063,9 @@ def _start_host_root(record: dict, emitted_root: dict | None, script_path: str, 
     reply = {**root, 'source': source.decode('utf-8'), 'args': {'repoRoot': record['repo_root']}}
     checkpoint(emitted_root=root)
     publish_host_fire(repo, root, record['fire_id'])
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    ask_contract.stamp_run_fire(repo, root['run_id'], record['fire_id'], record.get('registration_generation'))
     pointer = read_host_fire(repo, path) or {}
     if pointer.get('fire_id') != record['fire_id'] or pointer.get('script_sha256') != root['script_sha256']:
         raise OSError('could not publish the accepted host root')
@@ -1336,7 +1411,11 @@ def verify_halt_contract(event, repo, root, staged_binding, staged_contract, ref
                 or not run_token._well_formed(root['run_id'], token, root['script_path'])):
             return 'halt-product-binding', None
         for kind in ({}, {'claimed': True}):
-            claim = run_token._read_rec(repo, root['run_id'], **kind)
+            try:
+                with run_token._patient():
+                    claim = run_token._read_rec(repo, root['run_id'], **kind)
+            except run_token.TokenUnreadable:
+                claim = None
             if run_token._matches(claim, root['run_id'], token, root['script_path'], repo):
                 claimed_at = claim.get('claimed_at')
                 if type(claimed_at) in (int, float) and started <= claimed_at <= ended:
@@ -1963,6 +2042,9 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     return receipt
 
 
+_OPEN_CRITERION = ('not_met', 'indeterminate', 'not_run', 'unstructured')
+
+
 def _landed_verify_indeterminate(result, landing) -> str | None:
     """The verify-class halt reason when the product committed and the result's halt is tests-not-run,
     criterion indeterminate/not_run, or a manifest with no test target; None for any other halt or no commit."""
@@ -1970,6 +2052,7 @@ def _landed_verify_indeterminate(result, landing) -> str | None:
         return None
     if not isinstance(result, dict):
         return None
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
     from coordinator_core.ops.dispatch_emit.ask_compose import HALT_TESTS_NOT_RUN
 
     halted = result.get('halted')
@@ -1977,6 +2060,8 @@ def _landed_verify_indeterminate(result, landing) -> str | None:
         halted = halted.get('halted')
     if halted == HALT_TESTS_NOT_RUN:
         return HALT_TESTS_NOT_RUN
+    if landing.get('criterion_status') in _OPEN_CRITERION and failed_fire_halt.landed_whole({'landing': landing}, result):
+        return 'criterion_status ' + landing['criterion_status']
     if result.get('criterion_status') in ('indeterminate', 'not_run'):
         return 'criterion_status ' + result['criterion_status']
     manifest = result.get('manifest')
@@ -2102,22 +2187,30 @@ def _stamp_backend_halt(record: dict, exc: BaseException | None) -> None:
 
 def _halt_failed_fire(record: dict, result, error: str, driven: list | None = None) -> None:
     """Leave a halt record for every run this failed fire drove, so the failure is counted and a resumed record is not stranded."""
-    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, returned_halt
 
     try:
+        landed = failed_fire_halt.landed_whole(record, result)
+        if landed:
+            record['halt_skipped'] = f'the run landed whole at {landed}'
+            return
         ids = failed_fire_halt.failed_run_ids(result, record.get('script_path'))
         if not ids and isinstance(record.get('run_id'), str):
             ids.append(record['run_id'])
         ids += [r for r in (driven or []) if r not in ids]
+        if not ids and (research := returned_halt.research_run_id(None, record.get('script_path'))):
+            ids.append(research)
         commits: dict = {}
         cause = failed_fire_halt.stage_pending_cause(result)
         named = {'halted': failed_fire_halt.HALT_STAGE_PENDING_UNRESOLVED} if cause else {}
+        if record.get('started_at'):
+            named['started_at'] = record['started_at']
         repo = Path(record['repo_root'])
         reason = f'{error}: {cause}' if cause else error
         outcome = record.get('halt_commit_outcome') or {}
         marker_run = outcome.get('run_id') if outcome.get('refused') in _HALT_CONTRACT_REFUSALS else None
         record['halted_runs'] = failed_fire_halt.halt_failed_fire(
-            repo, [run_id for run_id in ids if run_id != marker_run], reason, commits, **named)
+            repo, [run_id for run_id in ids if run_id != marker_run], reason, commits, result=result, **named)
         if marker_run:
             record['halted_runs'] += failed_fire_halt.halt_failed_fire(
                 repo, [marker_run], reason, marker_only=True, **named)
@@ -2434,11 +2527,11 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
             checkpoint()
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
         if record.get('mcp_isolation') is not None:
-            journal({'type': 'mcp-isolation', 'url': record['mcp_isolation']['example_retrieval_repo_url']})
+            journal({'type': 'mcp-isolation', 'url': record['mcp_isolation']['project_rag_url']})
         if bound is not None:
             bound.remaining_ns()
         private_flag = ['--private-cli'] if private is not None else []
-        kwargs = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt' else {}
+        kwargs = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
         args_path = artifacts / 'args.json'
         args_path.write_text(json.dumps(record.get('args', {})), encoding='utf-8')
         with (artifacts / 'runtime.stderr').open('w', encoding='utf-8') as stderr:
@@ -2469,9 +2562,18 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                 if event.get('binding') != {'depth': 0, **expected}:
                     raise ValueError('host operation requires its bound root workflow')
 
+            stage_writers: set = set()
+            stage_writers_lock = threading.Lock()
+
             def respond(event) -> None:
-                with bind_issued_deadline(bound):
-                    _respond_inner(event)
+                try:
+                    with bind_issued_deadline(bound):
+                        _respond_inner(event)
+                finally:
+                    with stage_writers_lock:
+                        stage_writers.discard(event['id'])
+                        if not stage_writers:
+                            _touch_run_step(record)
 
             def _respond_inner(event) -> None:
                 nonlocal gate_started, gate_receipt, gate_pending, gate_cause, emitted_root, staged_binding, staged_contract, observed_landing, sizing_actor
@@ -2819,6 +2921,9 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                     if isinstance(getattr(exc, 'denial', None), dict):
                         reply['denial'] = exc.denial
                 journal({'type': 'agent-response', **reply})
+                # invariant: released before the reply, so the step the reply triggers is stamped.
+                with stage_writers_lock:
+                    stage_writers.discard(event['id'])
                 with input_lock:
                     if halt_outcome is not None:
                         if not halt_outcome['committed']:
@@ -2879,7 +2984,14 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                         checkpoint()
                                     except OSError:
                                         pass
+                            if event['type'] in ('agent', 'invoke') or event.get('event') == 'phase':
+                                with stage_writers_lock:
+                                    if not stage_writers:
+                                        _stamp_run_step(record, event)
                             if event['type'] in ('agent', 'invoke'):
+                                if _writes_run_stage(event):
+                                    with stage_writers_lock:
+                                        stage_writers.add(event['id'])
                                 pending_agents.append(workers.submit(respond, event))
                             elif event['type'] == 'result':
                                 result, terminal = event.get('result'), True
@@ -2948,11 +3060,16 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                     artifacts=artifacts / 'terminal', timeout=remaining, record=record)
             else:
                 landing = terminal_runner(result, str(script), Path(record['repo_root']))
+        record.update(landing=landing)  # before the deadline check: a landing that ran late has landed all the same
         if bound is not None:
             bound.remaining_ns()
-        record.update(landing=landing)
         landing_failure = _result_failure(landing, landing=True)
-        failure = _result_failure(result) or landing_failure
+        from coordinator_core.ops.dispatch_emit import returned_halt
+
+        # A research stage-gate halt is classified as `halted` below, not raised as a driver failure.
+        stage_halted = returned_halt.research_stage_halt(
+            result, returned_halt.research_run_id(record.get('run_id'), record.get('script_path')))
+        failure = landing_failure if stage_halted else _result_failure(result) or landing_failure
         awaiting = failure is None and bool(peer_delivery.pending_deliveries(result))
         stop = intended_stop.classify(result) if (failure and landing_failure is None) or awaiting else None
         refused_close = None
@@ -2975,7 +3092,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                           exit_code=1, error=failure)
             _halt_failed_fire(record, result, failure, driven_runs)
         elif failure:
-            unverified = None if landing_failure else _landed_verify_indeterminate(result, landing)
+            open_criterion = 'engine criterion is ' + str((landing or {}).get('criterion_status'))
+            unverified = _landed_verify_indeterminate(result, landing) if landing_failure in (None, open_criterion) else None
             if unverified is None:
                 raise RuntimeError(failure)
             record.update(exit_code=LANDED_VERIFY_INDETERMINATE_EXIT, outcome=LANDED_VERIFY_INDETERMINATE,

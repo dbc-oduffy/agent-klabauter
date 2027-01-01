@@ -140,7 +140,7 @@ def test_dist_name_with_internal_hyphen_extracted_correctly(tmp_path: Path) -> N
     _write_pth(
         site_dir,
         "__editable__.project-rag-1.0.0.pth",
-        "import __editable___example_retrieval_repo_1_0_0_finder\n",
+        "import __editable___project_rag_1_0_0_finder\n",
     )
 
     findings = probe.classify([str(site_dir)])

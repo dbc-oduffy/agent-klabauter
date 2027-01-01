@@ -97,47 +97,6 @@ def write_receipt(plan_file: Path, root: Path, receipt: dict) -> "list[Path]":
     return paths
 
 
-def claim_receipt(plan_file: Path, root: Path, receipt: dict) -> bool:
-    """Exclusively create the run's `started` receipt; False when one already exists or the run has no receipt path.
-
-    The manifest-side file is the claim (`O_CREAT | O_EXCL`), so of two concurrent callers exactly one wins
-    and spawns the job; the winner then mirrors the receipt into the record dir."""
-    if receipt.get("state") != "started":
-        raise ValueError(f"a claimed test-leg receipt starts `started`, not {receipt.get('state')!r}")
-    missing = [k for k in RECEIPT_FIELDS if k not in receipt]
-    if missing:
-        raise ValueError(f"test-leg receipt lacks {missing}")
-    paths = receipt_paths(plan_file, root)
-    if not paths:
-        return False
-    body = json.dumps(receipt, indent=2).encode("utf-8")
-    run_scratch.ensure_root_entry(paths[0].parent, "ops.test_leg_job")
-    try:
-        fd = os.open(str(paths[0]), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError:
-        return False
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(body)
-    except BaseException:
-        paths[0].unlink(missing_ok=True)
-        raise
-    for dest in paths[1:]:
-        atomic_write_bytes(dest, body)
-    return True
-
-
-def set_pid(plan_file: Path, root: Path, pid: int) -> bool:
-    """Record the spawned job's `pid` on the receipt while its state is still `started`; True when it did.
-
-    Invariant: a state the child already advanced (`running` or terminal) is never overwritten by the parent."""
-    current = read_receipt(plan_file, root)
-    if current is None or current.get("state") != "started":
-        return False
-    write_receipt(plan_file, root, {**current, "pid": pid})
-    return True
-
-
 def read_receipt(plan_file: Path, root: Path) -> Optional[dict]:
     """The run's receipt (the manifest-side copy first), or None when none is readable."""
     for path in receipt_paths(plan_file, root):

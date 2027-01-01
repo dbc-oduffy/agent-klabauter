@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_record_commit, process_artifact_policy
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
@@ -26,7 +27,7 @@ PRODUCT = ("coordinator_core/x/a.py", "coordinator_core/x/b.py")
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -80,10 +81,13 @@ def test_a_halt_whose_rows_are_done_commits_a_non_empty_pathspec(repo, monkeypat
 
     out = halted_record_commit.commit_halted_record(repo, repo, _params())
 
-    assert out["committed"] is True and isinstance(out["sha"], str), out
+    assert out["committed"] is False and out["sha"] is None, out
+    assert out["missing_code_writes"] == sorted(PRODUCT), out
+    sha = out["halt_commit"]["sha"]
+    assert out["halt_commit"]["committed"] is True and isinstance(sha, str), out
     assert len(seen) == 1 and seen[0], seen
     assert seen[0] == [f"state/run-evidence/2026-12/{RUN}/outcome.json"], seen
-    names = _git(repo, "show", "--name-only", "--format=", out["sha"]).split()
+    names = _git(repo, "show", "--name-only", "--format=", sha).split()
     assert names == seen[0], names
     assert out["withheld"] == {p: "halt-record-only" for p in PRODUCT}, out
 

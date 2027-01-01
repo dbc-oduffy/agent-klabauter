@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete.release.publish import evaluate, publish_params
 from pathlib import Path
 
@@ -16,7 +17,7 @@ BODY = "notes body\n"
 
 
 def _g(root, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *a], check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

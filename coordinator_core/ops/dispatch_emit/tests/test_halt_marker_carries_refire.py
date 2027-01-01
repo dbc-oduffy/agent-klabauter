@@ -44,16 +44,16 @@ def test_valid_envelope_is_written_and_invalid_or_legacy_is_omitted(tmp_path: Pa
         assert marker.pop(halted_run.HALTED_AT_FIELD)
         return marker
 
-    plain = _unstamped(halted_run.write_halt_marker(tmp_path / "a", **base))
+    plain = _unstamped(halted_run.write_halt_marker(tmp_path / "a" / "run", **base))
 
     halted_run.write_halt_marker(tmp_path / "b", next_action=_envelope(), **base)
     assert json.loads((tmp_path / "b" / "halted.json").read_text())["next_action"] == _envelope()
 
     bad = {**_envelope(), "call": "fix the file by hand"}
-    halted_run.write_halt_marker(tmp_path / "c", next_action=bad, **base)
-    halted_run.write_halt_marker(tmp_path / "d", next_action={"kind": "legacy"}, **base)
-    assert _unstamped(tmp_path / "c" / "halted.json") == plain
-    assert _unstamped(tmp_path / "d" / "halted.json") == plain
+    halted_run.write_halt_marker(tmp_path / "c" / "run", next_action=bad, **base)
+    halted_run.write_halt_marker(tmp_path / "d" / "run", next_action={"kind": "legacy"}, **base)
+    assert _unstamped(tmp_path / "c" / "run" / "halted.json") == plain
+    assert _unstamped(tmp_path / "d" / "run" / "halted.json") == plain
 
 
 def test_record_resume_stage_sets_stage_and_refuses_otherwise(tmp_path: Path) -> None:
@@ -67,7 +67,7 @@ def test_record_resume_stage_sets_stage_and_refuses_otherwise(tmp_path: Path) ->
     assert halt_refire.is_refire_next_action(got)
 
     without = tmp_path / "f"
-    halted_run.write_halt_marker(without, halted="refusal", sizing_rel="s.yaml")
+    halted_run.write_halt_marker(without, halted="refusal", sizing_rel=None)
     before = (without / "halted.json").read_bytes()
     assert halted_run.record_resume_stage(without, stage) is False
     assert (without / "halted.json").read_bytes() == before

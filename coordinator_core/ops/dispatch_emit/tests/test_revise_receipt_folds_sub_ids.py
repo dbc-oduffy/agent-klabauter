@@ -35,6 +35,7 @@ def _receipt(items: list[dict]) -> list[dict]:
     js = ask_compose._REVISE_RECEIPT_JS.replace("__REVIEWER__", json.dumps("reviewer"))
     out = subprocess.run(
         ["node", "-e", _RECEIPT_DRIVER % (json.dumps(items), js)], capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return json.loads(out.stdout)
 

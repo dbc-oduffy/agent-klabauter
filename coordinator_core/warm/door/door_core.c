@@ -190,6 +190,196 @@ int door_env_value_is_falsy(const char *value) {
 }
 
 
+static const char *door_line_value(const char **cursor, const char *key, size_t *len) {
+    size_t key_len = strlen(key);
+    while (**cursor) {
+        const char *line = *cursor;
+        size_t n = strcspn(line, "\r\n");
+        *cursor = line + n;
+        *cursor += strspn(*cursor, "\r\n");
+        if (n > key_len && strncmp(line, key, key_len) == 0) {
+            *len = n - key_len;
+            return line + key_len;
+        }
+    }
+    return NULL;
+}
+
+static int door_argv0_is(const char *argv0, const char *name) {
+    const char *own = argv0;
+    for (const char *c = argv0; *c; c++) if (*c == '/' || *c == '\\') own = c + 1;
+    size_t len = strlen(name);
+    if (strncmp(own, name, len) != 0) return 0;
+    const char *rest = own + len;
+    return !*rest || strcmp(rest, ".exe") == 0 || strcmp(rest, ".EXE") == 0;
+}
+
+int door_native_takes(const char *name, int argc, const char *const *argv, const char *routes, char digest[65]) {
+    if (!name || !routes || !argv || argc < 1 || !argv[0]) return 0;
+    int command = strcmp(name, "coordinator-invoke") != 0;
+    if (command ? !door_argv0_is(argv[0], name) : argc < 2 || !argv[1]) return 0;
+    int params = 0;
+    for (int i = 2; !command && i < argc; i++) {
+        const char *arg = argv[i];
+        if (!arg) return 0;
+        if (strcmp(arg, "--bare") == 0) continue;
+        if (strcmp(arg, "--repo") == 0 || strcmp(arg, DOOR_PARAMS_FILE_FLAG) == 0) {
+            if (++i >= argc) return 0;
+        } else if (arg[0] == '-' || params++) {
+            return 0;
+        }
+    }
+    size_t len = 0;
+    const char *cursor = routes;
+    const char *value = door_line_value(&cursor, "sha256 ", &len);
+    if (!value || len != 64 || strspn(value, "0123456789abcdef") != 64) return 0;
+    memcpy(digest, value, 64);
+    digest[64] = '\0';
+    cursor = routes;
+    const char *wanted = command ? name : argv[1];
+    while ((value = door_line_value(&cursor, command ? "command " : "route ", &len)) != NULL) {
+        if (strlen(wanted) == len && memcmp(wanted, value, len) == 0) return 1;
+    }
+    return 0;
+}
+
+static int door_hook_is_before_a_tool(const char *payload, size_t plen);
+
+/* A hook list from before `hooks.dispatch_event` names one check a row. The native program knows these names and answers each
+ * by itself. `hooks.foreign_hook*` runs somebody else's script, and a submission is taken by its own row: neither is asked. */
+static int door_hook_is_old_check(const char *op, const char *payload, size_t plen) {
+    static const char start[] = "hooks.", foreign[] = "hooks.foreign_hook";
+    const char *name = op + (sizeof start - 1);
+    if (strncmp(op, start, sizeof start - 1) != 0 || !*name ||
+        name[strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789_")] || strncmp(op, foreign, sizeof foreign - 1) == 0) return 0;
+    return !door_hook_op_is_submit(op) && door_hook_is_before_a_tool(payload, plen);
+}
+
+int door_native_answers_hook(const char *op, const char *payload, size_t plen, int delivered) {
+    if (!op || !payload) return DOOR_NATIVE_HOOK_NOT_ASKED;
+    if (strcmp(op, DOOR_NATIVE_HOOK_OP) != 0) {
+        return door_hook_is_old_check(op, payload, plen) && (!delivered || door_hook_call_is_only_judged(op, payload, plen))
+                   ? DOOR_NATIVE_HOOK_JUDGED : DOOR_NATIVE_HOOK_NOT_ASKED;
+    }
+    if (door_hook_call_is_only_judged(op, payload, plen)) return DOOR_NATIVE_HOOK_JUDGED;
+    buf_t event = {0};
+    int has_event = !delivered && buf_init(&event, 32) && door_hook_event_name(payload, plen, &event) && event.data[0];
+    free(event.data);
+    return has_event ? DOOR_NATIVE_HOOK_ONCE : DOOR_NATIVE_HOOK_NOT_ASKED;
+}
+
+/* Equal but for case and the blanks around `text`. */
+static int dc_same_word(const char *text, const char *word) {
+    while (*text == ' ' || *text == '\t') text++;
+    for (; *word; text++, word++) {
+        char c = *text >= 'A' && *text <= 'Z' ? (char)(*text + 32) : *text;
+        char w = *word >= 'A' && *word <= 'Z' ? (char)(*word + 32) : *word;
+        if (c != w) return 0;
+    }
+    while (*text == ' ' || *text == '\t') text++;
+    return !*text;
+}
+
+/* The native program's own rule: who.rs :: of_hook. */
+static int door_hook_is_workers(const char *payload, size_t plen) {
+    static const char *const no[] = {"", "0", "false", "no"};
+    static const char *const roles[] = {"worker", "reviewer", "subagent", "workflow-agent", "agent"};
+    const char *marked = dc_getenv("COORDINATOR_AGENT_WORKER");
+    int is_marked = marked != NULL;
+    for (size_t i = 0; is_marked && i < sizeof no / sizeof no[0]; i++) is_marked = !dc_same_word(marked, no[i]);
+    if (is_marked) return 1;
+    const char *role = dc_getenv("COORDINATOR_AGENT_ROLE");
+    for (size_t i = 0; role && i < sizeof roles / sizeof roles[0]; i++) if (dc_same_word(role, roles[i])) return 1;
+    buf_t id = {0};
+    if (!buf_init(&id, 64)) return 0;
+    int is_workers = door_json_top_string(payload, plen, "agent_id", &id) && id.len > 1;
+    id.len = 0;
+    const char *parent = dc_getenv("COORDINATOR_PARENT_SESSION_ID");
+    if (!is_workers && parent && parent[0]) {
+        is_workers = !(door_json_top_string(payload, plen, "session_id", &id) && dc_same_word(parent, id.data));
+    }
+    free(id.data);
+    return is_workers;
+}
+
+int door_hook_brings_role(const char *op, const char *payload, size_t plen) {
+    buf_t event = {0};
+    int is_start = op && payload && strcmp(op, DOOR_NATIVE_HOOK_OP) == 0 && buf_init(&event, 32) &&
+                   door_hook_event_name(payload, plen, &event) && strcmp(event.data, "SessionStart") == 0;
+    free(event.data);
+    return is_start && !door_hook_is_workers(payload, plen);
+}
+
+static int door_holds(const char *text, size_t len, const char *word) {
+    size_t n = strlen(word);
+    for (size_t i = 0; i + n <= len; i++) if (memcmp(text + i, word, n) == 0) return 1;
+    return 0;
+}
+
+#define DOOR_ROLE_HEADING "## Your Role"
+/* trap: the native program writes the line that points to the page too, and not every role text has the heading. */
+#define DOOR_ROLE_PYTHON_LINE "You are the EM for this session."
+
+/* Where the text of the string member `name` begins, at whatever depth: a quote inside a string is escaped, so
+ * nothing in a text looks like this. NULL when there is none. */
+static const char *door_string_starts(const char *text, size_t len, const char *name) {
+    size_t n = strlen(name);
+    for (size_t i = 0; i + n + 4 < len; i++) {
+        if (text[i] != '"' || memcmp(text + i + 1, name, n) != 0 || text[i + 1 + n] != '"') continue;
+        size_t at = i + n + 2;
+        while (at < len && (text[at] == ' ' || text[at] == ':')) at++;
+        if (at < len && text[at] == '"') return text + at + 1;
+    }
+    return NULL;
+}
+
+int door_add_role_notice(buf_t *out, const char *op, const char *payload, size_t plen, const char *answer, size_t len,
+                         int is_python) {
+    if (!door_hook_brings_role(op, payload, plen) || door_holds(answer, len, DOOR_ROLE_HEADING)) return 0;
+    if (!is_python && !door_holds(answer, len, DOOR_ROLE_PYTHON_LINE)) return 0;
+    const char *plugin = dc_getenv("CLAUDE_PLUGIN_ROOT");
+    char path[4096], text[4600];
+    struct stat st;
+    int n = snprintf(path, sizeof path, "%s/snippets/agent-role-em.md", plugin ? plugin : "");
+    if (!plugin || !plugin[0] || n < 0 || n >= (int)sizeof path || stat(dc_path(path, 0), &st) != 0) return 0;
+    snprintf(text, sizeof text,
+             "coordinator: this session has NO role text, because the native program did not answer its start. "
+             "Read %s. Why: python -m coordinator_core.install.native_engine status\n\n", path);
+    const char *start = memchr(answer, '{', len);
+    if (!start) return 0;
+    const char *said[2] = {door_string_starts(answer, len, "systemMessage"),
+                           door_string_starts(answer, len, "additionalContext")};
+    if (!said[1] && door_holds(answer, len, "\"hookSpecificOutput\"")) return 0;
+    const char *end = answer + len, *next = start + 1;
+    while (next < end && (*next == ' ' || *next == '\n' || *next == '\r' || *next == '\t')) next++;
+    int ok = buf_append(out, answer, (size_t)(start + 1 - answer));
+    if (!said[0]) {
+        ok &= buf_append_cstr(out, "\"systemMessage\": \"") && buf_append_json_escaped(out, text, strlen(text) - 2) &&
+              buf_append_cstr(out, "\"");
+    }
+    if (!said[1]) {
+        ok &= buf_append_cstr(out, said[0] ? "" : ", ") &&
+              buf_append_cstr(out, "\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"") &&
+              buf_append_json_escaped(out, text, strlen(text)) && buf_append_cstr(out, "\"}");
+    }
+    if (!(said[0] && said[1]) && next < end && *next != '}') ok &= buf_append_cstr(out, ", ");
+    const char *from = start + 1;
+    int is_context_first = said[0] && said[1] && said[1] < said[0];
+    for (int i = 0; i < 2; i++) {
+        const char *at = said[is_context_first ? 1 - i : i];
+        if (!at) continue;
+        ok &= buf_append(out, from, (size_t)(at - from)) && buf_append_json_escaped(out, text, strlen(text));
+        from = at;
+    }
+    return ok && buf_append(out, from, (size_t)(end - from));
+}
+
+int door_native_hook_judged(const char *answer, size_t len) {
+    buf_t said = {(char *)answer, len, len};
+    if (door_cold_reply_unjudged(&said)) return 0;
+    return !door_holds(answer, len, "Not checked:") || door_holds(answer, len, "\"permissionDecision\": \"deny\"");
+}
+
 int buf_init(buf_t *b, size_t initial_cap) {
     b->data = (char *)malloc(initial_cap);
     if (!b->data) return 0;
@@ -506,6 +696,17 @@ static size_t serve_utf8_run(const char *data, size_t len) {
 }
 
 static int serve_utf8_ok(const char *data, size_t len) { return serve_utf8_run(data, len) == len; }
+
+/* How many bytes one U+FFFD stands for where there is no character: the start of one that breaks off, or a byte. */
+static size_t serve_utf8_broken(const unsigned char *p, size_t len) {
+    char whole[4] = {(char)p[0], (char)0x80, (char)0x80, (char)0x80};
+    size_t more = p[0] >= 0xF0 ? 3 : p[0] >= 0xE0 ? 2 : p[0] >= 0xC2 ? 1 : 0, n = 1;
+    for (; n < more && n < len; n++) {
+        whole[n] = (char)p[n];
+        if (!serve_utf8_char((const unsigned char *)whole, more + 1)) break;
+    }
+    return n;
+}
 
 /* Each byte that is not UTF-8 becomes U+FFFD: a dropped answer would make the caller run the
  * command a second time. */
@@ -1138,12 +1339,30 @@ static merge_value_t *merge_parse(cursor_t *c, int depth) {
 }
 
 static merge_value_t *merge_object(const buf_t *out) {
-    if (!out->len || !serve_utf8_ok(out->data, out->len)) return NULL;
-    cursor_t c = {out->data, out->data + out->len};
-    if (out->len >= 3 && memcmp(c.p, "\xEF\xBB\xBF", 3) == 0) c.p += 3;
+    if (!out->len) return NULL;
+    /* trap: a script on Windows writes in the box's code page. A host reads what is no UTF-8 as replaced, and refuses all the same. */
+    buf_t text = {0, 0, 0};
+    int ok = buf_init(&text, out->len + 1);
+    for (size_t at = 0; ok && at < out->len;) {
+        size_t run = serve_utf8_run(out->data + at, out->len - at);
+        ok = !run || buf_append(&text, out->data + at, run);
+        at += run;
+        if (ok && at < out->len) {
+            ok = buf_append(&text, "\xEF\xBF\xBD", 3);
+            at += serve_utf8_broken((const unsigned char *)out->data + at, out->len - at);
+        }
+    }
+    if (!ok) {
+        free(text.data);
+        return NULL;
+    }
+    cursor_t c = {text.data, text.data + text.len};
+    if (text.len >= 3 && memcmp(c.p, "\xEF\xBB\xBF", 3) == 0) c.p += 3;
     merge_value_t *v = merge_parse(&c, 0);
     skip_ws(&c);
-    if (v && v->kind == '{' && c.p == c.end) return v;
+    int is_whole = c.p == c.end;
+    free(text.data);
+    if (v && v->kind == '{' && is_whole) return v;
     merge_free(v);
     return NULL;
 }
@@ -1339,6 +1558,40 @@ static int merge_joined(const char *event, const door_hook_part_t *parts, merge_
     }
     if (message->len && !merge_set(base, "systemMessage", merge_string(message->data, message->len))) return 0;
     return merge_write(&out->out, base) && buf_append_cstr(&out->out, "\n");
+}
+
+int door_native_answer_is_whole(const char *answer, size_t len) {
+    size_t at = 0;
+    while (at < len && strchr(" \t\r\n", answer[at]) && answer[at]) at++;
+    if (at == len || answer[at] != '{') return 1;
+    buf_t text = {(char *)answer, len, len};
+    merge_value_t *object = merge_object(&text);
+    merge_free(object);
+    return object != NULL;
+}
+
+int door_reply_refuses(const char *answer, size_t len) {
+    buf_t text = {(char *)answer, len, len};
+    merge_value_t *object = answer && len ? merge_object(&text) : NULL;
+    int refuses = object && merge_blocks(object);
+    merge_free(object);
+    return refuses;
+}
+
+int door_reply_is_unreadable(const char *op, const char *payload, size_t plen, const char *answer, size_t len) {
+    static const char *const known[] = {"hookSpecificOutput", "systemMessage", "suppressOutput", "continue",
+                                        "stopReason", "decision", "reason", "additionalContext", NULL};
+    if (!answer || !len || !door_hook_call_reverdicts_cold(op, payload, plen)) return 0;
+    size_t from = 0, to = len;
+    while (from < to && strchr(" \t\r\n", answer[from]) && answer[from]) from++;
+    while (to > from && strchr(" \t\r\n", answer[to - 1]) && answer[to - 1]) to--;
+    if (from == to || (to - from == 4 && memcmp(answer + from, "null", 4) == 0)) return 0; /* a guard with nothing to say */
+    buf_t text = {(char *)answer, len, len};
+    merge_value_t *object = merge_object(&text);
+    int is_known = object && !object->first;
+    for (const char *const *k = known; object && *k && !is_known; k++) is_known = merge_get(object, *k) != NULL;
+    merge_free(object);
+    return !is_known;
 }
 
 int door_hook_merge(const char *event, const door_hook_part_t *parts, size_t n, door_hook_part_t *out) {
@@ -1588,6 +1841,7 @@ static const char *const door_install_class_basenames[] = {
     "coordinator-install",
     "coordinator-uninstall",
     "gen-settings-hooks",
+    "general-work-root",
     "install-claude-author-wrapper",
     "install-meta-repo-precommit-hook",
     "install-publish-repo-precommit-hook",
@@ -1687,6 +1941,32 @@ int door_hook_event_name(const char *json, size_t len, buf_t *out) {
 static const char *const door_dispatch_event_reverdict_tools[] = {
     "Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit",
 };
+
+int door_hook_loss_is_told(const char *op, const char *payload, size_t plen) {
+    buf_t event = {0};
+    int is_told = payload && (door_hook_brings_role(op, payload, plen) ||
+                              (buf_init(&event, 32) && door_hook_event_name(payload, plen, &event) &&
+                               strcmp(event.data, "PreToolUse") == 0));
+    free(event.data);
+    return is_told;
+}
+
+/* A tool call that no submission can be. */
+static int door_hook_is_before_a_tool(const char *payload, size_t plen) {
+    buf_t event = {0}, tool = {0};
+    int is_judged = buf_init(&event, 32) && door_hook_event_name(payload, plen, &event) &&
+                    strcmp(event.data, "PreToolUse") == 0 &&
+                    !(buf_init(&tool, 32) && door_json_top_string(payload, plen, "tool_name", &tool) &&
+                      strcmp(tool.data, "Workflow") == 0);
+    free(event.data);
+    free(tool.data);
+    return is_judged;
+}
+
+int door_hook_call_is_only_judged(const char *op, const char *payload, size_t plen) {
+    if (door_hook_call_reverdicts_cold(op, payload, plen)) return 1;
+    return op && payload && strcmp(op, DOOR_NATIVE_HOOK_OP) == 0 && door_hook_is_before_a_tool(payload, plen);
+}
 
 int door_hook_call_reverdicts_cold(const char *op, const char *payload, size_t plen) {
     if (door_hook_op_reverdicts_cold(op)) return 1;
@@ -2041,12 +2321,17 @@ static int build_failure_text(buf_t *t, int kind, int allowed, const door_fail_n
 
 /* invariant: the systemMessage never carries `detail`; the context keeps it except for the
  * not-a-git cause, whose raw text is routing-key jargon. Stop and SubagentStop get no context. */
+#define DOOR_UNCHECKED_GIT "work-loss allowed, "
+
 static int build_failure_envelope(buf_t *out, const char *detail, const char *event_name,
                                   const door_fail_note_t *note, int allowed) {
     buf_t text;
     if (!buf_init(&text, 512)) return 0;
     int kind = door_hook_failure_kind(detail);
-    int ok = build_failure_text(&text, kind, allowed, note);
+    int ok = detail && !strncmp(detail, DOOR_UNCHECKED_GIT, sizeof DOOR_UNCHECKED_GIT - 1)
+             ? buf_append_cstr(&text, "Not checked: this can destroy uncommitted work, yours and that of other sessions in this folder.")
+             : build_failure_text(&text, kind, allowed, note);
+    if (note && note->no_role) ok &= buf_append_cstr(&text, " This session has NO role text. /clear asks for it again.");
     ok &= buf_append_cstr(out, "{\"systemMessage\":\"");
     ok &= buf_append_json_escaped(out, text.data, text.len);
     ok &= buf_append_cstr(out, "\",\"suppressOutput\":false");
@@ -3062,7 +3347,7 @@ out:
 /* IRREVERSIBLE-EXTERNAL COMMAND SHAPES -- the warm-timeout leg of the
  * `_IRREVERSIBLE` matcher in `hooks/preuse_bash_dispatch.py`. DR-402's carve-out:
  * a guard that cannot run allows and says so, except an irreversible-external
- * class (DR-310 scope: push/PR to a remote, p4 submit/shelve, branch/stash
+ * class (DR-468 scope: push/PR to a remote, p4 submit/shelve, branch/stash
  * destruction), which is denied and retryable. The table's names equal
  * `_IRREVERSIBLE`'s names; `test_irreversible_precheck_table_parity.py` pins both
  * directions. Row: {name, tool, verb, sub}; `sub` "" means no second verb. A
@@ -3301,8 +3586,10 @@ static int di_shape_segment(char **tok, size_t n, int mode, int depth) {
     return di_segment_matches(tok, n);
 }
 
-static int di_command_is_irreversible(const char *cmd, size_t len) {
-    return di_walk(cmd, len, 0, di_shape_segment, 0);
+static int cl_command_is_irreversible(const char *cmd, size_t len, int ps);
+
+static int di_command_is_irreversible(const char *cmd, size_t len, int ps) {
+    return di_walk(cmd, len, 0, di_shape_segment, 0) || cl_command_is_irreversible(cmd, len, ps);
 }
 
 /* NATIVE GUARD LEG -- deny cases of four Python guards, run when no
@@ -3677,6 +3964,7 @@ static int dg_pytest_deny(char **tok, size_t n, int mode, int depth) {
 
 #define PR_POINTER_BYTES 1500
 #define PR_REGISTRY_BYTES (1u << 20)
+#define PR_MOUNTS_BYTES (16u << 20)
 
 #ifdef _WIN32
 __declspec(dllimport) unsigned long __stdcall GetFileAttributesW(const wchar_t *path);
@@ -3737,8 +4025,13 @@ typedef struct {
     pr_words_t remote_roots; /* `remote_roots.*`: 'D' for a trailing slash and star, else 'S', the host, "\n", the place */
     const char *remote; /* judging what ssh runs: the host, and after a blank the `-o HostName=` one */
     long long look_until; /* `pr_ms` when every `pr_holds_repository` of the command ends; 0 before the first */
+    int no_judge;       /* asking `door_unverified_delete`: a dollar in single quotes is read as PR_DOLLAR */
+    int lost;           /* a `cd` went where the command does not tell */
+    pr_words_t bound;   /* names and values assigned in the command, in turn */
     int finds, narrowed, follows; /* judging the starts of a deleting `find`, not an `rm`: see `pr_find_starts` */
 } pr_ctx_t;
+
+#define PR_DOLLAR '\1'
 
 static char *pr_alloc(pr_ctx_t *x, size_t n) {
     pr_block_t *b = x->used + n > PR_MAX_BYTES ? NULL : (pr_block_t *)malloc(sizeof *b + n + 1);
@@ -3799,7 +4092,7 @@ static int pr_segments(pr_ctx_t *x, const char *cmd, int escapes, pr_words_t **o
         if (quote) {
             if (c == quote) quote = 0;
             else if (escapes && quote == '"' && c == '\\' && nxt == '"' && prev != ':') { buf[w++] = nxt; i++; }
-            else buf[w++] = c;
+            else buf[w++] = x->no_judge && quote == '\'' && c == '$' ? PR_DOLLAR : c;
         } else if (c == '"' || c == '\'') { quote = c; PR_OPEN(); }
         else if (c == '\\' && nxt == ' ' && prev != ':' && prev != ' ' && prev && third && third != '-') {
             PR_OPEN(); buf[w++] = ' '; i++;
@@ -3869,6 +4162,14 @@ static const char *pr_join(pr_ctx_t *x, const char *const *w, size_t n) {
     return d;
 }
 
+/* The text a shell reads anew: its dollars count again. */
+static const char *pr_read_again(pr_ctx_t *x, const char *t) {
+    if (!x->no_judge || !t) return t;
+    char *d = pr_dup(x, t, strlen(t));
+    for (char *p = d; p && *p; p++) if (*p == PR_DOLLAR) *p = '$';
+    return d;
+}
+
 /* `_verb_and_args`. */
 static const char *pr_verb(pr_ctx_t *x, pr_words_t in, pr_words_t *args) {
     for (int depth = 0; depth < 8; depth++) {
@@ -3909,7 +4210,7 @@ static const char *pr_verb(pr_ctx_t *x, pr_words_t in, pr_words_t *args) {
             in = *args;
             if (di_eq(name, "eval") || (in.n == 1 && strchr(in.w[0], ' '))) {
                 pr_words_t *segs = NULL;
-                const char *text = pr_join(x, in.w, in.n);
+                const char *text = pr_read_again(x, pr_join(x, in.w, in.n));
                 size_t ns = 0;
                 if (!text) return "";
                 if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
@@ -4767,14 +5068,14 @@ static int pr_in_git_store(const char *canonical) {
 static const char *const pr_record_homes[] = {
     "apm-rulings", "audits", "backlog-pass", "backlogs", "baselines", "bash-guards", "bug-backlog", "bug-queue",
     "capabilities", "completion-receipts", "cross-repo", "cross-repo-commitments", "cross-repo-declarations",
-    "cross-repo-outbound", "debt-backlog", "delivery-verdicts", "fact-contract-gate", "falsifiers",
-    "generator-provenance", "goals", "handoffs", "health", "improvement-queue", "initiatives", "lessons",
-    "measurements", "memos", "mise-inventory", "parked", "pending-patches", "plan-blitz", "pm-flags", "pm-rulings",
-    "post-run", "problems", "queue-grind", "records", "recovery", "red-baseline-2026-07-20", "review-claims",
-    "review-findings", "review-sidecars", "review-slices", "reviews", "roadmap", "rulings", "run-evidence",
-    "run-watermarks", "sizings", "spawn-deletions", "stand-downs", "strategic", "superseding-reviews",
-    "symbol-knowledge", "tasks", "test-red", "test-tiers", "tests", "warm", "warp", "wave-maps", "week-changelog",
-    "workstreams", NULL };
+    "cross-repo-outbound", "debt-backlog", "delivery-verdicts", "distillation-log", "fact-contract-gate", "falsifiers",
+    "generator-provenance", "goal-blitz", "goals", "handoffs", "health", "improvement-queue", "initiatives", "lessons",
+    "measurements", "memos", "mise-inventory", "owed-legs", "parked", "pending-patches", "plan-blitz", "pm-flags",
+    "pm-rulings", "post-run", "problems", "queue-grind", "records", "recovery", "red-baseline-2026-07-20", "red-set", "release", "research",
+    "review-claims", "review-findings", "review-sidecars", "review-slices", "reviews", "roadmap", "rulings",
+    "run-evidence", "run-watermarks", "sizings", "spawn-deletions", "spend", "stand-downs", "strategic",
+    "superseding-reviews", "symbol-knowledge", "tasks", "test-lists", "test-red", "test-tiers", "tests", "warm", "warp",
+    "wave-maps", "week-changelog", "workstreams", NULL };
 static const char *const pr_disposable_state[] = { "mise-workflows", "scratch", "cache", NULL };
 static const char *const pr_cache_dirs[] = { "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", NULL };
 /* The engine asks git's ignore rules which folders of `docs` are built. Here every folder counts as built: only what
@@ -5053,7 +5354,7 @@ static int pr_untracked(pr_ctx_t *x, const char *root, const char *rel) {
 
 /* STORAGE ROOTS -- C twin of `StorageRoots`, `_mounts`, `_drive` and `_mount_aliases`; the rules are
  * pinned by warm/tests/storage_root_forms.py, which runs through both. */
-enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_REPO, PR_K_REMOTE,
+enum { PR_K_KEPT = 1, PR_K_SCRATCH, PR_K_DURABLE, PR_K_LIST, PR_K_STORE, PR_K_REBUILDABLE, PR_K_REPO, PR_K_REMOTE, PR_K_TOOLS,
        PR_K_KIND = 15, PR_V_BARE = 16, PR_V_LIST = 32 };
 #define PR_STORAGE "a registered storage root"
 typedef struct { const char *s; size_t n; } pr_span_t;
@@ -5080,7 +5381,8 @@ static int pr_root_key(pr_span_t k, pr_span_t *store) {
     int paths = k.n > 6 && memcmp(k.s, "paths.", 6) == 0;
     if (paths) { k.s += 6; k.n -= 6; }
     return pr_is(k.s, k.n, "scratch_root") ? PR_K_SCRATCH : pr_is(k.s, k.n, "build_root") ? PR_K_KEPT
-         : pr_is(k.s, k.n, "durable_root") ? PR_K_DURABLE : paths && pr_is(k.s, k.n, "protected_roots") ? PR_K_LIST : 0;
+         : pr_is(k.s, k.n, "durable_root") ? PR_K_DURABLE : pr_is(k.s, k.n, "tools_root") ? PR_K_TOOLS
+         : paths && pr_is(k.s, k.n, "protected_roots") ? PR_K_LIST : 0;
 }
 
 /* Appends a dotted TOML key to `out`, its quotes taken off, and returns what follows `stop`; NULL when it is no key. */
@@ -5299,11 +5601,18 @@ static char *pr_mount_word(char **at) {
 
 /* `_mounts`. */
 static void pr_read_mounts(pr_ctx_t *x) {
-    FILE *h = fopen("/proc/self/mountinfo", "rb");
-    char *text = h ? pr_alloc(x, PR_REGISTRY_BYTES) : NULL;
-    size_t got = text ? fread(text, 1, PR_REGISTRY_BYTES, h) : 0, rows = 0;
+    FILE *h = dc_open_read("/proc/self/mountinfo");
+    size_t cap = PR_REGISTRY_BYTES, got = 0, rows = 0;
+    char *text = h ? pr_alloc(x, cap) : NULL;
+    /* trap: each folder link met on a Windows share is a mount of its own; 5000 of them, 2.8 MB, were seen on one box. */
+    while (text && (got += fread(text + got, 1, cap - got, h)) == cap) {
+        char *more = cap < PR_MOUNTS_BYTES ? pr_alloc(x, cap * 2) : NULL;
+        if (more) memcpy(more, text, got);
+        text = more;
+        cap *= 2;
+    }
     if (h) fclose(h);
-    if (!text || got == PR_REGISTRY_BYTES) return;
+    if (!text) return;
     text[got] = '\0';
     for (const char *p = text; *p; p++) rows += *p == '\n';
     x->mounts = (pr_mount_t *)(void *)pr_alloc(x, (rows + 1) * sizeof *x->mounts);
@@ -5430,7 +5739,7 @@ static const pr_roots_t *pr_real_roots(pr_ctx_t *x, const char *drive) {
 static int pr_registered_roots(pr_ctx_t *x) {
     static const char *const names[] = { "registry.toml", "registry.local.toml", "paths.toml", "paths.local.toml", NULL };
     char dir[PR_PATH], file[PR_PATH + 64];
-    pr_words_t stores = { NULL, 0 }, of = { NULL, 0 }, marks = { NULL, 0 };
+    pr_words_t stores = { NULL, 0 }, tools = { NULL, 0 }, of = { NULL, 0 }, marks = { NULL, 0 };
     int there = pr_registry_dir(x, dir, sizeof dir), known = there < 0 ? -1 : 1;
     char *text = there > 0 ? (char *)malloc(PR_REGISTRY_BYTES + 2) : NULL;
     if (there > 0 && !text) known = -1;
@@ -5467,6 +5776,7 @@ static int pr_registered_roots(pr_ctx_t *x) {
             if (!kind || (got_line & (PR_V_LIST | PR_V_BARE))) continue;
             if (kind == PR_K_LIST) { pr_add_protected(x, v); continue; }
             if (kind == PR_K_REMOTE) { pr_add_remote(x, store, v); continue; }
+            if (kind == PR_K_TOOLS) { pr_add_root(x, &tools, v, 0); continue; }
             if (kind == PR_K_REPO) pr_add_root(x, &x->repos, v, 0);
             if (kind == PR_K_SCRATCH) pr_add_root(x, &x->named.scratch, v, 1);
             if (kind == PR_K_STORE) {
@@ -5485,6 +5795,7 @@ static int pr_registered_roots(pr_ctx_t *x) {
         int k = snprintf(file, sizeof file, "%.*s/durable", (int)n, x->home[0]);
         if (k > 0 && (size_t)k < sizeof file) pr_add_root(x, &x->named.durable, (pr_span_t){ file, (size_t)k }, 1);
     }
+    pr_add_all(x, &x->named.durable, &tools);
     pr_add_all(x, &x->named.kept, &x->named.durable);
     pr_add_all(x, &x->named.others, &x->named.durable);
     for (size_t i = 0; i < stores.n && i < of.n; i++) {
@@ -5914,6 +6225,27 @@ static int pr_remote_refused(pr_ctx_t *x, const char *operand, const char *why) 
 }
 
 /* One operand of a recursive removal run in `here` (NULL: unknown). */
+/* `is_system` in the native engine: the folders without which a machine does not start, or which hold everybody's home. */
+static int pr_is_system(const char *canonical) {
+    static const char *const unix_[] = {
+        "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "proc", "root", "sbin", "sys", "usr", "var", "usr/bin",
+        "usr/lib", "usr/lib64", "usr/libexec", "usr/local", "usr/sbin", "usr/share", "var/lib", "applications", "library",
+        "private", "private/etc", "private/var", "system", "system/library", "users", NULL };
+    static const char *const windows[] = { "windows", "windows/system32", "program files", "program files (x86)",
+                                           "programdata", "users", NULL };
+    char key[PR_PATH];
+    snprintf(key, sizeof key, "%s", canonical);
+    pr_lower(key);
+    for (char *p = key; *p; p++) if (*p == '\\') *p = '/';
+    const char *path = key + strspn(key, "/");
+    if (key[0] == '/' && dg_in(path, unix_)) return 1;
+    if (pr_starts(path, "mnt/")) path += 4;
+    else if (pr_starts(path, "cygdrive/")) path += 9;
+    if (!(path[0] >= 'a' && path[0] <= 'z')) return 0;
+    if (path[1] == ':' ? path[2] != '/' : path[1] != '/' || key[0] != '/') return 0;
+    return dg_in(path + (path[1] == ':' ? 3 : 2), windows);
+}
+
 static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here) {
     if (x->finds && pr_find_root(operand))
         return (x->remote ? pr_remote_refused : pr_find_refused)(x, operand, "is a whole drive or the home directory");
@@ -5959,6 +6291,12 @@ static int pr_refuse_operand(pr_ctx_t *x, const char *operand, const char *here)
     if (strpbrk(bare, "*?[")) return 0;
     char canonical[PR_PATH];
     if (!pr_canonical(target, here, canonical)) return 0;
+    if (x->no_judge && pr_is_system(canonical)) {
+        if (x->reason && x->rcap)
+            snprintf(x->reason, x->rcap, "BLOCKED: recursive delete of '%.300s' %s a folder of the operating system. "
+                     "Delete a named folder inside it instead.", operand, contents ? "empties" : "is");
+        return 1;
+    }
     if (x->remote) {
         pr_far_drive(canonical);
         const char *there = pr_remote_reason(x, canonical);
@@ -6195,6 +6533,86 @@ static void pr_find_starts(pr_ctx_t *x, pr_words_t given, const pr_words_t *late
     *out = starts;
 }
 
+static int pr_unverified(pr_ctx_t *x) {
+    if (x->reason && x->rcap) snprintf(x->reason, x->rcap, "%s", DOOR_DELETE_UNVERIFIED);
+    return 1;
+}
+
+/* What `name` holds, NULL when the command does not tell or tells two things. */
+static const char *pr_bound(const pr_ctx_t *x, const char *name, size_t n) {
+    const char *value = NULL;
+    for (size_t i = 0; i + 1 < x->bound.n; i += 2) {
+        if (!pr_is(name, n, x->bound.w[i])) continue;
+        if (value && !di_eq(value, x->bound.w[i + 1])) return NULL;
+        value = x->bound.w[i + 1];
+    }
+    return value && !strpbrk(value, "$` \t\r\n") ? value : NULL;
+}
+
+/* `word` with the home folder and the bound names filled in, NULL when anything is left that a shell would replace. */
+static const char *pr_filled(pr_ctx_t *x, const char *word) {
+    const char *t = pr_expand_home(x, word);
+    if (t[0] == '~') return NULL; /* another user's home */
+    pr_words_t parts = { NULL, 0 };
+    size_t len = 0, at = 0;
+    if (strchr(t, '`')) return NULL;
+    while (*t && !x->failed) {
+        const char *d = strchr(t, '$');
+        size_t n = d ? (size_t)(d - t) : strlen(t);
+        pr_push(x, &parts, pr_dup(x, t, n));
+        if (!d) break;
+        int braced = d[1] == '{';
+        const char *name = d + 1 + braced, *e = name;
+        while (pr_word(*e)) e++;
+        const char *value = e > name ? pr_bound(x, name, (size_t)(e - name)) : NULL;
+        if (!value) return NULL;
+        if (braced) {
+            const char *close = strchr(e, '}');
+            if (*e == ':') e++;
+            if (!close || (e != close && *e != '?')) return NULL;
+            e = close + 1;
+        }
+        pr_push(x, &parts, value);
+        t = e;
+    }
+    for (size_t i = 0; i < parts.n; i++) len += strlen(parts.w[i]);
+    char *out = pr_alloc(x, len);
+    if (!out || x->failed) return NULL;
+    for (size_t i = 0; i < parts.n; i++) { strcpy(out + at, parts.w[i]); at += strlen(parts.w[i]); }
+    for (const char *p = strchr(out, '%'); p; p = strchr(p + 1, '%')) {
+        size_t k = 1;
+        while (pr_word(p[k])) k++;
+        if (k > 1 && p[k] == '%') return NULL;
+    }
+    return out;
+}
+
+/* Keeps what a segment assigns. A name that a loop or `read` fills holds "$": not to be told. */
+static void pr_bind(pr_ctx_t *x, pr_words_t w) {
+    static const char *const before[] = { "(", ")", "{", "!", "if", "then", "else", "elif", "do", "while", "until", "export", "local",
+                                          "declare", "typeset", "readonly", NULL };
+    static const char *const fills[] = { "read", "mapfile", "readarray", "getopts", "unset", NULL };
+    size_t i = 0;
+    while (i < w.n && (dg_in(w.w[i], before) || (i && w.w[i][0] == '-'))) i++;
+    if (i + 1 < w.n && (di_eq(w.w[i], "for") || di_eq(w.w[i], "select"))) {
+        pr_push(x, &x->bound, w.w[i + 1]);
+        pr_push(x, &x->bound, "$");
+        return;
+    }
+    if (i < w.n && dg_in(w.w[i], fills)) {
+        for (i++; i < w.n; i++) { pr_push(x, &x->bound, w.w[i]); pr_push(x, &x->bound, "$"); }
+        return;
+    }
+    for (size_t k = i; k < w.n; k++) if (!pr_assigns(w.w[k], strlen(w.w[k])) && !strstr(w.w[k], "+=")) return;
+    for (; i < w.n; i++) {
+        const char *eq = strchr(w.w[i], '=');
+        int adds = eq > w.w[i] && eq[-1] == '+';
+        const char *value = adds ? NULL : pr_filled(x, eq + 1);
+        pr_push(x, &x->bound, pr_dup(x, w.w[i], (size_t)(eq - w.w[i]) - (size_t)adds));
+        pr_push(x, &x->bound, value ? value : "$");
+    }
+}
+
 static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
     pr_words_t *segs = NULL;
     size_t ns = 0, sp = 0, pp = 0;
@@ -6212,6 +6630,7 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
             if (sp) base = stack[--sp];
             w.w++; w.n--;
         }
+        if (x->no_judge) pr_bind(x, w);
         const char *verb = pr_verb(x, w, &args), *here = base;
         size_t lead = w.n >= args.n ? w.n - args.n : (2 * w.n > args.n ? 2 * w.n - args.n : 0);
         for (size_t i = 0; i < w.n; i++)
@@ -6225,12 +6644,17 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
             for (size_t i = 0; i < args.n; i++)
                 if (!(args.w[i][0] == '-' && args.w[i][1]) && !di_eq_ci(args.w[i], "/d")) { dest = args.w[i]; break; }
             const char *raw = pr_expand_home(x, dest);
+            if (x->no_judge) {
+                const char *told = pr_filled(x, dest);
+                if (told) raw = told;
+                x->lost = !told;
+            }
             char c[PR_PATH];
             base = di_eq(raw, "-") || strpbrk(raw, "$%`*?") || !pr_canonical(raw, base, c) ? NULL : pr_dup(x, c, strlen(c));
             continue;
         }
         if (dg_in(verb, pr_shells) || dg_in(verb, pr_ps_hosts)) {
-            const char *nested = depth < PR_MAX_DEPTH ? pr_nested(x, verb, args) : NULL;
+            const char *nested = depth < PR_MAX_DEPTH ? pr_read_again(x, pr_nested(x, verb, args)) : NULL;
             size_t held = x->nreads;
             if (nested && *nested && !closed && !x->remote && pr_heads_a_shell(w)) {
                 char *text = pr_dup(x, nested, strlen(nested));
@@ -6248,6 +6672,16 @@ static int pr_walk(pr_ctx_t *x, const char *cmd, const char *base, int depth) {
         } else if ((!di_eq(verb, "rm") && !di_eq(verb, "remove-item") && !di_eq(verb, "ri") && !dg_in(verb, pr_switch_verbs)) ||
                    !pr_operands(x, verb, args, &ops)) {
             continue;
+        }
+        if (x->no_judge) {
+            int piped = !ops.n && !di_eq(verb, "rm");
+            for (size_t i = 0; i < w.n && i < lead; i++) piped |= di_eq(pr_base(w.w[i]), "xargs");
+            if (piped) return pr_unverified(x);
+            for (size_t i = 0; i < ops.n && !x->failed; i++) {
+                const char *told = pr_filled(x, ops.w[i]);
+                if (!told || (x->lost && !here && !pr_sep(told[0]) && told[1] != ':')) return !x->failed && pr_unverified(x);
+                ops.w[i] = told;
+            }
         }
         for (size_t i = 0; i < ops.n && !x->failed; i++) {
             pr_block_t *mark = x->blocks;
@@ -6285,7 +6719,7 @@ static void pr_drop_here_strings(char *text) {
     }
 }
 
-enum { PR_ASK_DELETE, PR_ASK_FIND, PR_ASK_UNJUDGED };
+enum { PR_ASK_DELETE, PR_ASK_FIND, PR_ASK_UNJUDGED, PR_ASK_NO_JUDGE };
 static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reason, size_t rcap, int ask) {
     int finds = ask == PR_ASK_FIND;
     if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return 0;
@@ -6296,6 +6730,7 @@ static int pr_protected(const char *cmd, size_t len, const char *cwd, char *reas
     x.rcap = rcap;
     x.finds = finds;
     x.unjudged = ask == PR_ASK_UNJUDGED;
+    x.no_judge = ask == PR_ASK_NO_JUDGE;
     x.walk_left = PR_WALK_MS;
     char *text = pr_dup(&x, cmd, len), base[PR_PATH];
     int r = 0;
@@ -6685,12 +7120,88 @@ static int wl_flags(pr_words_t a, const char *valued) {
     return got;
 }
 
-/* The name of the form `git <a>` is, or NULL. */
-static const char *wl_git(pr_words_t a) {
+/* Where git's subcommand stands in `a`; `a.n` when there is none. */
+static size_t wl_git_sub(pr_words_t a) {
     static const char *const valued[] = {
         "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", NULL };
     size_t i = 0;
     while (i < a.n && a.w[i][0] == '-') i += dg_in(a.w[i], valued) ? 2 : 1;
+    return i < a.n ? i : a.n;
+}
+
+/* A program known only when the line runs, with `push` and a sign of force behind it. */
+static int cl_may_push(const char *verb, pr_words_t a) {
+    static const char *const starters[] = { "start-process", "saps", "start", "iex", "invoke-expression", NULL };
+    int push = di_eq(verb, "push"), force = 0; /* `$(which git) push`: the words behind the bracket stand alone */
+    if (!push && !strpbrk(verb, "$`%*?") && !dg_in(verb, starters)) return 0;
+    for (size_t i = 0; i < a.n; i++) {
+        for (const char *t = a.w[i]; *t;) {
+            t += strspn(t, " \t,'\"@()");
+            size_t n = strcspn(t, " \t,'\"@()");
+            push |= n == 4 && memcmp(t, "push", 4) == 0;
+            force |= (n > 1 && t[0] == '+') || (n > 3 && (pr_starts(t, "--force") || pr_starts(t, "--delete") || pr_starts(t, "--mirror"))) ||
+                     (n > 1 && t[0] == '-' && t[1] != '-' && memchr(t, 'f', n)) || (n == 2 && pr_starts(t, "-d"));
+            t += n;
+        }
+    }
+    return push && force;
+}
+
+/* A row of `door_irreversible_command_shapes` in any spelling, or NULL. */
+static const char *cl_form(const char *verb, pr_words_t a) {
+    if (cl_may_push(verb, a)) return "git push";
+    if (di_eq(verb, "git")) {
+        size_t i = wl_git_sub(a);
+        for (size_t k = 0; k < i && k < a.n; k++)
+            if (pr_starts(a.w[k], "alias.") && strstr(a.w[k], "push")) return "git push";
+        if (i < a.n && di_eq(a.w[i], "$push")) return "git push"; /* `$'push'` */
+        if (i >= a.n) return NULL;
+        size_t l = strcspn(a.w[i], "<>");
+        if (l == 4 && memcmp(a.w[i], "push", 4) == 0) return "git push";
+        if (di_eq(a.w[i], "branch")) {
+            int gone = 0, force = 0;
+            for (size_t k = i + 1; k < a.n && !di_eq(a.w[k], "--"); k++) {
+                const char *t = a.w[k];
+                if (t[0] != '-') continue;
+                if (t[1] == '-') {
+                    gone |= wl_long(t, strlen(t), "--delete");
+                    force |= wl_long(t, strlen(t), "--force") && strlen(t) > 4;
+                    continue;
+                }
+                if (strchr(t, 'D')) return "git branch -D";
+                gone |= strchr(t, 'd') != NULL;
+                force |= strchr(t, 'f') != NULL;
+            }
+            return gone && force ? "git branch -D" : NULL;
+        }
+        if (di_eq(a.w[i], "stash")) {
+            for (i++; i < a.n && a.w[i][0] == '-'; i++) {}
+            if (i < a.n && di_eq(a.w[i], "drop")) return "git stash drop";
+            if (i < a.n && di_eq(a.w[i], "clear")) return "git stash clear";
+        }
+        return NULL;
+    }
+    int gh = di_eq(verb, "gh");
+    if (!gh && !di_eq(verb, "p4")) return NULL;
+    static const char *const gh_valued[] = { "-R", "--repo", "--hostname", NULL };
+    static const char *const p4_valued[] = {
+        "-b", "-c", "-C", "-d", "-H", "-l", "-L", "-p", "-P", "-Q", "-r", "-u", "-v", "-x", "-z", "-Z", NULL };
+    const char *word[2] = { "", "" };
+    for (size_t i = 0, n = 0; i < a.n && n < 2; i++) {
+        if (a.w[i][0] != '-') word[n++] = a.w[i];
+        else if (dg_in(a.w[i], gh ? gh_valued : p4_valued)) i++;
+    }
+    if (gh) {
+        if (di_eq_ci(word[0], "pr") && di_eq_ci(word[1], "merge")) return "gh pr merge";
+        return di_eq_ci(word[0], "release") && di_eq_ci(word[1], "create") ? "gh release create" : NULL;
+    }
+    return di_eq_ci(word[0], "submit") ? "p4 submit" : di_eq_ci(word[0], "shelve") ? "p4 shelve" : NULL;
+}
+
+/* The name of the form `git <a>` is, or NULL. */
+static const char *wl_git(const char *verb, pr_words_t a) {
+    if (!di_eq(verb, "git")) return NULL;
+    size_t i = wl_git_sub(a);
     if (i >= a.n) return NULL;
     const char *sub = a.w[i];
     pr_words_t rest = { a.w + i + 1, a.n - i - 1 };
@@ -6709,8 +7220,12 @@ static const char *wl_git(pr_words_t a) {
     return NULL;
 }
 
+typedef const char *(*wl_form_fn)(const char *verb, pr_words_t args);
+static const char *const cl_skipped[] = { ")", "(", "until", "coproc", "function", NULL };
+static const char *const cl_runs_text[] = { "ssh", "su", "trap", "watch", "script", NULL };
+
 /* `commands` and `form_of`: the first form found ends the walk. */
-static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, const char **form) {
+static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, wl_form_fn form_of, const char **form) {
     if (strlen(cmd) > PR_MAX_COMMAND) return;
     char *text = pr_dup(x, cmd, strlen(cmd));
     if (!text) return;
@@ -6719,19 +7234,70 @@ static void wl_walk(pr_ctx_t *x, const char *cmd, int ps, int depth, const char 
     if (depth < 4) {
         pr_words_t inner = { NULL, 0 };
         wl_substituted(x, text, ps, &inner);
-        for (size_t i = 0; i < inner.n && !*form && !x->failed; i++) wl_walk(x, inner.w[i], ps, depth + 1, form);
+        for (size_t i = 0; i < inner.n && !*form && !x->failed; i++) wl_walk(x, inner.w[i], ps, depth + 1, form_of, form);
     }
     pr_words_t *segs = NULL;
     size_t ns = 0;
     if (!pr_segments(x, text, 1, &segs, &ns)) pr_segments(x, text, 0, &segs, &ns);
     for (size_t s = 0; s < ns && !*form && !x->failed; s++) {
-        pr_words_t args = { NULL, 0 };
-        const char *verb = pr_verb(x, segs[s], &args);
+        pr_words_t args = { NULL, 0 }, seg = segs[s];
+        /* Not for the work-loss forms: their twin in Python reads no further than this. */
+        const pr_words_t *last = s ? &segs[s - 1] : NULL;
+        const char *cut = form_of == cl_form && last && last->n ? last->w[last->n - 1] : "";
+        /* `2>&1 git push`: the reader ends a segment at the `&`. */
+        if (*cut && cut[strlen(cut) - 1] == '>' && seg.n && strspn(seg.w[0], "0123456789-") == strlen(seg.w[0])) { seg.w++; seg.n--; }
+        while (form_of == cl_form && seg.n) {
+            const char *r = seg.w[0] + strspn(seg.w[0], "0123456789&");
+            size_t skip = dg_in(seg.w[0], cl_skipped) || *r == '<' || *r == '>';
+            if (!skip) break;
+            if (di_eq(seg.w[0], "function") && seg.n > 1) skip = 2;
+            if ((*r == '<' || *r == '>') && r[strspn(r, "<>&|")] == '\0' && seg.n > 1) skip = 2;
+            seg.w += skip;
+            seg.n -= skip;
+        }
+        const char *verb = pr_verb(x, seg, &args);
         int host = dg_in(verb, pr_ps_hosts);
         const char *nested = depth < 4 && (host || dg_in(verb, pr_shells)) ? pr_nested(x, verb, args) : NULL;
-        if (nested) wl_walk(x, nested, host, depth + 1, form);
-        if (!*form && di_eq(verb, "git")) *form = wl_git(args);
+        if (nested) wl_walk(x, nested, host, depth + 1, form_of, form);
+        if (!*form) *form = form_of(verb, args);
+        if (form_of != cl_form || nested || depth >= 4) continue;
+        /* Texts that this program, or a shell fed by a pipe, runs. */
+        int shell = host || dg_in(verb, pr_shells);
+        for (int of = 0; of < 2 && (shell || (!of && dg_in(verb, cl_runs_text))); of++) {
+            const pr_words_t *from = of ? last : &args;
+            for (size_t i = 0; from && i < from->n && !*form && !x->failed; i++)
+                if (strpbrk(from->w[i], " \t\n")) wl_walk(x, from->w[i], host, depth + 1, form_of, form);
+        }
+        for (size_t i = 0; di_eq(verb, "find") && i < args.n && !*form; i++) {
+            if (!pr_starts(args.w[i], "-exec") && !pr_starts(args.w[i], "-ok")) continue;
+            pr_words_t rest = { args.w + i + 1, args.n - i - 1 }, own = { NULL, 0 };
+            const char *run = pr_verb(x, rest, &own);
+            *form = form_of(run, own);
+        }
     }
+}
+
+/* For a command that is too long to read: whether it names a program and a verb of the closed list at all. */
+static int cl_names_a_form(const char *cmd, size_t len) {
+    for (size_t s = 0; s < DI_SHAPES_COUNT; s++) {
+        const door_irreversible_shape_t *row = &door_irreversible_command_shapes[s];
+        const char *sub = di_eq(row->sub, "-D") ? "-d" : row->sub;
+        if (dg_has(cmd, len, row->tool) && dg_has(cmd, len, row->verb) && dg_has(cmd, len, sub)) return 1;
+    }
+    return 0;
+}
+
+static int cl_command_is_irreversible(const char *cmd, size_t len, int ps) {
+    if (!(dg_has(cmd, len, "git") || dg_has(cmd, len, "gh") || dg_has(cmd, len, "p4") || dg_has(cmd, len, "push"))) return 0;
+    if (len > PR_MAX_COMMAND || memchr(cmd, '\0', len)) return cl_names_a_form(cmd, len);
+    const char *name = NULL;
+    pr_ctx_t x;
+    memset(&x, 0, sizeof x);
+    char *copy = pr_dup(&x, cmd, len);
+    if (copy) wl_walk(&x, copy, ps, 0, cl_form, &name);
+    int unread = x.failed;
+    pr_release(&x, NULL, 0);
+    return name != NULL || (unread && cl_names_a_form(cmd, len));
 }
 
 typedef struct {
@@ -6791,12 +7357,13 @@ static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, cons
         pr_ctx_t x;
         memset(&x, 0, sizeof x);
         char *copy = pr_dup(&x, cmd, len);
-        if (copy) wl_walk(&x, copy, ps, 0, &name);
+        if (copy) wl_walk(&x, copy, ps, 0, wl_git, &name);
         if (x.failed) name = NULL;
         pr_release(&x, NULL, 0);
     }
     if (name) {
         if (form && cap) snprintf(form, cap, "%s", name);
+        if (why == DOOR_NO_VERDICT_PROGRAM_LOST) return 2;
         int off = di_eq(name, "git clean -f")
                       ? dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_CLEAN")
                       : dg_override_set(env_s, env_e, "COORDINATOR_OVERRIDE_GIT_REVERT") ||
@@ -6806,6 +7373,7 @@ static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, cons
             return 1;
         }
     }
+    if (why == DOOR_NO_VERDICT_PROGRAM_LOST) return 0;
     char target[320];
     if (!pr_protected(cmd, len, cwd, target, sizeof target, PR_ASK_UNJUDGED)) return name ? 2 : 0;
     int off = dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_RM");
@@ -6819,7 +7387,12 @@ static int wl_judge(const char *cmd, size_t len, int ps, const char *env_s, cons
 }
 
 /* Which rows `dg_payload_verdict` asks. */
-enum { DG_ALL = 0, DG_JUDGES = 1, DG_WORK_LOSS = 2 };
+enum { DG_ALL = 0, DG_JUDGES = 1, DG_WORK_LOSS = 2, DG_UNVERIFIED = 3 };
+
+static int dg_any(const char *s, size_t n, const char *set) {
+    for (size_t i = 0; i < n; i++) if (s[i] && strchr(set, s[i])) return 1;
+    return 0;
+}
 
 static int dg_payload_verdict(const char *payload, size_t plen, char *reason, size_t rcap, int which, int why,
                               char *form, size_t cap) {
@@ -6875,6 +7448,19 @@ static int dg_payload_verdict(const char *payload, size_t plen, char *reason, si
         }
     }
     if (!buf_append(&cwd, "", 1)) goto out;
+    if (which == DG_UNVERIFIED) {
+        char text[DOOR_WORK_LOSS_TEXT];
+        if (cmd.len > PR_MAX_COMMAND && (dg_has(cmd.data, cmd.len, "rm -") || dg_has(cmd.data, cmd.len, "remove-item") ||
+                                         dg_has(cmd.data, cmd.len, "rmdir /") || dg_has(cmd.data, cmd.len, "rd /"))) {
+            if (reason && rcap) snprintf(reason, rcap, "%s", DOOR_DELETE_TOO_LONG);
+            r = dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_RM") ? 2 : 1;
+            goto out;
+        }
+        if (cmd.len && dg_any(cmd.data, cmd.len, "$`%|</\\~:") &&
+            pr_protected(cmd.data, cmd.len, cwd.data, reason ? reason : text, reason ? rcap : sizeof text, PR_ASK_NO_JUDGE))
+            r = dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_RM") ? 2 : 1;
+        goto out;
+    }
     if (which == DG_WORK_LOSS) {
         if (event.len && cmd.len) r = wl_judge(cmd.data, cmd.len, ps, env_s, env_e, cwd.data, why, form, cap, reason, rcap);
         goto out;
@@ -6914,8 +7500,33 @@ int door_work_loss_without_verdict(const char *payload, size_t plen, int why, ch
     return dg_payload_verdict(payload, plen, text, tcap, DG_WORK_LOSS, why, form, cap);
 }
 
-int door_reply_ran_out_of_time(const char *out, size_t len) {
-    return out && dg_has(out, len, "coordinator: guard did not finish in time");
+int door_unverified_delete(const char *payload, size_t plen, char *text, size_t tcap) {
+    return dg_payload_verdict(payload, plen, text, tcap, DG_UNVERIFIED, 0, NULL, 0);
+}
+
+int door_cold_reply_unjudged(const buf_t *out) {
+    if (!out || !out->len || (!dg_has(out->data, out->len, "systemMessage") &&
+                              !dg_has(out->data, out->len, "\\u"))) return 0;
+    merge_value_t *answer = merge_object(out);
+    if (!answer) return 0;
+    merge_value_t *message = merge_get(answer, "systemMessage");
+    int why = 0;
+    if (message && message->kind == '"' && !merge_blocks(answer)) {
+        static const struct { const char *prefix; int why; } notices[] = {
+            {"coordinator: guard did not finish in time", DOOR_NO_VERDICT_LATE},
+            {"coordinator: guard did not run", DOOR_NO_VERDICT_PROGRAM_LOST},
+            {"coordinator: the shell guards crashed", DOOR_NO_VERDICT_PROGRAM_LOST},
+        };
+        for (size_t i = 0; i < sizeof notices / sizeof notices[0]; ++i) {
+            size_t n = strlen(notices[i].prefix);
+            if (message->text.len >= n && !memcmp(message->text.data, notices[i].prefix, n)) {
+                why = notices[i].why;
+                break;
+            }
+        }
+    }
+    merge_free(answer);
+    return why;
 }
 
 int door_error_no_verdict(long code, const char *detail) {
@@ -7668,12 +8279,15 @@ static int wa_row_could_apply(const door_leg_rule_t *row, const wa_payload_t *p,
  * publishes byte for byte, so a name holding a private repo name is written as a `*` glob. */
 static const char door_retired_hook_ops[] =
     "hooks.em_submit_injection|hooks.guard_doctrine_surface_bash_write|"
-    "hooks.guard_em_prefire_survey|hooks.guard_kira_verdict_routed|"
-    "hooks.guard_review_integrator_sidecar_intake|hooks.nudge_em_code_dispatch|"
-    "hooks.nudge_em_turn_budget|hooks.nudge_harness_directive_dispatch|"
-    "hooks.nudge_improvement_queue_write|hooks.nudge_unrouted_sizing|"
-    "hooks.nudge_windows_subprocess_popup|hooks.repin_cloud_engine_root|hooks.session_heartbeat|"
-    "hooks.session_start_register_*_root|hooks.stop_em_report_altitude";
+    "hooks.guard_em_prefire_survey|"
+    "hooks.guard_host_subagent_bash_ban|hooks.guard_host_subagent_bash_spawn_shapes|"
+    "hooks.guard_kira_verdict_routed|hooks.guard_manufactured_blocker|"
+    "hooks.guard_python_syntax_on_write|hooks.guard_repo_setup_claude_home_refusal|"
+    "hooks.guard_review_integrator_sidecar_intake|"
+    "hooks.guard_terminal_review|hooks.nudge_em_code_dispatch|hooks.nudge_em_turn_budget|"
+    "hooks.nudge_harness_directive_dispatch|hooks.nudge_improvement_queue_write|"
+    "hooks.nudge_unrouted_sizing|hooks.nudge_windows_subprocess_popup|hooks.repin_cloud_engine_root|"
+    "hooks.session_heartbeat|hooks.session_start_register_*_root|hooks.stop_em_report_altitude";
 static const char door_retired_beside_submit[] = "hooks.em_submit_injection";
 static const char door_retired_legs[] = "em-presubmit-advisory|guard-corpus-first";
 
@@ -8028,7 +8642,7 @@ int door_payload_is_irreversible(const char *payload, size_t plen) {
     return door_payload_irreversible_command(payload, plen, NULL, 0);
 }
 
-int door_payload_irreversible_command(const char *payload, size_t plen, char *dst, size_t cap) {
+static int di_payload(const char *payload, size_t plen, char *dst, size_t cap, int *allowed) {
     if (dst && cap) dst[0] = '\0';
     if (!payload) return 0;
     cursor_t c = { payload, payload + plen };
@@ -8042,7 +8656,7 @@ int door_payload_irreversible_command(const char *payload, size_t plen, char *ds
         free(key.data); free(tool.data); free(event.data); free(cmd.data);
         return 0;
     }
-    const char *ti_s = NULL, *ti_e = NULL, *vs, *ve;
+    const char *ti_s = NULL, *ti_e = NULL, *env_s = NULL, *env_e = NULL, *vs, *ve;
     int pr;
     while ((pr = pc_obj_next(&c, &key, &vs, &ve)) == 1) {
         cursor_t sub = { vs, ve };
@@ -8052,6 +8666,9 @@ int door_payload_irreversible_command(const char *payload, size_t plen, char *ds
         } else if (pc_key_is(&key, "hook_event_name") && *vs == '"') {
             event.len = 0;
             if (!parse_json_string(&sub, &event)) goto out;
+        } else if (pc_key_is(&key, "env") && *vs == '{') {
+            env_s = vs;
+            env_e = ve;
         } else if (pc_key_is(&key, "tool_input")) {
             ti_s = vs;
             ti_e = ve;
@@ -8067,7 +8684,8 @@ int door_payload_irreversible_command(const char *payload, size_t plen, char *ds
                 if (*vs != '"') goto out;
                 cmd.len = 0;
                 if (!parse_json_string(&sub, &cmd)) goto out;
-                r = di_command_is_irreversible(cmd.data, cmd.len);
+                r = di_command_is_irreversible(cmd.data, cmd.len, pc_key_is(&tool, "PowerShell"));
+                if (r && allowed) *allowed = dg_override_set(env_s, env_e, "COORDINATOR_ALLOW_UNJUDGED");
                 if (r && dst && cap) {
                     size_t keep = cmd.len < cap ? cmd.len : cap - 1;
                     for (size_t k = 0; k < keep; k++) {
@@ -8086,6 +8704,49 @@ out:
     return r;
 }
 
+int door_payload_irreversible_command(const char *payload, size_t plen, char *dst, size_t cap) {
+    return di_payload(payload, plen, dst, cap, NULL);
+}
+
+/* DR-402 and DR-468: only the fixed list protects against unrecoverable loss here.
+ * An uninstalled engine has no broken guard to repair. */
+int door_cold_guard_action(const char *op, const char *payload, size_t len, int named, int late, int reached,
+                           const char *cause, char *message, size_t cap) {
+    if (!payload || !door_hook_call_reverdicts_cold(op, payload, len)) return DOOR_COLD_OTHER;
+    char command[240];
+    int allowed = 0;
+    if (named && di_payload(payload, len, command, sizeof command, &allowed)) {
+        if (late) return DOOR_COLD_LATE;
+        if (allowed) {
+            snprintf(message, cap, "COORDINATOR_ALLOW_UNJUDGED used, %s", cause);
+            return DOOR_COLD_WARN;
+        }
+        snprintf(message, cap, "DENIED: %s (%s). See state/door-fail-open.log in the settings home. "
+                 "Reinstall the engine. If the repair fails, ask the Group EM.", command, cause);
+        return DOOR_COLD_DENY;
+    }
+    char form[32];
+    if (!reached && door_work_loss_without_verdict(payload, len, DOOR_NO_VERDICT_PROGRAM_LOST,
+                                                    form, sizeof form, NULL, 0)) {
+        snprintf(message, cap, DOOR_UNCHECKED_GIT "%s: %s", form, cause);
+        return DOOR_COLD_WARN;
+    }
+    return DOOR_COLD_OTHER;
+}
+
+/* external-constraint: PowerShell takes a quoted path for a text, not a command, and Bash reads a backslash as an escape. */
+void door_name_repair(char *message, size_t cap, const char *engine, const char *program) {
+    static const char plain[] = "Reinstall the engine.";
+    char *at = strstr(message, plain), after[160], root[1024];
+    const char *q = strchr(engine, ' ') ? "\"" : "";
+    if (!at) return;
+    snprintf(after, sizeof after, "%s", at + sizeof plain - 1);
+    if (snprintf(root, sizeof root, "%s", engine) >= (int)sizeof root) return;
+    for (char *p = root; *p && engine[0] != '/'; p++) if (*p == '\\') *p = '/';
+    snprintf(at, cap - (size_t)(at - message), "Repair: `%s%s/coordinator_core/native/" DOOR_NATIVE_TARGET "/%s%s engine-roll "
+             "--repair %s%s%s`.%s", q, root, program, q, q, root, q, after);
+}
+
 int door_hook_op_is_submit(const char *op) {
     return op && (strcmp(op, DOOR_HOOK_OP_SUBMIT_ASK) == 0 ||
                   strcmp(op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0);
@@ -8100,6 +8761,21 @@ int door_hook_read_plan(const char *op, int peer_open, int engine_alive) {
     if (first >= DOOR_HOOK_LIVE_READ_MS) return 0;
     if (!peer_open || !engine_alive) return 0;
     return DOOR_HOOK_LIVE_READ_MS - first;
+}
+
+int door_server_signs(const char *crumb, size_t len, unsigned long pid) {
+    char own[40];
+    snprintf(own, sizeof own, "\"pid\": %lu,", pid);
+    return pid != 0 && door_holds(crumb, len, own) && door_holds(crumb, len, "\"signs\": true");
+}
+
+int door_hook_sign_ms(const char *op, const char *payload, size_t plen, int submission_kind) {
+    if (!op || !payload || submission_kind || door_hook_op_is_submit(op)) return 0;
+    return door_hook_call_is_only_judged(op, payload, plen) ? DOOR_HOOK_SIGN_DROP_MS : DOOR_HOOK_SIGN_KEEP_MS;
+}
+
+const char *door_hook_sign_member(int sign_ms) {
+    return sign_ms == 0 ? "" : sign_ms == DOOR_HOOK_SIGN_DROP_MS ? ",\"_sign\":\"drop\"" : ",\"_sign\":\"keep\"";
 }
 
 void door_irreversible_unchecked_reason(char *dst, size_t cap, const char *detail, const char *command) {

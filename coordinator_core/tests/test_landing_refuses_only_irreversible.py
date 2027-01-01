@@ -13,7 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import hunk_provenance, landing_integrity, landing_targeted_tests
+from coordinator_core.ops.dispatch_emit import (
+    hunk_provenance, landing_integrity, landing_targeted_tests, selected_rows_contract,
+)
 from coordinator_core.ops.dispatch_emit.landing_refusal_kinds import (
     LANDING_REFUSAL_KINDS,
     PROVENANCE_KINDS,
@@ -126,6 +128,9 @@ _UNTABLED_NON_REFUSING = frozenset({
     landing_targeted_tests.ZERO_FAIL_UNATTRIBUTED,
     landing_targeted_tests.INVARIANT_UNMEASURED,
     landing_targeted_tests.RETEST_ABANDONED,
+    landing_targeted_tests.LEG_TIMED_OUT,
+    landing_targeted_tests.VERDICT_DISAGREEMENT,
+    selected_rows_contract.REFUSED_OUTSIDE_SELECTED_ROWS,
     hunk_provenance.FOREIGN_HUNK_UNPRODUCED,
     # emit.py's plan-lint findings: raised at emit time, never on a landing path.
     "absent-edit-target",

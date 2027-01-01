@@ -313,6 +313,58 @@ def test_point2_no_entry_point_at_all(tmp_path, capsys):
     assert "standalone_setup_script.entry_point_contract is missing" in err
 
 
+def _manifest_with_setup_command(block: object) -> dict:
+    manifest = _compliant_manifest()
+    del manifest["programmatic_entry_point"]
+    manifest["standalone_setup_command"] = block
+    return manifest
+
+
+def test_point2_setup_command_with_a_flag_is_a_witness(tmp_path, capsys):
+    manifest = _manifest_with_setup_command(
+        {
+            "posix": ["agent-klabauter", "install"],
+            "windows": ["agent-klabauter.exe", "install"],
+            "entry_point_contract": {"check_only_flag": "--check"},
+        }
+    )
+    path = _write_manifest(tmp_path, manifest)
+    rc = main(["--manifest-path", str(path)])
+    assert rc == 0, capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv", [[], [""], ["agent-klabauter", 1], "agent-klabauter install", None],
+    ids=["empty", "empty-string", "not-text", "a-string", "null"],
+)
+def test_point2_setup_command_leg_that_is_no_argument_list_fails(tmp_path, capsys, argv):
+    manifest = _manifest_with_setup_command(
+        {"posix": argv, "entry_point_contract": {"check_only_flag": "--check"}}
+    )
+    path = _write_manifest(tmp_path, manifest)
+    rc = main(["--manifest-path", str(path)])
+    assert rc == 1
+    assert "standalone_setup_command.posix is declared as" in capsys.readouterr().err
+
+
+def test_point2_setup_command_without_a_platform_fails(tmp_path, capsys):
+    manifest = _manifest_with_setup_command({"entry_point_contract": {"check_only_flag": "--check"}})
+    path = _write_manifest(tmp_path, manifest)
+    rc = main(["--manifest-path", str(path)])
+    assert rc == 1
+    assert "declares no posix or windows argument list" in capsys.readouterr().err
+
+
+def test_point2_setup_command_without_a_flag_fails(tmp_path, capsys):
+    manifest = _manifest_with_setup_command(
+        {"posix": ["agent-klabauter", "install"], "entry_point_contract": {"non_interactive_flag": None}}
+    )
+    path = _write_manifest(tmp_path, manifest)
+    rc = main(["--manifest-path", str(path)])
+    assert rc == 1
+    assert "declares neither non_interactive_flag nor check_only_flag" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # Point 3
 # ---------------------------------------------------------------------------

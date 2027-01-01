@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as gcommit
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import CommitRefused
 from pathlib import Path
 
@@ -33,7 +34,7 @@ title: p
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), capture_output=True, check=True, **_NOWIN)
+    git_setup.run(["git", *args], cwd=str(repo), capture_output=True, check=True, **_NOWIN)
 
 
 @pytest.fixture
@@ -208,7 +209,7 @@ def test_a_leading_id_subject_is_not_a_checkpoint_refusal(repo) -> None:
 
 
 def _out(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **_NOWIN
     ).stdout.strip()
 

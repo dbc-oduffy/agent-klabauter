@@ -6,11 +6,12 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import review_reverify as rr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.reverify_scope import existing_at_head, select_for_paths
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ipc import get_op_handler
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import verify_fix_files_changed as mod
 from pathlib import Path
 
@@ -17,7 +18,7 @@ pytestmark = [
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(repo),
         check=True,

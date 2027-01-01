@@ -18,8 +18,9 @@ GENERATES: list = []
 
 @register_op("hooks.session_start_codex_windowsapps_heal")
 def _handler(params: dict, repo_root=None) -> dict:
+    payload = payload_of(params)
     try:
-        env = payload_of(params).get("env")
+        env = payload.get("env")
         codex_home = env.get("CODEX_HOME") if isinstance(env, dict) else None
         if codex_home:
             heal(env={**os.environ, "CODEX_HOME": str(codex_home)})

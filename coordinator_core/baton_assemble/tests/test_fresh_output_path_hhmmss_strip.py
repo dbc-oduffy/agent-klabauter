@@ -30,7 +30,7 @@ def test_hhmmss_disambiguated_stem_gets_exactly_one_date_prefix() -> None:
     artifact_path = "state/handoffs/2026-08-20_155409_retire-host-resource-watchdog.md"
     result = _compute_fresh_output_path(artifact_path)
     today = _today()
-    expected = f"state/handoffs/{today}-retire-host-resource-watchdog.md"
+    expected = f"state/handoffs/{today[:7]}/{today}-retire-host-resource-watchdog.md"
     assert result == expected, result
     assert result.count(today) == 1, result
 
@@ -39,5 +39,5 @@ def test_plain_hyphen_dated_stem_still_strips_once() -> None:
     artifact_path = "docs/plans/2026-07-26-priority-ledger.md"
     result = _compute_fresh_output_path(artifact_path)
     today = _today()
-    expected = f"state/handoffs/{today}-priority-ledger.md"
+    expected = f"state/handoffs/{today[:7]}/{today}-priority-ledger.md"
     assert result == expected, result

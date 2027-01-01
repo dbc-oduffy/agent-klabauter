@@ -117,16 +117,18 @@ def test_same_tree_short_circuit_returns_canonical_module_not_a_synthetic_copy(m
         pytest.skip("coordinator_core is not ambiently importable with a real __file__ in this env")
     canonical_root = str(Path(canonical.__file__).resolve().parents[1])
 
+    import coordinator_core.engine_root as canonical_gate
+
     monkeypatch.delenv("COORDINATOR_PYTEST_ALLOW_UNSTAMPED_DISPATCH", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", canonical_root)
-    _mod._resolve_agent_klabauter_root()
+    monkeypatch.setattr(
+        canonical_gate, "coordinator_engine_root_with_class", lambda: ("canonical-answer", "published")
+    )
+    assert _mod._resolve_agent_klabauter_root() == "canonical-answer"
 
     synthetic = [name for name in sys.modules if name.startswith("_cc_engine_root_")]
     assert not synthetic, (
         f"same-tree candidate took the foreign-candidate load path, creating "
         f"synthetic module(s) {synthetic!r} instead of using the short-circuit"
     )
-    assert "coordinator_core.engine_root" in sys.modules, (
-        "expected the ordinary import to populate the canonical "
-        "coordinator_core.engine_root module entry"
-    )
+    assert sys.modules.get("coordinator_core.engine_root") is canonical_gate

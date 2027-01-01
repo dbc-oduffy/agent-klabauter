@@ -40,7 +40,7 @@ Negative spec:
 
     - TWO SPAWNS AT MOST PER 8000 PATH CHARS (`rev-parse`, then one
       `git log --first-parent --raw`): measured on 21 paths over 1000
-      commits (example-retrieval-repo): the git spawns 15.6-31ms process time, 2 spawns,
+      commits (project-rag): the git spawns 15.6-31ms process time, 2 spawns,
       0 object reads; the in-process walk with targeted single-entry tree
       lookups (`_tree_lookup`) 1156-1172ms process time, 3717 object reads,
       down from 1.6s with full tree parses. The spawn path wins on both axes
@@ -249,6 +249,36 @@ def _blob_at_commit(common_dir: Path, commit_sha: str, path: str):
     if entry is ABSENT:
         return ABSENT
     return entry[1]
+
+
+def batch_read_objects(common_dir: Path, names: "List[str]") -> "Dict[str, Tuple[str, str, bytes]]":
+    """Objects git can name, from one ``cat-file --batch``: ``{name: (oid, type, payload)}``.
+
+    A name is an oid or ``<commit>:<path>``. A name git answers ``missing`` (or a failed spawn)
+    is left out, so the caller cannot tell it from unreadable and must treat it as such.
+    """
+    wanted = [n for n in dict.fromkeys(names) if "\n" not in n]
+    if not wanted:
+        return {}
+    r = run_git(
+        ["--git-dir", str(common_dir), "cat-file", "--batch"],
+        input="".join(f"{n}\n" for n in wanted).encode("utf-8", "surrogateescape"),
+    )
+    if not r.ok:
+        return {}
+    data, pos, out = r.stdout_bytes, 0, {}
+    for name in wanted:
+        eol = data.find(b"\n", pos)
+        if eol < 0:
+            break
+        header = data[pos:eol].split()
+        pos = eol + 1
+        if len(header) != 3 or not header[2].isdigit():
+            continue
+        size = int(header[2])
+        out[name] = (header[0].decode("ascii"), header[1].decode("ascii"), data[pos : pos + size])
+        pos += size + 1
+    return out
 
 
 def _first_parent_ancestors(

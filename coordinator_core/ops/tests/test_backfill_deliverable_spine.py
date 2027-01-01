@@ -42,6 +42,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.locked_write import LockTimeout
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.backfill_deliverable_spine import (
     classify_artifact,
     enumerate_corpus,
@@ -70,7 +71,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,

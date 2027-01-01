@@ -159,17 +159,16 @@ def _commit_log(commit_range: str) -> str:
 _SHIP_VERDICT_PREFIX = "**Ship verdict:**"
 _PR_BODY_SECTIONS: tuple[tuple[str, str, str | None], ...] = (
     ("Summary", "summary",
-     "<!-- 1–3 bullets: what changed, and why it was needed. -->"),
+     "_Replace with one to three bullets on what changed and why._"),
     ("Release notes", "release_notes",
-     "<!-- Group by impact: Added / Changed / Fixed / Deps / Internal. Omit empty groups. -->"),
+     "_Group by impact. Omit empty groups._"),
     ("Verification", "verification",
-     "<!-- What you actually ran and what it returned. Name the tests covering this change's surface,\n"
-     "and say plainly what you did not run. -->"),
+     "_Record the checks you ran, their results, and any checks you skipped._"),
     ("Risk and rollback", "risk",
-     "<!-- What could break and where, and how to back it out. \"Low — docs only\" is a real answer. -->"),
+     "_Describe what could break and how to roll back._"),
     ("Demo path", "demo_path", None),
     ("Links", "links",
-     "<!-- Plan, sizing, handoff, memo, issue. `Closes #N` closes the issue on merge. -->"),
+     "_Link the relevant plan, sizing, handoff, memo, or issue. Use `Closes #N` when appropriate._"),
 )
 
 

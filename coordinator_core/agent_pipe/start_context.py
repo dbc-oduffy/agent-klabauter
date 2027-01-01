@@ -69,9 +69,11 @@ _MUSE_BASE = ("--disable-web-tools", "--no-foreign-personal-context")
 #: Not a measured start-context saving: keeps a stage worker's run out of the operator's muse session log.
 MUSE_ISOLATION = ("--no-session-log",)
 
-_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", "re:^project_rag.*")
+#: `index_builder` stays disabled.
+_VIBE_RAG_TOOLS = ("re:^project_rag.*", "re:^this_repo.*", "re:^reference_library.*")
+_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", *_VIBE_RAG_TOOLS)
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))
-_VIBE_READ_TOOLS = ("read_file", "re:^project_rag.*")
+_VIBE_READ_TOOLS = ("read_file", *_VIBE_RAG_TOOLS)
 _VIBE_READ = tuple(tok for tool in _VIBE_READ_TOOLS for tok in ("--enabled-tools", tool))
 #: A relay child (op-relay, git-commit-agent) runs one `coordinator-invoke` and reads its
 #: staged prompt pointer (ask_staged_prompts): without read_file the pointer is denied by
@@ -181,13 +183,13 @@ def depth_reduction_env(family: str, profile: str, tier: int) -> tuple[tuple[str
     return _DEPTH_ENV.get(_depth_key(family, profile, tier), ())
 
 
-def agy_omits_mcp(profile: str, *, has_example_retrieval_repo: bool) -> bool:
+def agy_omits_mcp(profile: str, *, has_project_rag: bool) -> bool:
     """Whether an Agy worker's lean scratch HOME omits `mcp_config.json` for `profile` and repo `.project-rag` presence.
 
     Pure lookup, zero IO/spawn; validates `profile` via `_key("agy", profile)` and raises `ValueError` on unknown profile.
     """
     _, canonical_profile = _key("agy", profile)
-    return canonical_profile == "relay" or not has_example_retrieval_repo
+    return canonical_profile == "relay" or not has_project_rag
 
 
 def vibe_omits_mcp(profile: str, *, withheld: bool = False) -> bool:

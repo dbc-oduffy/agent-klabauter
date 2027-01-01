@@ -1,4 +1,4 @@
-"""`dispatch.stage_rag_gate`: did the workers of one run's stage use example-retrieval-repo.
+"""`dispatch.stage_rag_gate`: did the workers of one run's stage use project-rag.
 
 Reads every non-relay agent transcript of the Workflow run whose agent heads name `run_id`
 (no subprocess, one pass per transcript) and returns `rag_use.stage_rag_verdict`. A verdict is a
@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.rag_servers import STRUCTURAL_CALLS, split_registered_tool
 
 OP_NAME = "dispatch.stage_rag_gate"
 _HEAD_BYTES = 65536
@@ -24,8 +25,6 @@ _RELAY_AGENT_TYPE = "coordinator:op-relay"
 _CLOSE_LABEL = "research-close"
 HALT_UE_PHASE_RETRIEVAL_MISSING = rag_use.HALT_UE_PHASE_RETRIEVAL_MISSING
 _STAGE_PHASE = {"sizing": "sizing", "plan": "planning", "review": "review"}
-_STRUCTURAL_TOOLS = frozenset(
-    f"mcp__project-rag__{n}" for n in ("project_code_outline", "project_symbol", "project_referencers", "project_trace"))
 _CODEX_WORKER_TYPE = "research-scout"  # a rollout with no recorded agent role is judged as a gated worker
 _HEALTH_UNJUDGED = ("health_unreadable", "health_unknown_repo")
 
@@ -179,7 +178,7 @@ def excused_rows(rows: list[dict], roles: dict, halted_ids: set, segment_of: dic
 
     A gated row in `halted_ids` is `halted_segment` (checked first). A silent gated scout stage row
     is `rescout` when its subject and segment hold at least one `rescout` row and every such row
-    made example-retrieval-repo calls. A row with unknown calls (None) is never excused.
+    made project-rag calls. A row with unknown calls (None) is never excused.
     """
     live = [r for r in rows if isinstance(r, dict) and r.get("rag_calls") is not None
             and r.get("agent_id") and rag_use.is_gated(r.get("agent_type"), roles)]
@@ -369,7 +368,7 @@ def _session_note(session_id: str, store: dict) -> str:
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """Per-agent example-retrieval-repo verdict for the workers of run `run_id`, armed by `rag_use.rag_tier`.
+    """Per-agent project-rag verdict for the workers of run `run_id`, armed by `rag_use.rag_tier`.
 
     Params: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session),
     optional ``labels`` (only those agent labels count), ``plugin_root`` (gated-roles file home;
@@ -385,8 +384,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     Tier none is ``not_applicable``; tier rag or ue arms the gate even when the repo is stale or
     unserved. Returns ``{verdict: not_applicable|ok|degraded|rag_not_used|transcript_unreadable,
     tier, rag_calls, per_worker, roles_source, halted_by?, reason?}``; ``verdict`` is rag_not_used
-    when any gated agent made zero calls (a flag: unused or under-cadence example-retrieval-repo never halts), and
-    ``halted_by`` (from `rag_use.agent_rag_halt`) is set only for example_retrieval_repo_not_serving or
+    when any gated agent made zero calls (a flag: unused or under-cadence project-rag never halts), and
+    ``halted_by`` (from `rag_use.agent_rag_halt`) is set only for project_rag_not_serving or
     ue_corpus_gap. Unknown (no session, run or transcript) is ``transcript_unreadable``,
     never zero, and never halts. A ``transcript_unreadable`` reply carries
     ``gate_evaluated: false`` (the gate did not run; never a content verdict). A caller
@@ -466,7 +465,7 @@ def _semantic_lane_down(root: str) -> bool:
 
 
 def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
-    """Count of structural example-retrieval-repo tool calls in the agent's transcript."""
+    """Count of structural code-index calls in the agent's transcript."""
     if not agent_id:
         return 0
     for wf in wf_dirs:
@@ -483,7 +482,8 @@ def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
                 except (ValueError, AttributeError):
                     continue
                 for block in content if isinstance(content, list) else []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in _STRUCTURAL_TOOLS:
+                    if (isinstance(block, dict) and block.get("type") == "tool_use"
+                            and split_registered_tool(block.get("name")) in STRUCTURAL_CALLS):
                         count += 1
         return count
     return 0

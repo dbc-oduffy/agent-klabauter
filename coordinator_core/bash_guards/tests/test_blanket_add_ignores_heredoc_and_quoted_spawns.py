@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import _dc_blanket_add, _dc_git_shared, dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cade
 def hazard_repo(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     (repo / "state").mkdir()
     monkeypatch.chdir(repo)
     monkeypatch.setattr(_dc_git_shared, "_is_hazard_repo", lambda root: True)

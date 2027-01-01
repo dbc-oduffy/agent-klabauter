@@ -31,6 +31,8 @@ NEGATIVE SPEC -- what this file must never be relaxed into asserting:
 from __future__ import annotations
 
 import os
+import subprocess
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
@@ -101,10 +103,40 @@ def test_a_leading_cd_prefix_still_loses_to_an_explicit_dash_c_for_amend(probe_c
     assert set(probe_cwds) == {named}
 
 
-def test_the_sequencer_probe_reads_the_payload_repo(probe_cwds):
-    _run("git add a.py && git commit -m x")
-    assert probe_cwds, "the sequencer probe never ran"
-    assert set(probe_cwds) == {PAYLOAD_CWD}
+def _linked(root: Path) -> Tuple[Path, Path]:
+    """A checkout whose `.git` is a file, as a linked tree or a submodule has it, and its own git dir."""
+    own = root / "main" / ".git" / "worktrees" / "tree"
+    own.mkdir(parents=True)
+    tree = root / "tree"
+    tree.mkdir()
+    (tree / ".git").write_text("gitdir: ../main/.git/worktrees/tree\n", encoding="utf-8")
+    return tree, own
+
+
+@pytest.mark.parametrize("state, verb", dc._dc_git_shared._BT_SEQUENCER_CONTINUE_VERBS)
+def test_the_sequencer_state_is_read_from_the_payload_repos_git_dir(tmp_path, monkeypatch, state, verb):
+    def _no_start(argv, *_a, **_k):
+        raise AssertionError("started %r" % (argv,))
+
+    monkeypatch.setattr(subprocess, "Popen", _no_start)
+
+    def _seen(cwd: Path, *dash_c: str) -> Optional[Tuple[str, str]]:
+        return dc._bt_git_sequencer_in_progress(["git", *dash_c, "commit", "-m", "x"], {"cwd": str(cwd)})
+
+    plain = tmp_path / "plain"
+    (plain / ".git").mkdir(parents=True)
+    (plain / "a" / "b").mkdir(parents=True)
+    tree, own = _linked(tmp_path)
+    folders = (plain, plain / "a" / "b", tree)
+    assert [_seen(f) for f in folders] == [None] * 3
+    (plain / ".git" / state).write_text("0" * 40 + "\n", encoding="utf-8")
+    assert [_seen(f) for f in folders] == [(state, verb), (state, verb), None]
+    (plain / ".git" / state).unlink()
+    (own / state).write_text("0" * 40 + "\n", encoding="utf-8")
+    assert [_seen(f) for f in folders] == [None, None, (state, verb)]
+    assert _seen(plain, "-C", str(tree)) == (state, verb)
+    assert _seen(tree, "-C", "gone") is None
+    assert _seen(tmp_path) is None
 
 
 def test_an_explicit_dash_c_still_wins_over_the_payload_cwd(probe_cwds):

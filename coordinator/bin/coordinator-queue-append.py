@@ -446,6 +446,42 @@ _SLUG_MAX_CHARS = 40
 _QUEUE_APPEND_OUTPUT_ROOT_ENV = "QUEUE_APPEND_OUTPUT_ROOT"
 
 
+def _lesson_temp_roots() -> "list[str | None]":
+    """Stdlib mirror of ``queue_append._lesson_temp_roots``: the legacy writer runs engine-less."""
+    roots = [tempfile.tempdir]
+    roots += [os.environ.get(n) for n in ("TMPDIR", "TEMP", "TMP")]
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        roots.append(os.path.join(local_app, "Temp"))
+    if os.name != "nt":
+        # ``/var/folders``: the macOS per-user temp tree, hidden when a test run repoints TMPDIR.
+        roots += ["/tmp", "/var/tmp", "/var/folders"]
+    if sys.platform.startswith("linux"):
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+        roots.append(os.path.join(cache, "coordinator"))
+    return roots
+
+
+def _refuse_live_lesson_write(target: str) -> None:
+    """Exit 1, touching nothing, when a test is running and ``target`` is under no temporary root."""
+    if not os.environ.get(cli_shared.UNDER_TEST_ENV):
+        return
+    real = os.path.normcase(os.path.realpath(target))
+    for root in _lesson_temp_roots():
+        if not root:
+            continue
+        root = os.path.normcase(os.path.realpath(root))
+        if real == root or real.startswith(root.rstrip(os.sep) + os.sep):
+            return
+    print(
+        f"error: coordinator-queue-append: refusing to write a lesson to {target!r} while a "
+        f"test is running -- it is not under a temporary root. Set "
+        f"{_QUEUE_APPEND_OUTPUT_ROOT_ENV} to an existing temporary directory.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
 class _AgentKlabauterUnresolvable(RuntimeError):
     """Raised when the engine root cannot be resolved via env var or machine-local registry.
 
@@ -2418,6 +2454,8 @@ def main(argv: "list[str] | None" = None) -> int:
                 file=sys.stderr,
             )
             return  # exits 0 via normal return from legacy_fn()
+        if schema_name == "lessons":
+            _refuse_live_lesson_write(out_path)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
         # Atomic write via temp+os.replace prevents partial-read

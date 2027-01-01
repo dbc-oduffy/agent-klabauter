@@ -113,7 +113,7 @@ _LOG_NAME_TEMPLATE = "goals-log.{machine}.jsonl"
 _GOAL_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 _PHANTOM_REPO_FK_MEMO = (
-    "cross-repo/inbox/2026-07-21-example-retrieval-repo-em-goals-repo-fk-coordinator-root-split-latent.md"
+    "cross-repo/inbox/2026-07-21-project-rag-em-goals-repo-fk-coordinator-root-split-latent.md"
 )
 
 _WINDOWS_DRIVE_ABSOLUTE_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -177,7 +177,7 @@ def _normalize_coordinator_root_path(crp: Optional[str], repo_root: Path) -> str
     ``_is_absolute_crp()`` (not bare ``os.path.isabs``) so MSYS/drive-letter forms on a
     Windows engine cannot bypass the rewrite (Finding 0).
 
-    Spec backlink: cross-repo/inbox/2026-07-21-example-retrieval-repo-em-goals-repo-fk-coordinator-root-split-latent.md
+    Spec backlink: cross-repo/inbox/2026-07-21-project-rag-em-goals-repo-fk-coordinator-root-split-latent.md
     """
     crp = (crp or ".").strip() or "."
     if not _is_absolute_crp(crp):

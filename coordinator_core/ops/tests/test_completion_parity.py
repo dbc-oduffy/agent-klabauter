@@ -40,6 +40,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 from coordinator_core.testing.content_root import resolve_content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.completion_ops import (
     _apply_session_append,
     append_plan_session,
@@ -212,7 +213,7 @@ def _make_bare_git_repo(tmp_path: Path) -> Path:
     git_root.mkdir()
 
     def git(*args: str) -> None:
-        result = subprocess.run(
+        result = git_setup.run(
             ["git", "-C", str(git_root), *args],
             capture_output=True,
             text=True,
@@ -471,7 +472,7 @@ def _make_repo_with_plan(tmp_path: Path, plan_name: str, plan_content: str) -> t
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(repo),
             capture_output=True,

@@ -19,7 +19,7 @@ live_path = "/live/coordinator"
 
 [plugin.mirrors.project-rag]
 propagation_mode = "editable_sibling_venv"
-source_path = "/src/example-retrieval-repo"
+source_path = "/src/project-rag"
 """
 
 

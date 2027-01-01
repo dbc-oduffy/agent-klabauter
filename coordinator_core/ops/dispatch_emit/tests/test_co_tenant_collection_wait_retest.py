@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import (
     co_tenant_owner, halt_pauses, halted_run, halted_withheld_index, land_run, live_run_index, pause_resume, run_token,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -26,7 +27,7 @@ OWNER_SIZING = "state/sizings/2026-12/owner-bbbbbb.yaml"
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

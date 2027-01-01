@@ -81,6 +81,60 @@ def test_structure_validates_and_requires_every_need() -> None:
     assert c.validate_structure(bad)
 
 
+def _unmeasured_index() -> dict:
+    return {"commit": None, "commits_behind": None, "state": "unmeasured", "dropped_paths": None,
+            "unindexed": None, "reason": "door-pending: waited 20s"}
+
+
+def _with_index(index: dict) -> dict:
+    return {**_structure(), "index": index}
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        _unmeasured_index(),
+        {"commit": "abc", "commits_behind": 2, "state": "behind", "dropped_paths": 0, "unindexed": []},
+        {"commit": "abc", "commits_behind": 0, "state": "current", "dropped_paths": None, "unindexed": None,
+         "reason": "no door states it"},
+    ],
+)
+def test_index_accepts_measured_and_reasoned_unmeasured(index: dict) -> None:
+    assert c.validate_structure(_with_index(index)) == []
+
+
+_MEASURED = {"commit": "abc", "commits_behind": 0, "state": "current", "dropped_paths": 0, "unindexed": []}
+
+
+@pytest.mark.parametrize(
+    ("index", "field"),
+    [
+        ({**_unmeasured_index(), "reason": None}, "index.reason"),
+        ({**_unmeasured_index(), "reason": " "}, "index.reason"),
+        ({k: v for k, v in _unmeasured_index().items() if k != "reason"}, "index.reason"),
+        ({**_unmeasured_index(), "commit": "abc"}, "index.commit"),
+        ({**_unmeasured_index(), "commits_behind": 0}, "index.commits_behind"),
+        ({**_MEASURED, "commit": None}, "index.commit"),
+        ({**_MEASURED, "commits_behind": None}, "index.commits_behind"),
+        ({**_MEASURED, "state": "behind", "commit": None}, "index.commit"),
+        ({**_MEASURED, "state": "behind", "commits_behind": None}, "index.commits_behind"),
+        ({**_MEASURED, "commits_behind": 1}, "index.commits_behind"),
+        ({**_MEASURED, "state": "behind"}, "index.commits_behind"),
+        ({**_MEASURED, "dropped_paths": None}, "index.reason"),
+        ({**_MEASURED, "unindexed": None}, "index.reason"),
+    ],
+)
+def test_index_refusals(index: dict, field: str) -> None:
+    errors = c.validate_structure(_with_index(index))
+    assert any(e.startswith(f"{field}:") for e in errors), errors
+
+
+def test_structure_non_dict_is_refused_not_raised() -> None:
+    assert c.validate_structure(None)
+    assert c.validate_structure([])
+    assert c.validate_structure(_with_index("x"))  # type: ignore[arg-type]
+
+
 def test_agent_results_validate_and_scope_only_on_cartography() -> None:
     assert c.validate_agent_results(_results(), "rag") == []
     assert c.validate_agent_results(_results(), "cartography")

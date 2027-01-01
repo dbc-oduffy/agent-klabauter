@@ -14,6 +14,7 @@ from typing import Callable, Sequence
 import pytest
 
 from coordinator_core.git.commit import commit_paths
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -23,7 +24,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

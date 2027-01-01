@@ -110,7 +110,7 @@ def _session_resolve_address(params: dict, repo_root: Optional[Path] = None) -> 
     "peer-messaging-unavailable"`, `None` on every other reason and every
     other outcome. Always PRESENT, never synthesized here -- same passthrough
     discipline as `reason` (module docstring). This is the field
-    `cross-repo/inbox/2026-08-15-example-retrieval-repo-em-peer-session-messaging-
+    `cross-repo/inbox/2026-08-15-project-rag-em-peer-session-messaging-
     unavailable.md`'s Finding 1 asked for: a consumer-facing reader of
     `gates.competing_claim.candidates[]`-shaped output that only ever saw
     `"peer-messaging-unavailable"` had no path from that string to the

@@ -6,6 +6,7 @@ Cadence tier: one cold populate of the copied scope costs tens of seconds.
 
 from __future__ import annotations
 
+import subprocess
 import ast
 import copy
 import gc
@@ -237,7 +238,7 @@ def test_spawn_caller_names_the_frame_behind_a_counting_popen_wrapper() -> None:
 
             subprocess.Popen.__init__ = probe  # type: ignore[method-assign]
             try:
-                subprocess.Popen(["true"])
+                subprocess.Popen(["true"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             finally:
                 subprocess.Popen.__init__ = real_init  # type: ignore[method-assign]
     finally:

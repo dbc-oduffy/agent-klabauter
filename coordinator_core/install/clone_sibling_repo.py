@@ -46,8 +46,8 @@ wrong-repo hazard" DEC-4's spirit warns against).
 Adopted-clone identity check (chunk C10, `2026-09-01-the-dogfooded-install-
 stops-lying-about`): a `.git` directory being present at `target_dir` is
 NOT, by itself, proof it is a clone of `repo_url` — on a box with several
-sibling checkouts (the layout the engine's own sibling-default assumes,
-`setup.py:1879`), the already-present branch would otherwise silently adopt
+sibling checkouts (the layout the engine's own sibling-default assumes),
+the already-present branch would otherwise silently adopt
 whatever unrelated repo happens to sit at that path. Before short-circuiting,
 this module now runs `git remote get-url origin` against the target and
 compares it (after stripping a trailing `/` and `.git` suffix from both
@@ -61,9 +61,7 @@ Self-registration: importing this module calls
 pattern as `ops/ping.py`). Already wired into
 `coordinator_core/ops/__init__.py`'s `_EAGER_OP_MODULES` and
 `coordinator_core/ops/_registry_map.py`'s `OP_MODULE_MAP` as of this
-commit. <!-- Review: code-reviewer — Finding 3, docstring previously
-claimed wiring was a separate pending pass; it shipped in this same
-commit. -->
+commit.
 
 Spec backlink: pln-coordinator-ops-buildout-from--903224 § Wave 2
 Oracle backlink: state/audits/2026-07-22-command-payload-inventory/{op-classification,distinct-ops-new}.tsv
@@ -143,8 +141,7 @@ def _existing_origin_url(target: Path) -> Optional[str]:
     caller's single documented failure mode is that error class (see
     `CloneSiblingRepoError`, which already claims the git-missing case), so
     a bare `FileNotFoundError`/`TimeoutExpired` escaping here breaks the
-    contract in the one direction the check exists to keep honest.
-    (Review: code-reviewer -- Finding 1, uncaught spawn failures.)"""
+    contract in the one direction the check exists to keep honest."""
     try:
         result = subprocess.run(
             ["git", "remote", "get-url", "origin"],
@@ -244,7 +241,6 @@ def _clone_idempotent(params: dict, repo_root: Optional[Path] = None) -> dict:
     to either be sync (auto-offloaded to asyncio.to_thread by the engine)
     or explicitly wrapped in asyncio.to_thread if kept async — sync is the
     simpler correct form here since the whole body is blocking.
-    (review: code-reviewer — Finding 1, async-handler-blocking-subprocess)
     """
     repo_url = params.get("repo_url")
     target_dir = params.get("target_dir")

@@ -1,4 +1,4 @@
-"""Acceptance battery, part 4 — dangling targets + ledger-guard (AC2, AC9, AC16).
+"""Acceptance battery, part 4 — dangling targets (AC16).
 
 C6 (2026-07-30): this module used to also cross-check the emission path
 (``ops/emit/sections/handoffs.py``) against a SECOND caller of
@@ -25,7 +25,6 @@ from unittest.mock import patch
 
 from coordinator_core.ops.emit.context import EmitContext
 from coordinator_core.ops.emit.sections import handoffs as handoffs_section
-from coordinator_core.write_guards import block_priority_ledger_edit as ledger_guard
 
 from coordinator_core.ops.emit.tests.conftest import _write_node  # noqa: F401
 
@@ -164,25 +163,3 @@ def test_handoff_id_authored_and_derived_both_present_never_null(tmp_path: Path)
 
     assert derived_record["handoff_id"] != authored_id
     assert derived_record["handoff_id_derivation"] == "derived"
-
-
-def test_ledger_hand_edit_is_redirected_and_names_priority_set():
-    payload = {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "state/priority-ledger/hnd-some-target-abc123.yaml",
-            "content": "priority: high\n",
-        },
-    }
-
-    result = ledger_guard.check(payload)
-
-    assert result is not None
-    # 532dec2bfd restored the hard deny; the consumer-box downgrade to a warning lives in
-    # machine_profile.apply_guard_level, not in check().
-    hook_output = result["hookSpecificOutput"]
-    assert hook_output["permissionDecision"] == "deny"
-    reason = hook_output["permissionDecisionReason"]
-
-    assert "priority-set" in reason
-    assert "priority.set" in reason

@@ -868,9 +868,10 @@ def _delivered_by_later_run(repo_root: Path, run_id: str, since: float) -> bool:
 
     An ask run's own stage stays `staged` after its warp run delivers the work."""
     from coordinator_core.ops.dispatch_emit.run_record_dir import _record_dir
+    from coordinator_core.session.record_homes import home_rel
 
     rel = _json_dict(_record_dir(repo_root, run_id) / "run.json").get("sizing_rel")
-    if not isinstance(rel, str) or not rel.startswith("state/sizings/") or ".." in rel:
+    if not isinstance(rel, str) or not rel.startswith(home_rel("sizings") + "/") or ".." in rel:
         return False
     try:
         text = (repo_root / rel).read_text(encoding="utf-8")

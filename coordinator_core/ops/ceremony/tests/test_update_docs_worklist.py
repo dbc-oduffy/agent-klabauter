@@ -85,7 +85,7 @@ def test_repo_root_none_raises():
         uw._ceremony_update_docs_worklist({}, repo_root=None)
 
 
-def test_worklist_symbols_gain_sym_only_when_example_retrieval_repo_resolves(repo):
+def test_worklist_symbols_gain_sym_only_when_project_rag_resolves(repo):
     from coordinator_core.symbol_knowledge.tests.test_anchors import _store
 
     _store(repo, [("pkg/m.py", "fn", "function", "", "scip fn")])

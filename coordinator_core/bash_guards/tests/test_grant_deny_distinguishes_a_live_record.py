@@ -3,8 +3,8 @@ coordinator_core.bash_guards.tests.test_grant_deny_distinguishes_a_live_record
 — the grant leg's deny must tell "no grant" apart from "a grant that did not
 authorize this".
 
-Reported by example-retrieval-repo-ue-addon-em, 2026-09-02
-(`cross-repo/inbox/2026-09-02-example-retrieval-repo-ue-addon-em-merge-assemble-apply-
+Reported by project-rag-ue-addon-em, 2026-09-02
+(`cross-repo/inbox/2026-09-02-project-rag-ue-addon-em-merge-assemble-apply-
 unreachable-in-consumer-repos.md`, item 2): a live, valid ceremony grant read
 back fine through `tier-u-grant-cli` and through `check_tier_u_grant`
 in-process, yet every real Bash-tool invocation denied on the grant leg. The

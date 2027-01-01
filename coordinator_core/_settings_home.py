@@ -105,9 +105,8 @@ from __future__ import annotations
 import os
 import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 FORBID_REAL_SETTINGS_HOME_ENV = "_COORDINATOR_TEST_FORBID_REAL_SETTINGS_HOME"
 
@@ -120,12 +119,8 @@ class RealSettingsHomeLeakError(RuntimeError):
     pass
 
 
-def _normalised(p: Path) -> Path:
-    try:
-        p = p.resolve()
-    except OSError:
-        pass
-    return Path(os.path.normcase(str(p)))
+def _normalised(p: str) -> str:
+    return os.path.normcase(os.path.realpath(p))
 
 
 def _forbidden_names(forbidden: str) -> list[str]:
@@ -144,10 +139,10 @@ def _forbidden_names(forbidden: str) -> list[str]:
 
 def _is_within_forbidden(resolved: Path, forbidden: str) -> bool:
     """True when *resolved* is a forbidden real home (either settings-dir name) or any path beneath it."""
-    home = _normalised(resolved)
+    home = _normalised(str(resolved))
     for candidate in _forbidden_names(forbidden):
-        bad = _normalised(Path(candidate))
-        if home == bad or home.is_relative_to(bad):
+        bad = _normalised(candidate)
+        if home == bad or home.startswith(bad.rstrip(os.sep) + os.sep):
             return True
     return False
 
@@ -419,8 +414,7 @@ def settings_home() -> Path:
     return resolved
 
 
-@dataclass(frozen=True)
-class SettingsHomeSelection:
+class SettingsHomeSelection(NamedTuple):
     """The settings-home root chosen, why, and any drift.
 
     ``reason`` is one of ``canonical`` (no override; the canonical directory, existing or the default for a

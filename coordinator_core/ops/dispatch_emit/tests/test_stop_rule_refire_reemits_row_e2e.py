@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.checkpoint_stamp import STOP_RULE_TRAILER
 from coordinator_core.ops.dispatch_emit.emit import emit_script
 from coordinator_core.ops.dispatch_emit.sizing_fire import resumable_plan
@@ -24,7 +25,7 @@ _ROWS = (("L6", ()), ("L7", ()), ("L8", ("L7",)))
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()
 

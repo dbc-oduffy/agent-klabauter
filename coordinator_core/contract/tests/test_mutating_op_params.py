@@ -25,6 +25,8 @@ _CENSUS_FALSE_READS = {
     "hooks.agent_postuse_dispatch": {"tool_input", "tool_response"},
     "hooks.postuse_agent_dispatch": {"tool_input", "tool_response"},
     "hooks.enforce_agent_dispatch_mode": {"cwd", "permission_mode", "session_id", "tool_input"},
+    # terminal_commit sends a hook event of its own through reentrant_dispatch.
+    "dispatch.terminal_commit": {"tool_name"},
 }
 
 
@@ -103,7 +105,7 @@ def test_a_new_mutating_op_without_a_declaration_fails_and_is_refused(monkeypatc
     assert error["code"] == ipc.INVALID_PARAMS
     assert "anything" in error["message"] and "accepted: []" in error["message"]
     assert ran == []
-    assert ipc.undeclared_param_keys(_PLANTED, {"_origin_worktree": "/w"}) == []
+    assert ipc.undeclared_param_keys(_PLANTED, {"_origin_worktree": "/w"}) == ["_origin_worktree"]
 
 
 def test_a_read_only_or_unclassified_op_without_a_schema_is_not_enforced(monkeypatch):
@@ -132,6 +134,18 @@ def test_a_non_strict_registered_schema_keeps_its_constraints(monkeypatch):
     assert registered["properties"] == {"a": {"type": "string"}}
 
 
+def test_a_mutating_op_refuses_an_underscore_probe_before_its_handler(handlers, monkeypatch):
+    op = "housekeeping.cycle"
+    ran: list = []
+    monkeypatch.setitem(ipc._REGISTRY, op, lambda params, repo_root=None: ran.append(params) or {})
+
+    reply = _dispatch(op, {"__probe": 1})
+
+    assert reply["error"]["code"] == ipc.INVALID_PARAMS
+    assert "__probe" in reply["error"]["message"]
+    assert ran == []
+
+
 def test_no_declaration_names_an_op_that_is_gone_or_not_mutating(handlers):
     declared = {
         op
@@ -149,8 +163,7 @@ def test_handlers_read_and_repo_callers_send_only_accepted_keys(handlers):
         schema = ipc.accepted_params_schema(op)
         accepted = set(schema["properties"])
         if not _is_strict(ipc._PARAMS_SCHEMA.get(op)):
-            reads = {k for k in entry["reads"] if not k.startswith("_")}
-            extra = reads - accepted - _CENSUS_FALSE_READS.get(op, set())
+            extra = set(entry["reads"]) - accepted - _CENSUS_FALSE_READS.get(op, set())
             if extra:
                 unread.append((op, sorted(extra)))
         for site in entry["callers"]:

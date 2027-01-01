@@ -90,7 +90,8 @@ def script() -> str:
 
 
 def test_the_composed_executor_row_arm_dispatches_its_local_leg_as_the_row_agent_type(script):
-    arm = script[script.index("_placeLeg('executor', '', () => agent(_rowPrompt(r),"):]
+    arm = script[script.index(ask_compose._XS_EXECUTOR_SITE):]
+    assert "_rowPrompt(r)" in arm[: arm.index("stallMs:")]
     opts = arm[: arm.index("stallMs:")]
     assert "agentType: r.agent_type," in opts
     assert emit._TEST_AGENT_TYPE not in opts

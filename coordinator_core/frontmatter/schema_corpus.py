@@ -4,7 +4,7 @@ published subset, i.e. one no gate may draw a verdict from?
 Purpose: the frontmatter schema corpus does not live in this repo. It is
 resolved — `coordinator_core.data_root.data_root("schemas")`, which lands on a
 Coordinator-content-repo content root, either layout (see
-`coordinator_core._content_root_primitive.content_root_for`). Two of those
+`coordinator_core.data_root.content_root_for`). Two of those
 layouts hold DIFFERENT-SIZED corpora, both correct:
 
   <content_root>/coordinator/schemas   the private AUTHORING tree — the whole set
@@ -60,7 +60,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from coordinator_core._content_root_primitive import FLAT_CONTENT_ROOT_MARKER
+from coordinator_core.data_root import FLAT_CONTENT_ROOT_MARKER
 
 #: Repo-root sentinel marking a coordinator-content-repo AUTHORING checkout. Coordinator-content-repo's
 #: own `CLAUDE.md` names it the dev-vs-OSS discriminant fleet-wide and pins it

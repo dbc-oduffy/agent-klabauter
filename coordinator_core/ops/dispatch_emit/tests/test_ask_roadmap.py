@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +13,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordinator_core.machine_resolver import registry_get
 from coordinator_core.ops._workflow_contract import Severity, run_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_brief import EmBrief
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
@@ -29,6 +33,12 @@ REL = "state/sizings/2026-10-02-rm.yaml"
 ACCEPTED = {"pm_quote": "yes", "on": "2026-10-02", "mode": "pm"}
 _PB = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _RB = "export const meta = { name: 'rb', phases: [{ title: 'Synthesize', detail: 'x' }] };\nreturn { gate_report_path: 'g.json' };"
+
+
+@pytest.fixture(autouse=True)
+def _readable_script_text(monkeypatch):
+    monkeypatch.setattr(ask_compose._emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 @pytest.fixture
@@ -77,7 +87,7 @@ def test_pm_decision_with_roadmap_exit_resolves_to_roadmap(repo):
 @pytest.mark.cadence
 @pytest.mark.spawns_process
 def test_pm_decision_with_accept_multi_session_resolves_to_plan(repo):
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     doc = _put(repo, route="pm-decision", xl_exit="accept_multi_session")
     assert effective_route(doc) == "plan" and resolve_arm(doc) == ARM_M_PLUS
     verdict = gate(repo, REL)
@@ -85,7 +95,7 @@ def test_pm_decision_with_accept_multi_session_resolves_to_plan(repo):
 
 
 def test_unresolved_pm_decision_records_the_default_exit_instead_of_halting_as_room(repo):
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, route="pm-decision", xl_exit=None)
     verdict = gate(repo, REL)
     assert verdict.halt is None
@@ -93,7 +103,7 @@ def test_unresolved_pm_decision_records_the_default_exit_instead_of_halting_as_r
 
 
 def test_a_room_owned_route_still_refuses_as_room(repo):
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, route="shape", xl_exit=None)
     halt = gate(repo, REL).halt
     assert halt["kind"] == "room" and halt["route"] == "shape"
@@ -235,17 +245,16 @@ def test_the_composed_script_has_no_retry_and_the_halt_and_waves_guard_read_the_
 
 def _engine_roadmap_blitz_text(load, refused) -> str:
     """roadmap-blitz.mjs text from the first resolving plugin root; none resolving skips the test naming every candidate."""
-    repo = Path(__file__).resolve().parents[4]
+    content_root = registry_get("engine.working_repos.content_root")
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     candidates: list[str | None] = [
         None,
-        str(repo.parent / "DoE-claude" / "coordinator"),
-        str(repo.parent / "agent-coordinator"),
+        str(Path(content_root) / "coordinator") if content_root else None,
     ]
     for entry in dict.fromkeys([*os.environ.get("PYTHONPATH", "").split(os.pathsep), *sys.path]):
         if entry:
             base = Path(entry).resolve()
-            candidates += [str(base / "coordinator"), str(base.parent / "DoE-claude" / "coordinator")]
+            candidates.append(str(base / "coordinator"))
     try:
         registry = json.loads((config / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -274,7 +283,9 @@ def test_the_retry_guard_matches_the_engine_workflow_incident_kind_and_sidecar_a
     )
 
     text = _engine_roadmap_blitz_text(load_roadmap_blitz_text, AskPlanBlitzRefused)
-    assert "kind: 'review-blocked'" in text
+    assert "const incident = (role, kind, detail) => agentIncidents.push({ role, kind, detail })" in text
+    assert re.search(r"incident\(`review:[^`]*`, 'review-blocked',", text)
+    assert "incidents: agentIncidents" in text
     assert "str(parsedArgs.provisionSidecarCli)" in text
     assert "${PROVISION_SIDECAR_CLI} --type review-findings" in text
     marker = "coordinator-doc-new --type review-findings"

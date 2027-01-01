@@ -4,7 +4,7 @@ coordinator_core.ops.fleet.memo_migrate_group_em_inbox — memo.migrate_group_em
 Purpose: drain the home's inbox into whatever inbox `resolve_receiver_inbox(SENDER_ID)` names.
 That target is now the home's own inbox, so the op is a no-op (nothing moves, nothing is removed)
 whenever the target resolves to the home; the delivery machinery below runs only for a target
-outside the home, which no resolver path produces today. Retire the op with its setup.py caller.
+outside the home, which no resolver path produces today. Nothing calls the op.
 Each memo is delivered like a `memo.send` delivery (landing ref, O_EXCL write, zero-hook commit
 in the receiver repo, anchor) and only then removed from the home.
 

@@ -210,14 +210,14 @@ _CLI_SRC = os.path.join(_REPO_ROOT, "templates", "bin", "_machine_local.py")
 
 CONCERN_REGISTRY_TOML = """
 schema = 1
-concerns = ["example_retrieval_repo", "unreal"]
+concerns = ["project_rag", "unreal"]
 
-[example_retrieval_repo]
+[project_rag]
 python = "registry-shadowed"
 """
 
 CONCERN_REGISTRY_LOCAL_TOML = """
-[example_retrieval_repo]
+[project_rag]
 python = "registry-local-shadowed"
 only_in_registry_local = "dropped"
 """
@@ -225,11 +225,11 @@ only_in_registry_local = "dropped"
 CONCERN_LOCAL_TOML = """
 schema = 1
 
-[example_retrieval_repo]
+[project_rag]
 python = "/concern/local/python"
 empty_here = ""
 
-[example_retrieval_repo.bin]
+[project_rag.bin]
 cli = "/concern/local/cli"
 """
 
@@ -251,8 +251,8 @@ def _cli_module():
 
 def _seed_concern_dir(tmp_path):
     reg_dir = _seed_registry_dir(tmp_path, CONCERN_REGISTRY_TOML, CONCERN_REGISTRY_LOCAL_TOML)
-    (reg_dir / "example_retrieval_repo.local.toml").write_text(CONCERN_LOCAL_TOML, encoding="utf-8")
-    (reg_dir / "example_retrieval_repo.toml").write_text(CONCERN_BASE_TOML, encoding="utf-8")
+    (reg_dir / "project_rag.local.toml").write_text(CONCERN_LOCAL_TOML, encoding="utf-8")
+    (reg_dir / "project_rag.toml").write_text(CONCERN_BASE_TOML, encoding="utf-8")
     return reg_dir
 
 
@@ -268,23 +268,23 @@ def _three_way(monkeypatch, tmp_path, key):
 
 
 def test_parity_concern_local_key_resolves_in_both_readers_and_cli(monkeypatch, tmp_path):
-    cli_val, mine, theirs = _three_way(monkeypatch, tmp_path, "example_retrieval_repo.python")
+    cli_val, mine, theirs = _three_way(monkeypatch, tmp_path, "project_rag.python")
     assert cli_val == mine == theirs == "/concern/local/python"
 
 
 def test_parity_concern_nested_table_key(monkeypatch, tmp_path):
-    cli_val, mine, theirs = _three_way(monkeypatch, tmp_path, "example_retrieval_repo.bin.cli")
+    cli_val, mine, theirs = _three_way(monkeypatch, tmp_path, "project_rag.bin.cli")
     assert cli_val == mine == theirs == "/concern/local/cli"
 
 
 def test_parity_concern_base_file_key_without_namespace_table(monkeypatch, tmp_path):
-    cli_val, mine, theirs = _three_way(monkeypatch, tmp_path, "example_retrieval_repo.base_only")
+    cli_val, mine, theirs = _three_way(monkeypatch, tmp_path, "project_rag.base_only")
     assert cli_val == mine == theirs == "concern-base"
 
 
 def test_parity_registry_key_under_concern_prefix_does_not_resolve(monkeypatch, tmp_path):
     cli_val, mine, theirs = _three_way(
-        monkeypatch, tmp_path, "example_retrieval_repo.only_in_registry_local"
+        monkeypatch, tmp_path, "project_rag.only_in_registry_local"
     )
     assert cli_val is None
     assert mine is None
@@ -295,9 +295,9 @@ def test_parity_concern_env_override_beats_concern_file(monkeypatch, tmp_path):
     _reset_env(monkeypatch)
     reg_dir = _seed_concern_dir(tmp_path)
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
-    monkeypatch.setenv("MACHINE_LOCAL_EXAMPLE_RETRIEVAL_REPO_PYTHON", "env-wins")
-    assert mlir.registry_get("example_retrieval_repo.python") == "env-wins"
-    assert machine_resolver.registry_get("example_retrieval_repo.python") == "env-wins"
+    monkeypatch.setenv("MACHINE_LOCAL_PROJECT_RAG_PYTHON", "env-wins")
+    assert mlir.registry_get("project_rag.python") == "env-wins"
+    assert machine_resolver.registry_get("project_rag.python") == "env-wins"
 
 
 def test_parity_non_concern_key_still_reads_registry_files(monkeypatch, tmp_path):
@@ -306,7 +306,7 @@ def test_parity_non_concern_key_still_reads_registry_files(monkeypatch, tmp_path
 
 
 def test_parity_empty_concern_value_is_not_found(monkeypatch, tmp_path):
-    _, mine, theirs = _three_way(monkeypatch, tmp_path, "example_retrieval_repo.empty_here")
+    _, mine, theirs = _three_way(monkeypatch, tmp_path, "project_rag.empty_here")
     assert mine is None
     assert theirs is None
 
@@ -314,10 +314,10 @@ def test_parity_empty_concern_value_is_not_found(monkeypatch, tmp_path):
 def test_parity_key_not_listed_in_concerns_ignores_concern_file(monkeypatch, tmp_path):
     _reset_env(monkeypatch)
     reg_dir = _seed_registry_dir(tmp_path, "schema = 1\n")
-    (reg_dir / "example_retrieval_repo.local.toml").write_text(CONCERN_LOCAL_TOML, encoding="utf-8")
+    (reg_dir / "project_rag.local.toml").write_text(CONCERN_LOCAL_TOML, encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
-    assert mlir.registry_get("example_retrieval_repo.python") is None
-    assert machine_resolver.registry_get("example_retrieval_repo.python") is None
+    assert mlir.registry_get("project_rag.python") is None
+    assert machine_resolver.registry_get("project_rag.python") is None
 
 
 def _load_module_ast() -> Module:

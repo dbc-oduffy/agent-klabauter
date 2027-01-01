@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill import delete_guard
+from coordinator_core.testing import git_setup
 from coordinator_core.distill._common import active_reference_guard
 from coordinator_core.frontmatter.primitives import serialize_yaml_scalar
 from coordinator_core.distill.delete_guard import (
@@ -46,7 +47,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=repo_root,
         capture_output=True,
@@ -368,8 +369,8 @@ def _commit_dated(repo_root: Path, filename: str, content: str, date: str) -> Pa
         "GIT_AUTHOR_DATE": env_date,
         "GIT_COMMITTER_DATE": env_date,
     }
-    subprocess.run(["git", "add", filename], cwd=repo_root, check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", filename], cwd=repo_root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-q", "-m", f"add {filename}"],
         cwd=repo_root,
         check=True,

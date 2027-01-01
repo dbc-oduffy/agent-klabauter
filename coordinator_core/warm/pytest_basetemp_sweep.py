@@ -1,14 +1,20 @@
 """Throttled sweeper for stale pytest basetemp dirs, run by the warm engine supervisor.
 
-Reclaims ``<tempdir>/pytest-of-<user>/pytest-*`` dirs older than ``MAX_AGE_SECS`` whose
-``.lock`` pid is dead. Only the top level of that one dir is listed; deletion proceeds in
-batches of top-level children with a pause between batches; one child is removed depth-first
-with no internal pause, so the throttle spaces children, not files.
-Every failure is logged to stderr and swallowed: the sweeper never raises into its caller.
+Rule for ``<tempdir>/pytest-of-<user>/pytest-N``: a folder is live while its ``.lock`` pid runs and
+that process did not start after the lock was written (an unreadable start time counts as live).
+Every other folder is a leftover, locked or not. The newest ``KEEP_NEWEST`` leftovers stay at any
+age; an older one goes once neither it nor any direct child changed for ``MAX_AGE_SECS``. A folder
+being deleted is first renamed to ``reaping-*``, so a cut-short deletion holds none of the kept
+places and a later sweep finishes it. pytest's own ``garbage-*`` leftovers go once idle as long.
+Deciding reads the folder, its lock and its direct children only; deletion proceeds in batches of
+top-level children with a pause between batches, one child removed depth-first with no internal
+pause. No link or junction is followed. Every failure is logged to stderr and swallowed: the
+sweeper never raises into its caller.
 
 ``sweep_coordinator_roots`` bounds ``<temp>/coordinator`` itself on the same tick: clone-keyed
-pytest basetemps, run-temp dead owners, clean mirrors, and the ``_fleet`` publish-engine exports,
-caches and session files. It is time-budgeted per tick and runs off the hook hot path.
+pytest basetemps, run-temp dead owners, clean mirrors, and the ``_fleet`` leftover publish-engine
+exports and commit clones (neither has a writer), caches and session files. It is time-budgeted per
+tick and runs off the hook hot path.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from coordinator_core import run_scratch
 from coordinator_core.temp_layout import (
     COORDINATOR_ROOT_WRITERS,
     FLEET_DIRNAME,
@@ -49,7 +56,10 @@ from coordinator_core.percolate.shadow_store import (
 )
 from coordinator_core.warm.forkserver_health import live_pymp_dirs, pymp_dir_is_live
 
-MAX_AGE_SECS = 6 * 3600
+MAX_AGE_SECS = 3600
+KEEP_NEWEST = 3
+PID_REUSE_SLACK_SECS = 5.0
+_FILETIME_EPOCH_OFFSET_SECS = 11_644_473_600
 INTERVAL_SECS = 3600
 BATCH_SIZE = 8
 BATCH_PAUSE_SECS = 0.25
@@ -66,7 +76,10 @@ FLEET_SESSION_FILE_PREFIXES = next(
     w.prefixes for w in COORDINATOR_ROOT_WRITERS if w.name == "fleet-session-files"
 )
 FLEET_CACHE_DIR_PREFIXES = next(w.prefixes for w in COORDINATOR_ROOT_WRITERS if w.name == "fleet-caches")
-_BASETEMP_RE = re.compile(r"^pytest-\d+$")
+_BASETEMP_RE = re.compile(r"^pytest-(\d+)$")
+_DOOMED_PREFIX = "reaping-"
+_DOOMED_RE = re.compile(r"^reaping-pytest-\d+-\d+$")
+_GARBAGE_RE = re.compile(r"^garbage-[0-9a-f-]+$")
 
 
 def coordinator_root_budget_bytes(get=None) -> int:
@@ -212,7 +225,12 @@ def _remove_in_batches(
         if expired():
             _restore_mtime(basetemp, original)
             return
-        if child.is_dir() and not child.is_symlink():
+        if _is_link_or_junction(child):
+            try:
+                os.unlink(child)
+            except OSError:
+                os.rmdir(child)
+        elif child.is_dir():
             if not _rmtree_bounded(child, expired):
                 _restore_mtime(basetemp, original)
                 return
@@ -226,12 +244,49 @@ def _remove_in_batches(
         basetemp.rmdir()
 
 
+def _start_epoch_secs(token: str) -> float:
+    """Epoch seconds of a `run_scratch.proc_start` token on this platform's clock."""
+    if run_scratch.proc_start_scheme() == "win-filetime":
+        return int(token) / 1e7 - _FILETIME_EPOCH_OFFSET_SECS
+    return int(token) / 1e9
+
+
+def _pid_reused(lock: Path, pid: int, proc_start: Callable[[int], Optional[str]]) -> bool:
+    """True only when ``pid``'s process provably started after ``lock`` was written."""
+    try:
+        token = proc_start(pid)
+        if not token:
+            return False
+        return _start_epoch_secs(token) > lock.stat().st_mtime + PID_REUSE_SLACK_SECS
+    except (OSError, ValueError):
+        return False
+
+
+def _leftover_activity(
+    path: Path, alive: Callable[[int], bool], proc_start: Callable[[int], Optional[str]]
+) -> Optional[float]:
+    """Newest mtime of ``path`` and its direct children; None when a live run owns ``path``."""
+    pid = _lock_pid(path)
+    if pid is not None and alive(pid) and not _pid_reused(path / ".lock", pid, proc_start):
+        return None
+    newest = path.lstat().st_mtime
+    with os.scandir(path) as it:
+        for child in it:
+            try:
+                newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+            except FileNotFoundError:
+                continue
+    return newest
+
+
 def sweep_once(
     *,
     temp_root: Optional[str] = None,
     now: Optional[float] = None,
     max_age_secs: float = MAX_AGE_SECS,
+    keep_newest: int = KEEP_NEWEST,
     pid_alive: Optional[Callable[[int], bool]] = None,
+    proc_start: Optional[Callable[[int], Optional[str]]] = None,
     sleep: Callable[[float], None] = time.sleep,
     batch_size: int = BATCH_SIZE,
     pause_secs: float = BATCH_PAUSE_SECS,
@@ -241,35 +296,72 @@ def sweep_once(
     try:
         live = live_pymp_dirs()
         root = _basetemp_root(temp_root)
-        clock = time.time() if now is None else now
-        alive = pid_alive or _default_pid_alive
+        alive = pid_alive or run_scratch.pid_alive
+        started = proc_start or run_scratch.proc_start
+
+        def clock() -> float:
+            return time.time() if now is None else now
+
         try:
             with os.scandir(root) as it:
-                entries = [e for e in it if _BASETEMP_RE.match(e.name)]
+                names = [
+                    e.name
+                    for e in it
+                    if e.is_dir(follow_symlinks=False) and not _is_link_or_junction(Path(e.path))
+                ]
         except OSError:
             return report
-        for entry in entries:
+
+        def remove(path: Path, name: str) -> None:
+            _remove_in_batches(path, batch_size=batch_size, pause_secs=pause_secs, sleep=sleep)
+            report["removed"].append(name)
+            sleep(pause_secs)
+
+        def failed(name: str, exc: Exception) -> None:
+            report["failed"].append(name)
+            _log(f"failed to remove {name}: {exc!r}")
+
+        leftovers: list[tuple[float, int, str]] = []
+        for name in names:
+            path = root / name
             try:
-                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                    continue
-                if clock - entry.stat(follow_symlinks=False).st_mtime < max_age_secs:
-                    report["kept"] += 1
-                    continue
-                path = Path(entry.path)
-                pid = _lock_pid(path)
-                if pid is not None and alive(pid):
+                if _DOOMED_RE.match(name):
+                    remove(path, name)
+                elif _GARBAGE_RE.match(name):
+                    activity = _leftover_activity(path, alive, started)
+                    if activity is not None and clock() - activity >= max_age_secs:
+                        remove(path, name)
+                else:
+                    match = _BASETEMP_RE.match(name)
+                    if not match:
+                        continue
+                    activity = _leftover_activity(path, alive, started)
+                    if activity is None:
+                        report["kept"] += 1
+                    else:
+                        leftovers.append((activity, int(match.group(1)), name))
+            except Exception as exc:  # noqa: BLE001 -- one bad dir must not stop the sweep
+                failed(name, exc)
+
+        leftovers.sort(reverse=True)
+        report["kept"] += len(leftovers[:keep_newest])
+        for _activity, _number, name in leftovers[keep_newest:]:
+            path = root / name
+            try:
+                # invariant: re-read just before deleting; earlier deletions can take minutes
+                activity = _leftover_activity(path, alive, started)
+                if activity is None or clock() - activity < max_age_secs:
                     report["kept"] += 1
                     continue
                 if holds_live_pymp(path, live):
                     report["kept"] += 1
-                    report.setdefault("kept_live_pymp", []).append(entry.name)
+                    report.setdefault("kept_live_pymp", []).append(name)
                     continue
-                _remove_in_batches(path, batch_size=batch_size, pause_secs=pause_secs, sleep=sleep)
-                report["removed"].append(entry.name)
-                sleep(pause_secs)
+                doomed = root / f"{_DOOMED_PREFIX}{name}-{time.time_ns()}"
+                os.rename(path, doomed)
+                remove(doomed, name)
             except Exception as exc:  # noqa: BLE001 -- one bad dir must not stop the sweep
-                report["failed"].append(entry.name)
-                _log(f"failed to remove {entry.name}: {exc!r}")
+                failed(name, exc)
     except Exception as exc:  # noqa: BLE001 -- never raise into the supervisor
         _log(f"sweep aborted: {exc!r}")
     return report

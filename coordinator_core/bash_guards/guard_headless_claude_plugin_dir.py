@@ -1,7 +1,7 @@
 """coordinator_core.bash_guards.guard_headless_claude_plugin_dir --
 ``check_headless_claude_plugin_dir``: a headless ``claude -p`` / ``--print`` /
-``--bg`` launch that carries no ``--plugin-dir`` is rewritten to carry the resolved
-coordinator plugin root; an unresolvable root allows with an advisory. Dev
+``--bg`` launch that carries no ``--plugin-dir`` is rewritten to load the resolved
+coordinator plugin root and the hooks module beside it; an unresolvable root allows with an advisory. Dev
 install only: without the sentinel the guard is a no-op.
 
 Command words are located by a quote-aware scan of the raw text (segments split
@@ -151,9 +151,9 @@ def _is_dev_install() -> bool:
 
 def _plugin_root() -> Optional[str]:
     try:
-        from coordinator_core.ops.workflow_fire.fire import _native_plugin_dir
+        from coordinator_core.claude_plugin_flags import registered_coordinator_dir
 
-        return _native_plugin_dir()
+        return registered_coordinator_dir()
     except Exception:
         return None
 
@@ -193,9 +193,11 @@ def check_headless_claude_plugin_dir(
                 "no coordinator skills or agents. Launch via `claude-author`."
             ),
         )
-    flag = " --plugin-dir " + shlex.quote(root.replace("\\", "/"))
+    from coordinator_core.claude_plugin_flags import plugin_dir_flags
+
+    flag = "".join(" " + shlex.quote(word.replace("\\", "/")) for word in plugin_dir_flags(root))
     new_cmd = cmd
     for pos in reversed(inserts):
         new_cmd = new_cmd[:pos] + flag + new_cmd[pos:]
-    note = "Headless `claude` launch rewritten to add --plugin-dir %s." % root.replace("\\", "/")
+    note = "Headless `claude` launch rewritten to add%s." % flag
     return _allow_rewrite_record(_GUARD_NAME, new_cmd, note, em_text=note)

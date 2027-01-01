@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -24,7 +25,7 @@ _ENV = {
 
 def _g(root: Path, *args: str) -> str:
     import os
-    cp = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+    cp = git_setup.run(["git", *args], cwd=root, capture_output=True, text=True,
                         env={**os.environ, **_ENV})
     assert cp.returncode == 0, cp.stderr
     return cp.stdout.strip()

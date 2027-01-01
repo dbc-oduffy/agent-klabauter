@@ -14,44 +14,55 @@
     "bin/agent-klabauter-revendor-schema.py",
     "bin/shell-init-guard.py",
     "bin/tests/test_commit_anchors_failopen.py",
+    "bin/tests/test_doctor_refuses_engine_source_root.py",
+    "bin/tests/test_doctor_shallow_checkout_probe.py",
     "bin/tests/test_dr084_migrate_handoff_vocabulary.py",
     "bin/tests/test_generator_staleness_probe.py",
     "bin/tests/test_launch_chain_probe_gating.py",
     "bin/tests/test_agent_klabauter_doctor_advisory_rendering.py",
     "bin/tests/test_agent_klabauter_doctor_c14_probes.py",
+    "bin/tests/test_agent_klabauter_doctor_content_root_stale_probe.py",
+    "bin/tests/test_agent_klabauter_doctor_cross_session_inbound_probe.py",
     "bin/tests/test_agent_klabauter_doctor_dialect_degrade_field.py",
+    "bin/tests/test_agent_klabauter_doctor_door_provenance_probe.py",
     "bin/tests/test_agent_klabauter_doctor_enumeration_cap.py",
     "bin/tests/test_agent_klabauter_doctor_forked_pool_workers.py",
     "bin/tests/test_agent_klabauter_doctor_generation_probe.py",
     "bin/tests/test_agent_klabauter_doctor_new_probes.py",
+    "bin/tests/test_agent_klabauter_doctor_publish_mirror_clean_probe.py",
+    "bin/tests/test_agent_klabauter_doctor_publish_mirror_clean_probe_spawns.py",
     "bin/tests/test_agent_klabauter_doctor_publish_provenance_probe.py",
     "bin/tests/test_agent_klabauter_doctor_root_channels_reconciled_probe.py",
     "bin/tests/test_agent_klabauter_doctor_route_share_probe.py",
     "bin/tests/test_agent_klabauter_doctor_schema_drift_probe.py",
     "bin/tests/test_agent_klabauter_doctor_selector_pre_run_gate.py",
     "bin/tests/test_agent_klabauter_doctor_sentinel_vendor_drift.py",
+    "bin/tests/test_agent_klabauter_doctor_warm_http_refusal_probe.py",
     "bin/tests/test_agent_klabauter_doctor_warm_probes.py",
     "bin/tests/test_agent_klabauter_doctor_warm_roundtrip_probe.py",
     "bin/tests/test_agent_klabauter_revendor.py",
     "bin/tests/test_agent_klabauter_revendor_schema.py",
     "bin/tests/test_probe_status_classification.py",
+    "bin/tests/test_shell_init_guard.py",
+    "coordinator/bin/_resolve_agent_klabauter.py",
+    "coordinator/bin/_unimatrix/addressing.py",
+    "coordinator/bin/_unimatrix/cloud_door.py",
     "coordinator/bin/advance-tracker-status.py",
+    "coordinator/bin/agent-worker-launch.py",
     "coordinator/bin/agent-worktree-sweep.py",
     "coordinator/bin/aggregate-chain-loe.py",
     "coordinator/bin/aggregate-rollup.py",
     "coordinator/bin/app-session.py",
     "coordinator/bin/append-goal-event.py",
-    "coordinator/bin/archive-auto-memory-rows.py",
     "coordinator/bin/archive-stamp-cli.py",
     "coordinator/bin/assert-no-terminal-plans-in-live.py",
     "coordinator/bin/audit-enabled-plugins.py",
     "coordinator/bin/audit-roadmap.py",
-    "coordinator/bin/autonomous-verb.py",
     "coordinator/bin/backfill-week-changelog-gaps.py",
     "coordinator/bin/backlog-grind-assemble.py",
     "coordinator/bin/baton-assemble.py",
     "coordinator/bin/baton-chain-closure.py",
-    "coordinator/bin/baton-drift-sweep.py",
+    "coordinator/bin/bench-publish-gates.py",
     "coordinator/bin/blocked.py",
     "coordinator/bin/bug-sweep-probes.py",
     "coordinator/bin/capture-fan-out-threshold.py",
@@ -60,6 +71,7 @@
     "coordinator/bin/check-arch-audit-staleness.py",
     "coordinator/bin/check-atlas-watch-drift.py",
     "coordinator/bin/check-auto-memory-drained.py",
+    "coordinator/bin/check-bin-forwarders.py",
     "coordinator/bin/check-bin-sh-polyglot.py",
     "coordinator/bin/check-competitor-positioning-nudge.py",
     "coordinator/bin/check-deferral-orphan-memo.py",
@@ -77,7 +89,6 @@
     "coordinator/bin/check-multi-event-hook-hardcoded-event.py",
     "coordinator/bin/check-no-monolith-completion-append.py",
     "coordinator/bin/check-pcli-drift-gate.py",
-    "coordinator/bin/check-persona-slug-leak.py",
     "coordinator/bin/check-plugin-drift.py",
     "coordinator/bin/check-provisional-expiry.py",
     "coordinator/bin/check-rag-state.py",
@@ -160,6 +171,7 @@
     "coordinator/bin/find-polluter.py",
     "coordinator/bin/freeze-review-diff.py",
     "coordinator/bin/frontmatter-parse-check.py",
+    "coordinator/bin/gem-inbox-apply.py",
     "coordinator/bin/gem-triage-turn-intent.py",
     "coordinator/bin/gen-claude-author-launcher.py",
     "coordinator/bin/gen-claude-author-shim.py",
@@ -179,7 +191,6 @@
     "coordinator/bin/handoff-deliverable-carry.py",
     "coordinator/bin/handoff-discharge-criteria.py",
     "coordinator/bin/handoff-gate-aging.py",
-    "coordinator/bin/handoff-has-live-children.py",
     "coordinator/bin/handoff-housekeeping.py",
     "coordinator/bin/handoff-loe-summary.py",
     "coordinator/bin/handoff-stamp-phase.py",
@@ -196,15 +207,16 @@
     "coordinator/bin/land-wave.py",
     "coordinator/bin/learn-lessons-age-sweep.py",
     "coordinator/bin/learn-lessons-config-update.py",
+    "coordinator/bin/learn-lessons-reconcile-candidates-batch.py",
     "coordinator/bin/learn-lessons-reconcile-candidates.py",
     "coordinator/bin/learn-lessons-roots.py",
     "coordinator/bin/lessons-outbox-drain.py",
     "coordinator/bin/lib/bootstrap_discovery.py",
     "coordinator/bin/lib/cc_invoke.py",
     "coordinator/bin/lib/cli_shared.py",
-    "coordinator/bin/lib/coordinator_data_root.py",
     "coordinator/bin/lib/emit-lesson-summaries.py",
     "coordinator/bin/lib/engine_bootstrap.py",
+    "coordinator/bin/lib/engine_failure.py",
     "coordinator/bin/lib/entry_point_shim.py",
     "coordinator/bin/lib/git_hook_install.py",
     "coordinator/bin/lib/handoff_lifecycle.py",
@@ -213,7 +225,6 @@
     "coordinator/bin/lib/memo_compose.py",
     "coordinator/bin/lib/op_trampoline.py",
     "coordinator/bin/lib/records_query.py",
-    "coordinator/bin/lib/test_emit_lesson_summaries.py",
     "coordinator/bin/lib/test_git_hook_append_block_refresh.py",
     "coordinator/bin/lib/test_git_hook_install.py",
     "coordinator/bin/lint-frontmatter.py",
@@ -225,7 +236,6 @@
     "coordinator/bin/merge-assemble.py",
     "coordinator/bin/merge-gate-and-pr.py",
     "coordinator/bin/mint-deliverable-id.py",
-    "coordinator/bin/misc-session-and-guards.py",
     "coordinator/bin/mise-prep-run.py",
     "coordinator/bin/mise-prep-upgrade.py",
     "coordinator/bin/new-project-scaffold.py",
@@ -248,18 +258,15 @@
     "coordinator/bin/plan-tasks-grouping-digest.py",
     "coordinator/bin/pre_commit_corpus_artifact_guard.py",
     "coordinator/bin/priority-set.py",
-    "coordinator/bin/probe-cwd-example-retrieval-repo-relevance.py",
+    "coordinator/bin/probe-cwd-project-rag-relevance.py",
     "coordinator/bin/probe-memory-headroom.py",
     "coordinator/bin/probe-onboarding-currency.py",
-    "coordinator/bin/probe-prereq.py",
     "coordinator/bin/promote-shipped-in-flight-stubs.py",
     "coordinator/bin/provision-sidecar.py",
     "coordinator/bin/prune-closed-bugs.py",
     "coordinator/bin/prune-closed-improvements.py",
     "coordinator/bin/prune-resolved-queue-entries.py",
-    "coordinator/bin/publish-allowlist-generate.py",
     "coordinator/bin/publish-repo-bundle-at-ceremony.py",
-    "coordinator/bin/publish-time-transform-py.py",
     "coordinator/bin/publish.py",
     "coordinator/bin/query-commit-closures.py",
     "coordinator/bin/query-completion-receipts.py",
@@ -292,6 +299,7 @@
     "coordinator/bin/repo-census.py",
     "coordinator/bin/repo-setup-args-and-register.py",
     "coordinator/bin/resolve-peer-address.py",
+    "coordinator/bin/restore-mirror-tokens.py",
     "coordinator/bin/review-assemble.py",
     "coordinator/bin/review-brightline-gate.py",
     "coordinator/bin/review-exec-auth-stamp.py",
@@ -327,6 +335,7 @@
     "coordinator/bin/sync-main.py",
     "coordinator/bin/sync-plugin-wiki.py",
     "coordinator/bin/test_append_goal_event_prose.py",
+    "coordinator/bin/test_bin_clis_bootstrap_lib.py",
     "coordinator/bin/test_ccos3_schema_system_block.py",
     "coordinator/bin/test_check_doctrine_citations.py",
     "coordinator/bin/test_check_forwarder_drift.py",
@@ -347,6 +356,7 @@
     "coordinator/bin/test_prune_closed_bugs.py",
     "coordinator/bin/test_query_records.py",
     "coordinator/bin/test_queue_append_central_root_parity.py",
+    "coordinator/bin/test_standup.py",
     "coordinator/bin/tests/engine_stamp_probe.py",
     "coordinator/bin/tests/run-full-tests.py",
     "coordinator/bin/tests/test_agent_helper_shim_doe_corpus_coverage.py",
@@ -358,26 +368,28 @@
     "coordinator/bin/tests/test_bin_emitted_messages_no_unreachable_repo.py",
     "coordinator/bin/tests/test_bootstrap_dominance.py",
     "coordinator/bin/tests/test_bootstrap_preamble_has_one_home.py",
+    "coordinator/bin/tests/test_box_memory_host.py",
     "coordinator/bin/tests/test_break_glass.py",
     "coordinator/bin/tests/test_cartography_chunk_table_consume_gate_smoke.py",
     "coordinator/bin/tests/test_cc_invoke_engine_import_provenance.py",
     "coordinator/bin/tests/test_cc_invoke_foreign_identity.py",
     "coordinator/bin/tests/test_cc_invoke_no_ambient_live_tree.py",
-    "coordinator/bin/tests/test_cc_invoke_probe_spawn_ordering.py",
     "coordinator/bin/tests/test_cc_invoke_provenance_hardening.py",
     "coordinator/bin/tests/test_cc_invoke_provenance_reporting_seams.py",
     "coordinator/bin/tests/test_cc_invoke_published_engine_rung.py",
     "coordinator/bin/tests/test_cc_invoke_py.py",
     "coordinator/bin/tests/test_cc_invoke_rung_parity.py",
     "coordinator/bin/tests/test_cc_invoke_self_location_rung.py",
-    "coordinator/bin/tests/test_cc_invoke_stamped_in_process.py",
     "coordinator/bin/tests/test_cc_invoke_timeout_remedy.py",
+    "coordinator/bin/tests/test_check_bin_forwarders.py",
+    "coordinator/bin/tests/test_check_doctrine_citations_remote_blob.py",
     "coordinator/bin/tests/test_check_persona_names_escape_adjacent.py",
     "coordinator/bin/tests/test_check_persona_names_protected_literals_parity.py",
     "coordinator/bin/tests/test_check_persona_names_slug_home_path.py",
     "coordinator/bin/tests/test_checked_repo_resolver_c4.py",
     "coordinator/bin/tests/test_cli_shared_dump_repos_parity.py",
     "coordinator/bin/tests/test_cmd_rem_line_metacharacters.py",
+    "coordinator/bin/tests/test_commit_hooks_share_one_resolution.py",
     "coordinator/bin/tests/test_content_root_routing.py",
     "coordinator/bin/tests/test_coordinator_doc_new_minted_by_field.py",
     "coordinator/bin/tests/test_coordinator_doc_new_plan_author_session.py",
@@ -389,7 +401,10 @@
     "coordinator/bin/tests/test_coordinator_initiative_central_and_attach.py",
     "coordinator/bin/tests/test_coordinator_invoke_trampoline_exit_codes.py",
     "coordinator/bin/tests/test_coordinator_lesson_add_meta_routing.py",
+    "coordinator/bin/tests/test_coordinator_publish_runs_clone_driver.py",
     "coordinator/bin/tests/test_coordinator_safe_commit_remediation.py",
+    "coordinator/bin/tests/test_cross_repo_memo_draft_refusal_reason.py",
+    "coordinator/bin/tests/test_cross_repo_memo_draft_summary_survives_body.py",
     "coordinator/bin/tests/test_cross_repo_memo_never_inbox_mirror.py",
     "coordinator/bin/tests/test_cross_repo_memo_send_receipt_names_commit_class.py",
     "coordinator/bin/tests/test_data_home_stamp_guard.py",
@@ -397,13 +412,17 @@
     "coordinator/bin/tests/test_denied_package_importers_are_locator_axis.py",
     "coordinator/bin/tests/test_doc_new_sizing_object_joins_baton_deliverable.py",
     "coordinator/bin/tests/test_doctor_probe_ladder_parity.py",
+    "coordinator/bin/tests/test_engine_failure.py",
+    "coordinator/bin/tests/test_engine_failure_routes.py",
     "coordinator/bin/tests/test_entry_point_shim_warm_route.py",
     "coordinator/bin/tests/test_entry_point_shim_warm_route_spawns.py",
     "coordinator/bin/tests/test_function_gate_parse_sweep.py",
     "coordinator/bin/tests/test_function_gate_wiring.py",
+    "coordinator/bin/tests/test_gem_triage_turn_intent_engine_root.py",
     "coordinator/bin/tests/test_gen_launcher_shim_dispatch_bake.py",
     "coordinator/bin/tests/test_generate_tested_platforms_manifest_path.py",
     "coordinator/bin/tests/test_group_em_box_notice.py",
+    "coordinator/bin/tests/test_group_em_home_doe_seam.py",
     "coordinator/bin/tests/test_hand_rolled_cli_help_sweep.py",
     "coordinator/bin/tests/test_handoff_housekeeping_close_exit.py",
     "coordinator/bin/tests/test_handoff_housekeeping_liveness_stamp.py",
@@ -411,6 +430,7 @@
     "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
     "coordinator/bin/tests/test_harvest_deferrals_dedup_scan_memoized.py",
     "coordinator/bin/tests/test_harvest_idempotency_env_override.py",
+    "coordinator/bin/tests/test_headless_em_launch.py",
     "coordinator/bin/tests/test_identity_file_populated_gate.py",
     "coordinator/bin/tests/test_install_doc_payload_gate_wiring.py",
     "coordinator/bin/tests/test_installed_hook_gate_scripts_resolve.py",
@@ -427,48 +447,80 @@
     "coordinator/bin/tests/test_mise_prep_run_engine_root.py",
     "coordinator/bin/tests/test_none_scoped_root_arguments.py",
     "coordinator/bin/tests/test_op_trampoline.py",
+    "coordinator/bin/tests/test_peer_doctrine_em_engine_ask.py",
     "coordinator/bin/tests/test_percolate_codename_redaction_guard.py",
     "coordinator/bin/tests/test_percolate_exclusion_vocabulary_drift.py",
     "coordinator/bin/tests/test_percolate_gate.py",
     "coordinator/bin/tests/test_percolate_identity_check_gate.py",
     "coordinator/bin/tests/test_percolate_liveops_preflight.py",
+    "coordinator/bin/tests/test_percolate_publish_under_10min.py",
     "coordinator/bin/tests/test_percolate_round.py",
+    "coordinator/bin/tests/test_percolate_round_commit_gates_preflight.py",
+    "coordinator/bin/tests/test_percolate_round_named_source_commit.py",
     "coordinator/bin/tests/test_percolate_round_pathspec_form_matches_head_tree.py",
+    "coordinator/bin/tests/test_percolate_round_publisher_chain_from_pin_spawns.py",
+    "coordinator/bin/tests/test_percolate_round_publisher_runs_from_source_ref.py",
+    "coordinator/bin/tests/test_percolate_round_source_ref_ancestor_gate.py",
+    "coordinator/bin/tests/test_percolate_round_source_ref_forwarding.py",
+    "coordinator/bin/tests/test_percolate_round_withholds_open_checkpoint.py",
     "coordinator/bin/tests/test_plan_tasks_resolve.py",
     "coordinator/bin/tests/test_plan_tasks_spine_and_harvest.py",
+    "coordinator/bin/tests/test_pre_commit_corpus_artifact_guard_install_hook.py",
     "coordinator/bin/tests/test_precommit_trampoline_engine_axis.py",
     "coordinator/bin/tests/test_prepare_commit_msg_live_run_tier.py",
     "coordinator/bin/tests/test_prepare_commit_msg_multi_pickup_ambiguity.py",
+    "coordinator/bin/tests/test_prepare_commit_msg_staged_path_failure.py",
+    "coordinator/bin/tests/test_pty_bar.py",
     "coordinator/bin/tests/test_publish_allowlist_entries_resolve.py",
     "coordinator/bin/tests/test_publish_argv_parity_gate.py",
     "coordinator/bin/tests/test_publish_authored_parity.py",
     "coordinator/bin/tests/test_publish_batch_delta_honest_reporting.py",
+    "coordinator/bin/tests/test_publish_chain_export_payload_and_pin.py",
     "coordinator/bin/tests/test_publish_channel_divergence_report.py",
+    "coordinator/bin/tests/test_publish_clone_hang_path.py",
     "coordinator/bin/tests/test_publish_commit_subject_names_source_sha.py",
     "coordinator/bin/tests/test_publish_delta_skip_row_summary_honesty.py",
     "coordinator/bin/tests/test_publish_dest_declared_ref.py",
-    "coordinator/bin/tests/test_publish_dest_engine_root_viable.py",
     "coordinator/bin/tests/test_publish_dest_restore_primitive.py",
     "coordinator/bin/tests/test_publish_dest_root_override.py",
+    "coordinator/bin/tests/test_publish_diff_scaled_gates.py",
     "coordinator/bin/tests/test_publish_door_name_map.py",
+    "coordinator/bin/tests/test_publish_door_prebuilt_preflight.py",
     "coordinator/bin/tests/test_publish_dry_run_success_qualifies_skipped_guards.py",
     "coordinator/bin/tests/test_publish_dryrun_builds_staging.py",
+    "coordinator/bin/tests/test_publish_dryrun_cold_guards.py",
     "coordinator/bin/tests/test_publish_dryrun_real_run_step_parity.py",
+    "coordinator/bin/tests/test_publish_end_gate_shared_reads.py",
     "coordinator/bin/tests/test_publish_engine_root_is_a_publish_destination.py",
+    "coordinator/bin/tests/test_publish_explicit_commit_payload.py",
     "coordinator/bin/tests/test_publish_extract_git_archive_pathspec_scope.py",
+    "coordinator/bin/tests/test_publish_from_checkout_e2e.py",
+    "coordinator/bin/tests/test_publish_gate_cache_and_heartbeat.py",
     "coordinator/bin/tests/test_publish_gate_predicate_symmetry.py",
+    "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
     "coordinator/bin/tests/test_publish_git_archive_eol_regimes.py",
     "coordinator/bin/tests/test_publish_identity_check_source_refresh.py",
     "coordinator/bin/tests/test_publish_identity_check_staged_deadlock.py",
+    "coordinator/bin/tests/test_publish_kept_closure_pathspec.py",
     "coordinator/bin/tests/test_publish_lock_denies_fast.py",
+    "coordinator/bin/tests/test_publish_materialize_checkout_index.py",
     "coordinator/bin/tests/test_publish_names_percolate_push_next_step.py",
     "coordinator/bin/tests/test_publish_order_dr445.py",
+    "coordinator/bin/tests/test_publish_outcome_block_and_exit.py",
     "coordinator/bin/tests/test_publish_partial_round_commits_succeeded_rows.py",
     "coordinator/bin/tests/test_publish_paths_carry_no_codename_token.py",
     "coordinator/bin/tests/test_publish_percolate_import_provenance.py",
     "coordinator/bin/tests/test_publish_preswap_payload_gate.py",
+    "coordinator/bin/tests/test_publish_private_name_gate.py",
     "coordinator/bin/tests/test_publish_provenance_record.py",
+    "coordinator/bin/tests/test_publish_refresh_source_ref.py",
     "coordinator/bin/tests/test_publish_refreshes_dest_before_commit.py",
+    "coordinator/bin/tests/test_publish_refuses_dirty_publisher_code_spawns.py",
+    "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+    "coordinator/bin/tests/test_publish_round_clone_no_lazy_checkout.py",
+    "coordinator/bin/tests/test_publish_round_fixed_floor.py",
+    "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
+    "coordinator/bin/tests/test_publish_round_removes_renamed_published_name.py",
     "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
     "coordinator/bin/tests/test_publish_row_failure_aggregates_gates.py",
     "coordinator/bin/tests/test_publish_row_isolation.py",
@@ -478,10 +530,13 @@
     "coordinator/bin/tests/test_publish_state_exclusion.py",
     "coordinator/bin/tests/test_publish_sync_override_seam_parity.py",
     "coordinator/bin/tests/test_publish_targets_carry_resolver.py",
+    "coordinator/bin/tests/test_publish_version_surface_preflight.py",
+    "coordinator/bin/tests/test_publish_withholds_open_checkpoint_paths.py",
     "coordinator/bin/tests/test_published_cli_cross_tree_imports_resolve.py",
     "coordinator/bin/tests/test_query_commit_closures.py",
     "coordinator/bin/tests/test_query_completion_receipts.py",
     "coordinator/bin/tests/test_query_completion_rollups.py",
+    "coordinator/bin/tests/test_query_engine_failure_arms.py",
     "coordinator/bin/tests/test_query_goals.py",
     "coordinator/bin/tests/test_query_roadmap_serve.py",
     "coordinator/bin/tests/test_query_routine_signals.py",
@@ -490,12 +545,14 @@
     "coordinator/bin/tests/test_remove_agent_klabauter_precommit_hook.py",
     "coordinator/bin/tests/test_repo_setup_args_and_register.py",
     "coordinator/bin/tests/test_require_dispatch_engine_on_path.py",
-    "coordinator/bin/tests/test_result_shape_guard.py",
+    "coordinator/bin/tests/test_resolve_klabauter_both_names.py",
     "coordinator/bin/tests/test_safe_commit_refusal_names_a_reachable_holder.py",
     "coordinator/bin/tests/test_scaffold_body_is_never_generated.py",
     "coordinator/bin/tests/test_session_claim_cli.py",
     "coordinator/bin/tests/test_shebang_removal_ordering_ratchet.py",
     "coordinator/bin/tests/test_spinoff_deliverable_and_commit.py",
+    "coordinator/bin/tests/test_status_bar_line.py",
+    "coordinator/bin/tests/test_statusline.py",
     "coordinator/bin/tests/test_stub_file_gate.py",
     "coordinator/bin/tests/test_survey_consume_gate_churn_excluded_dirs.py",
     "coordinator/bin/tests/test_survey_consume_gate_rag_predicate.py",
@@ -504,9 +561,76 @@
     "coordinator/bin/tests/test_testing_helper_wrappers_resolve_colocated.py",
     "coordinator/bin/tests/test_testpaths_location_guard.py",
     "coordinator/bin/tests/test_tier_u_grant_cli.py",
+    "coordinator/bin/tests/test_unimatrix_addressing.py",
+    "coordinator/bin/tests/test_unimatrix_addressing_near_miss.py",
+    "coordinator/bin/tests/test_unimatrix_agy_fleet_address.py",
+    "coordinator/bin/tests/test_unimatrix_auto_titled_em_registered.py",
+    "coordinator/bin/tests/test_unimatrix_cloud_door.py",
+    "coordinator/bin/tests/test_unimatrix_codex_dormant_e2e.py",
+    "coordinator/bin/tests/test_unimatrix_codex_dormant_hold.py",
+    "coordinator/bin/tests/test_unimatrix_codex_launch.py",
+    "coordinator/bin/tests/test_unimatrix_codex_rebind_on_send.py",
+    "coordinator/bin/tests/test_unimatrix_codex_route_listed_ready_send.py",
+    "coordinator/bin/tests/test_unimatrix_codex_survives_router_restart.py",
+    "coordinator/bin/tests/test_unimatrix_control.py",
+    "coordinator/bin/tests/test_unimatrix_cross_box_from_replyable.py",
+    "coordinator/bin/tests/test_unimatrix_cross_box_name_ref.py",
+    "coordinator/bin/tests/test_unimatrix_crossbox_socket_collision.py",
+    "coordinator/bin/tests/test_unimatrix_crossed_mirror_name_pipe.py",
+    "coordinator/bin/tests/test_unimatrix_discovery_names.py",
+    "coordinator/bin/tests/test_unimatrix_doctrine_seed.py",
+    "coordinator/bin/tests/test_unimatrix_em_alias_survives_resume.py",
+    "coordinator/bin/tests/test_unimatrix_far_suffixed_send_truth.py",
+    "coordinator/bin/tests/test_unimatrix_grok_shown_on_turn.py",
+    "coordinator/bin/tests/test_unimatrix_inbound_gate.py",
+    "coordinator/bin/tests/test_unimatrix_install.py",
+    "coordinator/bin/tests/test_unimatrix_install_records_engine_root.py",
+    "coordinator/bin/tests/test_unimatrix_install_spawns.py",
+    "coordinator/bin/tests/test_unimatrix_install_survives_key_rename.py",
+    "coordinator/bin/tests/test_unimatrix_mac_to_machine_a_misroute.py",
+    "coordinator/bin/tests/test_unimatrix_mac_to_windows_named_send.py",
+    "coordinator/bin/tests/test_unimatrix_mirror_route_stale_expiry.py",
+    "coordinator/bin/tests/test_unimatrix_name_collapse.py",
+    "coordinator/bin/tests/test_unimatrix_named_send_never_misdelivers.py",
+    "coordinator/bin/tests/test_unimatrix_owned_addresses.py",
+    "coordinator/bin/tests/test_unimatrix_passphrase.py",
+    "coordinator/bin/tests/test_unimatrix_peer_codex.py",
+    "coordinator/bin/tests/test_unimatrix_peer_contract.py",
+    "coordinator/bin/tests/test_unimatrix_peer_grok.py",
+    "coordinator/bin/tests/test_unimatrix_peer_router.py",
+    "coordinator/bin/tests/test_unimatrix_pushed_mirror_bare_name.py",
+    "coordinator/bin/tests/test_unimatrix_relay_inbound_named.py",
+    "coordinator/bin/tests/test_unimatrix_relay_inbox_names.py",
+    "coordinator/bin/tests/test_unimatrix_relay_launch.py",
+    "coordinator/bin/tests/test_unimatrix_relay_launch_spawns.py",
+    "coordinator/bin/tests/test_unimatrix_relay_send_to.py",
+    "coordinator/bin/tests/test_unimatrix_relay_sessions.py",
+    "coordinator/bin/tests/test_unimatrix_roster_dead_mirrors.py",
+    "coordinator/bin/tests/test_unimatrix_roster_excludes_child_sessions.py",
+    "coordinator/bin/tests/test_unimatrix_roster_far_engine_listed.py",
+    "coordinator/bin/tests/test_unimatrix_roster_far_native_rows.py",
+    "coordinator/bin/tests/test_unimatrix_roster_identity.py",
+    "coordinator/bin/tests/test_unimatrix_roster_listing.py",
+    "coordinator/bin/tests/test_unimatrix_roster_muse_rename.py",
+    "coordinator/bin/tests/test_unimatrix_roster_pushed_mirror_keeps_bridge.py",
+    "coordinator/bin/tests/test_unimatrix_router_grok_not_shown.py",
+    "coordinator/bin/tests/test_unimatrix_router_restart_far_recovery.py",
+    "coordinator/bin/tests/test_unimatrix_router_root_eligibility.py",
+    "coordinator/bin/tests/test_unimatrix_send.py",
+    "coordinator/bin/tests/test_unimatrix_send_cli_from_replyable.py",
+    "coordinator/bin/tests/test_unimatrix_send_far_mirror_dropped.py",
+    "coordinator/bin/tests/test_unimatrix_send_relay_outcome_home.py",
+    "coordinator/bin/tests/test_unimatrix_send_roles_off_box.py",
+    "coordinator/bin/tests/test_unimatrix_send_self_name_resolves.py",
+    "coordinator/bin/tests/test_unimatrix_send_session_minted_name.py",
+    "coordinator/bin/tests/test_unimatrix_send_superseded_route_box_attribution.py",
+    "coordinator/bin/tests/test_unimatrix_shown_ref_far_box_resolves.py",
+    "coordinator/bin/tests/test_unimatrix_vibe_plugin_gen.py",
+    "coordinator/bin/tests/test_unimatrix_windows_router.py",
     "coordinator/bin/tests/test_unscanned_published_gate.py",
     "coordinator/bin/tests/test_update_docs_probes.py",
     "coordinator/bin/tests/test_validator_negative_corpus.py",
+    "coordinator/bin/tests/test_version_gate_child_authoring_checkout_is_not_foreign.py",
     "coordinator/bin/tests/test_workday_complete_step1_validate.py",
     "coordinator/bin/tests/test_workday_complete_step1_validate_test_red.py",
     "coordinator/bin/tests/test_workday_start_reap_log_claude_config_dir.py",
@@ -514,6 +638,8 @@
     "coordinator/bin/tests/test_wsc_coverage_gate_runner.py",
     "coordinator/bin/tier-u-grant-cli.py",
     "coordinator/bin/triage-plan-candidates.py",
+    "coordinator/bin/unimatrix-codex-held-drain.py",
+    "coordinator/bin/unimatrix-peer-router.py",
     "coordinator/bin/update-docs-probes.py",
     "coordinator/bin/validate-fast-and-packageability.py",
     "coordinator/bin/validate-install-contract.py",
@@ -581,25 +707,28 @@
     "coordinator/lib/generate-doctrine-surfaces.py",
     "coordinator/lib/home_resolution_lint.py",
     "coordinator/lib/install-substrate.py",
+    "coordinator/lib/install/coordinator_install.py",
+    "coordinator/lib/output_tree_layout.py",
     "coordinator/lib/percolate/allowlist.py",
     "coordinator/lib/percolate/doc_path_refs.py",
     "coordinator/lib/percolate/publish_sync.py",
     "coordinator/lib/percolate/resolve_target.py",
     "coordinator/lib/percolate/targets.py",
+    "coordinator/lib/percolate/tests/test_import_closure_parse_cache.py",
     "coordinator/lib/percolate/tests/test_post_transform_projection_parses.py",
     "coordinator/lib/percolate/tests/test_publish_sync_fork_seam_is_pinned_when_it_opens.py",
     "coordinator/lib/percolate/tests/test_publish_sync_inject_exemption.py",
     "coordinator/lib/percolate/tests/test_publish_sync_renamed_dir_exemption.py",
     "coordinator/lib/percolate/tests/test_step_zero_scripts_reachable.py",
-    "coordinator/lib/receiver_state_reader.py",
     "coordinator/lib/register-coordinator-mirror.py",
     "coordinator/lib/register-discovered-repos.py",
-    "coordinator/lib/resolve-coordinator-clone.py",
     "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py",
     "coordinator/lib/resolve-agent-klabauter/tests/test_dispatch_prefers_stamped_engine.py",
+    "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
     "coordinator/lib/resolve-agent-klabauter/tests/test_engine_target_fact.py",
     "coordinator/lib/resolve-agent-klabauter/tests/test_exec_cli_no_live_tree_fallback.py",
     "coordinator/lib/resolve-agent-klabauter/tests/test_exec_cli_remediation_names_resolved_root.py",
+    "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
     "coordinator/lib/resolve-agent-klabauter/tests/test_resolves_from_published_mirror.py",
     "coordinator/lib/resolve-agent-klabauter/tests/test_working_repos_is_locator_only.py",
     "coordinator/lib/review-coverage-core.py",
@@ -610,9 +739,11 @@
     "coordinator/lib/spawn_detect.py",
     "coordinator/lib/test_coordinator_artifact_subject.py",
     "coordinator/lib/test_home_resolution_lint_engine.py",
+    "coordinator/lib/tests/test_disk_budget_sweep_cli.py",
+    "coordinator/lib/tests/test_doe_carried_lib_parity.py",
     "coordinator/lib/tests/test_install_rendezvous_sweep_fixture.py",
+    "coordinator/lib/tests/test_lib_disk_budget_cache.py",
     "coordinator/lib/tests/test_settings_home_cli.py",
-    "coordinator/lib/trusted-root-guard-cli.py",
     "coordinator/scripts/chain-walk.py",
     "coordinator/scripts/first-run.py",
     "coordinator/scripts/install-maximalist.py",
@@ -620,7 +751,7 @@
     "coordinator/scripts/lib/manifest_reader.py",
     "coordinator/scripts/normalize-env.py",
     "coordinator/scripts/setup.py",
-    "coordinator/templates/bin/platform-localize.py",
+    "coordinator/tests/_bin_entrypoint_inertness_baseline.py",
     "coordinator/tests/_home_sandbox.py",
     "coordinator/tests/guards/test_no_decorative_test_assertions.py",
     "coordinator/tests/install/test_bin_templates_manifest_sync.py",
@@ -650,6 +781,7 @@
     "coordinator/tests/test_b4_query_records_caller_parity.py",
     "coordinator/tests/test_backfill_week_changelog_gaps_facade.py",
     "coordinator/tests/test_bash_exclusion_gate.py",
+    "coordinator/tests/test_bin_entrypoint_inertness.py",
     "coordinator/tests/test_bootstrap_orchestrate.py",
     "coordinator/tests/test_bootstrap_repo.py",
     "coordinator/tests/test_brightline_session_scope_integration.py",
@@ -678,6 +810,7 @@
     "coordinator/tests/test_coordinator_data_root.py",
     "coordinator/tests/test_coordinator_doc_new.py",
     "coordinator/tests/test_coordinator_initiative_list_unattached.py",
+    "coordinator/tests/test_coordinator_install.py",
     "coordinator/tests/test_coordinator_reap_stale_locks.py",
     "coordinator/tests/test_coordinator_render_rollup_cli.py",
     "coordinator/tests/test_coordinator_renormalize_index.py",
@@ -695,6 +828,7 @@
     "coordinator/tests/test_detect_onboarding_offer.py",
     "coordinator/tests/test_directory_rename_two_publish_cycle.py",
     "coordinator/tests/test_dirty_tree_gate.py",
+    "coordinator/tests/test_disk_budget_cache.py",
     "coordinator/tests/test_distill_cli_relocation.py",
     "coordinator/tests/test_doctor_manifest_ssot.py",
     "coordinator/tests/test_doctor_selection_grammar.py",
@@ -706,7 +840,8 @@
     "coordinator/tests/test_ensure_vscode_readonly.py",
     "coordinator/tests/test_extract_scope_paths.py",
     "coordinator/tests/test_falsifier_proves_the_platform_it_names.py",
-    "coordinator/tests/test_fan_out_dispatch_plan_doc_oos.py",
+    "coordinator/tests/test_fleet_temp_containment.py",
+    "coordinator/tests/test_fleet_temp_containment_spawns.py",
     "coordinator/tests/test_flight_recorder_scaffolder.py",
     "coordinator/tests/test_generate_exec_summary.py",
     "coordinator/tests/test_git_hook_install_foreign_hook_preservation.py",
@@ -731,6 +866,7 @@
     "coordinator/tests/test_mise_prep_run_apply_rulings_engine_resolve.py",
     "coordinator/tests/test_new_project_scaffold.py",
     "coordinator/tests/test_no_console_window_guard.py",
+    "coordinator/tests/test_no_hand_rolled_engine_root_placement.py",
     "coordinator/tests/test_normalize_consumed_frontmatter.py",
     "coordinator/tests/test_parse_resolves_trailer.py",
     "coordinator/tests/test_path_equality_conformance.py",
@@ -782,7 +918,6 @@
     "coordinator/tests/test_run_lineage_dag_suites.py",
     "coordinator/tests/test_run_report_fold_cli_roundtrip.py",
     "coordinator/tests/test_run_report_provision_key_flattening.py",
-    "coordinator/tests/test_run_report_retirement_grep_clean.py",
     "coordinator/tests/test_scaffold_canonical_structure.py",
     "coordinator/tests/test_schema_cli.py",
     "coordinator/tests/test_self_claim_refresh_queries.py",
@@ -798,7 +933,6 @@
     "coordinator/tests/test_step9_dry_run_matches_append_day.py",
     "coordinator/tests/test_step9_pre_staged_ownership_filter.py",
     "coordinator/tests/test_sync_plugin_wiki_mirror_guard.py",
-    "coordinator/tests/test_trusted_root_guard_cli.py",
     "coordinator/tests/test_verify_dist_publish_repo_sync_plugin_root.py",
     "coordinator/tests/test_verify_no_console_flash.py",
     "coordinator/tests/test_verify_no_console_flash_file_allow.py",
@@ -815,10 +949,16 @@
     "coordinator/tests/test_workday_complete_step9_append_changelog_facade.py",
     "coordinator/tests/test_workday_evening_tz_coherence.py",
     "coordinator/tests/test_workday_start_step0_rename_liveness_gate.py",
+    "coordinator/tests/uninstall/harness.py",
+    "coordinator_core/__init__.py",
     "coordinator_core/_data_root.py",
     "coordinator_core/_hook_envelope.py",
     "coordinator_core/_agent_klabauter_root.py",
     "coordinator_core/_settings_home.py",
+    "coordinator_core/agent_pipe/tests/test_model_tiers.py",
+    "coordinator_core/agent_pipe/worker_mode.py",
+    "coordinator_core/architecture_survey/mechanical_report.py",
+    "coordinator_core/architecture_survey/tests/test_structure.py",
     "coordinator_core/archive_stamp.py",
     "coordinator_core/artifact_subject.py",
     "coordinator_core/async_hook_status.py",
@@ -834,10 +974,10 @@
     "coordinator_core/bash_guards/_alternative_liveness.py",
     "coordinator_core/bash_guards/_dc_blanket_add.py",
     "coordinator_core/bash_guards/_dc_commit.py",
-    "coordinator_core/bash_guards/_dc_git_shared.py",
-    "coordinator_core/bash_guards/_dc_rewrites.py",
     "coordinator_core/bash_guards/_dc_rm.py",
     "coordinator_core/bash_guards/_dialect.py",
+    "coordinator_core/bash_guards/_hazard_repo.py",
+    "coordinator_core/bash_guards/_heavy_command_class.py",
     "coordinator_core/bash_guards/_helpers.py",
     "coordinator_core/bash_guards/_override_doc.py",
     "coordinator_core/bash_guards/_rewrite_support.py",
@@ -852,12 +992,14 @@
     "coordinator_core/bash_guards/dispatch.py",
     "coordinator_core/bash_guards/guard_grep_via_bash.py",
     "coordinator_core/bash_guards/tests/guard_message_corpus.py",
-    "coordinator_core/bash_guards/tests/test_alternative_liveness_gate.py",
     "coordinator_core/bash_guards/tests/test_blanket_git_add_commit_side.py",
     "coordinator_core/bash_guards/tests/test_block_drive_root_interpreter_reading.py",
+    "coordinator_core/bash_guards/tests/test_block_noncanonical_branch_creation.py",
     "coordinator_core/bash_guards/tests/test_block_reviewer_bash_outside_allowlist.py",
     "coordinator_core/bash_guards/tests/test_block_subagent_commit.py",
+    "coordinator_core/bash_guards/tests/test_block_subagent_destructive_action.py",
     "coordinator_core/bash_guards/tests/test_block_whole_filesystem_scan.py",
+    "coordinator_core/bash_guards/tests/test_bump_foreign_repo_write.py",
     "coordinator_core/bash_guards/tests/test_bump_outside_repo_write.py",
     "coordinator_core/bash_guards/tests/test_bump_outside_repo_write_author_hard.py",
     "coordinator_core/bash_guards/tests/test_cd_prefix_bypass.py",
@@ -880,7 +1022,6 @@
     "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_bash_write_port.py",
     "coordinator_core/bash_guards/tests/test_guard_matchers_ratchet.py",
     "coordinator_core/bash_guards/tests/test_guard_offer_invoke_params_stdin.py",
-    "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
     "coordinator_core/bash_guards/tests/test_in_repo_build_output_not_foreign.py",
     "coordinator_core/bash_guards/tests/test_mutable_state_never_answered_stale.py",
     "coordinator_core/bash_guards/tests/test_no_handwritten_override_clauses.py",
@@ -892,6 +1033,8 @@
     "coordinator_core/bash_guards/tests/test_override_forwarded_not_ambient.py",
     "coordinator_core/bash_guards/tests/test_piped_exit_code_chain.py",
     "coordinator_core/bash_guards/tests/test_reviewer_executor_deny_message_parity.py",
+    "coordinator_core/bash_guards/tests/test_suite_invocation_consumer_launcher_admitted.py",
+    "coordinator_core/bash_guards/tests/test_test_leg_git_status_snapshot_allowed.py",
     "coordinator_core/bash_guards/tests/test_undeclared_staged_deletion.py",
     "coordinator_core/bash_guards/tests/test_write_bump_anchor_spawn_budget.py",
     "coordinator_core/bash_guards/tests/test_write_bump_applicability.py",
@@ -902,6 +1045,7 @@
     "coordinator_core/bash_guards/tests/test_write_bump_session_start.py",
     "coordinator_core/baton_assemble/__init__.py",
     "coordinator_core/baton_assemble/apply.py",
+    "coordinator_core/baton_assemble/tests/test_apply_claim_follows_successor_spawns.py",
     "coordinator_core/baton_assemble/tests/test_apply_degrade_no_compensation.py",
     "coordinator_core/baton_assemble/tests/test_apply_orphan_on_commit_pipeline_error.py",
     "coordinator_core/baton_assemble/tests/test_d2_session_ledger_body_check.py",
@@ -920,10 +1064,16 @@
     "coordinator_core/benchmarks/shim_prototype_inprocess.py",
     "coordinator_core/benchmarks/shim_prototype_measure.py",
     "coordinator_core/benchmarks/tests/test_archival_commit_process_budget.py",
+    "coordinator_core/benchmarks/tests/test_atlas_catchup_budget.py",
+    "coordinator_core/benchmarks/tests/test_atlas_freshness_commit_budget.py",
+    "coordinator_core/benchmarks/tests/test_atlas_recount_commit_v2_budget.py",
+    "coordinator_core/benchmarks/tests/test_authoring_checkout_freshness_budget.py",
+    "coordinator_core/benchmarks/tests/test_backlog_first_pass_tokens.py",
     "coordinator_core/benchmarks/tests/test_bash_dispatch_process_time_gate.py",
     "coordinator_core/benchmarks/tests/test_benchmark_drivers_declare_origin.py",
     "coordinator_core/benchmarks/tests/test_commit_op_wallclock_budget.py",
     "coordinator_core/benchmarks/tests/test_commit_path_process_budget.py",
+    "coordinator_core/benchmarks/tests/test_gate_v2_sweep_scaling.py",
     "coordinator_core/benchmarks/tests/test_lint_frontmatter_process_budget.py",
     "coordinator_core/benchmarks/tests/test_op_cli_warm_hop_process_time.py",
     "coordinator_core/benchmarks/tests/test_process_time_posix.py",
@@ -931,9 +1081,7 @@
     "coordinator_core/cache.py",
     "coordinator_core/cadence/period_mode.py",
     "coordinator_core/cartography/churn.py",
-    "coordinator_core/cartography/edges.py",
     "coordinator_core/cartography/tests/test_atlas_record_agent_klabauter_corpus.py",
-    "coordinator_core/cartography/tests/test_edges.py",
     "coordinator_core/cartography/tests/test_file_index.py",
     "coordinator_core/cartography/tests/test_file_index_untracked.py",
     "coordinator_core/cartography/tests/test_symbols.py",
@@ -944,6 +1092,11 @@
     "coordinator_core/ceremony_config/argv_only.py",
     "coordinator_core/citation_graph.py",
     "coordinator_core/claude_md_budget.py",
+    "coordinator_core/codex_runner/tests/test_workflow_muse_vibe.py",
+    "coordinator_core/codex_status/tests/test_hook.py",
+    "coordinator_core/codex_status/tests/test_status.py",
+    "coordinator_core/commenting/tests/test_added.py",
+    "coordinator_core/commenting/tests/test_authorship.py",
     "coordinator_core/commit_ledger/store.py",
     "coordinator_core/completion_receipts/tests/test_model_and_store.py",
     "coordinator_core/conftest.py",
@@ -983,6 +1136,7 @@
     "coordinator_core/distill/_common.py",
     "coordinator_core/distill/curation_status.py",
     "coordinator_core/distill/delete_guard.py",
+    "coordinator_core/distill/guide_index.py",
     "coordinator_core/distill/log_append.py",
     "coordinator_core/distill/log_normalize.py",
     "coordinator_core/distill/manifest_render.py",
@@ -1001,6 +1155,7 @@
     "coordinator_core/docindex/tests/test_index_drift.py",
     "coordinator_core/doctor_envelope.py",
     "coordinator_core/doctrine_surface_tiers.py",
+    "coordinator_core/engine_failure.py",
     "coordinator_core/engine_root.py",
     "coordinator_core/engine_root_census.py",
     "coordinator_core/engine_version.py",
@@ -1041,6 +1196,7 @@
     "coordinator_core/frontmatter/tests/test_roadmap_schema_glob.py",
     "coordinator_core/frontmatter/tests/test_schema_bump_adds_self_consistency.py",
     "coordinator_core/frontmatter/tests/test_schema_drift.py",
+    "coordinator_core/frontmatter/tests/test_schema_drift_scrubbed_mirror.py",
     "coordinator_core/frontmatter/tests/test_schema_drift_watch.py",
     "coordinator_core/frontmatter/tests/test_schema_validate.py",
     "coordinator_core/frontmatter/tests/test_validate_frontmatter_obj.py",
@@ -1050,31 +1206,48 @@
     "coordinator_core/git/commit.py",
     "coordinator_core/git/commit_context.py",
     "coordinator_core/git/commit_trailers.py",
+    "coordinator_core/git/corpus_guard_hook.py",
     "coordinator_core/git/divergence.py",
+    "coordinator_core/git/fleet_maintenance_lock.py",
     "coordinator_core/git/hook_disposition_entries/retired_engine_pre_commit.py",
+    "coordinator_core/git/published_tree_classification.py",
     "coordinator_core/git/rollback_check.py",
     "coordinator_core/git/run.py",
     "coordinator_core/git/tests/test_commit_paths_repo_root_alias.py",
     "coordinator_core/git/tests/test_commit_signing_agent.py",
     "coordinator_core/git/tests/test_commit_sshsig_agent.py",
+    "coordinator_core/git/tests/test_corpus_guard_hook.py",
     "coordinator_core/git/tests/test_disposition_retired_engine_pre_commit.py",
+    "coordinator_core/git/tests/test_fleet_maintenance_lock_spawns.py",
+    "coordinator_core/git/tests/test_hook_dispositions.py",
+    "coordinator_core/git/tests/test_index_only_landing_converges_second_repo.py",
     "coordinator_core/git/tests/test_index_write.py",
+    "coordinator_core/git/tests/test_pack_deletion_pause.py",
+    "coordinator_core/git/tests/test_published_tree_classification.py",
+    "coordinator_core/git/tests/test_store_hygiene.py",
+    "coordinator_core/git/tests/test_store_hygiene_spawns.py",
     "coordinator_core/group_em/idle_report.py",
     "coordinator_core/group_em/obligations.py",
     "coordinator_core/group_em/read_pass.py",
     "coordinator_core/group_em/repo_root_arg.py",
+    "coordinator_core/group_em/slot_grant.py",
     "coordinator_core/group_em/suite_grant.py",
+    "coordinator_core/group_em/tests/test_capacity_record.py",
+    "coordinator_core/group_em/tests/test_cpu_saturation.py",
     "coordinator_core/group_em/tests/test_deprecated_crown_flag_alias.py",
+    "coordinator_core/group_em/tests/test_goal_board.py",
     "coordinator_core/group_em/tests/test_idle_report.py",
+    "coordinator_core/group_em/tests/test_node_consumer_box.py",
     "coordinator_core/group_em/tests/test_read_pass.py",
+    "coordinator_core/group_em/tests/test_roll_call.py",
+    "coordinator_core/group_em/tests/test_roll_call_deliver.py",
     "coordinator_core/group_em/tests/test_send_pass.py",
     "coordinator_core/group_em/tests/test_watch.py",
     "coordinator_core/group_em/tests/test_watch_heartbeat.py",
     "coordinator_core/group_em/tests/test_watch_heartbeat_race.py",
+    "coordinator_core/group_em/tests/test_watch_tick_spawn_budget.py",
     "coordinator_core/group_em/watch.py",
     "coordinator_core/group_em/watch_heartbeat.py",
-    "coordinator_core/hooks/__init__.py",
-    "coordinator_core/hooks/auto_push.py",
     "coordinator_core/hooks/block_dispatch_suite_invocation.py",
     "coordinator_core/hooks/cater_subagent_start.py",
     "coordinator_core/hooks/check_claude_md_size.py",
@@ -1086,7 +1259,6 @@
     "coordinator_core/hooks/group_em_park_spool.py",
     "coordinator_core/hooks/guard_doctrine_surface_ratio_precommit.py",
     "coordinator_core/hooks/guard_hook_generation_self_probe.py",
-    "coordinator_core/hooks/guard_python_syntax_on_write.py",
     "coordinator_core/hooks/handoff_segment_inject.py",
     "coordinator_core/hooks/nudge_cross_repo_cwd_boundary.py",
     "coordinator_core/hooks/nudge_foreground_agent_dispatch.py",
@@ -1096,10 +1268,12 @@
     "coordinator_core/hooks/pickup_autofire.py",
     "coordinator_core/hooks/plan_persistence_check.py",
     "coordinator_core/hooks/postuse_advisory_dispatch.py",
+    "coordinator_core/hooks/postuse_declaration_gate.py",
     "coordinator_core/hooks/preuse_bash_dispatch.py",
     "coordinator_core/hooks/preuse_write_dispatch.py",
     "coordinator_core/hooks/project_orientation.py",
     "coordinator_core/hooks/repin_cloud_engine_root.py",
+    "coordinator_core/hooks/rewrite_sendmessage_peer_name.py",
     "coordinator_core/hooks/runtime_tripwire_em_check.py",
     "coordinator_core/hooks/runtime_tripwire_stop_watcher.py",
     "coordinator_core/hooks/session_start_announce_job_mode.py",
@@ -1116,17 +1290,20 @@
     "coordinator_core/hooks/support/message_envelope.py",
     "coordinator_core/hooks/support/named_dispatch_strip.py",
     "coordinator_core/hooks/sweep_boot.py",
-    "coordinator_core/hooks/test_auto_push.py",
     "coordinator_core/hooks/test_em_report_altitude.py",
     "coordinator_core/hooks/test_nudge_cross_repo_cwd_boundary.py",
     "coordinator_core/hooks/test_ue_knowledge_distrust.py",
     "coordinator_core/hooks/tests/test_arrival_w4_c11.py",
     "coordinator_core/hooks/tests/test_arrival_w4_c6.py",
-    "coordinator_core/hooks/tests/test_auto_push_namespace_absence.py",
+    "coordinator_core/hooks/tests/test_peer_identity.py",
     "coordinator_core/hooks/tests/test_postuse_advisory_dispatch.py",
     "coordinator_core/hooks/tests/test_postuse_bash_commit_releases_claims.py",
+    "coordinator_core/hooks/tests/test_project_orientation_engine_banner.py",
+    "coordinator_core/hooks/tests/test_rewrite_sendmessage_peer_name.py",
     "coordinator_core/hooks/tests/test_stop_dispatch.py",
     "coordinator_core/hooks/tests/test_subagent_review_mark.py",
+    "coordinator_core/hooks/tests/test_submit_engine_ask.py",
+    "coordinator_core/hooks/tests/test_submit_engine_ask_halted_refire.py",
     "coordinator_core/hooks/track_touched_files.py",
     "coordinator_core/hooks/ue_knowledge_distrust.py",
     "coordinator_core/housekeeping/tests/test_archive_index.py",
@@ -1141,10 +1318,13 @@
     "coordinator_core/install/ensure_venv.py",
     "coordinator_core/install/first_run.py",
     "coordinator_core/install/forwarder_self_heal.py",
+    "coordinator_core/install/host_install_grok.py",
+    "coordinator_core/install/host_targets.py",
     "coordinator_core/install/manifest_reader.py",
     "coordinator_core/install/maximalist.py",
     "coordinator_core/install/path_resolution_report.py",
     "coordinator_core/install/prereq_probe.py",
+    "coordinator_core/install/provisioned_interpreter.py",
     "coordinator_core/install/run_platform_localize.py",
     "coordinator_core/install/sandbox_check.py",
     "coordinator_core/install/scaffold_structure.py",
@@ -1174,10 +1354,15 @@
     "coordinator_core/install/test_settings_home_provisioned_plugin_layered.py",
     "coordinator_core/install/test_shell_rc_guard.py",
     "coordinator_core/install/test_substrate.py",
+    "coordinator_core/install/test_substrate_seed_wikis.py",
     "coordinator_core/install/test_substrate_template_sources.py",
+    "coordinator_core/install/test_substrate_write_surface.py",
     "coordinator_core/install/test_wrap_hook_command_guarded.py",
+    "coordinator_core/install/tests/test_authoring_checkout_freshness.py",
     "coordinator_core/install/tests/test_bin_family_sweep_coverage.py",
+    "coordinator_core/install/tests/test_bounded_registry_path.py",
     "coordinator_core/install/tests/test_c10a_whoami_steps_retired.py",
+    "coordinator_core/install/tests/test_check_install_singularity_after_remove.py",
     "coordinator_core/install/tests/test_claude_author_wrapper_windows_publish.py",
     "coordinator_core/install/tests/test_console_entrypoint_manifest.py",
     "coordinator_core/install/tests/test_console_entrypoint_manifest_agent_klabauter_corpus.py",
@@ -1187,6 +1372,8 @@
     "coordinator_core/install/tests/test_engine_root_for_install.py",
     "coordinator_core/install/tests/test_every_installed_forwarder_target_resolves.py",
     "coordinator_core/install/tests/test_first_run_produces_stamped_engine.py",
+    "coordinator_core/install/tests/test_forwarder_foreign_body_converges.py",
+    "coordinator_core/install/tests/test_host_install_grok.py",
     "coordinator_core/install/tests/test_hot_path_records_warm_route.py",
     "coordinator_core/install/tests/test_install_from_mirror_root.py",
     "coordinator_core/install/tests/test_install_timeout_family.py",
@@ -1198,9 +1385,10 @@
     "coordinator_core/install/tests/test_publisher_only_names_get_no_door_image.py",
     "coordinator_core/install/tests/test_receipt.py",
     "coordinator_core/install/tests/test_retired_helper_names_agree.py",
+    "coordinator_core/install/tests/test_rm_family_name_derived.py",
     "coordinator_core/install/tests/test_settings_home_report.py",
     "coordinator_core/install/tests/test_setup_check.py",
-    "coordinator_core/install/tests/test_setup_starts_warm_engine.py",
+    "coordinator_core/install/tests/test_setup_only_uses_engine_machine_local.py",
     "coordinator_core/install/tests/test_shim_bake_completeness.py",
     "coordinator_core/install/tests/test_static_families_reach_the_door.py",
     "coordinator_core/install/tests/test_substrate_engine_root_flag.py",
@@ -1213,11 +1401,17 @@
     "coordinator_core/ipc.py",
     "coordinator_core/launchable.py",
     "coordinator_core/launcher_parity.py",
+    "coordinator_core/learn_lessons_pipeline/mechanical_close.py",
+    "coordinator_core/learn_lessons_pipeline/tests/lesson_grind_fixture.py",
+    "coordinator_core/learn_lessons_pipeline/tests/test_mechanical_close.py",
     "coordinator_core/learn_lessons_pipeline/tests/test_universal_rows_and_containment.py",
     "coordinator_core/lifecycle_constants.py",
     "coordinator_core/liveness.py",
+    "coordinator_core/machine_local_spawn.py",
     "coordinator_core/machine_resolver.py",
     "coordinator_core/merge_assemble/__init__.py",
+    "coordinator_core/merge_assemble/test_merge_assemble.py",
+    "coordinator_core/merge_assemble/tests/test_engine_name_aliases.py",
     "coordinator_core/merge_assemble/tests/test_producer_root_is_engine_not_target_repo.py",
     "coordinator_core/merge_assemble/tests/test_warm_ceremony_brightline.py",
     "coordinator_core/message_register/_codename_classes.py",
@@ -1241,14 +1435,11 @@
     "coordinator_core/ops/blocked.py",
     "coordinator_core/ops/bootstrap_orchestrate.py",
     "coordinator_core/ops/bootstrap_repo.py",
+    "coordinator_core/ops/cache_caps.py",
     "coordinator_core/ops/campaign_enumerate.py",
     "coordinator_core/ops/cartography_chunk_table.py",
-    "coordinator_core/ops/cartography_edges.py",
     "coordinator_core/ops/cartography_file_index.py",
-    "coordinator_core/ops/cartography_op_edges.py",
-    "coordinator_core/ops/cartography_stack.py",
     "coordinator_core/ops/cartography_symbols.py",
-    "coordinator_core/ops/cartography_tree.py",
     "coordinator_core/ops/central_run_due.py",
     "coordinator_core/ops/ceremony/chunk_commits.py",
     "coordinator_core/ops/ceremony/commit_exec_bit.py",
@@ -1258,7 +1449,9 @@
     "coordinator_core/ops/ceremony/housekeeping_liveness.py",
     "coordinator_core/ops/ceremony/tests/fixtures/real_git.py",
     "coordinator_core/ops/ceremony/tests/test_branch_resolution.py",
+    "coordinator_core/ops/ceremony/tests/test_close_background_scratch_reap.py",
     "coordinator_core/ops/ceremony/tests/test_commit_scoped.py",
+    "coordinator_core/ops/ceremony/tests/test_commit_scoped_agent_provenance.py",
     "coordinator_core/ops/ceremony/tests/test_commit_v2_leak_gate.py",
     "coordinator_core/ops/ceremony/tests/test_commit_v2_refuses_a_repo_param.py",
     "coordinator_core/ops/ceremony/tests/test_completion_entry.py",
@@ -1300,29 +1493,70 @@
     "coordinator_core/ops/detect_onboarding_offer.py",
     "coordinator_core/ops/dev_sync.py",
     "coordinator_core/ops/dispatch_emit/ask_stage.py",
+    "coordinator_core/ops/dispatch_emit/ask_stage_blocks.py",
     "coordinator_core/ops/dispatch_emit/emit.py",
+    "coordinator_core/ops/dispatch_emit/engine_command.py",
+    "coordinator_core/ops/dispatch_emit/engine_identity.py",
     "coordinator_core/ops/dispatch_emit/engine_owned_rows.py",
+    "coordinator_core/ops/dispatch_emit/grind_admission.py",
+    "coordinator_core/ops/dispatch_emit/interpreter_pin.py",
+    "coordinator_core/ops/dispatch_emit/land_refusal_registry.py",
+    "coordinator_core/ops/dispatch_emit/measured_rev.py",
     "coordinator_core/ops/dispatch_emit/op.py",
     "coordinator_core/ops/dispatch_emit/pipeline_manifest.py",
     "coordinator_core/ops/dispatch_emit/plan_blitz_args.py",
+    "coordinator_core/ops/dispatch_emit/semantic_search_prevet.py",
+    "coordinator_core/ops/dispatch_emit/spine_read.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_acceptance_gate.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_acceptance_gate_em_receipt.py",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_stage_engine_rows.py",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_stage_gated_rows.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_ask_stage_memo_draft.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_clean_overlay_registered_marker_filter.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_co_tenant_cycle.py",
     "coordinator_core/ops/dispatch_emit/tests/test_commit_legs_are_haiku.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_consumer_repo_launcher_resolves_engine.py",
     "coordinator_core/ops/dispatch_emit/tests/test_cross_repo_write_refusal.py",
     "coordinator_core/ops/dispatch_emit/tests/test_emit_judge_engine_rows.py",
     "coordinator_core/ops/dispatch_emit/tests/test_emitted_prompts_anchor_their_repo.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_engine_command_root_fallback.py",
     "coordinator_core/ops/dispatch_emit/tests/test_engine_owned_rows.py",
     "coordinator_core/ops/dispatch_emit/tests/test_engine_owned_rows_judged_at_engine_root.py",
     "coordinator_core/ops/dispatch_emit/tests/test_engine_owned_rows_peer_mention.py",
     "coordinator_core/ops/dispatch_emit/tests/test_external_gate_shapes.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_grind_admission.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_halt_self_correction_replays_e2e.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_hunk_provenance_ended_run_not_owner.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_land_refusal_registry.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_land_refusal_registry_owned.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_land_refusal_registry_stage_manifest_classes.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_learn_lessons_spend_fit.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_ledger_named_paths.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_ledger_remaining_paths.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
     "coordinator_core/ops/dispatch_emit/tests/test_mint_rows_keeps_overlap_edges.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_objective_check.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_peer_handoff_far_roster_resolution.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_placed_leg_command_windows.py",
     "coordinator_core/ops/dispatch_emit/tests/test_plan_context_strips_review_annotations_agent_klabauter_corpus.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_recovery_admission.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_relayed_clause_not_method_step.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_research_emit_scope_own_question.py",
     "coordinator_core/ops/dispatch_emit/tests/test_resume_delivery_hygiene.py",
     "coordinator_core/ops/dispatch_emit/tests/test_reverify_delivery_owner_repo.py",
     "coordinator_core/ops/dispatch_emit/tests/test_row_prompt_names_its_spec.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_run_scratch_reap.py",
     "coordinator_core/ops/dispatch_emit/tests/test_shipped_claim_own_writes_resume.py",
     "coordinator_core/ops/dispatch_emit/tests/test_sizing_xs_mint.py",
     "coordinator_core/ops/dispatch_emit/tests/test_spine_read_external_gate_shapes.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_spine_read_gate_clearing.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_sync_anchor.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_terminal_commit_delivered_memo_not_missing.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_test_interpreter.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_usage_limit_halt_refire_e2e.py",
+    "coordinator_core/ops/dispatch_emit/tests/test_zero_collected_reverify_fails.py",
     "coordinator_core/ops/dispatch_shape_classify.py",
     "coordinator_core/ops/distill_apply_disposal.py",
     "coordinator_core/ops/distill_curate_clusters.py",
@@ -1354,7 +1588,6 @@
     "coordinator_core/ops/emit/sections/roadmap_dag.py",
     "coordinator_core/ops/emit/sections/roadmaps.py",
     "coordinator_core/ops/emit/sections/routine_signals.py",
-    "coordinator_core/ops/emit/skipped_stage.py",
     "coordinator_core/ops/emit/tests/conftest.py",
     "coordinator_core/ops/emit/tests/test_doe_drift.py",
     "coordinator_core/ops/emit/tests/test_emit_context_dag_memo.py",
@@ -1388,6 +1621,7 @@
     "coordinator_core/ops/fleet/backfill_memo_disposition.py",
     "coordinator_core/ops/fleet/capability_index.py",
     "coordinator_core/ops/fleet/consumer_corpus_preflight.py",
+    "coordinator_core/ops/fleet/klabauter_freshness.py",
     "coordinator_core/ops/fleet/memo_check_addressee.py",
     "coordinator_core/ops/fleet/memo_compose.py",
     "coordinator_core/ops/fleet/memo_draft.py",
@@ -1397,7 +1631,9 @@
     "coordinator_core/ops/fleet/prune_bugs.py",
     "coordinator_core/ops/fleet/tests/test_archive_and_commit_argv_budget.py",
     "coordinator_core/ops/fleet/tests/test_archive_sizings_xl_exit_roadmap.py",
+    "coordinator_core/ops/fleet/tests/test_authoring_checkout_freshness_op_spawns.py",
     "coordinator_core/ops/fleet/tests/test_consumer_corpus_preflight.py",
+    "coordinator_core/ops/fleet/tests/test_klabauter_freshness_op.py",
     "coordinator_core/ops/fleet/tests/test_memo_blitz_buckets.py",
     "coordinator_core/ops/fleet/tests/test_memo_check_addressee.py",
     "coordinator_core/ops/fleet/tests/test_memo_compose.py",
@@ -1407,19 +1643,30 @@
     "coordinator_core/ops/fleet/tests/test_memo_list.py",
     "coordinator_core/ops/fleet/tests/test_memo_list_outbox.py",
     "coordinator_core/ops/fleet/tests/test_memo_migrate_group_em_inbox.py",
+    "coordinator_core/ops/fleet/tests/test_memo_mirror_reroute_to_source.py",
     "coordinator_core/ops/fleet/tests/test_memo_never_inbox_mirror.py",
     "coordinator_core/ops/fleet/tests/test_memo_outbox_declares_touches.py",
     "coordinator_core/ops/fleet/tests/test_memo_reconcile_outbox_receipt_keyed.py",
     "coordinator_core/ops/fleet/tests/test_memo_reconcile_uncommitted_receipt.py",
+    "coordinator_core/ops/fleet/tests/test_memo_redeliver.py",
     "coordinator_core/ops/fleet/tests/test_memo_resolver.py",
     "coordinator_core/ops/fleet/tests/test_memo_send.py",
     "coordinator_core/ops/fleet/tests/test_memo_send_cc_delivery.py",
     "coordinator_core/ops/fleet/tests/test_memo_send_citation_lint.py",
+    "coordinator_core/ops/fleet/tests/test_memo_send_delivered_to_shape.py",
     "coordinator_core/ops/fleet/tests/test_memo_send_discharge_prompt.py",
     "coordinator_core/ops/fleet/tests/test_memo_send_distill_fate_carried.py",
     "coordinator_core/ops/fleet/tests/test_memo_send_duplicate_reply_warning.py",
+    "coordinator_core/ops/fleet/tests/test_memo_send_inbox_materialize.py",
+    "coordinator_core/ops/fleet/tests/test_memo_send_materializes_receiver_file.py",
+    "coordinator_core/ops/fleet/tests/test_memo_send_non_owning_box.py",
+    "coordinator_core/ops/fleet/tests/test_memo_send_onto_upstream_tip.py",
+    "coordinator_core/ops/fleet/tests/test_memo_send_publish_mirror_owner.py",
     "coordinator_core/ops/fleet/tests/test_memo_send_wire_contract.py",
     "coordinator_core/ops/fleet/tests/test_memo_sender_identity.py",
+    "coordinator_core/ops/fleet/tests/test_memo_sweep_ref_only.py",
+    "coordinator_core/ops/fleet/tests/test_memo_wire.py",
+    "coordinator_core/ops/fleet/tests/test_receiver_materialize.py",
     "coordinator_core/ops/fleet/tests/test_record_history_real_git.py",
     "coordinator_core/ops/fleet/tests/test_retired_central_receiver_suggestion.py",
     "coordinator_core/ops/fleet/tests/test_setup_error_stderr_channel.py",
@@ -1436,6 +1683,7 @@
     "coordinator_core/ops/generate_repomap.py",
     "coordinator_core/ops/goal_append.py",
     "coordinator_core/ops/goals_match.py",
+    "coordinator_core/ops/group_em_capacity_local.py",
     "coordinator_core/ops/handoff_archive_transition.py",
     "coordinator_core/ops/handoff_author_fork.py",
     "coordinator_core/ops/handoff_backfill_claim_stamp.py",
@@ -1461,7 +1709,6 @@
     "coordinator_core/ops/memo_transition.py",
     "coordinator_core/ops/memo_triage.py",
     "coordinator_core/ops/migrate_state_to_agent_klabauter.py",
-    "coordinator_core/ops/name_personas.py",
     "coordinator_core/ops/new_project_scaffold.py",
     "coordinator_core/ops/normalize_claimed_frontmatter.py",
     "coordinator_core/ops/op_budget_breaches.py",
@@ -1492,6 +1739,7 @@
     "coordinator_core/ops/repo_bootstrap.py",
     "coordinator_core/ops/research_archive_workdir.py",
     "coordinator_core/ops/research_dir_restructure.py",
+    "coordinator_core/ops/review_mint/execute_review.py",
     "coordinator_core/ops/review_mint/tests/test_execute_review.py",
     "coordinator_core/ops/review_mint/wave_bookkeeping.py",
     "coordinator_core/ops/review_stamp.py",
@@ -1514,7 +1762,10 @@
     "coordinator_core/ops/session/tests/test_end_to_end_wrap_writer_tail_sample.py",
     "coordinator_core/ops/session/tests/test_fix_concrete_path_citations.py",
     "coordinator_core/ops/session/tests/test_guard_concrete_path_citations.py",
+    "coordinator_core/ops/session/tests/test_guard_concrete_path_citations_spawns.py",
     "coordinator_core/ops/session/tests/test_legacy_touch_corpus_drain_check.py",
+    "coordinator_core/ops/session/tests/test_agent_klabauter_carve_outs_cover_head_exempt.py",
+    "coordinator_core/ops/session/tests/test_agent_klabauter_carve_outs_cover_head_exempt_spawns.py",
     "coordinator_core/ops/session/tests/test_phantom_cross_session_handoff.py",
     "coordinator_core/ops/session/tests/test_safe_commit_offer.py",
     "coordinator_core/ops/session/tests/test_scope_report.py",
@@ -1567,7 +1818,9 @@
     "coordinator_core/ops/test_write_identity_file.py",
     "coordinator_core/ops/test_write_working_repos_yaml.py",
     "coordinator_core/ops/tests/conftest.py",
+    "coordinator_core/ops/tests/test_addressing_suggest.py",
     "coordinator_core/ops/tests/test_backfill_deliverable_spine.py",
+    "coordinator_core/ops/tests/test_box_dir_census.py",
     "coordinator_core/ops/tests/test_campaign_enumerate.py",
     "coordinator_core/ops/tests/test_cascade_terminal_op.py",
     "coordinator_core/ops/tests/test_changelog_parity.py",
@@ -1594,6 +1847,7 @@
     "coordinator_core/ops/tests/test_doctor_env_prefixed_hooks.py",
     "coordinator_core/ops/tests/test_doctor_hook_interpreter_probe.py",
     "coordinator_core/ops/tests/test_emit_withheld_knobs.py",
+    "coordinator_core/ops/tests/test_external_session_op.py",
     "coordinator_core/ops/tests/test_fleet_machinery_sweep.py",
     "coordinator_core/ops/tests/test_gate_add_blocker.py",
     "coordinator_core/ops/tests/test_gate_cascade_clear_terminal_states.py",
@@ -1603,6 +1857,8 @@
     "coordinator_core/ops/tests/test_goal_kr_status.py",
     "coordinator_core/ops/tests/test_goals_match.py",
     "coordinator_core/ops/tests/test_group_em_enter.py",
+    "coordinator_core/ops/tests/test_group_em_roll_call.py",
+    "coordinator_core/ops/tests/test_group_em_slot_grant_op.py",
     "coordinator_core/ops/tests/test_handoff_archive_transition_holder_live.py",
     "coordinator_core/ops/tests/test_handoff_author_fork.py",
     "coordinator_core/ops/tests/test_handoff_children.py",
@@ -1610,12 +1866,13 @@
     "coordinator_core/ops/tests/test_handoff_correct_body.py",
     "coordinator_core/ops/tests/test_handoff_correct_body_claim_state.py",
     "coordinator_core/ops/tests/test_handoff_discharge_criteria.py",
+    "coordinator_core/ops/tests/test_handoff_human_gate_clear.py",
     "coordinator_core/ops/tests/test_handoff_lineage_ancestry.py",
     "coordinator_core/ops/tests/test_handoff_match.py",
     "coordinator_core/ops/tests/test_handoff_repair_archived_shipped_in.py",
     "coordinator_core/ops/tests/test_handoff_stamp.py",
-    "coordinator_core/ops/tests/test_handoff_transition_derives_readiness.py",
     "coordinator_core/ops/tests/test_handoff_transition_gate_evidence_io.py",
+    "coordinator_core/ops/tests/test_host_session_op.py",
     "coordinator_core/ops/tests/test_initiatives_serve.py",
     "coordinator_core/ops/tests/test_initiatives_store.py",
     "coordinator_core/ops/tests/test_initiatives_store_agent_klabauter_corpus.py",
@@ -1630,12 +1887,16 @@
     "coordinator_core/ops/tests/test_op_registration.py",
     "coordinator_core/ops/tests/test_plan_capture_persist.py",
     "coordinator_core/ops/tests/test_plan_match.py",
+    "coordinator_core/ops/tests/test_plan_match_index.py",
     "coordinator_core/ops/tests/test_plan_signoff.py",
     "coordinator_core/ops/tests/test_plan_spine_corpus_parses.py",
     "coordinator_core/ops/tests/test_plan_stamp_prepped.py",
     "coordinator_core/ops/tests/test_plan_status_transition.py",
     "coordinator_core/ops/tests/test_plan_tasks_grouping_digest.py",
     "coordinator_core/ops/tests/test_plan_tasks_mutate.py",
+    "coordinator_core/ops/tests/test_plan_tasks_mutate_backlogged_repo.py",
+    "coordinator_core/ops/tests/test_plan_tasks_mutate_plan_level_clear_gate.py",
+    "coordinator_core/ops/tests/test_premise_repair.py",
     "coordinator_core/ops/tests/test_priority_set.py",
     "coordinator_core/ops/tests/test_producer_axis_creation_seam.py",
     "coordinator_core/ops/tests/test_prune_claude_temp.py",
@@ -1651,6 +1912,8 @@
     "coordinator_core/ops/tests/test_registry_map_sync.py",
     "coordinator_core/ops/tests/test_repair_archived_verbs.py",
     "coordinator_core/ops/tests/test_repair_deployment_state_live_tree.py",
+    "coordinator_core/ops/tests/test_research_close_criterion_not_met.py",
+    "coordinator_core/ops/tests/test_review_reverify_governed_by.py",
     "coordinator_core/ops/tests/test_review_stamp.py",
     "coordinator_core/ops/tests/test_roadmap_link_stubs.py",
     "coordinator_core/ops/tests/test_run_commenting_sweep.py",
@@ -1658,7 +1921,10 @@
     "coordinator_core/ops/tests/test_session_peer_roster.py",
     "coordinator_core/ops/tests/test_session_resolve_address.py",
     "coordinator_core/ops/tests/test_strang10_invoke_smoke.py",
+    "coordinator_core/ops/tests/test_test_leg_run.py",
+    "coordinator_core/ops/tests/test_test_leg_run_engine_root_unset.py",
     "coordinator_core/ops/tests/test_updatedocs_gates.py",
+    "coordinator_core/ops/tests/test_updatedocs_gates_spawns.py",
     "coordinator_core/ops/tests/test_verify_coverage_retired_agent_quotes.py",
     "coordinator_core/ops/tracker/advance_status.py",
     "coordinator_core/ops/tracker/completion_policy.py",
@@ -1688,8 +1954,10 @@
     "coordinator_core/ops/verify_subagent_sandbox_preamble_sync.py",
     "coordinator_core/ops/verify_templates_bin_sync.py",
     "coordinator_core/ops/verify_templates_setup_sync.py",
+    "coordinator_core/ops/weekly_doc_files.py",
     "coordinator_core/ops/workday_complete_backfill_scan.py",
     "coordinator_core/ops/workflow_fire/fire.py",
+    "coordinator_core/ops/workflow_fire/headless.py",
     "coordinator_core/ops/workflow_fire/op.py",
     "coordinator_core/ops/workflow_fire/tests/test_end_to_end_fire.py",
     "coordinator_core/ops/workflow_fire/tests/test_fire.py",
@@ -1710,6 +1978,7 @@
     "coordinator_core/percolate/guards.py",
     "coordinator_core/percolate/identity_permit.py",
     "coordinator_core/percolate/inject.py",
+    "coordinator_core/percolate/repo_key_literals.py",
     "coordinator_core/percolate/rewrite_basename.py",
     "coordinator_core/percolate/rewrite_stem.py",
     "coordinator_core/percolate/round.py",
@@ -1726,6 +1995,7 @@
     "coordinator_core/percolate/tests/test_engine.py",
     "coordinator_core/percolate/tests/test_entrypoint_depth.py",
     "coordinator_core/percolate/tests/test_file_surface_extensionless.py",
+    "coordinator_core/percolate/tests/test_function_gate.py",
     "coordinator_core/percolate/tests/test_functional_token_extraction_position.py",
     "coordinator_core/percolate/tests/test_glued_compound_codename_leak.py",
     "coordinator_core/percolate/tests/test_guard_kind_enum_matches_dispatch.py",
@@ -1743,24 +2013,31 @@
     "coordinator_core/percolate/tests/test_publish_sync_engine.py",
     "coordinator_core/percolate/tests/test_published_basenames_carry_no_codename.py",
     "coordinator_core/percolate/tests/test_published_script_invocations_name_a_renamed_basename.py",
-    "coordinator_core/percolate/tests/test_published_setup_identity_dispatch.py",
     "coordinator_core/percolate/tests/test_published_surface_private_names.py",
+    "coordinator_core/percolate/tests/test_py_member_access_substitute.py",
     "coordinator_core/percolate/tests/test_registry_slug_scrub_coverage.py",
+    "coordinator_core/percolate/tests/test_rename_collapsed_literal_guard.py",
     "coordinator_core/percolate/tests/test_rename_map_emission.py",
+    "coordinator_core/percolate/tests/test_repo_key_literals.py",
     "coordinator_core/percolate/tests/test_rewrite.py",
+    "coordinator_core/percolate/tests/test_rewrite_stem_syntax_safe.py",
     "coordinator_core/percolate/tests/test_round_commit_declines_staging_dir.py",
+    "coordinator_core/percolate/tests/test_round_quiesces_warm_pair.py",
     "coordinator_core/percolate/tests/test_runtime_root.py",
     "coordinator_core/percolate/tests/test_store.py",
     "coordinator_core/percolate/tests/test_store_substitute_leaves_fleet_test_write_scan_unchanged.py",
     "coordinator_core/percolate/tests/test_substitute.py",
     "coordinator_core/percolate/tests/test_sweep_never_published_state.py",
+    "coordinator_core/percolate/tests/test_transform_memo.py",
     "coordinator_core/pickup_assemble/__init__.py",
     "coordinator_core/pickup_assemble/tests/test_brief_awaiting_gate_typed_fields.py",
     "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
     "coordinator_core/pickup_assemble/tests/test_gate_check_shipped_blocker_evidence.py",
     "coordinator_core/pickup_brief.py",
+    "coordinator_core/pickup_gate_brief.py",
     "coordinator_core/plugin_health/__init__.py",
     "coordinator_core/plugin_health/bin_inventory_gate.py",
+    "coordinator_core/plugin_health/doe_bin_forwarders.py",
     "coordinator_core/plugin_health/fleet_reachability.py",
     "coordinator_core/plugin_health/forwarder_drift.py",
     "coordinator_core/plugin_health/oracle_surface.py",
@@ -1769,6 +2046,7 @@
     "coordinator_core/plugin_health/relocation_ledger.py",
     "coordinator_core/plugin_health/sentinel.py",
     "coordinator_core/plugin_health/tests/test_bin_inventory_gate.py",
+    "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
     "coordinator_core/plugin_health/tests/test_fleet_reachability.py",
     "coordinator_core/plugin_health/tests/test_forwarder_drift.py",
     "coordinator_core/plugin_health/tests/test_oracle_surface.py",
@@ -1781,7 +2059,7 @@
     "coordinator_core/publish/time_transform.py",
     "coordinator_core/py_probe_sh.py",
     "coordinator_core/pyresolve.py",
-    "coordinator_core/receiver_state_reader.py",
+    "coordinator_core/rea_ledger/canonical.py",
     "coordinator_core/reconcile/__init__.py",
     "coordinator_core/reconcile/ac27_differential_oracle.py",
     "coordinator_core/reconcile/commit_reality.py",
@@ -1804,21 +2082,23 @@
     "coordinator_core/roadmap/blitz_land.py",
     "coordinator_core/roadmap/number_stubs.py",
     "coordinator_core/roadmap/plan_gate.py",
-    "coordinator_core/roadmap/pm_gate_signal.py",
     "coordinator_core/roadmap/prep_gate.py",
     "coordinator_core/roadmap/tests/test_audit.py",
     "coordinator_core/roadmap/tests/test_blitz_land.py",
     "coordinator_core/roadmap/tests/test_cluster_scout_dispatch.py",
     "coordinator_core/roadmap/tests/test_gate_v2_agent_klabauter_corpus.py",
     "coordinator_core/roadmap/tests/test_mise_prep_upgrade_falsifier.py",
-    "coordinator_core/roadmap/tests/test_pm_gate_signal.py",
     "coordinator_core/roadmap/tests/test_prep_gate.py",
     "coordinator_core/roadmap/tests/test_prep_gate_agent_klabauter_corpus.py",
     "coordinator_core/roadmap/tests/test_prep_gate_placeholder.py",
     "coordinator_core/roadmap/tests/test_prep_gate_prime_exit_inherits.py",
     "coordinator_core/roadmap/tests/test_prep_gate_scrubbed_siblings.py",
+    "coordinator_core/roadmap/tests/test_wiring_clause.py",
     "coordinator_core/roadmap_planning_assemble/tests/test_roadmap_planning_assemble.py",
     "coordinator_core/root_channel_reconcile.py",
+    "coordinator_core/rulings/tests/test_citation_false_positives.py",
+    "coordinator_core/rulings/tests/test_detect_named_owner.py",
+    "coordinator_core/rulings/tests/test_detect_recorded_hold.py",
     "coordinator_core/search/engine.py",
     "coordinator_core/session/claims.py",
     "coordinator_core/session/claude_md_grant.py",
@@ -1831,6 +2111,7 @@
     "coordinator_core/session/harness_registry.py",
     "coordinator_core/session/js_bridge_cli.py",
     "coordinator_core/session/messaging_gate.py",
+    "coordinator_core/session/output_tree_layout.py",
     "coordinator_core/session/producer_resolve.py",
     "coordinator_core/session/scope.py",
     "coordinator_core/session/shape.py",
@@ -1841,17 +2122,27 @@
     "coordinator_core/session/tests/test_cli_transport.py",
     "coordinator_core/session/tests/test_context_usage_sidecar.py",
     "coordinator_core/session/tests/test_core.py",
+    "coordinator_core/session/tests/test_external_registry_agy.py",
+    "coordinator_core/session/tests/test_external_registry_grok.py",
+    "coordinator_core/session/tests/test_external_registry_mistral.py",
+    "coordinator_core/session/tests/test_external_registry_muse.py",
     "coordinator_core/session/tests/test_harness_registry.py",
+    "coordinator_core/session/tests/test_host_session_registry_agy.py",
+    "coordinator_core/session/tests/test_host_session_registry_grok.py",
+    "coordinator_core/session/tests/test_host_session_registry_mistral.py",
+    "coordinator_core/session/tests/test_host_session_registry_muse.py",
     "coordinator_core/session/tests/test_no_untracked_relocation.py",
     "coordinator_core/session/tests/test_peer_roster.py",
     "coordinator_core/session/tests/test_reachability.py",
     "coordinator_core/session/tests/test_scope.py",
+    "coordinator_core/session/tests/test_skill_engine_role.py",
     "coordinator_core/session/tests/test_touch_record.py",
     "coordinator_core/session/touch_record.py",
     "coordinator_core/session_baton/store.py",
     "coordinator_core/session_baton/tests/test_store.py",
     "coordinator_core/session_ledger/aggregate_chain_loe.py",
     "coordinator_core/sibling_fact.py",
+    "coordinator_core/sizing_assemble/test_sandbox_spawn_denial.py",
     "coordinator_core/snippet_sync/registry.py",
     "coordinator_core/snippet_sync/tests/test_registry.py",
     "coordinator_core/snippet_sync/tests/test_verify_in_fence.py",
@@ -1864,6 +2155,10 @@
     "coordinator_core/subagent_sandbox/tests/test_g2_c13_lens_template_fit.py",
     "coordinator_core/subagent_sandbox/tests/test_provision_report.py",
     "coordinator_core/subagent_sandbox/tests/test_provision_report_contract_axis_conformance.py",
+    "coordinator_core/subscriptions/__init__.py",
+    "coordinator_core/subscriptions/build.py",
+    "coordinator_core/subscriptions/tests/test_program.py",
+    "coordinator_core/symbol_knowledge/tests/test_anchors.py",
     "coordinator_core/telemetry/spawn_counter.py",
     "coordinator_core/temp_layout.py",
     "coordinator_core/test_archive_stamp.py",
@@ -1889,15 +2184,17 @@
     "coordinator_core/testing/content_root.py",
     "coordinator_core/testing/fake_engine_root.py",
     "coordinator_core/testing/fs_containment.py",
+    "coordinator_core/testing/git_setup.py",
     "coordinator_core/testing/golden.py",
+    "coordinator_core/testing/scoped_pytest.py",
     "coordinator_core/testing/suite_mutex.py",
     "coordinator_core/testing/test_collect.py",
     "coordinator_core/testing/test_content_root_fixture.py",
+    "coordinator_core/testing/tests/test_git_setup.py",
     "coordinator_core/tests/_baton_dag_oracle.py",
     "coordinator_core/tests/conftest.py",
     "coordinator_core/tests/gate_verdict/test_replay_vendored_drift_advertisement.py",
     "coordinator_core/tests/guard_witnesses/bash_other_b.py",
-    "coordinator_core/tests/guard_witnesses/write_advisory_a.py",
     "coordinator_core/tests/oracles/test_sibling_cli_single_record_agent_klabauter_corpus.py",
     "coordinator_core/tests/test_archive_stamp_claimant_identity.py",
     "coordinator_core/tests/test_argv_fidelity.py",
@@ -1908,31 +2205,34 @@
     "coordinator_core/tests/test_ceremony_brief_budget.py",
     "coordinator_core/tests/test_citation_graph.py",
     "coordinator_core/tests/test_citation_graph_agent_klabauter_corpus.py",
+    "coordinator_core/tests/test_citation_graph_spawns.py",
     "coordinator_core/tests/test_commit_anchors.py",
     "coordinator_core/tests/test_console_entrypoint.py",
     "coordinator_core/tests/test_dag_edge_kinds.py",
+    "coordinator_core/tests/test_dag_history_spawns_bounded.py",
     "coordinator_core/tests/test_data_root.py",
     "coordinator_core/tests/test_deliverable_id_pattern_parity.py",
     "coordinator_core/tests/test_doctor_tiers.py",
-    "coordinator_core/tests/test_dr228_distill_disposal_substrate_writer_category.py",
-    "coordinator_core/tests/test_dr228_distill_disposal_substrate_writer_category_agent_klabauter_corpus.py",
     "coordinator_core/tests/test_engine_root_census.py",
     "coordinator_core/tests/test_engine_root_conformance.py",
     "coordinator_core/tests/test_engine_root_env_accessor.py",
     "coordinator_core/tests/test_engine_root_mirror_parity.py",
     "coordinator_core/tests/test_engine_root_module_name_is_not_repo_named.py",
+    "coordinator_core/tests/test_engine_root_never_source_tree.py",
     "coordinator_core/tests/test_engine_root_two_tier.py",
     "coordinator_core/tests/test_engine_root_two_tier_agent_klabauter_corpus.py",
     "coordinator_core/tests/test_engine_stamp_predicate_pin.py",
     "coordinator_core/tests/test_every_register_resolves_or_declares_agent_klabauter_corpus.py",
+    "coordinator_core/tests/test_fleet_mode_process_boundary.py",
     "coordinator_core/tests/test_foreign_identity_subject_exemptions.py",
     "coordinator_core/tests/test_guard_enforcement_join_covers_every_registered_guard.py",
     "coordinator_core/tests/test_handoff_backfill_claim_stamp.py",
     "coordinator_core/tests/test_handoff_gate_aging.py",
     "coordinator_core/tests/test_hard_dep_coordinator_claude_c1.py",
-    "coordinator_core/tests/test_hard_dep_coordinator_claude_c1_agent_klabauter_corpus.py",
+    "coordinator_core/tests/test_hidden_child_consoles.py",
     "coordinator_core/tests/test_hook_envelope_validity.py",
     "coordinator_core/tests/test_hot_path_hook_import_budget.py",
+    "coordinator_core/tests/test_injector_budget.py",
     "coordinator_core/tests/test_install_chain_driven_leaf_seed_sweep.py",
     "coordinator_core/tests/test_install_health_run.py",
     "coordinator_core/tests/test_install_substrate_uninstall_legs.py",
@@ -1948,7 +2248,6 @@
     "coordinator_core/tests/test_machine_local_impl_settings_home_first.py",
     "coordinator_core/tests/test_agent_klabauter_doctor_probe_selectors.py",
     "coordinator_core/tests/test_agent_klabauter_root_shared_helper.py",
-    "coordinator_core/tests/test_no_bare_doe_wiki_citations.py",
     "coordinator_core/tests/test_no_bash_dependency.py",
     "coordinator_core/tests/test_no_dangling_first_party_import.py",
     "coordinator_core/tests/test_no_dead_bin_references.py",
@@ -1964,6 +2263,7 @@
     "coordinator_core/tests/test_no_pathspec_less_commit.py",
     "coordinator_core/tests/test_no_retired_root_env_writes_in_fixtures.py",
     "coordinator_core/tests/test_no_unbatched_per_item_git_spawn.py",
+    "coordinator_core/tests/test_no_unbounded_machine_local_spawn.py",
     "coordinator_core/tests/test_no_uncounted_spawn_on_budgeted_path.py",
     "coordinator_core/tests/test_normalize_snippet.py",
     "coordinator_core/tests/test_op_classification_manifest.py",
@@ -1971,21 +2271,30 @@
     "coordinator_core/tests/test_operator_cli_engine_contact_agent_klabauter_corpus.py",
     "coordinator_core/tests/test_orient_brief_brightline.py",
     "coordinator_core/tests/test_orient_brief_health.py",
+    "coordinator_core/tests/test_owner_mark.py",
     "coordinator_core/tests/test_pickup_assemble_git_readmodel_parity.py",
+    "coordinator_core/tests/test_pickup_brief_handoff_id_resolve.py",
+    "coordinator_core/tests/test_post_install_probe_no_walk.py",
     "coordinator_core/tests/test_publish_preserves_live_identifiers.py",
+    "coordinator_core/tests/test_publish_preserves_repo_key_literals.py",
     "coordinator_core/tests/test_published_mirror_carries_shipped_symbols.py",
     "coordinator_core/tests/test_raw_writes_have_a_disposition.py",
     "coordinator_core/tests/test_registry_reads_are_share_delete.py",
     "coordinator_core/tests/test_repo_identity_picks_one_registry_key.py",
+    "coordinator_core/tests/test_retired_engine_mirror_name_stays_out.py",
     "coordinator_core/tests/test_root_channel_reconcile.py",
+    "coordinator_core/tests/test_settings_home_name_ratchet.py",
     "coordinator_core/tests/test_setup_template_manifest.py",
     "coordinator_core/tests/test_shared_git_runner.py",
+    "coordinator_core/tests/test_source_carries_no_mirror_only_tokens.py",
     "coordinator_core/tests/test_stamp_delta_structural.py",
     "coordinator_core/tests/test_stamp_verbs_stay_off_the_sweep.py",
+    "coordinator_core/tests/test_step_zero_emit.py",
     "coordinator_core/tests/test_strategic_competitor_deltas_observed_window.py",
     "coordinator_core/tests/test_strategic_emit.py",
     "coordinator_core/tests/test_strategic_generate.py",
     "coordinator_core/tests/test_temp_layout.py",
+    "coordinator_core/tests/test_temp_layout_spawns.py",
     "coordinator_core/tests/test_test_red_record.py",
     "coordinator_core/tests/test_text_mode_writes_pin_newline_agent_klabauter_corpus.py",
     "coordinator_core/tests/test_tracker_completion_policy.py",
@@ -2004,9 +2313,13 @@
     "coordinator_core/text/test_refresh_queries.py",
     "coordinator_core/tracker_holder.py",
     "coordinator_core/trusted_root_guard.py",
+    "coordinator_core/tui_status/tests/test_agy.py",
+    "coordinator_core/unimatrix_https/tests/test_program.py",
     "coordinator_core/updatedocs/_stamp_cache.py",
     "coordinator_core/updatedocs/tests/test_plan_prune.py",
     "coordinator_core/warm/client.py",
+    "coordinator_core/warm/door/tests/test_hook_cold_leg_verdict_during_restart.py",
+    "coordinator_core/warm/door/tests/test_native_guard_rows_parity.py",
     "coordinator_core/warm/door/tests/test_stdin_reading_entrypoint_population.py",
     "coordinator_core/warm/election.py",
     "coordinator_core/warm/front_door.py",
@@ -2016,7 +2329,9 @@
     "coordinator_core/warm/serve_classifier.py",
     "coordinator_core/warm/skew.py",
     "coordinator_core/warm/supervisor.py",
+    "coordinator_core/warm/test_pytest_basetemp_sweep.py",
     "coordinator_core/warm/tests/test_client_does_not_import_op_registry.py",
+    "coordinator_core/warm/tests/test_cold_hook_crowd_starts_one_server.py",
     "coordinator_core/warm/tests/test_door_build_provenance.py",
     "coordinator_core/warm/tests/test_door_stamps_session_id.py",
     "coordinator_core/warm/tests/test_entrypoint_argv_route_parity.py",
@@ -2028,9 +2343,11 @@
     "coordinator_core/warm/tests/test_no_path_yields_unstamped_engine_root.py",
     "coordinator_core/warm/tests/test_no_path_yields_unstamped_engine_root_agent_klabauter_corpus.py",
     "coordinator_core/warm/tests/test_oversized_request_frame.py",
+    "coordinator_core/warm/tests/test_owner_sid_names_every_warm_endpoint.py",
     "coordinator_core/warm/tests/test_process_global_characterization.py",
     "coordinator_core/warm/tests/test_process_global_characterization_fast.py",
     "coordinator_core/warm/tests/test_skew_eviction.py",
+    "coordinator_core/warm/tests/test_supervisor_lifecycle_exits.py",
     "coordinator_core/warm/tests/test_warm_off_parity.py",
     "coordinator_core/warm/warm_guard_result.py",
     "coordinator_core/workday_complete/apply.py",
@@ -2042,6 +2359,7 @@
     "coordinator_core/workday_complete/tests/test_register_stall_point.py",
     "coordinator_core/workday_complete/tests/test_reportable_partition.py",
     "coordinator_core/workday_start/day_envelope.py",
+    "coordinator_core/workday_start/manifest.py",
     "coordinator_core/workday_start/tests/test_day_envelope.py",
     "coordinator_core/workstream_complete/__init__.py",
     "coordinator_core/workstream_complete/directives_completion.py",
@@ -2055,33 +2373,18 @@
     "coordinator_core/write_guards/__init__.py",
     "coordinator_core/write_guards/_sentinel_write_guard.py",
     "coordinator_core/write_guards/block_confined_agent_write.py",
-    "coordinator_core/write_guards/block_disarm_marker_sentinel_write.py",
-    "coordinator_core/write_guards/block_memo_status_hand_edit.py",
-    "coordinator_core/write_guards/block_oss_mirror_memo_delivery.py",
-    "coordinator_core/write_guards/block_priority_ledger_edit.py",
-    "coordinator_core/write_guards/block_sizing_object_schema_violation.py",
-    "coordinator_core/write_guards/block_subagent_plan_body_write.py",
     "coordinator_core/write_guards/block_unauthorized_claude_md_write.py",
     "coordinator_core/write_guards/bump_out_of_repo_tool_write.py",
     "coordinator_core/write_guards/check_claude_md_size.py",
     "coordinator_core/write_guards/engine.py",
     "coordinator_core/write_guards/guard_class_relay.py",
-    "coordinator_core/write_guards/guard_concrete_path_citations.py",
     "coordinator_core/write_guards/guard_doctrine_surface_edits.py",
     "coordinator_core/write_guards/guard_memory_store_cap.py",
     "coordinator_core/write_guards/guard_settings_json_write.py",
-    "coordinator_core/write_guards/nudge_improvement_queue_write.py",
-    "coordinator_core/write_guards/nudge_new_sh_file_naked_python.py",
-    "coordinator_core/write_guards/nudge_session_display_name_as_identifier.py",
     "coordinator_core/write_guards/nudge_tasks_state_folder_split.py",
-    "coordinator_core/write_guards/nudge_unmarked_spawning_test.py",
     "coordinator_core/write_guards/nudge_windows_subprocess_popup.py",
-    "coordinator_core/write_guards/tests/test_block_consumed_handoff_edit.py",
-    "coordinator_core/write_guards/tests/test_block_memo_status_hand_edit.py",
-    "coordinator_core/write_guards/tests/test_block_priority_ledger_edit.py",
+    "coordinator_core/write_guards/tests/test_block_published_engine_mirror_write.py",
     "coordinator_core/write_guards/tests/test_block_subagent_grant_record_write.py",
-    "coordinator_core/write_guards/tests/test_block_subagent_plan_body_write.py",
-    "coordinator_core/write_guards/tests/test_block_unauthorized_claude_md_write.py",
     "coordinator_core/write_guards/tests/test_bump_out_of_repo_tool_write.py",
     "coordinator_core/write_guards/tests/test_gem_doctrine_carve_out.py",
     "coordinator_core/write_guards/tests/test_guard_classification_agent_klabauter_corpus.py",
@@ -2089,198 +2392,478 @@
     "coordinator_core/write_guards/tests/test_guard_doctrine_surface_edits_gem_doctrine.py",
     "coordinator_core/write_guards/tests/test_guard_memory_store_cap.py",
     "coordinator_core/write_guards/tests/test_guard_registry_manifest.py",
-    "coordinator_core/write_guards/tests/test_no_retired_memo_invocation_offered.py",
-    "coordinator_core/write_guards/tests/test_nudge_improvement_queue_write.py",
-    "coordinator_core/write_guards/tests/test_nudge_outbox_draft_frontmatter_shape.py",
-    "coordinator_core/write_guards/tests/test_nudge_session_display_name_as_identifier.py",
-    "coordinator_core/write_guards/tests/test_nudge_spawning_test_registered_markers.py",
-    "coordinator_core/write_guards/tests/test_nudge_spawning_test_registered_markers_agent_klabauter_corpus.py",
-    "coordinator_core/write_guards/tests/test_validate_frontmatter_schema_advisory.py",
-    "coordinator_core/write_guards/tests/test_validate_frontmatter_schema_deny.py",
-    "coordinator_core/write_guards/validate_frontmatter_schema_advisory.py",
-    "coordinator_core/write_guards/validate_frontmatter_schema_deny.py",
-    "scripts/cloud_setup.py",
-    "scripts/measure_setup_steps.py",
+    "scripts/flip/hook_time.py",
+    "scripts/flip/hookcheck.py",
+    "scripts/flip/hosts/bar.py",
+    "scripts/flip/hosts/box.py",
+    "scripts/flip/hosts/check_targets.py",
+    "scripts/flip/hosts/claude_mail.py",
+    "scripts/flip/hosts/claude_socket.py",
+    "scripts/flip/hosts/clock.py",
+    "scripts/flip/hosts/codex_session.py",
+    "scripts/flip/hosts/consent.py",
+    "scripts/flip/hosts/family.py",
+    "scripts/flip/hosts/grok_mail.py",
+    "scripts/flip/hosts/muse_run.py",
+    "scripts/flip/hosts/paths.py",
+    "scripts/flip/hosts/review.py",
+    "scripts/flip/hosts/sizing_live.py",
+    "scripts/flip/hosts/trial.py",
+    "scripts/flip/hosts/vibe_row.py",
+    "scripts/flip/hosts/wine.py",
+    "scripts/flip/hosts/workflow_grant.py",
+    "scripts/flip/hosts/workflow_live.py",
+    "scripts/flip/rehearsal/day.py",
+    "scripts/flip/round.py",
+    "scripts/flip/starts.py",
+    "scripts/normalize_handoff_layout.py",
     "scripts/retire_claude_bin.py",
-    "scripts/setup.py",
-    "scripts/test_cloud_setup.py",
-    "scripts/test_setup.py",
-    "scripts/test_setup_receipt_route.py",
+    "scripts/ship/cross_build.py",
+    "scripts/ship/test_cross_build.py",
     "scripts/tests/test_arrival_install_templates.py",
-    "scripts/tests/test_cloud_setup_orchestration.py",
-    "scripts/tests/test_cloud_setup_path_resilience.py",
-    "scripts/tests/test_cloud_setup_repo_bundle.py",
-    "scripts/tests/test_cloud_setup_test_deps.py",
-    "scripts/tests/test_measure_setup_steps.py"
+    "scripts/tests/test_darwin_diagnostic_native.py",
+    "scripts/tests/test_fresh_box_probes_registry.py"
   ],
   "renameable_local_slice_list": [
     {
-      "file": "coordinator/bin/check-bin-forwarders.py",
-      "line": 28
+      "file": "bin/tests/test_doctor_refuses_engine_source_root.py",
+      "line": 34
     },
     {
-      "file": "coordinator/bin/check-fleet-claude-md-handoff-convention.py",
+      "file": "bin/tests/test_doctor_refuses_engine_source_root.py",
+      "line": 47
+    },
+    {
+      "file": "bin/tests/test_doctor_refuses_engine_source_root.py",
+      "line": 56
+    },
+    {
+      "file": "bin/tests/test_doctor_shallow_checkout_probe.py",
+      "line": 52
+    },
+    {
+      "file": "coordinator/bin/_resolve_agent_klabauter.py",
+      "line": 15
+    },
+    {
+      "file": "coordinator/bin/_resolve_agent_klabauter.py",
+      "line": 20
+    },
+    {
+      "file": "coordinator/bin/_resolve_agent_klabauter.py",
+      "line": 23
+    },
+    {
+      "file": "coordinator/bin/_resolve_agent_klabauter.py",
       "line": 27
+    },
+    {
+      "file": "coordinator/bin/_resolve_agent_klabauter.py",
+      "line": 35
+    },
+    {
+      "file": "coordinator/bin/agent-worker-launch.py",
+      "line": 60
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 50
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 51
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 52
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 118
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 119
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 120
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 181
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 182
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 194
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 196
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 202
+    },
+    {
+      "file": "coordinator/bin/bench-publish-gates.py",
+      "line": 204
+    },
+    {
+      "file": "coordinator/bin/bench-repo-key-gate.py",
+      "line": 43
+    },
+    {
+      "file": "coordinator/bin/bench-repo-key-gate.py",
+      "line": 44
+    },
+    {
+      "file": "coordinator/bin/bench-repo-key-gate.py",
+      "line": 45
+    },
+    {
+      "file": "coordinator/bin/bookkeeping-plan-ledger.py",
+      "line": 48
+    },
+    {
+      "file": "coordinator/bin/bookkeeping-plan-ledger.py",
+      "line": 126
     },
     {
       "file": "coordinator/bin/classify-resolver-callers.py",
       "line": 73
     },
     {
-      "file": "coordinator/bin/plan-status-transition.py",
-      "line": 51
+      "file": "coordinator/bin/lib/unimatrix_box_mux.py",
+      "line": 492
     },
     {
-      "file": "coordinator/bin/roadmap-blitz-stage.py",
-      "line": 35
+      "file": "coordinator/bin/lib/unimatrix_box_mux.py",
+      "line": 495
+    },
+    {
+      "file": "coordinator/bin/process-cpu-trace-report.py",
+      "line": 335
     },
     {
       "file": "coordinator/bin/tests/test_cartography_chunk_table_consume_gate_smoke.py",
       "line": 79
     },
     {
-      "file": "coordinator/bin/tests/test_cc_invoke_warm_error_relay.py",
-      "line": 32
+      "file": "coordinator/bin/tests/test_check_bin_forwarders.py",
+      "line": 33
     },
     {
-      "file": "coordinator/bin/tests/test_cc_invoke_warm_error_relay.py",
-      "line": 44
+      "file": "coordinator/bin/tests/test_check_bin_forwarders.py",
+      "line": 37
     },
     {
-      "file": "coordinator/bin/tests/test_cc_invoke_warm_error_relay.py",
-      "line": 53
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 195
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 196
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 200
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 201
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 217
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 315
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 317
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 480
-    },
-    {
-      "file": "coordinator/bin/tests/test_content_root_routing.py",
-      "line": 531
-    },
-    {
-      "file": "coordinator/bin/tests/test_coordinator_subsession.py",
+      "file": "coordinator/bin/tests/test_check_bin_forwarders.py",
       "line": 41
     },
     {
-      "file": "coordinator/bin/tests/test_coordinator_subsession.py",
-      "line": 46
+      "file": "coordinator/bin/tests/test_check_doctrine_citations_remote_blob.py",
+      "line": 38
+    },
+    {
+      "file": "coordinator/bin/tests/test_check_doctrine_citations_remote_blob.py",
+      "line": 144
     },
     {
       "file": "coordinator/bin/tests/test_coordinator_subsession.py",
-      "line": 536
+      "line": 43
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 173
+      "file": "coordinator/bin/tests/test_coordinator_subsession.py",
+      "line": 48
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 179
+      "file": "coordinator/bin/tests/test_coordinator_subsession.py",
+      "line": 560
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 204
+      "file": "coordinator/bin/tests/test_engine_failure.py",
+      "line": 175
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 211
+      "file": "coordinator/bin/tests/test_engine_failure.py",
+      "line": 176
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 222
+      "file": "coordinator/bin/tests/test_gem_triage_turn_intent_engine_root.py",
+      "line": 24
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 229
+      "file": "coordinator/bin/tests/test_group_em_home_doe_seam.py",
+      "line": 24
     },
     {
-      "file": "coordinator/bin/tests/test_harvest_content_root_machine_local_leg.py",
-      "line": 245
+      "file": "coordinator/bin/tests/test_group_em_home_engine_root.py",
+      "line": 160
+    },
+    {
+      "file": "coordinator/bin/tests/test_group_em_home_engine_root.py",
+      "line": 164
+    },
+    {
+      "file": "coordinator/bin/tests/test_group_em_home_engine_root_spawns.py",
+      "line": 92
+    },
+    {
+      "file": "coordinator/bin/tests/test_group_em_home_engine_root_spawns.py",
+      "line": 96
+    },
+    {
+      "file": "coordinator/bin/tests/test_peer_doctrine_em_engine_ask.py",
+      "line": 78
+    },
+    {
+      "file": "coordinator/bin/tests/test_percolate_publish_under_10min.py",
+      "line": 72
+    },
+    {
+      "file": "coordinator/bin/tests/test_percolate_publish_under_10min.py",
+      "line": 164
+    },
+    {
+      "file": "coordinator/bin/tests/test_percolate_round_rolls_live_engine.py",
+      "line": 24
+    },
+    {
+      "file": "coordinator/bin/tests/test_percolate_round_rolls_live_engine.py",
+      "line": 32
+    },
+    {
+      "file": "coordinator/bin/tests/test_percolate_round_source_ref_ancestor_gate.py",
+      "line": 166
+    },
+    {
+      "file": "coordinator/bin/tests/test_percolate_round_source_ref_ancestor_gate.py",
+      "line": 177
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_diff_driven_parity.py",
+      "line": 162
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_diff_driven_parity.py",
+      "line": 194
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_diff_driven_parity.py",
+      "line": 195
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_diff_driven_parity.py",
+      "line": 201
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_diff_driven_phases.py",
+      "line": 294
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_diff_scaled_gates.py",
+      "line": 64
     },
     {
       "file": "coordinator/bin/tests/test_publish_diff_scaled_round.py",
-      "line": 111
+      "line": 114
     },
     {
       "file": "coordinator/bin/tests/test_publish_diff_scaled_round.py",
-      "line": 118
+      "line": 121
     },
     {
       "file": "coordinator/bin/tests/test_publish_diff_scaled_round.py",
-      "line": 119
+      "line": 122
     },
     {
-      "file": "coordinator/bin/tests/test_publish_process_target_empty_staging.py",
+      "file": "coordinator/bin/tests/test_publish_dry_run_lists_ignore_reap.py",
+      "line": 121
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_dry_run_lists_ignore_reap.py",
+      "line": 128
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_dry_run_lists_ignore_reap.py",
+      "line": 129
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_dryrun_cold_guards.py",
+      "line": 170
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_end_gate_shared_reads.py",
+      "line": 38
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_explicit_commit_payload.py",
       "line": 131
     },
     {
-      "file": "coordinator/bin/tests/test_publish_process_target_empty_staging.py",
-      "line": 215
+      "file": "coordinator/bin/tests/test_publish_explicit_commit_payload.py",
+      "line": 139
     },
     {
-      "file": "coordinator/bin/tests/test_publish_process_target_empty_staging.py",
-      "line": 241
+      "file": "coordinator/bin/tests/test_publish_explicit_commit_payload.py",
+      "line": 140
     },
     {
-      "file": "coordinator/bin/tests/test_publish_refreshes_dest_before_commit.py",
-      "line": 70
+      "file": "coordinator/bin/tests/test_publish_gate_cache_and_heartbeat.py",
+      "line": 179
     },
     {
-      "file": "coordinator/bin/tests/test_publish_refreshes_dest_before_commit.py",
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 125
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 130
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 133
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 135
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 137
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 159
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 161
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py",
+      "line": 180
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_merge_tip_from_dirty_tree.py",
+      "line": 212
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_merge_tip_from_dirty_tree.py",
+      "line": 230
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_merge_tip_from_dirty_tree.py",
+      "line": 231
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_merge_tip_from_dirty_tree.py",
+      "line": 235
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_outcome_block_and_exit.py",
+      "line": 69
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_outcome_block_and_exit.py",
+      "line": 79
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_outcome_block_and_exit.py",
       "line": 80
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_per_row_ceiling.py",
+      "line": 92
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_per_row_ceiling.py",
+      "line": 97
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_per_row_ceiling.py",
+      "line": 106
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_per_row_ceiling.py",
+      "line": 143
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_per_row_ceiling.py",
+      "line": 174
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_per_row_ceiling.py",
+      "line": 175
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_private_name_gate.py",
+      "line": 505
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_process_target_empty_staging.py",
+      "line": 133
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_process_target_empty_staging.py",
+      "line": 217
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_process_target_empty_staging.py",
+      "line": 243
     },
     {
       "file": "coordinator/bin/tests/test_publish_refreshes_dest_before_commit.py",
       "line": 81
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 46
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 65
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 76
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 84
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 95
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
       "line": 103
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
-      "line": 104
-    },
-    {
-      "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
-      "line": 107
-    },
-    {
-      "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
-      "line": 118
-    },
-    {
-      "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
       "line": 135
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 244
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 272
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate.py",
+      "line": 314
+    },
+    {
+      "file": "coordinator/bin/tests/test_publish_repo_key_literal_gate_spawns.py",
+      "line": 58
     },
     {
       "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
@@ -2295,48 +2878,48 @@
       "line": 148
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_lands_source_modes.py",
-      "line": 202
+      "file": "coordinator/bin/tests/test_publish_round_reaps_ignore_covered_dest.py",
+      "line": 123
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 91
+      "file": "coordinator/bin/tests/test_publish_round_reaps_ignore_covered_dest.py",
+      "line": 131
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 92
+      "file": "coordinator/bin/tests/test_publish_round_reaps_ignore_covered_dest.py",
+      "line": 132
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 95
+      "file": "coordinator/bin/tests/test_publish_round_removes_renamed_published_name.py",
+      "line": 172
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 107
+      "file": "coordinator/bin/tests/test_publish_round_removes_renamed_published_name.py",
+      "line": 179
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 110
+      "file": "coordinator/bin/tests/test_publish_round_removes_renamed_published_name.py",
+      "line": 180
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 112
+      "file": "coordinator/bin/tests/test_publish_row_staging_cut.py",
+      "line": 228
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 130
+      "file": "coordinator/bin/tests/test_publish_row_staging_per_file.py",
+      "line": 67
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 135
+      "file": "coordinator/bin/tests/test_publish_row_staging_per_file.py",
+      "line": 72
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 142
+      "file": "coordinator/bin/tests/test_publish_row_staging_per_file.py",
+      "line": 78
     },
     {
-      "file": "coordinator/bin/tests/test_publish_round_removes_source_absent.py",
-      "line": 143
+      "file": "coordinator/bin/tests/test_publish_staged_registry_rows.py",
+      "line": 63
     },
     {
       "file": "coordinator/bin/tests/test_publish_timing_prints_survive_raise.py",
@@ -2347,100 +2930,380 @@
       "line": 71
     },
     {
-      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
-      "line": 150
+      "file": "coordinator/bin/tests/test_publish_version_surface_preflight.py",
+      "line": 130
     },
     {
-      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
-      "line": 177
+      "file": "coordinator/bin/tests/test_publish_version_surface_preflight.py",
+      "line": 134
     },
     {
-      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
-      "line": 203
+      "file": "coordinator/bin/tests/test_publish_version_surface_preflight.py",
+      "line": 135
     },
     {
-      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
-      "line": 218
+      "file": "coordinator/bin/tests/test_resolve_klabauter_both_names.py",
+      "line": 42
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code.py",
-      "line": 17
+      "file": "coordinator/bin/tests/test_survey_consume_gate_tree_census.py",
+      "line": 15
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code.py",
+      "file": "coordinator/bin/tests/test_survey_consume_gate_tree_census.py",
+      "line": 70
+    },
+    {
+      "file": "coordinator/bin/tests/test_unimatrix_discovery_names.py",
+      "line": 46
+    },
+    {
+      "file": "coordinator/bin/tests/test_unimatrix_host_guard.py",
+      "line": 457
+    },
+    {
+      "file": "coordinator/bin/tests/test_unimatrix_owned_addresses.py",
       "line": 53
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
-      "line": 23
+      "file": "coordinator/bin/tests/test_unimatrix_owned_addresses.py",
+      "line": 96
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
-      "line": 49
+      "file": "coordinator/bin/tests/test_unimatrix_owned_addresses.py",
+      "line": 176
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
-      "line": 88
+      "file": "coordinator/bin/tests/test_unimatrix_windows_router.py",
+      "line": 33
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
-      "line": 106
+      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
+      "line": 154
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_prune_failure.py",
-      "line": 16
+      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
+      "line": 181
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_apply_prune_failure.py",
+      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
+      "line": 207
+    },
+    {
+      "file": "coordinator/bin/tests/test_workweek_complete_close.py",
+      "line": 222
+    },
+    {
+      "file": "coordinator/bin/unimatrix-agy-hook-sessionstart.py",
+      "line": 257
+    },
+    {
+      "file": "coordinator/bin/unimatrix-agy-hook-sessionstart.py",
+      "line": 258
+    },
+    {
+      "file": "coordinator/bin/unimatrix-inbound-gate.py",
+      "line": 76
+    },
+    {
+      "file": "coordinator/bin/unimatrix-inbound-gate.py",
+      "line": 79
+    },
+    {
+      "file": "coordinator/bin/unimatrix-install.py",
+      "line": 4704
+    },
+    {
+      "file": "coordinator/bin/unimatrix-install.py",
+      "line": 4705
+    },
+    {
+      "file": "coordinator/bin/unimatrix-install.py",
+      "line": 4707
+    },
+    {
+      "file": "coordinator/bin/unimatrix-install.py",
+      "line": 4708
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 3295
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 3306
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 4360
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 4362
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 4428
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 5134
+    },
+    {
+      "file": "coordinator/bin/unimatrix-peer-router.py",
+      "line": 5143
+    },
+    {
+      "file": "coordinator/bin/unimatrix-send.py",
+      "line": 1867
+    },
+    {
+      "file": "coordinator/lib/disk_budget_cache.py",
+      "line": 263
+    },
+    {
+      "file": "coordinator/lib/install/coordinator_install.py",
+      "line": 1054
+    },
+    {
+      "file": "coordinator/lib/install/coordinator_install.py",
+      "line": 1056
+    },
+    {
+      "file": "coordinator/lib/install/coordinator_install.py",
+      "line": 1340
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_class_api_returns_unresolved.py",
+      "line": 77
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 58
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 75
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 95
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 107
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 118
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 127
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_engine_never_resolves_to_source_tree.py",
+      "line": 129
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 66
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 78
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 79
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 90
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 96
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 98
+    },
+    {
+      "file": "coordinator/lib/resolve-agent-klabauter/tests/test_registered_engine_outranks_ambient_live_tree.py",
+      "line": 109
+    },
+    {
+      "file": "coordinator/lib/tests/test_doe_carried_lib_parity.py",
+      "line": 20
+    },
+    {
+      "file": "coordinator/lib/tests/test_doe_carried_lib_parity.py",
+      "line": 35
+    },
+    {
+      "file": "coordinator/lib/tests/test_doe_carried_lib_parity.py",
+      "line": 43
+    },
+    {
+      "file": "coordinator/lib/tests/test_doe_carried_lib_parity.py",
+      "line": 47
+    },
+    {
+      "file": "coordinator/tests/test_coordinator_install.py",
+      "line": 4154
+    },
+    {
+      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code.py",
+      "line": 18
+    },
+    {
+      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code.py",
       "line": 54
     },
     {
+      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
+      "line": 24
+    },
+    {
+      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
+      "line": 50
+    },
+    {
+      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
+      "line": 89
+    },
+    {
+      "file": "coordinator/tests/test_cruft_sweep_apply_exit_code_repro.py",
+      "line": 107
+    },
+    {
       "file": "coordinator/tests/test_cruft_sweep_apply_prune_failure.py",
-      "line": 100
+      "line": 17
     },
     {
-      "file": "coordinator/tests/test_cruft_sweep_repo_root_state.py",
-      "line": 21
-    },
-    {
-      "file": "coordinator/tests/test_cruft_sweep_repo_root_state.py",
+      "file": "coordinator/tests/test_cruft_sweep_apply_prune_failure.py",
       "line": 55
     },
     {
-      "file": "coordinator_core/architecture_survey/health_ledger.py",
-      "line": 13
+      "file": "coordinator/tests/test_cruft_sweep_apply_prune_failure.py",
+      "line": 103
     },
     {
-      "file": "coordinator_core/architecture_survey/health_ledger.py",
-      "line": 30
+      "file": "coordinator/tests/test_cruft_sweep_repo_root_state.py",
+      "line": 24
     },
     {
-      "file": "coordinator_core/architecture_survey/health_ledger.py",
-      "line": 31
+      "file": "coordinator/tests/test_cruft_sweep_repo_root_state.py",
+      "line": 58
     },
     {
-      "file": "coordinator_core/architecture_survey/health_ledger.py",
+      "file": "coordinator/tests/test_publish_payload_row_name.py",
+      "line": 227
+    },
+    {
+      "file": "coordinator/tests/test_publish_payload_row_name.py",
+      "line": 234
+    },
+    {
+      "file": "coordinator/tests/test_publish_payload_row_name.py",
+      "line": 235
+    },
+    {
+      "file": "coordinator_core/agent_pipe/worker_mode.py",
+      "line": 172
+    },
+    {
+      "file": "coordinator_core/baton_assemble/tests/test_apply_claim_follows_successor_spawns.py",
+      "line": 19
+    },
+    {
+      "file": "coordinator_core/baton_assemble/tests/test_apply_claim_follows_successor_spawns.py",
+      "line": 149
+    },
+    {
+      "file": "coordinator_core/baton_assemble/tests/test_apply_rerun_after_d6_degrade_resumes.py",
+      "line": 22
+    },
+    {
+      "file": "coordinator_core/baton_assemble/tests/test_apply_rerun_after_d6_degrade_resumes.py",
       "line": 32
     },
     {
-      "file": "coordinator_core/bash_guards/_dc_rm.py",
-      "line": 972
+      "file": "coordinator_core/baton_assemble/tests/test_apply_scratch_citations.py",
+      "line": 15
     },
     {
-      "file": "coordinator_core/benchmarks/tests/test_lint_frontmatter_process_budget.py",
-      "line": 30
+      "file": "coordinator_core/baton_assemble/tests/test_apply_scratch_citations.py",
+      "line": 27
     },
     {
-      "file": "coordinator_core/benchmarks/tests/test_lint_frontmatter_process_budget.py",
-      "line": 31
+      "file": "coordinator_core/benchmarks/backlog_first_pass_tokens.py",
+      "line": 57
     },
     {
-      "file": "coordinator_core/benchmarks/tests/test_lint_frontmatter_process_budget.py",
-      "line": 37
+      "file": "coordinator_core/benchmarks/cold_guard_path_cost.py",
+      "line": 219
     },
     {
-      "file": "coordinator_core/benchmarks/tests/test_workweek_complete_close_process_budget.py",
-      "line": 43
+      "file": "coordinator_core/benchmarks/ended_run_hunk_owner_replay.py",
+      "line": 362
+    },
+    {
+      "file": "coordinator_core/benchmarks/publish_end_of_run_gates_profile.py",
+      "line": 163
+    },
+    {
+      "file": "coordinator_core/benchmarks/publish_end_of_run_gates_profile.py",
+      "line": 175
+    },
+    {
+      "file": "coordinator_core/benchmarks/sizing_assemble_process_budget.py",
+      "line": 41
+    },
+    {
+      "file": "coordinator_core/benchmarks/sizing_assemble_process_budget.py",
+      "line": 42
+    },
+    {
+      "file": "coordinator_core/benchmarks/sizing_assemble_process_budget.py",
+      "line": 123
+    },
+    {
+      "file": "coordinator_core/benchmarks/submit_ask_hook_to_reply_legs.py",
+      "line": 261
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_atlas_catchup_budget.py",
+      "line": 29
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_atlas_freshness_commit_budget.py",
+      "line": 46
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_atlas_freshness_commit_budget.py",
+      "line": 135
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_authoring_checkout_freshness_budget.py",
+      "line": 45
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_authoring_checkout_freshness_budget.py",
+      "line": 141
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_backlog_first_pass_tokens.py",
+      "line": 7
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_backlog_first_pass_tokens_spawns.py",
+      "line": 7
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_publish_end_of_run_gates_profile.py",
+      "line": 123
     },
     {
       "file": "coordinator_core/benchmarks/tests/test_workweek_complete_close_process_budget.py",
@@ -2448,43 +3311,267 @@
     },
     {
       "file": "coordinator_core/benchmarks/tests/test_workweek_complete_close_process_budget.py",
-      "line": 115
+      "line": 45
+    },
+    {
+      "file": "coordinator_core/benchmarks/tests/test_workweek_complete_close_process_budget.py",
+      "line": 116
+    },
+    {
+      "file": "coordinator_core/cartography/atlas_freshness.py",
+      "line": 283
+    },
+    {
+      "file": "coordinator_core/codex_runner/tests/test_workflow_provenance.py",
+      "line": 873
+    },
+    {
+      "file": "coordinator_core/commenting/authorship.py",
+      "line": 18
     },
     {
       "file": "coordinator_core/frontmatter/lint_tree.py",
-      "line": 36
+      "line": 46
     },
     {
-      "file": "coordinator_core/frontmatter/tests/test_lint_tree.py",
-      "line": 25
-    },
-    {
-      "file": "coordinator_core/frontmatter/tests/test_lint_tree.py",
-      "line": 392
+      "file": "coordinator_core/git/git_objects.py",
+      "line": 277
     },
     {
       "file": "coordinator_core/git/sshsig.py",
-      "line": 326
+      "line": 330
+    },
+    {
+      "file": "coordinator_core/hooks/ue_research_first.py",
+      "line": 31
+    },
+    {
+      "file": "coordinator_core/install/host_install_grok.py",
+      "line": 71
+    },
+    {
+      "file": "coordinator_core/install/host_install_grok.py",
+      "line": 76
+    },
+    {
+      "file": "coordinator_core/install/host_install_grok.py",
+      "line": 83
     },
     {
       "file": "coordinator_core/install/provisioned_interpreter.py",
-      "line": 14
-    },
-    {
-      "file": "coordinator_core/install/provisioned_interpreter.py",
-      "line": 43
-    },
-    {
-      "file": "coordinator_core/install/tests/test_provisioned_interpreter.py",
       "line": 25
     },
     {
-      "file": "coordinator_core/ops/dispatch_emit/pipeline_manifest.py",
+      "file": "coordinator_core/install/provisioned_interpreter.py",
+      "line": 87
+    },
+    {
+      "file": "coordinator_core/install/test_substrate_seed_wikis.py",
+      "line": 21
+    },
+    {
+      "file": "coordinator_core/install/test_substrate_seed_wikis.py",
+      "line": 227
+    },
+    {
+      "file": "coordinator_core/install/test_substrate_seed_wikis.py",
+      "line": 238
+    },
+    {
+      "file": "coordinator_core/install/test_substrate_seed_wikis.py",
+      "line": 246
+    },
+    {
+      "file": "coordinator_core/install/test_substrate_seed_wikis.py",
+      "line": 249
+    },
+    {
+      "file": "coordinator_core/install/test_substrate_seed_wikis.py",
+      "line": 256
+    },
+    {
+      "file": "coordinator_core/install/tests/test_forwarder_foreign_body_converges.py",
+      "line": 33
+    },
+    {
+      "file": "coordinator_core/install/tests/test_provisioned_interpreter.py",
+      "line": 31
+    },
+    {
+      "file": "coordinator_core/learn_lessons_pipeline/mechanical_close.py",
+      "line": 51
+    },
+    {
+      "file": "coordinator_core/ops/claude_home_census.py",
+      "line": 76
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/interpreter_pin.py",
+      "line": 181
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/interpreter_pin.py",
+      "line": 184
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/live_measure_stage.py",
+      "line": 48
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/live_measure_stage.py",
+      "line": 230
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/live_measure_stage.py",
+      "line": 232
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/live_measure_stage.py",
+      "line": 267
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/live_measure_stage.py",
+      "line": 268
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/live_measure_stage.py",
+      "line": 341
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 239
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 240
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 252
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 261
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 270
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 278
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 286
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 294
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_live_measure_stage.py",
+      "line": 381
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate.py",
+      "line": 35
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate.py",
       "line": 57
     },
     {
-      "file": "coordinator_core/ops/dispatch_emit/pipeline_manifest.py",
-      "line": 58
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate.py",
+      "line": 65
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate.py",
+      "line": 72
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 55
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 77
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 94
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 108
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 116
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 128
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate_spawns.py",
+      "line": 141
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_test_interpreter.py",
+      "line": 100
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_test_interpreter.py",
+      "line": 109
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_test_interpreter.py",
+      "line": 117
+    },
+    {
+      "file": "coordinator_core/ops/dispatch_emit/tests/test_test_interpreter.py",
+      "line": 119
+    },
+    {
+      "file": "coordinator_core/ops/tests/test_content_root_resolve.py",
+      "line": 77
+    },
+    {
+      "file": "coordinator_core/ops/tests/test_content_root_resolve.py",
+      "line": 85
+    },
+    {
+      "file": "coordinator_core/ops/tests/test_content_root_resolve.py",
+      "line": 88
+    },
+    {
+      "file": "coordinator_core/ops/tests/test_doctor_hook_receipts.py",
+      "line": 11
+    },
+    {
+      "file": "coordinator_core/ops/tests/test_doctor_hook_receipts.py",
+      "line": 23
+    },
+    {
+      "file": "coordinator_core/ops/tests/test_plan_tasks_mutate_plan_level_clear_gate.py",
+      "line": 28
+    },
+    {
+      "file": "coordinator_core/ops/weekly_doc_files.py",
+      "line": 38
+    },
+    {
+      "file": "coordinator_core/owner_mark.py",
+      "line": 40
+    },
+    {
+      "file": "coordinator_core/percolate/repo_key_literals.py",
+      "line": 81
+    },
+    {
+      "file": "coordinator_core/percolate/tests/test_repo_key_literals.py",
+      "line": 208
     },
     {
       "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
@@ -2492,119 +3579,311 @@
     },
     {
       "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 91
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 101
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 108
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 117
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 124
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 131
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
       "line": 144
-    },
-    {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 155
     },
     {
       "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
       "line": 176
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 198
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 24
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 209
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 29
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 225
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 42
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 244
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 46
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 253
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 53
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 261
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 55
     },
     {
-      "file": "coordinator_core/pickup_assemble/tests/test_gate_brief_computed_fields.py",
-      "line": 269
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 56
+    },
+    {
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 58
+    },
+    {
+      "file": "coordinator_core/plugin_health/doe_bin_forwarders.py",
+      "line": 66
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 24
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 37
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 41
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 45
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 46
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 50
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 59
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 60
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 67
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 68
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 72
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 73
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 77
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 79
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 87
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 89
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 94
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 97
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 108
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 110
+    },
+    {
+      "file": "coordinator_core/plugin_health/tests/test_doe_bin_forwarders.py",
+      "line": 120
     },
     {
       "file": "coordinator_core/plugin_health/tests/test_p23_wrapper_source_agrees_with_installer.py",
       "line": 61
     },
     {
-      "file": "coordinator_core/temp_layout.py",
-      "line": 85
+      "file": "coordinator_core/rulings/challenge.py",
+      "line": 60
     },
     {
-      "file": "coordinator_core/temp_layout.py",
-      "line": 86
+      "file": "coordinator_core/sizing_assemble/test_provenance_stamp.py",
+      "line": 45
+    },
+    {
+      "file": "coordinator_core/sizing_assemble/test_provenance_stamp.py",
+      "line": 58
+    },
+    {
+      "file": "coordinator_core/subscriptions/build.py",
+      "line": 19
+    },
+    {
+      "file": "coordinator_core/subscriptions/build.py",
+      "line": 44
+    },
+    {
+      "file": "coordinator_core/symbol_knowledge/workstate_index.py",
+      "line": 54
     },
     {
       "file": "coordinator_core/testing/content_root.py",
       "line": 20
     },
     {
+      "file": "coordinator_core/testing/git_setup.py",
+      "line": 75
+    },
+    {
+      "file": "coordinator_core/testing/git_setup.py",
+      "line": 303
+    },
+    {
+      "file": "coordinator_core/testing/git_template.py",
+      "line": 76
+    },
+    {
+      "file": "coordinator_core/testing/setup_test_guard.py",
+      "line": 56
+    },
+    {
+      "file": "coordinator_core/testing/tmp_git_repo.py",
+      "line": 55
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 40
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 47
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 56
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 57
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 65
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 70
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 104
+    },
+    {
+      "file": "coordinator_core/tests/test_engine_root_never_source_tree.py",
+      "line": 108
+    },
+    {
       "file": "coordinator_core/tests/test_hard_dep_coordinator_claude_c1.py",
       "line": 343
     },
     {
-      "file": "coordinator_core/tests/test_hard_dep_coordinator_claude_c1_agent_klabauter_corpus.py",
-      "line": 16
-    },
-    {
-      "file": "coordinator_core/tests/test_hard_dep_coordinator_claude_c1_agent_klabauter_corpus.py",
-      "line": 36
-    },
-    {
-      "file": "coordinator_core/tests/test_hard_dep_coordinator_claude_c1_agent_klabauter_corpus.py",
-      "line": 80
-    },
-    {
-      "file": "coordinator_core/tests/test_hard_dep_coordinator_claude_c1_agent_klabauter_corpus.py",
-      "line": 134
-    },
-    {
-      "file": "coordinator_core/tests/test_orient_brief_health.py",
-      "line": 91
-    },
-    {
-      "file": "coordinator_core/tests/test_orient_brief_health.py",
-      "line": 99
-    },
-    {
       "file": "coordinator_core/text/refresh_queries.py",
-      "line": 561
+      "line": 662
     },
     {
       "file": "coordinator_core/updatedocs/_stamp_cache.py",
       "line": 49
+    },
+    {
+      "file": "coordinator_core/warm/server.py",
+      "line": 4748
+    },
+    {
+      "file": "coordinator_core/warm/server.py",
+      "line": 5511
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_boot_death_synthetic_settings_home.py",
+      "line": 66
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 60
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 190
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 192
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 197
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 199
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 205
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 209
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 212
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 213
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 215
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 220
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 224
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 225
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 226
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 230
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 234
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 241
+    },
+    {
+      "file": "coordinator_core/warm/tests/test_pool_worker_console_suppression.py",
+      "line": 246
     },
     {
       "file": "coordinator_core/workday_complete/tests/test_backfill_cap_point.py",
@@ -2620,24 +3899,388 @@
     },
     {
       "file": "coordinator_core/workday_start/day_envelope.py",
-      "line": 243
-    },
-    {
-      "file": "coordinator_core/workday_start/day_envelope.py",
-      "line": 245
-    },
-    {
-      "file": "coordinator_core/workday_start/day_envelope.py",
       "line": 248
     },
     {
-      "file": "coordinator_core/workday_start/day_envelope.py",
-      "line": 262
+      "file": "coordinator_core/workweek_start/run_spec.py",
+      "line": 70
     },
     {
-      "file": "coordinator_core/workweek_start/run_spec.py",
+      "file": "scripts/flip/fresh/empty_box.py",
+      "line": 12
+    },
+    {
+      "file": "scripts/flip/hookcheck.py",
+      "line": 13
+    },
+    {
+      "file": "scripts/flip/hookcheck.py",
+      "line": 16
+    },
+    {
+      "file": "scripts/flip/hosts/bar.py",
+      "line": 44
+    },
+    {
+      "file": "scripts/flip/hosts/box.py",
+      "line": 76
+    },
+    {
+      "file": "scripts/flip/hosts/box.py",
+      "line": 109
+    },
+    {
+      "file": "scripts/flip/hosts/claude_mail.py",
+      "line": 22
+    },
+    {
+      "file": "scripts/flip/hosts/claude_mail.py",
+      "line": 32
+    },
+    {
+      "file": "scripts/flip/hosts/claude_mail.py",
+      "line": 46
+    },
+    {
+      "file": "scripts/flip/hosts/claude_socket.py",
+      "line": 16
+    },
+    {
+      "file": "scripts/flip/hosts/claude_socket.py",
+      "line": 23
+    },
+    {
+      "file": "scripts/flip/hosts/codex_session.py",
+      "line": 24
+    },
+    {
+      "file": "scripts/flip/hosts/codex_session.py",
+      "line": 34
+    },
+    {
+      "file": "scripts/flip/hosts/codex_session.py",
+      "line": 35
+    },
+    {
+      "file": "scripts/flip/hosts/codex_session.py",
+      "line": 36
+    },
+    {
+      "file": "scripts/flip/hosts/consent.py",
+      "line": 39
+    },
+    {
+      "file": "scripts/flip/hosts/consent.py",
+      "line": 56
+    },
+    {
+      "file": "scripts/flip/hosts/family.py",
+      "line": 16
+    },
+    {
+      "file": "scripts/flip/hosts/family.py",
+      "line": 43
+    },
+    {
+      "file": "scripts/flip/hosts/grok_mail.py",
+      "line": 18
+    },
+    {
+      "file": "scripts/flip/hosts/grok_mail.py",
+      "line": 25
+    },
+    {
+      "file": "scripts/flip/hosts/grok_mail.py",
+      "line": 26
+    },
+    {
+      "file": "scripts/flip/hosts/muse_run.py",
+      "line": 11
+    },
+    {
+      "file": "scripts/flip/hosts/muse_run.py",
+      "line": 13
+    },
+    {
+      "file": "scripts/flip/hosts/muse_run.py",
+      "line": 28
+    },
+    {
+      "file": "scripts/flip/hosts/muse_run.py",
+      "line": 31
+    },
+    {
+      "file": "scripts/flip/hosts/muse_run.py",
+      "line": 55
+    },
+    {
+      "file": "scripts/flip/hosts/paths.py",
+      "line": 20
+    },
+    {
+      "file": "scripts/flip/hosts/paths.py",
+      "line": 51
+    },
+    {
+      "file": "scripts/flip/hosts/review.py",
+      "line": 38
+    },
+    {
+      "file": "scripts/flip/hosts/review.py",
+      "line": 54
+    },
+    {
+      "file": "scripts/flip/hosts/review.py",
+      "line": 71
+    },
+    {
+      "file": "scripts/flip/hosts/review.py",
+      "line": 98
+    },
+    {
+      "file": "scripts/flip/hosts/review.py",
+      "line": 108
+    },
+    {
+      "file": "scripts/flip/hosts/sizing_live.py",
+      "line": 34
+    },
+    {
+      "file": "scripts/flip/hosts/sizing_live.py",
+      "line": 48
+    },
+    {
+      "file": "scripts/flip/hosts/sizing_live.py",
+      "line": 60
+    },
+    {
+      "file": "scripts/flip/hosts/sizing_live.py",
+      "line": 66
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 24
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 102
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 118
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 124
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 147
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 149
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 156
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 162
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 178
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 298
+    },
+    {
+      "file": "scripts/flip/hosts/trial.py",
+      "line": 312
+    },
+    {
+      "file": "scripts/flip/hosts/vibe_row.py",
+      "line": 9
+    },
+    {
+      "file": "scripts/flip/hosts/vibe_row.py",
+      "line": 11
+    },
+    {
+      "file": "scripts/flip/hosts/vibe_row.py",
+      "line": 13
+    },
+    {
+      "file": "scripts/flip/hosts/vibe_row.py",
+      "line": 14
+    },
+    {
+      "file": "scripts/flip/hosts/vibe_row.py",
+      "line": 32
+    },
+    {
+      "file": "scripts/flip/hosts/wine.py",
+      "line": 16
+    },
+    {
+      "file": "scripts/flip/hosts/wine.py",
+      "line": 17
+    },
+    {
+      "file": "scripts/flip/hosts/workflow_grant.py",
+      "line": 22
+    },
+    {
+      "file": "scripts/flip/hosts/workflow_grant.py",
+      "line": 33
+    },
+    {
+      "file": "scripts/flip/hosts/workflow_grant.py",
+      "line": 66
+    },
+    {
+      "file": "scripts/flip/hosts/workflow_grant.py",
       "line": 68
+    },
+    {
+      "file": "scripts/flip/hosts/workflow_live.py",
+      "line": 17
+    },
+    {
+      "file": "scripts/flip/hosts/workflow_live.py",
+      "line": 35
+    },
+    {
+      "file": "scripts/flip/processes/hour.py",
+      "line": 14
+    },
+    {
+      "file": "scripts/flip/processes/windows.py",
+      "line": 167
+    },
+    {
+      "file": "scripts/flip/real/box.py",
+      "line": 15
+    },
+    {
+      "file": "scripts/flip/real/box.py",
+      "line": 25
+    },
+    {
+      "file": "scripts/flip/real/box.py",
+      "line": 27
+    },
+    {
+      "file": "scripts/flip/rehearsal/day.py",
+      "line": 27
+    },
+    {
+      "file": "scripts/flip/rehearsal/day.py",
+      "line": 63
+    },
+    {
+      "file": "scripts/flip/rehearsal/day.py",
+      "line": 415
+    },
+    {
+      "file": "scripts/flip/rehearsal/day.py",
+      "line": 477
+    },
+    {
+      "file": "scripts/flip/rehearsal/stranger/stranger.py",
+      "line": 110
+    },
+    {
+      "file": "scripts/flip/round.py",
+      "line": 60
+    },
+    {
+      "file": "scripts/flip/round.py",
+      "line": 72
+    },
+    {
+      "file": "scripts/flip/round.py",
+      "line": 82
+    },
+    {
+      "file": "scripts/flip/round.py",
+      "line": 91
+    },
+    {
+      "file": "scripts/flip/rows_left.py",
+      "line": 6
+    },
+    {
+      "file": "scripts/flip/speed/inside.py",
+      "line": 75
+    },
+    {
+      "file": "scripts/flip/speed/inside.py",
+      "line": 103
+    },
+    {
+      "file": "scripts/flip/speed/longer.py",
+      "line": 17
+    },
+    {
+      "file": "scripts/flip/whole_events.py",
+      "line": 271
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 45
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 46
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 50
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 51
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 62
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 71
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 178
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 179
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 187
+    },
+    {
+      "file": "scripts/ship/cross_build.py",
+      "line": 188
+    },
+    {
+      "file": "scripts/ship/pack/__main__.py",
+      "line": 108
+    },
+    {
+      "file": "scripts/ship/pack/__main__.py",
+      "line": 114
+    },
+    {
+      "file": "scripts/ship/public_source.py",
+      "line": 27
     }
   ],
-  "repo_sha": "0b13f1aae5ebba4c03bce0defb32138cb722491a"
+  "repo_sha": "e10ecda6bab7038894ed30ade93c09fa910353e9"
 }

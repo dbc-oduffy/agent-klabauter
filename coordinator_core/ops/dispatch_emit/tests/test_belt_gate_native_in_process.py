@@ -1,4 +1,4 @@
-"""A belt-gated engine-ask runs natively with no `engineOp`: no gate call, no relay agent, no `claude -p` spawn."""
+"""A belt-gated engine-ask runs its belt legs natively: no `engineOp` in a leg, no relay agent, no `claude -p` spawn."""
 
 from __future__ import annotations
 
@@ -36,14 +36,18 @@ def _compose(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
         return ask_compose.compose_ask_script(**kw, **_STUB_KW)
 
 
-def test_the_composed_belt_script_has_no_engine_op_gate_call_and_no_relay_for_the_belt(
+def test_the_composed_belt_script_has_no_relay_gate_and_only_the_guarded_staged_basis_publish(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    script = _compose(monkeypatch, tmp_path)
+    script = "".join(_compose(monkeypatch, tmp_path).split()).replace("_ZG('function')", "typeofengineOp==='function'")
     assert "_beltLeg('pre-planning'" in script and "_beltLeg('end-of-run'" in script
-    assert "engineOp unavailable" not in script
-    for token in ("dispatch.research_belt_gate", "research-belt-gate", "_beltGate", "engine_op_unavailable"):
+    assert "engineOpunavailable" not in script
+    for token in ("research-belt-gate", "_beltGate", "engine_op_unavailable"):
         assert token not in script, token
+    assert script.count("dispatch.research_belt_gate") == 1
+    at = script.index("engineOp('dispatch.research_belt_gate'")
+    assert "publish_staged:true" in script[at : at + 600]
+    assert "typeofengineOp==='function'" in script[script.rindex("if(", 0, at) : at]
     belt_prelude = "\n".join(legs.prelude_js(_PROVIDERS, _END_PROVIDERS))
     assert "engineOp" not in belt_prelude and "op-relay" not in belt_prelude
 

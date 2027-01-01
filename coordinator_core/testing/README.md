@@ -88,13 +88,11 @@ published to PyPI, so this is necessarily a **path install**:
 pip install -e /path/to/agent-klabauter
 ```
 
-**Running agent-klabauter's own `scripts/setup.py` is NOT sufficient for this.**
-`scripts/setup.py` provisions agent-klabauter's *declared dependencies* (pydantic,
-psutil, jsonschema — read from `[project].dependencies` in
-`pyproject.toml`) into the target interpreter; it does not `pip install`
-the `coordinator_core` package itself. A consumer that runs agent-klabauter's
-installer and stops there will still hit `ModuleNotFoundError: No module
-named 'coordinator_core'` on the DEC-11 value — the installer and the
+**Running `agent-klabauter install` is NOT sufficient for this.** The installer brings
+the box to what it should have; it does not `pip install` the
+`coordinator_core` package into the consumer's interpreter. A consumer that
+runs the installer and stops there will still hit `ModuleNotFoundError: No
+module named 'coordinator_core'` on the DEC-11 value — the installer and the
 package install are two separate steps, and only the latter makes DEC-11's
 value correct.
 

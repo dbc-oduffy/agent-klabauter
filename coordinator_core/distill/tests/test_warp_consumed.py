@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
+from coordinator_core.distill import warp_consumed
 from coordinator_core.distill._common import DistillLogRow
-from coordinator_core.distill.warp_consumed import classify_runs
+from coordinator_core.distill.warp_consumed import box_exclusion, classify_runs, cleared_boxes
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_OUTCOME_FILE
 
 
@@ -62,6 +65,44 @@ def test_backslash_and_dot_prefix_rows_match(tmp_path):
     _run(tmp_path, "b", True)
     rows = [_row("state\\warp\\a\\distill-record.md"), _row("./state/warp/b/")]
     assert classify_runs(str(tmp_path), rows) == {"a": "consumed", "b": "consumed"}
+
+
+@pytest.mark.parametrize(
+    ("run_json", "halted_json", "journal", "expected"),
+    [
+        ('{"box_id": "box-other"}', None, True, "box-not-cleared"),
+        ('{"box_id": "box-ok"}', '{"writer_box": "box-other"}', True, "box-not-cleared"),
+        ("{}", '{"writer_box": "box-other"}', True, "box-not-cleared"),
+        ('{"box_id": "box-ok"}', None, False, None),
+        ('{"box_id": "BOX-OK"}', None, False, None),
+        ("{}", None, True, None),
+        ("{}", '{"writer_box": "box-ok"}', False, "no-box-no-local-journal"),
+        ("not json", "[]", False, "no-box-no-local-journal"),
+        ('{"box_id": "local"}', None, False, "no-box-no-local-journal"),
+        (None, None, False, "no-box-no-local-journal"),
+    ],
+)
+def test_box_exclusion(tmp_path, run_json, halted_json, journal, expected):
+    for name, text in (("run.json", run_json), ("halted.json", halted_json), ("own-edits.jsonl", "" if journal else None)):
+        if text is not None:
+            (tmp_path / name).write_text(text, encoding="utf-8")
+    assert box_exclusion(tmp_path, ["box-ok"]) == expected
+
+
+def test_read_box_marks_only_a_failed_read_uncacheable(tmp_path):
+    record = tmp_path / "run.json"
+    assert warp_consumed.read_box(record, "box_id") == (False, None)
+    record.write_text("not json", encoding="utf-8")
+    assert warp_consumed.read_box(record, "box_id") == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, []), ("", []), ("box-a, box-b box-c", ["box-a", "box-b", "box-c"]), ("box-a\nbox-b", ["box-a", "box-b"])],
+)
+def test_cleared_boxes(monkeypatch, value, expected):
+    monkeypatch.setattr(warp_consumed, "registry_get", lambda key: value)
+    assert cleared_boxes() == expected
 
 
 def test_missing_warp_home_and_loose_files(tmp_path):

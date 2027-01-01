@@ -158,6 +158,15 @@ def _candidates(root: Path, record_root: str) -> list:
     return random.sample(out, len(out))
 
 
+def _open_kept(root: Path):
+    try:
+        from coordinator_core.ops import kept_runs
+
+        return kept_runs.open_pass(root, "state_run_prune")
+    except Exception:  # noqa: BLE001 -- invariant: no reader, nothing goes
+        return None
+
+
 def _doomed(run_dir: Path, rel_prefix: str, files: list, tracked: frozenset, keep: frozenset) -> list:
     """Untracked files of a run that are not top-level `keep` names."""
     out = []
@@ -227,9 +236,11 @@ def prune(
     the scan phase, then the clearable check and delete phase together (the check gets the first half),
     so one pass can take up to twice it, plus the overrun of one check batch.
     With `apply=False` nothing is deleted and the counts are what would go. Each run folder is
-    journaled before its first file goes; a non-empty journal report is merged into the result."""
+    journaled before its first file goes; a non-empty journal report is merged into the result.
+    A run the repo's run list holds stays; entries that match nothing are `kept_runs_unmatched`."""
     result = {"files": 0, "runs": 0}
     journal = None
+    run_list = None
     try:
         from coordinator_core.distill.warp_consumed import RECORD_FILE, distill_read_runs, record_needed
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -283,6 +294,10 @@ def prune(
             eligible.append((name, run_dir, doomed, dirs))
         if not eligible:
             return result
+        run_list = _open_kept(root)
+        if run_list is None:
+            return result
+        eligible = [item for item in eligible if not run_list.holds(item[1])]
         cited = _cited(root, frozenset(item[0] for item in eligible))
         if cited is None:
             return result
@@ -301,6 +316,8 @@ def prune(
                 continue
             if time.monotonic() > delete_deadline:
                 break
+            if run_list.holds(run_dir):
+                continue
             victims = []
             for path in doomed:
                 try:
@@ -340,6 +357,10 @@ def prune(
                 result["runs"] += 1
     except Exception:  # noqa: BLE001 -- unattended housekeeping never fails loud
         pass
+    if run_list is not None:
+        unmatched = run_list.report()
+        if unmatched:
+            result["kept_runs_unmatched"] = unmatched
     if journal is not None:
         report = journal.finish()
         # trap: a run folder keeps its tracked files, so report only those actually gone.

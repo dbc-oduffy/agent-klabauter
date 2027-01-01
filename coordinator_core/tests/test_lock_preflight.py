@@ -24,6 +24,7 @@ import time
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.lock_preflight import preflight_reap_stale_lock
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -39,7 +40,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: pathlib.Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=repo,
         capture_output=True,

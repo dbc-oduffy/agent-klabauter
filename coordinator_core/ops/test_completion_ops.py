@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.completion_ops import day_coverage_sweep
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns a real external process; runs at cadence gates, not per-commit.
@@ -24,7 +25,7 @@ pytestmark = [
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(root),
         capture_output=True,
@@ -82,7 +83,7 @@ def _commit_on(
     env = dict(os.environ)
     env["GIT_AUTHOR_DATE"] = iso_date
     env["GIT_COMMITTER_DATE"] = iso_date
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(root),
         env=env,
@@ -171,7 +172,7 @@ def test_day_coverage_sweep_separates_foreign_authored_deliveries(repo: Path) ->
         repo,
         "cross-repo/inbox/2026-07-20-rag-other.md",
         "memo",
-        "cross-repo: deliver Other thing memo from example-retrieval-repo-em",
+        "cross-repo: deliver Other thing memo from project-rag-em",
         iso_date=iso,
         trailer="Session-Id: sess-injected-by-receiver-hook",
     )

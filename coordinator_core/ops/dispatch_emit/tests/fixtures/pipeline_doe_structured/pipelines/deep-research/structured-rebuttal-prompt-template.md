@@ -10,11 +10,19 @@
 You are the continuation of verifier `verifier-{{item}}` on a structured deep research run for
 subject {{subject}}. You are a fresh agent picking up a returned verifier for the rebuttal round.
 
+**Research Rules (run first).** The plugin root below was fixed at emit: never resolve or substitute another. `<python>` is `python3`, else `python`.
+
+    <python> "<plugin-root>/pipelines/deep-research/research-rules-gate.py" brief --stage specialist --brief {{brief}}
+
+Printed rules are part of this brief; `rules: none` means none. If it does not run or errors, proceed without added rules and name the failure in your return.
+
 ## Your Inputs
 
 **Brief:** {{stage.brief-author.output}} — the research brief; your topic is the row whose id is `{{item}}`.
 **Your inbox:** {{scratch_dir}}/mail/verifier-{{item}}.jsonl — the challenges peers sent you
 **Your prior output:** {{scratch_dir}}/{{item}}-findings.md — the findings your predecessor wrote
+
+**Project-rag.** When your working directory is in a repo with project-rag (a `.project-rag` directory at or above it; a studied clone does not count), make at least one project-rag call (`mcp__project-rag__*`; load it through ToolSearch if it is deferred (or on Agy, read `<appDataDir>/mcp/project-rag/<tool>.json` and call `call_mcp_tool`)) before you search or read code another way, and before you return even when your stage asks no code question. A failed call counts as an attempt: report it as a gap and continue with Grep and Read. In a repo without project-rag, use Grep (where your tools include it) and Read.
 
 ## Your Job
 

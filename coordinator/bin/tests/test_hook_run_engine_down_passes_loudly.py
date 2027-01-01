@@ -305,3 +305,77 @@ def test_a_half_written_engine_still_refuses_a_protected_delete(tmp_path):
         assert "engine unreachable (SyntaxError: " in err
     log = (tmp_path / "settings" / "state" / "door-fail-open.log").read_text(encoding="utf-8")
     assert "class=broken" in log and "detail=SyntaxError: " in log
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("broken", [None, "coordinator_core/__init__.py", "coordinator_core/bash_guards/__init__.py"])
+def test_a_broken_engine_costs_no_target_of_a_command_its_verdict(tmp_path, broken):
+    script = _tree(tmp_path)
+    if broken:
+        (tmp_path / broken).parent.mkdir(exist_ok=True)
+        (tmp_path / broken).write_bytes(b"def half(\n")
+    for command, refused in (("rm -rf build /", True), ("rm -rf build other", False)):
+        body, _ = _ask(script, json.dumps(_pretooluse(command)).encode(), PYTHONPATH=str(tmp_path))
+        assert _is_deny(body) is refused, (command, body)
+
+
+@pytest.mark.spawns_process
+def test_a_delete_over_ssh_is_refused_from_the_file_beside_the_judge(tmp_path):
+    script = _tree(tmp_path)
+    away = _pretooluse("ssh box 'rm -rf /'")
+    assert not _is_deny(_ask(script, json.dumps(away).encode())[0])
+    source = _BIN.parents[1] / "coordinator_core" / "remote_rm_target.py"
+    (tmp_path / "coordinator_core" / source.name).write_bytes(source.read_bytes())
+    for command, refused in (("ssh box 'rm -rf /'", True), ("ssh box 'rm -rf ~/builds/x'", False), ("rm -rf /", True)):
+        body, _ = _ask(script, json.dumps(_pretooluse(command)).encode())
+        assert _is_deny(body) is refused, (command, body)
+
+
+_RAISES = b"raise RuntimeError('half-written')\n"
+_OTHER_JUDGE = b"import sys, types\nname = __name__ + '.protected_rm_target'\nsys.modules[name] = types.ModuleType(name)\n"
+_UNLOADABLE = [
+    pytest.param("__init__.py", _RAISES, id="engine-raises"),
+    pytest.param("__init__.py", _OTHER_JUDGE, id="engine-holds-another-judge"),
+    pytest.param("_rm_indirect.py", _RAISES, id="bindings-raise"),
+    pytest.param("_rm_indirect.py", None, id="bindings-missing"),
+]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("name,text", _UNLOADABLE)
+def test_an_engine_that_cannot_be_loaded_refuses_every_form_of_a_protected_delete(tmp_path, name, text):
+    """Without the file that reads variables, a delete through one is refused like one whose variable has no value."""
+    script = _tree(tmp_path)
+    engine = tmp_path / "coordinator_core"
+    for sibling in ("_rm_indirect.py", "remote_rm_target.py"):
+        (engine / sibling).write_bytes((_BIN.parents[1] / "coordinator_core" / sibling).read_bytes())
+    (engine / "__init__.py").write_bytes(b"")
+    (engine / name).unlink()
+    if text is not None:
+        (engine / name).write_bytes(text)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PYTHONPATH": str(tmp_path), "HOME": str(home), "USERPROFILE": str(home)}
+    commands = [
+        ("rm -rf /", True),
+        ("rm -rf / 2>&1 | tee $LOG", True),
+        ('rm -rf "%s"' % home.as_posix(), True),
+        ('rm -rf "$HOME"', True),
+        ("rm -rf $HOME/*", True),
+        ("cd $HOME && rm -rf .", True),
+        ("D=/; cd $D && rm -rf *", True),
+        ('D=/; rm -rf "$D"', True),
+        ("""bash -c 'D=/; rm -rf "$D"'""", True),
+        ("echo / | xargs rm -rf", True),
+        ("ssh box 'rm -rf /'", True),
+        ("rm -rf build", False),
+        ("cd $HOME && rm -rf build", False),
+        ('rm -rf "$HOME/build" | tee $LOG', False),
+        ("rm -rf '$D'", False),
+        ("ssh box 'rm -rf ~/builds/x'", False),
+        ('D=build; rm -rf "$D"', name == "_rm_indirect.py"),
+    ]
+    for command, refused in commands:
+        body, _ = _ask(script, json.dumps(_pretooluse(command)).encode(), **env)
+        assert _is_deny(body) is refused, (command, body)
+        assert refused or "guard did not run" in body["systemMessage"], (command, body)

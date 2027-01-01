@@ -160,3 +160,11 @@ def test_real_ssh_runner_returns_255_when_ssh_cannot_start(monkeypatch, capsys):
     monkeypatch.setattr(E.subprocess, "run", nope)
     assert E.run_ssh(["ssh"]) == 255
     assert "could not run" in capsys.readouterr().err
+
+
+def test_ssh_shares_the_invoking_console(monkeypatch):
+    seen = []
+    monkeypatch.setattr(E.subprocess, "run",
+                        lambda argv, **kw: seen.append(kw) or type("R", (), {"returncode": 3})())
+    assert E.run_ssh(["ssh"]) == 3
+    assert seen == [{"creationflags": 0}]

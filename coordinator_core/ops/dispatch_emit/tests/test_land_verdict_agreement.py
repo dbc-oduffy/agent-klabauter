@@ -81,3 +81,10 @@ def test_a_zero_fail_unattributed_red_derives_its_retest_nodes_from_the_declared
 def test_a_zero_fail_unattributed_red_with_nothing_to_derive_halts_typed():
     step = ltt.retest_step([ltt.zero_fail_finding("forced rc")], {})
     assert step["kind"] == "no_targeted_tests" and step["nodes"] == []
+
+
+def test_a_failing_aggregate_that_names_no_id_agrees_with_a_record_that_names_one():
+    unnamed = {"failing": [], "tests_failed": 1}
+    assert ltt.verdict_disagreement(_params(unnamed, {"failing": [NODE]})) is None
+    passed = _params(unnamed, {"status_before": "pass", "status_after": None, "failing": []})
+    assert ltt.verdict_disagreement(passed) is not None

@@ -18,7 +18,7 @@ from coordinator_core.testing.suite_run_record import parse_failed_ids, strip_an
 
 BACKLOG = "backlog"
 RED_SET = "red-set"
-RED_SET_DIR = "state/red-set"
+RED_SET_DIR = Path(home_dir("", "red-set")).as_posix()
 INLINE_PREFIX = "failing-tests:"
 INLINE_FILE = "inline-targets.txt"
 MAX_PATH_CHARS = 1024

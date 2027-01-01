@@ -144,6 +144,9 @@ def test_worker_process_init_captures_the_pristine_disposition(monkeypatch: pyte
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", captured)
     monkeypatch.setattr(server, "_bind_null_std_streams", lambda: None)
     monkeypatch.setattr(server, "_preload_op_registry", lambda: None)
+    # Root may raise a priority: the real one renices this process and exports the base nice.
+    monkeypatch.setattr(server, "_drop_worker_priority", lambda _hook_lane: None)
+    monkeypatch.setattr(server, "_raise_worker_priority", lambda: True)
     monkeypatch.setattr(server.threading, "Thread", lambda **kw: _NoopThread())
 
     before = server._worker_pristine_environ

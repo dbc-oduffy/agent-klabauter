@@ -165,7 +165,7 @@ def _ensure_warm_listener() -> str:
         f"({_LISTENER_WAIT_ATTEMPTS * _LISTENER_WAIT_INTERVAL_SECS:.0f}s total) -- "
         "this test asserts a POSITIVE route guard and refuses to skip on a "
         "cold box (see module docstring); bring a warm server up for this "
-        "repo (`coordinator-invoke` / `scripts/setup.py`) before re-running."
+        "repo (`coordinator-invoke` / `agent-klabauter install`) before re-running."
     )
 
 
@@ -176,7 +176,7 @@ def _resolve_door_path() -> Path:
             f"No installed door binary at {door_path} -- this test asserts a "
             "POSITIVE route guard against the REAL door and refuses to skip "
             "on a box with no door installed (see module docstring); run "
-            "`scripts/setup.py` to install one before re-running."
+            "`agent-klabauter install` to install one before re-running."
         )
     return door_path
 

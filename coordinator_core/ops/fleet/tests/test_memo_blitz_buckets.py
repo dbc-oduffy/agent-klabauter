@@ -22,7 +22,7 @@ Covered:
   - malformed inbox files counted in `unreadable`, not silently swallowed
   - no-write proof
 
-Spec backlink: cross-repo/inbox/2026-07-28-example-retrieval-repo-em-inbox-blitz-proven-pattern.md;
+Spec backlink: cross-repo/inbox/2026-07-28-project-rag-em-inbox-blitz-proven-pattern.md;
   DoE state/handoffs/2026-07-28-fold-inbox-blitz-into-workday-start-as-a.md
 """
 
@@ -129,7 +129,7 @@ class TestBucketing:
         inbox.mkdir()
         for i in range(6):
             _write_memo(inbox, f"2026-07-2{i % 8}-agent-klabauter-em-thread-{i}.md")
-        _write_memo(inbox, "2026-07-21-example-retrieval-repo-em-other.md", sender="example-retrieval-repo-em")
+        _write_memo(inbox, "2026-07-21-project-rag-em-other.md", sender="project-rag-em")
         _write_memo(
             inbox, "2026-07-22-cockpit-em-status.md", sender="cockpit-em", kind="fyi",
         )

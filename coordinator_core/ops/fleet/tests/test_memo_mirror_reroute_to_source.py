@@ -89,9 +89,9 @@ class TestKlabauterMirrorSendReroutes:
             + '"repos.project_rag" = "' + str(to_repo).replace("\\", "\\\\") + '"\n',
             encoding="utf-8",
         )
-        draft = _write_draft(sender, "cc-reroute", to="example-retrieval-repo-em")
+        draft = _write_draft(sender, "cc-reroute", to="project-rag-em")
         text = draft.read_text(encoding="utf-8").replace(
-            'to: "example-retrieval-repo-em"\n', 'to: "example-retrieval-repo-em"\ncc: "agent-klabauter-em"\n',
+            'to: "project-rag-em"\n', 'to: "project-rag-em"\ncc: "agent-klabauter-em"\n',
         )
         draft.write_text(text, encoding="utf-8", newline="\n")
 

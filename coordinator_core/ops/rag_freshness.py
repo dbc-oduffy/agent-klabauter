@@ -1,12 +1,12 @@
-"""coordinator_core.ops.rag_freshness -- example-retrieval-repo index freshness precondition.
+"""coordinator_core.ops.rag_freshness -- project-rag index freshness precondition.
 
 One adapter the session-start, sweep and dispatch sites share: it reads
-Example-retrieval-repo's stale-or-absent verdict, and when the index is stale or absent it
-queues example-retrieval-repo's own remedy as a detached background spawn. Advisory and
+project-rag's stale-or-absent verdict, and when the index is stale or absent it
+queues project-rag's own remedy as a detached background spawn. Advisory and
 fail-open: no path here raises into a caller or denies work. No fetch or index
-code lives here; the remedy's arguments are whatever example-retrieval-repo's verdict names.
+code lives here; the remedy's arguments are whatever project-rag's verdict names.
 
-Both the verdict and the remedy run the served example-retrieval-repo folder
+Both the verdict and the remedy run the served project-rag folder
 (``served_rag_root``), which replaces the program part of the remedy argv.
 Without a valid served folder the registered root and the reply argv are used.
 
@@ -15,7 +15,7 @@ Invariants:
     inline: ``project_rag_cli.py freshness-verdict`` costs seconds, so a missing
     or expired cache reads ``unknown`` and queues one detached worker
     (``python -m coordinator_core.ops.rag_freshness --fetch <repo>``) that runs
-    the CLI and writes the cache. example_retrieval_repo_core is never imported.
+    the CLI and writes the cache. project_rag_core is never imported.
   * Only ``schema_version`` 1, a ``current`` verdict with null reason and action
     ``none``, or a ``stale``/``absent`` verdict with a recognised reason and
     action reads as a known state; anything else reads ``unknown`` (never fresh).
@@ -24,7 +24,7 @@ Invariants:
   * A cached ``current`` verdict whose head_commit differs from the repo HEAD (read
     in-process) is expired. The verdict worker, once it writes the cache, queues the
     remedy the verdict names through the same marker and admission.
-  * Dedupe is a timestamped marker under the settings home (never example-retrieval-repo's
+  * Dedupe is a timestamped marker under the settings home (never project-rag's
     store); an expired marker never suppresses later queues.
   * Every spawn is closed argv, ``shell=False``, detached, and admitted through
     ``admit_before_spawn``. An unresolvable settings home is a typed
@@ -72,7 +72,7 @@ REMEDY_PER_WORKER_GIB = 1.0  # one extract_structural worker: ~16 GiB clang ceil
 REMEDY_RESERVE_GIB = 8.0  # available RAM left untouched for the box's other jobs
 REMEDY_NICE = 10
 HOLD_KEY = "rag_freshness.hold"
-WORKERS_ENV = "EXAMPLE_RETRIEVAL_REPO_PRODUCER_WORKERS"
+WORKERS_ENV = "PROJECT_RAG_PRODUCER_WORKERS"
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 VERDICT_ADMISSION_KEY = "rag-freshness-verdict"
 VERDICT_PEAK_GIB = 0.25
@@ -82,7 +82,7 @@ SpawnFn = Callable[[Sequence[str], str], None]
 
 @dataclass(frozen=True)
 class FreshnessVerdict:
-    """example-retrieval-repo's freshness answer: ``state`` in STATES, ``remedy`` an argv
+    """project-rag's freshness answer: ``state`` in STATES, ``remedy`` an argv
     (empty when none), ``source`` naming where the verdict came from, ``action``
     the contract's remedy action (``register_publish_repo`` is surfaced, never run)."""
 
@@ -106,7 +106,7 @@ class ServedRemedyUnavailable(Exception):
 
 
 def served_rag_root() -> Optional[Path]:
-    """The resolved folder ``<settings-home>/example-retrieval-repo/serve/CURRENT`` names, when it lies
+    """The resolved folder ``<settings-home>/project-rag/serve/CURRENT`` names, when it lies
     under ``serve/`` and holds ``project_rag_cli.py``; otherwise None. Never raises."""
     try:
         from coordinator_core._settings_home import settings_home
@@ -145,11 +145,11 @@ def _served_remedy(remedy: Sequence[str]) -> list[str]:
     args = _remedy_args(remedy)
     if args is None:
         raise ServedRemedyUnavailable(f"cannot tell the program from the arguments in {list(remedy)}")
-    from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
+    from coordinator_core.install.rag_fleet_registration import detect_project_rag
 
-    rag = detect_example_retrieval_repo()
+    rag = detect_project_rag()
     if rag is None:
-        raise ServedRemedyUnavailable("no example-retrieval-repo interpreter resolves for the served folder")
+        raise ServedRemedyUnavailable("no project-rag interpreter resolves for the served folder")
     return [rag.interpreter, str(root / "project_rag_cli.py"), *args]
 
 
@@ -158,7 +158,7 @@ def _unknown(source: str) -> FreshnessVerdict:
 
 
 def verdict_from_reply(reply: object, slugs: Sequence[str]) -> FreshnessVerdict:
-    """Map a example-retrieval-repo ``freshness-verdict`` reply onto a FreshnessVerdict for the
+    """Map a project-rag ``freshness-verdict`` reply onto a FreshnessVerdict for the
     one row whose slug is in ``slugs``. Anything unrecognised reads ``unknown``."""
     if not isinstance(reply, dict) or type(reply.get("schema_version")) is not int or reply["schema_version"] != SCHEMA_VERSION:
         return _unknown("schema_version")
@@ -277,7 +277,7 @@ def worker_cap(cores: int, avail_gib: Optional[float]) -> int:
 
 def cap_remedy_workers(argv: Sequence[str], cap: int) -> tuple[list[str], int]:
     """``argv`` with ``--workers`` set to at most ``cap`` (added when absent); returns
-    (argv, effective workers). An absent flag means example-retrieval-repo's own default, so cap."""
+    (argv, effective workers). An absent flag means project-rag's own default, so cap."""
     out = list(argv)
     for i, a in enumerate(out):
         if a == "--workers" and i + 1 < len(out):
@@ -340,7 +340,7 @@ def _spawn_admitted(
 
 
 def default_spawn_fn(argv: Sequence[str], cwd: str) -> None:
-    """Spawn example-retrieval-repo's remedy ``argv`` detached and admitted; do not wait."""
+    """Spawn project-rag's remedy ``argv`` detached and admitted; do not wait."""
     cores, avail_gib = _box_capacity()
     capped, workers = cap_remedy_workers(argv, worker_cap(cores, avail_gib))
     env = dict(os.environ)
@@ -415,7 +415,7 @@ def queue_refresh(
         return False
     stamp = time.time() if now is None else now
     path = _marker_path(repo_root, marker_root)
-    # Checked before the rewrite: _served_remedy loads example-retrieval-repo's pin reader in-process.
+    # Checked before the rewrite: _served_remedy loads project-rag's pin reader in-process.
     if _marker_live(path, stamp):
         return False
     return _spawn_once(
@@ -425,7 +425,7 @@ def queue_refresh(
 
 def _slugs_for(repo_root: str) -> list[str]:
     """Every machine-local ``repos.<slug>`` key naming ``repo_root`` (aliases included:
-    example-retrieval-repo may answer under any of them)."""
+    project-rag may answer under any of them)."""
     from coordinator_core import machine_resolver
     from coordinator_core.install.rag_fleet_registration import _canon
 
@@ -460,7 +460,7 @@ def _cache_head(path: Path) -> Optional[str]:
 def _head_moved(reply: object, slugs: Sequence[str], repo_root: str, fetched_head: Optional[str] = None) -> bool:
     """True when a cached ``current`` row predates the repo HEAD, read in-process (no git spawn).
 
-    Compared against the HEAD the worker recorded at fetch (``fetched_head``) so a example-retrieval-repo
+    Compared against the HEAD the worker recorded at fetch (``fetched_head``) so a project-rag
     ``head_commit`` that never equals HEAD expires once, not on every read; a cache without it
     falls back to the row's head_commit. Unreadable HEAD or no comparand is not moved."""
     if not isinstance(reply, dict) or not isinstance(reply.get("repos"), list):
@@ -517,7 +517,7 @@ def default_verdict_fn(
     now: Optional[float] = None,
     verdict_spawn_fn: Optional[SpawnFn] = None,
 ) -> FreshnessVerdict:
-    """Read the cached example-retrieval-repo verdict for ``repo_root``. A missing or expired cache,
+    """Read the cached project-rag verdict for ``repo_root``. A missing or expired cache,
     or a ``current`` verdict whose head_commit no longer matches the repo HEAD, reads
     ``unknown`` and queues at most one detached worker that rewrites the cache and
     queues the remedy it names; the verdict CLI is never run inline."""
@@ -534,9 +534,9 @@ def default_verdict_fn(
 
     if quiet_window.held("freshness verdict worker"):
         return _unknown("quiet_window")
-    from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
+    from coordinator_core.install.rag_fleet_registration import detect_project_rag
 
-    if detect_example_retrieval_repo() is None:
+    if detect_project_rag() is None:
         return _unknown("cli_unresolved")
     queued = _marker_path(repo_root, marker_root, ".verdict-queued.json")
     try:
@@ -560,9 +560,9 @@ def fetch_and_cache(
     folder, else the registered root (closed argv, shell=False) and atomically write the
     reply to the cache. Returns ``written`` or a ``failed: ...`` reason; a nonzero exit or
     non-JSON stdout writes nothing."""
-    from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
+    from coordinator_core.install.rag_fleet_registration import detect_project_rag
 
-    rag = detect_example_retrieval_repo()
+    rag = detect_project_rag()
     if rag is None:
         return "failed: cli_unresolved"
     cache = _marker_path(repo_root, marker_root, ".verdict.json")

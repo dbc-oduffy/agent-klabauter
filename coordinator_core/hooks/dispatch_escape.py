@@ -6,23 +6,17 @@ from __future__ import annotations
 import json
 import os
 import re
-import socket
 from datetime import datetime, timezone
 from coordinator_core import request_cwd
 
 
-def _sanitize_for_hostname(s: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_-]", "-", s)
-
-
 def _resolve_session_id_op(payload: dict) -> str:
+    """The sanitized session id, or "" when the payload carries no usable one. Never invent an id:
+    a caller writes no session record for ""."""
     sid = payload.get("session_id")
-    if isinstance(sid, str) and sid.strip():
-        safe = re.sub(r"[^A-Za-z0-9_-]", "", sid.strip())
-        if safe:
-            return safe
-    hostname = _sanitize_for_hostname(socket.gethostname())
-    return f"{hostname}-{os.getpid()}"
+    if isinstance(sid, str):
+        return re.sub(r"[^A-Za-z0-9_-]", "", sid)
+    return ""
 
 
 ESCAPE_LOG_NAME = "dispatch-escapes.jsonl"
@@ -170,6 +164,8 @@ def _take_escape(payload: dict, session_id: str, subject: str, guard_name: str =
     from coordinator_core.session import guard_unlock_sentinel
     from coordinator_core.session.dispatch_nudge_sentinel import sentinel_path
 
+    if not session_id:
+        return False
     if guard_name and guard_unlock_sentinel.consume(session_id, guard_name):
         _log_escape(payload, session_id, subject, f"pm-unlock:{guard_name}")
         return True

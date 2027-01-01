@@ -29,6 +29,7 @@ from coordinator_core.ops.install_meta_repo_precommit_hook import (
     _bin_dir,
     main,
 )
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.install_meta_repo_precommit_hook as _mod
 from coordinator_core.testing.sh_interpreter import require_sh_interpreter
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
@@ -49,7 +50,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git_init(path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(path)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(path)], check=True, **no_console_passthrough_kwargs())
 
 
 def _make_meta_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

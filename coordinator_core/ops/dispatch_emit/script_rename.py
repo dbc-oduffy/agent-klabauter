@@ -11,6 +11,7 @@ rule is that scanner's; any ambiguity leaves a name alone.
 
 from __future__ import annotations
 
+import contextvars
 import heapq
 import re
 from collections.abc import Iterator
@@ -19,7 +20,6 @@ from itertools import product
 from coordinator_core.ops.dispatch_emit.ask_plan_blitz import STAGE_FN
 from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan, string_end
 
-_TOKEN = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*")
 # invariant: checking the boundary after the underscore lets the regex search start on a literal prefix.
 _PRIVATE_TOKEN = r"_(?<![\w$]_)[\w$]*"
 _UNDERSCORE = re.compile(_PRIVATE_TOKEN)
@@ -29,6 +29,8 @@ _DECL_WORDS = ("const", "let", "var", "function", "class")
 _KEY_PREV_WORDS = ("case", "default", "else", "do")
 _ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$"
 _FILL = "\x01"
+#: The names the last `shorten_identifiers` call in this context renamed, old -> new.
+LAST_MAPPING: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar("script_rename_last_mapping", default={})
 _WORD_BEFORE = re.compile(r"[\w$]+$")
 
 
@@ -137,7 +139,7 @@ def _pool(taken: set[str]) -> Iterator[str]:
                 yield name
 
 
-_PLAIN_MIN_LEN = 4
+_PLAIN_TOKEN = re.compile(r"(?<![\w$])[A-Za-z][\w$]{3,}")
 _SPLIT_FLAG = re.compile(r"_askW\d+")
 _BLITZ_SCOPE = f"async function {STAGE_FN}("
 
@@ -156,10 +158,9 @@ def _scope_plain_names(script: str, code: str, scope_header: str) -> tuple[froze
             break
     else:
         return frozenset(), 0, 0
-    inside = set(_TOKEN.findall(script[start:end]))
-    outside = set(_TOKEN.findall(script[:start])) | set(_TOKEN.findall(script[end:]))
-    plain = frozenset(t for t in inside - outside if len(t) >= _PLAIN_MIN_LEN and t[0] not in "_$")
-    return plain, start, end
+    plain = set(_PLAIN_TOKEN.findall(script, start, end))
+    plain.difference_update(_PLAIN_TOKEN.findall(script, 0, start), _PLAIN_TOKEN.findall(script, end))
+    return frozenset(plain), start, end
 
 
 def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str = _BLITZ_SCOPE) -> str:
@@ -168,13 +169,14 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
     Plain identifiers spelled only inside the function block that ``scope_header`` opens are eligible too, under the
     same plain-reference rules; a script without that header renames `_` identifiers only.
     """
+    LAST_MAPPING.set({})
     if "_" not in script:
         return script
     code, other = _split(script)
     plain, lo, hi = _scope_plain_names(script, code, scope_header)
     blocked = set(_UNDERSCORE.findall(other)) | set(reserved)
     if plain:
-        blocked |= plain & set(_TOKEN.findall(other))
+        blocked |= plain.intersection(_PLAIN_TOKEN.findall(other, lo, hi))
     taken = set(_UNDERSCORE.findall(script)) | set(reserved)
     pool = _pool(taken)
     pending = next(pool)
@@ -184,32 +186,35 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
     declared: set[str] = set()
     match: dict[int, int] = {}
     opens: list[tuple[str, int]] = []
-    inner: dict[int, str] = {}
-    inner_at: dict[int, int] = {}
+    inner: dict[int, tuple[str, int]] = {}
     stream = _STRUCT.finditer(code)
     if plain:
-        stream = heapq.merge(stream, (m for m in _TOKEN.finditer(code, lo, hi) if m.group() in plain), key=re.Match.start)
+        stream = heapq.merge(stream, (m for m in _PLAIN_TOKEN.finditer(code, lo, hi) if m[0] in plain), key=re.Match.start)
     for m in stream:
-        t = m.group()
-        if t in "([{":
+        t = m[0]
+        if len(t) > shortest:  # invariant: a name no longer than the first free name is never renamed, so its uses are not tracked
+            s, e = m.span()
+            inner[s] = opens[-1] if opens else ("", -1)
+            occ.append((s, e, t))
+        elif t in "([{":
             opens.append((t, m.start()))
-        elif t in ")]}":
-            if opens:
-                match[opens.pop()[1]] = m.start()
-        elif len(t) > shortest:  # invariant: a name no longer than the first free name is never renamed, so its uses are not tracked
-            inner[m.start()] = opens[-1][0] if opens else ""
-            inner_at[m.start()] = opens[-1][1] if opens else -1
-            occ.append((m.start(), m.end(), t))
+        elif t in ")]}" and opens:
+            match[opens.pop()[1]] = m.start()
 
+    size = len(code)
     for s, e, name in occ:
         if name in blocked:
             continue
-        pv = _prev_sig(code, s)
+        pv = s - 1
+        if pv >= 0 and code[pv].isspace():
+            pv = _prev_sig(code, pv)
         pc = code[pv] if pv >= 0 else ""
-        nx = _next_sig(code, e)
-        nc = code[nx] if nx < len(code) else ""
+        nx = e
+        if nx < size and code[nx].isspace():
+            nx = _next_sig(code, nx)
+        nc = code[nx] if nx < size else ""
         head = code[max(0, pv - 24) : pv + 1]
-        word = _WORD_BEFORE.search(head)
+        word = _WORD_BEFORE.search(head) if pc.isalnum() or pc in "_$" else None
         pword = word.group() if word else ""
         if pc == "*" and head[:-1].rstrip().endswith("function"):
             pword = "function"
@@ -218,9 +223,9 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
             bad = True
         elif pc == "." and not head.endswith("..."):
             bad = True
-        elif inner[s] == "{" and pc in ("{", ",") and (
+        elif inner[s][0] == "{" and pc in ("{", ",") and (
             nc in (",", "}")
-            or (nc == "=" and code[nx + 1 : nx + 2] not in ("=", ">") and not _opens_block(code, inner_at[s]))
+            or (nc == "=" and code[nx + 1 : nx + 2] not in ("=", ">") and not _opens_block(code, inner[s][1]))
         ):
             bad = True
         elif _SPLIT_FLAG.fullmatch(name):
@@ -253,6 +258,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str
             pending = next(pool)
     if not mapping:
         return script
+    LAST_MAPPING.set(mapping)
 
     out: list[str] = []
     last = 0

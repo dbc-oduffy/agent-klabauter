@@ -77,7 +77,10 @@ def test_a_pivot_resume_owes_the_replan_and_does_not_pre_execute_the_superseded_
 def test_pull_halts_and_the_ledger_check_halt_carry_the_pivot_marker(script: str) -> None:
     marker = ask_compose._PIVOT_HALT_SPREAD_JS
     assert "pivot: true" in marker and "'PIVOT'" in marker and "'premise-check'" in marker
-    assert script.count(marker) == 2
-    assert "const _pulledPivot = { " + marker + "};" in script
+    shared = marker.replace(ask_compose._BLITZ_PIVOT_PULLED_JS, ask_compose._BLITZ_PIVOT_CALL_JS)
+    assert shared != marker and script.count(shared) == 2
+    assert script.count(ask_compose._BLITZ_PIVOT_PULLED_JS) == 1
+    assert f"const _blitzPivot = (_blitz) => {ask_compose._BLITZ_PIVOT_PULLED_JS};" in script
+    assert "const _pulledPivot = { " + shared + "};" in script
     assert script.count("blitz: _blitz, ..._pulledPivot, sizing: _sizingRel") == 3
-    assert "ledger:" in script.split(marker)[1].splitlines()[-1]
+    assert "ledger:" in script.split(shared)[1].splitlines()[-1]

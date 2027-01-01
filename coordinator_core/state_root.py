@@ -132,7 +132,7 @@ from coordinator_core.meta_repo_identity import (
     MetaRepoResolutionError,
     is_meta_repo,
 )
-from coordinator_core._content_root_primitive import repo_root_from_plugin_root_candidate
+from coordinator_core.data_root import repo_root_from_plugin_root_candidate
 from coordinator_core.content_root import read_content_root
 
 _STATE_SUBDIR = "state"

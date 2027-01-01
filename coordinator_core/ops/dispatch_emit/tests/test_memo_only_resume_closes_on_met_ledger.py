@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run, terminal_commit as tc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import UNCHANGED_SINCE_HALT_REASON
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *a):
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *a], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return out.stdout.strip()

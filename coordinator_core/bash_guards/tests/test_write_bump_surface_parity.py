@@ -58,6 +58,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import _write_bump_session_start as session_start
 from coordinator_core.bash_guards import bump_foreign_repo_write as fg_guard
 from coordinator_core.bash_guards import bump_outside_repo_write as outside_guard
@@ -106,7 +107,7 @@ def _posix(p) -> str:
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path: Path, name: str) -> Path:
@@ -153,6 +154,7 @@ def _build_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> d
     if kind == "publish_destination":
         target_repo = _init_repo(tmp_path, "mirror-target")
         _write_registry(reg_dir, mirror_path=str(target_repo))
+        monkeypatch.setattr(applicability.publish_round, "live_round_mirrors", lambda: [target_repo])
         target_file = target_repo / "published.txt"
         expected = DESTINATION_PUBLISH
     elif kind == "foreign_source":

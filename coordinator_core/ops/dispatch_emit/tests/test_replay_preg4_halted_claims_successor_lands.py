@@ -78,6 +78,6 @@ def test_review_red_baseline_is_measured_by_the_test_leg_and_credits_an_owned_re
     from coordinator_core.ops.review_mint.execute_review import _base_measure_clause
 
     clause = _base_measure_clause(BASE, "state/warp/run1/owned_red.jsonl")
-    assert "`pre_existing`" in clause and "failing_at_base" in clause
+    assert "Nothing is measured at the run base" in clause and "failing_at_base" in clause
     assert "state/warp/run1/owned_red.jsonl" in clause and "owner_run_id" in clause
     assert "owned_red" not in _base_measure_clause(BASE)

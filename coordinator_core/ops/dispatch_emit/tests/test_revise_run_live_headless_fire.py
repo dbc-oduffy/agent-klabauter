@@ -84,7 +84,7 @@ def test_revise_is_live_while_a_headless_fire_runs_after_the_token_was_spent(roo
 def test_revise_is_not_live_once_the_fire_exited(root):
     _mint(root)
     run_token.consume(root, RUN)
-    _fire(root, state="exited")
+    _fire(root, state="exited", pid=DEAD_PID)
     out = rl._handler({"run_id": RUN, "note": "also cover Windows"}, repo_root=root)
     assert out["ok"] is True and out["run_live"] is False
 

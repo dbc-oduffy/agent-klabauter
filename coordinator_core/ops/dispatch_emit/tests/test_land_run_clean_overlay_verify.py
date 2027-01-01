@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
@@ -51,7 +52,7 @@ _READER_SRC = (
 def _repo(tmp_path, *, data: str = "ok\n"):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     _write(root, READER, _READER_SRC)
     _write(root, "t/data.txt", data)
     _git(root, "add", "-A")
@@ -115,13 +116,14 @@ def test_verify_runs_in_the_working_tree_and_makes_no_mirror_or_clone(tmp_path, 
     assert not hasattr(cov, "mirror_root") and not hasattr(cov, "reset_mirror")
 
 
-def test_a_peer_untracked_file_in_the_working_tree_is_present_to_the_verify(tmp_path):
+def test_a_red_that_needs_a_peers_edit_is_green_at_the_landings_bytes(tmp_path):
     root, head = _repo(tmp_path)
     _write(root, "t/data.txt", "peer dirt\n")
 
     out = cov.verify(root, "run1", head, [READER])
 
-    assert out.verdict == "red", out
+    assert out.verdict == "green", out
+    assert "red only with uncommitted edits of others" in out.detail and READER in out.detail
     assert (root / "t" / "data.txt").read_text() == "peer dirt\n"
 
 
@@ -181,13 +183,13 @@ def test_a_pin_held_only_in_a_machine_local_concern_file_reaches_a_verdict(tmp_p
     root, head = _repo(tmp_path)
     reg = tmp_path / "machine-local"
     reg.mkdir()
-    (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
-    (reg / "example_retrieval_repo.local.toml").write_text(
-        f"[example_retrieval_repo]\npython = '{sys.executable}'\n", encoding="utf-8"
+    (reg / "registry.toml").write_text('concerns = ["project_rag"]\n', encoding="utf-8")
+    (reg / "project_rag.local.toml").write_text(
+        f"[project_rag]\npython = '{sys.executable}'\n", encoding="utf-8"
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
     (root / "coordinator.local.md").write_text(
-        '---\ntargeted_test_python: "machine-local:example_retrieval_repo.python"\n---\n', encoding="utf-8"
+        '---\ntargeted_test_python: "machine-local:project_rag.python"\n---\n', encoding="utf-8"
     )
 
     out = cov.verify(root, "run1", head, [READER])
@@ -200,15 +202,15 @@ def test_a_machine_local_pin_missing_from_every_layer_stays_an_environment_defec
     root, head = _repo(tmp_path)
     reg = tmp_path / "machine-local"
     reg.mkdir()
-    (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
+    (reg / "registry.toml").write_text('concerns = ["project_rag"]\n', encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
     (root / "coordinator.local.md").write_text(
-        '---\ntargeted_test_python: "machine-local:example_retrieval_repo.python"\n---\n', encoding="utf-8"
+        '---\ntargeted_test_python: "machine-local:project_rag.python"\n---\n', encoding="utf-8"
     )
 
     out = cov.verify(root, "run1", head, [READER])
 
-    assert out.verdict == cov.ENV_DEFECT and "example_retrieval_repo.python" in out.detail, out
+    assert out.verdict == cov.ENV_DEFECT and "project_rag.python" in out.detail, out
 
 
 def test_overlay_runs_under_sys_executable_when_no_pin_is_declared(tmp_path, monkeypatch):
@@ -348,7 +350,7 @@ def _pytest_calls(monkeypatch, tmp_path, run_ids):
 def test_each_overlay_run_claims_its_own_run_scratch_holder_with_matching_basetemp_and_tmp(tmp_path, monkeypatch):
     (argv_a, env_a), (argv_b, env_b) = _pytest_calls(monkeypatch, tmp_path, ["run-a", "run-b"])
     base_a, base_b = (Path(a[a.index("--basetemp") + 1]) for a in (argv_a, argv_b))
-    kind_dir = tmp_path / "scratch" / "repo" / cov.RUN_HOLDER_KIND
+    kind_dir = tmp_path / "scratch" / cov._repo_segment(tmp_path / "repo") / cov.RUN_HOLDER_KIND
     for base, env, run_id in ((base_a, env_a, "run-a"), (base_b, env_b, "run-b")):
         holder = base.parent
         assert holder.parent == kind_dir and holder.name.startswith(run_id + ".")

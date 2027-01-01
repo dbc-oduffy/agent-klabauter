@@ -1,11 +1,11 @@
 """Read-contract adapter for project-rag's `changelog_resolve` and `doc_outline` forms.
 
-The forms are looked up in-process on example-retrieval-repo's read-contract module; no subprocess is spawned.
+The forms are looked up in-process on project-rag's read-contract module; no subprocess is spawned.
 A form that is absent, an import that fails, or a call that raises yields `fallback=True` plus a gap
-`{form, reason}` for the caller to surface to example-retrieval-repo, and the caller then uses
+`{form, reason}` for the caller to surface to project-rag, and the caller then uses
 `changelog_walk`'s parse. Never raises on a missing or broken form.
 
-Assumed form shapes (unconfirmed upstream until example-retrieval-repo serves them):
+Assumed form shapes (unconfirmed upstream until project-rag serves them):
   changelog_resolve(entry={"title", "day", "commits"}) -> iterable of {"path": str, "outline": [str] | str}
   doc_outline(paths=[str]) -> iterable of {"path": str, "outline": [str] | str}
 """
@@ -30,7 +30,7 @@ Loader = Callable[[], Any]
 @dataclass(frozen=True)
 class RagRead:
     """Result of one read-contract call. `fallback` means the caller must parse the changelog files
-    itself; `gaps` are `{form, reason}` records to surface to example-retrieval-repo; `outlines` maps a path
+    itself; `gaps` are `{form, reason}` records to surface to project-rag; `outlines` maps a path
     to its heading outline; `change` is the input FlaggedChange with rag-resolved paths merged in."""
 
     fallback: bool

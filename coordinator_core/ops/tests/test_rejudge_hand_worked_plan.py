@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.execute_plan_assemble.close_out_and_stamp import close_out_and_stamp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_stamp as rs
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 from coordinator_core.win_portability import no_console_creationflags
@@ -46,7 +47,7 @@ deliverable_id: "dlv-hand-worked-fixture-000001"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 
@@ -98,19 +99,35 @@ def _case_two(tmp_path: Path) -> tuple[Path, Path]:
     return repo, _write_plan(repo, [first, second])
 
 
-def _emit_and_record(repo: Path, plan: Path, status: str) -> tuple[Path, str]:
+_JS_STRING_OR_BARE_KEY = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_$][\w$]*):')
+
+
+def js_object_after(script: str, marker: str, start: int = 0) -> dict:
+    """The value of the first object literal following ``marker`` (from ``start``) in a delivered
+    script, whose keys delivery writes bare."""
+    tail = script[script.index("{", script.index(marker, start) + len(marker)) :]
+    quoted = _JS_STRING_OR_BARE_KEY.sub(lambda m: m[1] or f'{m[2]}"{m[3]}":', tail)
+    return json.JSONDecoder().raw_decode(quoted)[0]
+
+
+def _emit_and_run_record(repo: Path, plan: Path, status: str) -> tuple[int, dict]:
     out = repo / "judge.workflow.mjs"
     rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
     script = out.read_text(encoding="utf-8")
     assert script.count("agent(") == 1
-    ident = json.loads(re.search(r"\{[^{}]*\"rejudge\": true[^{}]*\}", script).group(0))
-    assert "run_base_sha" in ident
+    ident = js_object_after(script, "reverify_delivery:")
+    assert ident["rejudge"] is True and "run_base_sha" in ident
     returned = {
         "reverify_delivery": ident,
         "criterion": {"status": status, "observation": "the criterion holds at HEAD"},
     }
     payload = json.dumps({"result": json.dumps(returned)})
-    assert rd.main(["record", "--result-json", payload, "--repo-root", str(repo)]) == 0
+    return rd.main(["record", "--result-json", payload, "--repo-root", str(repo)]), ident
+
+
+def _emit_and_record(repo: Path, plan: Path, status: str) -> tuple[Path, str]:
+    rc, ident = _emit_and_run_record(repo, plan, status)
+    assert rc == 0
     records = list((repo / "state" / "delivery-verdicts").glob("*/*.md"))
     assert len(records) == 1
     fm = yaml.safe_load(records[0].read_text(encoding="utf-8").split("---\n")[1])
@@ -145,7 +162,11 @@ def test_met_judge_mints_a_stamp_that_check_and_close_out_accept(tmp_path, capsy
 @pytest.mark.parametrize("status", ["not_met", "indeterminate"])
 def test_unmet_judge_mints_nothing(tmp_path, build, status):
     repo, plan = build(tmp_path)
-    _emit_and_record(repo, plan, status)
+    rc, _ = _emit_and_run_record(repo, plan, status)
+    # The writer's statuses are binary: an indeterminate judge is refused and leaves no record.
+    recorded = status == "not_met"
+    assert (rc == 0) is recorded
+    assert bool(list((repo / "state" / "delivery-verdicts").glob("*/*.md"))) is recorded
     before = plan.read_bytes()
 
     with pytest.raises(rs.MintRefusal):

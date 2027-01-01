@@ -17,8 +17,23 @@ router = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(router)
 
 
+PEER_ENDPOINTS = set()
+
+
+@pytest.fixture(autouse=True)
+def peer_endpoints_listen(monkeypatch):
+    """The fixture sessions have no listener, and Windows resolution skips a row whose pipe is absent."""
+    transport = router._transport()
+    real = transport.endpoint_exists
+    monkeypatch.setattr(transport, "endpoint_exists",
+                        lambda endpoint: endpoint in PEER_ENDPOINTS or real(endpoint))
+    yield
+    PEER_ENDPOINTS.clear()
+
+
 def session(directory, name, sid, pid):
     endpoint = router.endpoint_path(sid, directory.parent / "eps")
+    PEER_ENDPOINTS.add(endpoint)
     path = directory / (sid + ".json")
     path.write_text(json.dumps({"name": name, "sessionId": sid, "pid": pid,
                                 "messagingSocketPath": endpoint}), encoding="utf-8")
@@ -43,11 +58,17 @@ def test_quiet_scan_retires_exact_gone_session_and_keeps_live_return(monkeypatch
         sessions = root / "sessions"
         sessions.mkdir()
         r = router.Router([], sessions_dir=sessions, state_dir=root / "state", endpoint_dir=root / "eps")
+        counted, reconcile = asyncio.Event(), r._reconcile_transports
+
+        async def after_the_count() -> None:
+            await counted.wait()
+            await reconcile()
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         gone, _ = session(sessions, "sender", "old", child.pid)
         session(sessions, "target", "dest", os.getpid())
         await r.start()
+        monkeypatch.setattr(r, "_reconcile_transports", after_the_count)
         sink = None
         count = psutil.Process().num_fds if os.name != "nt" else None
         try:
@@ -60,20 +81,27 @@ def test_quiet_scan_retires_exact_gone_session_and_keeps_live_return(monkeypatch
                 child.kill()
                 child.wait()
             _, survivor_ep = session(sessions, "sender", "replacement", os.getpid())
+            # Windows delivery refuses a registered recipient that has no key file.
+            key = sessions / router._roster().key_name(os.getpid(), survivor_ep)
+            key.write_text(json.dumps({"peerToken": "survivor-token"}), encoding="utf-8")
             received = asyncio.Queue()
             async def accept(reader, writer):
-                received.put_nowait(json.loads(await reader.readline()))
+                frame = json.loads(await reader.readline())
+                if frame.get("type") == "auth":  # the Windows pipe server consumes this line itself
+                    frame = json.loads(await reader.readline())
+                received.put_nowait(frame)
                 writer.close()
             sink = await router.start_private_server(accept, survivor_ep)
             alive = await r._transport_face("sender", "target")
             assert alive != dead
             before = count() if count else None
+            counted.set()
             await until(lambda: dead not in r.transport_servers)
             assert alive in r.transport_servers and dead not in r.transport_origins
             assert not receipt.exists() and not Path(oldreg.entry).exists() and not Path(oldreg.key).exists()
             assert not router._transport().endpoint_exists(oldreg.endpoint)
             if count:
-                assert count() < before
+                await until(lambda: count() < before)  # the running scan holds files open for a moment
             named = await r._dispatch({"op": "resolve", "name": alive})
             assert named["ok"] and named["endpoint"] == r.endpoint_of(alive)
             token = router._roster().recipient_token(named["endpoint"], sessions)

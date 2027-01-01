@@ -1,4 +1,4 @@
-"""The real bash dispatcher carries the trailing-ampersand and move-from-inside-cwd advisories to the envelope."""
+"""The Bash dispatcher carries the trailing-ampersand and move-from-inside-cwd advice to the envelope."""
 
 from __future__ import annotations
 
@@ -46,20 +46,41 @@ def test_move_from_inside_cwd_advisory_reaches_the_envelope(tmp_path: Path) -> N
         _payload(f"mv {root}/a {root}/z", f"{root}/a"), host_is_windows=True
     )
     reason = _reason(out)
-    assert "Advisory" in reason
+    assert "move" in reason
+    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert f"{root}/a" in reason.replace("\\", "/")
+
+
+def test_remove_from_inside_cwd_advisory_reaches_the_envelope(tmp_path: Path) -> None:
+    root = tmp_path.as_posix()
+    out = dispatch.evaluate_payload_json(
+        _payload(f"rmdir {root}/a", f"{root}/a"), host_is_windows=True
+    )
+    reason = _reason(out)
+    assert "remove" in reason
     assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert f"{root}/a" in reason.replace("\\", "/")
 
 
 def test_move_outside_the_cwd_is_silent(tmp_path: Path) -> None:
     root = tmp_path.as_posix()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
     out = dispatch.evaluate_payload_json(
         _payload(f"mv {root}/a {root}/z", f"{root}/b"), host_is_windows=True
     )
-    assert "BLOCKED" not in _reason(out)
+    assert "Windows cannot" not in _reason(out)
+
+
+def test_removal_outside_the_cwd_is_silent(tmp_path: Path) -> None:
+    root = tmp_path.as_posix()
+    out = dispatch.evaluate_payload_json(
+        _payload(f"rmdir {root}/a", f"{root}/b"), host_is_windows=True
+    )
+    assert "remove" not in _reason(out)
 
 
 @pytest.mark.parametrize("name", ["trailing-background-ampersand", "move-from-inside-cwd"])
-def test_both_guards_are_registered_in_the_advisory_band(name) -> None:
+def test_both_guards_are_in_the_advisory_band(name) -> None:
     chain = {e.name: e for e in dispatch._build_guard_chain("echo hi", "", "", {}, None, None)}
     assert chain[name].band is dispatch.GuardBand.ADVISORY_REWRITE

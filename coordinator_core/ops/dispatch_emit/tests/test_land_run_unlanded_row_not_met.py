@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, read_run_outcome
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -28,7 +29,7 @@ MET = {"status": "met", "observation": "obs", "sidecar": "j.md"}
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -100,7 +101,7 @@ def test_an_unlanded_credited_row_demotes_a_met_judge_to_not_met(repo):
     assert out["criterion_status"] == "not_met"
     persisted = read_run_outcome(repo, RUN_A)["inline_review"]["criterion"]
     assert persisted["status"] == "not_met"
-    assert persisted["judge_at_landing"] == MET
+    assert {k: v for k, v in persisted["judge_at_landing"].items() if k != "falsifier"} == MET
     assert persisted["unlanded_rows"] == ["C2"]
 
 
@@ -110,4 +111,5 @@ def test_with_every_row_landed_a_met_judge_is_still_met(repo):
     assert out["committed"] is True, out
     assert not out.get("incomplete_reasons")
     assert out["criterion_status"] == "met"
-    assert read_run_outcome(repo, RUN_A)["inline_review"]["criterion"] == MET
+    kept = read_run_outcome(repo, RUN_A)["inline_review"]["criterion"]
+    assert {k: v for k, v in kept.items() if k != "falsifier"} == MET

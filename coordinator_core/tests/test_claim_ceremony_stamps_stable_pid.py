@@ -46,6 +46,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.handoff_transition  # noqa: F401 — @register_op side effect
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.session.record_pickup  # noqa: F401 — @register_op side effect
 
 import coordinator_core.archive_stamp as arstamp
@@ -66,7 +67,7 @@ _GIT_ENV = {
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

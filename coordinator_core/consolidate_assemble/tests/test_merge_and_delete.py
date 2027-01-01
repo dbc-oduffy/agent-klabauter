@@ -12,13 +12,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.consolidate_assemble import apply as apply_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True,
         check=check, **no_console_creationflags(),
     )

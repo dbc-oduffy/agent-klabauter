@@ -135,7 +135,7 @@ Group-EM's send-cooldown's job, not this module's writer's.
 SATURATION: every poll form (`--once`, `--until-event`, the held loop) judges this box and every
 fleet-snapshot box through `_saturation_tick` and emits one `SATURATION box=...` line, naming the
 heaviest processes with session@repo, when a box's busy streak reaches `box.saturation_ticks`. The
-tick makes no ssh call and the G-EM decides any kill. A fired line for the local Windows box also
+tick makes no ssh call for it, and the line stops nothing. A fired line for the local Windows box also
 carries a `storm:` segment from `proc_storm.sample`, which holds that tick for its window.
 
 PROCESS-LOAD: on Windows, both tick forms check one `process_load` workload unit, or one part of it,
@@ -218,14 +218,11 @@ import contextlib
 import contextvars
 import dataclasses
 import functools
-import getpass
 import io
 import json
 import os
 import re
-import shutil
 import sys
-import tempfile
 import time
 import threading
 import traceback
@@ -233,12 +230,13 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional, TextIO
 
 from coordinator_core.group_em import box_load
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.group_em import box_registry
 from coordinator_core.group_em import remote_identity
 from coordinator_core.group_em import remote_roster
 from coordinator_core.group_em import idle_report
+from coordinator_core.group_em import low_disk
 from coordinator_core.group_em import obligations
-from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core import memo_corpus
 from coordinator_core.group_em import read_pass
 from coordinator_core.group_em import repo_root_arg
@@ -354,74 +352,16 @@ def _goal_board_drift(
     return {"flags": current}
 
 
-_LOW_DISK_FREE_BYTES = 100 * 1024**3
-_LOW_DISK_ENTRY_CAP = 1000
-_LOW_DISK_WINDOW_SECONDS = 3600.0
-#: Machine-local registry keys overriding the defaults above (bytes / entries).
-LOW_DISK_FREE_BYTES_KEY = "group_em.low_disk_free_bytes"
-LOW_DISK_ENTRY_CAP_KEY = "group_em.low_disk_entry_cap"
-
-
-def _low_disk_setting(key: str, default: int) -> int:
-    """The positive-int registry value for `key`, else `default` (absent, unparseable or non-positive)."""
-    from coordinator_core import machine_resolver
-
+def _low_disk_tick(now_epoch: float, emit: Callable[[str], None], caller_session_id: str) -> None:
+    """Emit a claimed low-disk line here and send it to every other live session. Never raises."""
     try:
-        value = int(machine_resolver.merged_flat_registry().get(key))
-    except (TypeError, ValueError):
-        return default
-    return value if value > 0 else default
-
-
-def _low_disk_stamp_path() -> str:
-    from coordinator_core._settings_home import settings_home
-
-    return os.path.join(str(settings_home()), "group-em", "low-disk.stamp")
-
-
-def _pytest_root_entry_count(root: str) -> tuple[int, bool]:
-    """`(entries, capped)` for `root`'s top level; stops at the cap. Never descends: a tree walk here saturated C:."""
-    cap = _low_disk_setting(LOW_DISK_ENTRY_CAP_KEY, _LOW_DISK_ENTRY_CAP)
-    count = 0
-    try:
-        with os.scandir(root) as it:
-            for _ in it:
-                count += 1
-                if count >= cap:
-                    return count, True
-    except FileNotFoundError:
-        return 0, False
-    return count, False
-
-
-def _low_disk_tick(now_epoch: float, emit: Callable[[str], None]) -> None:
-    """Emit one `LOW-DISK` line when the pytest temp root's drive is under the free-bytes setting (default 100 GiB), at most once per window.
-
-    The window stamp lives under the settings home, so it holds across watch restarts. Cost per
-    un-rate-limited tick: one `disk_usage` plus a capped top-level scandir only when low. Never
-    raises: any probe failure, including an unresolvable settings home, yields no line.
-    """
-    try:
-        stamp = _low_disk_stamp_path()
-        try:
-            with open(stamp, "r", encoding="utf-8") as fh:
-                last = float(fh.read().strip())
-            if 0 <= now_epoch - last < _LOW_DISK_WINDOW_SECONDS:
-                return
-        except (OSError, ValueError):
-            pass
-        tmp_root = tempfile.gettempdir()
-        free = shutil.disk_usage(tmp_root).free
-        if free >= _low_disk_setting(LOW_DISK_FREE_BYTES_KEY, _LOW_DISK_FREE_BYTES):
+        alert = low_disk.check(now_epoch)
+        if alert is None:
             return
-        entries, capped = _pytest_root_entry_count(
-            os.path.join(tmp_root, f"pytest-of-{getpass.getuser()}")
-        )
-        atomic_write_bytes(stamp, repr(now_epoch).encode("utf-8"))
-        emit(
-            f"LOW-DISK free={free / 1024**3:.0f}GB drive={tmp_root} "
-            f"pytest-entries={'>=' if capped else ''}{entries}"
-        )
+        try:
+            emit(alert.line)
+        finally:
+            low_disk.fan_out(alert, source="group-em-watch", exclude=frozenset({caller_session_id}))
     except Exception:
         return
 
@@ -1831,7 +1771,7 @@ def poll_once(
     if board_note is not None:
         peer_notes[_GOAL_BOARD_NOTE_KEY] = board_note
 
-    _low_disk_tick(now_epoch, emit)
+    _low_disk_tick(now_epoch, emit, caller_session_id)
 
     return cur_parked, declinations, peer_notes, cur_inbox_open
 
@@ -2435,7 +2375,7 @@ def _stdin_python_tick(
         prev = _load_prev_record(repo_root).get("orphans")
         prev = prev if isinstance(prev, dict) else {}
         live = {f"{r.pid}:{r.ctime}" for r in census}
-        record = {k: True for k in prev if k in live}
+        record = {k: v for k, v in prev.items() if k in live}
         for hit in orphan_reap.reap_stdin_python(census, _host_primitives()):
             key = f"{hit['pid']}:{hit['ctime']}"
             record[key] = True
@@ -2457,9 +2397,57 @@ def _stdin_python_tick(
                     box_send.send(box_registry.local_box_id(), owner, line)
                 except Exception:
                     pass
+        _waiting_shell_lines(emit, census, record)
         return record
     except Exception:
         return None
+
+
+_WAITING_SHELL_REPEAT_S = 86400.0
+
+
+def _shell_facts(pid: int) -> tuple:
+    """`(cpu seconds, folder, command)` of `pid`, "?" for each that cannot be read."""
+    import psutil
+
+    facts = []
+    for read in (
+        lambda p: round(sum(p.cpu_times()[:2])), lambda p: p.cwd(), lambda p: " ".join(" ".join(p.cmdline()).split()),
+    ):
+        try:
+            facts.append(read(psutil.Process(pid)))
+        except (psutil.Error, OSError):
+            facts.append("?")
+    return tuple(facts)
+
+
+def _waiting_shell_lines(emit: Callable[[str], None], census: Any, record: dict) -> None:
+    """One `WAITING-SHELL` line a day per shell `orphan_reap.waiting_shells` finds; `record` keeps when.
+    Ends none, and sends the line nowhere: a command line can hold a secret, so it stays in this output. Never raises."""
+    try:
+        _emit_waiting_shells(emit, census, record)
+    except Exception:
+        pass
+
+
+def _emit_waiting_shells(emit: Callable[[str], None], census: Any, record: dict) -> None:
+    from coordinator_core.bash_guards._host_probe import ctime_units_per_second
+    from coordinator_core.box_memory import orphan_reap, pressure
+
+    clock, now = time.time(), pressure.now_ctime()
+    for row, parent in orphan_reap.waiting_shells(census, now):
+        key = f"{row.pid}:{row.ctime}"
+        told = record.get(key)
+        if isinstance(told, float) and 0 <= clock - told < _WAITING_SHELL_REPEAT_S:
+            continue
+        record[key] = float(clock)
+        cpu, folder, command = _shell_facts(row.pid)
+        hours = (now - row.ctime) / ctime_units_per_second() / 3600
+        emit(
+            f"WAITING-SHELL pid={row.pid} age_h={hours:.0f} cpu_s={cpu} parent={parent} folder={ascii(folder)} "
+            f"command_end={ascii(command[-80:])}: no working child in this sample. A live session may still wait for "
+            "it: ask before ending it."
+        )
 
 
 def _held_runs_tick(repo_root: str, emit: Callable[[str], None]) -> None:
@@ -3370,16 +3358,23 @@ def _resolved(root: object) -> Optional[str]:
     return os.path.normcase(os.path.abspath(os.path.expanduser(root)))
 
 
+def _not_read_here(box: dict) -> dict:
+    return {"box_id": box.get("box_id"), "session_id": None, "run": None, "live": None, "reachable": None,
+            "via_transport": box["transport"].get("kind") or "remote"}
+
+
 def remote_box_rows(directory=None) -> list:
     """Per registered non-local box: its heartbeat liveness and open runs (START without END, last 64 KiB).
 
     Rows are {box_id, session_id, run, live, reachable}; a box with no open run yields one row with
-    session_id/run None. ``reachable`` is False when its heartbeat record cannot be read. Never raises,
+    session_id/run None. ``reachable`` is False when its heartbeat record cannot be read, and None, with
+    ``via_transport``, for a box reached only over a transport: no one asked it here, so read None as neither
+    yes nor no. Never raises,
     and never feeds `_current_agents`: an unreachable box must not report peers gone.
     """
-    import platform
     from pathlib import Path
 
+    from coordinator_core import host_facts
     from coordinator_core.group_em import box_heartbeat
 
     rows: list = []
@@ -3389,7 +3384,7 @@ def remote_box_rows(directory=None) -> list:
     except Exception:
         return rows
     home = _resolved(_settings_home_path())
-    host = platform.node().split(".")[0].lower()
+    host = host_facts.node().split(".")[0].lower()
     for box in boxes:
         box_id = box.get("box_id")
         if box_id in (box_registry.LOCAL_BOX_ID, local):
@@ -3399,8 +3394,7 @@ def remote_box_rows(directory=None) -> list:
             if box_registry.same_box(box_id, host):
                 continue
             if isinstance(box.get("transport"), dict):
-                rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
-                             "reachable": False, "via_transport": box["transport"].get("kind")})
+                rows.append(_not_read_here(box))
             else:
                 rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
                              "reachable": False, "misregistered": True})
@@ -3413,6 +3407,9 @@ def remote_box_rows(directory=None) -> list:
         except Exception:
             beat, reachable, runs = {"live": False}, False, None
         live = bool(beat.get("live"))
+        if not reachable and isinstance(box.get("transport"), dict):
+            rows.append(_not_read_here(box))
+            continue
         if not reachable or not runs:
             rows.append(
                 {"box_id": box_id, "session_id": None, "run": None, "live": live, "reachable": reachable}

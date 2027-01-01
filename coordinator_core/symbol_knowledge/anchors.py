@@ -1,6 +1,6 @@
-"""Symbol anchors: (path, qualified_name) -> the SCIP symbol string example-retrieval-repo indexed.
+"""Symbol anchors: (path, qualified_name) -> the SCIP symbol string project-rag indexed.
 
-Reads example-retrieval-repo's structural store read-only (``rc_v1_symbols`` joined to ``rc_v1_symbol_scip`` on
+Reads project-rag's structural store read-only (``rc_v1_symbols`` joined to ``rc_v1_symbol_scip`` on
 ``symbol_id``); never runs scip_python, never writes the store, never guesses. A name with zero or
 several distinct SCIP strings stays unresolved and is reported as a gap for project-rag. Keys are
 split with ``freshness._in_module_segments`` so freshness and anchors address the same rows.
@@ -78,7 +78,7 @@ def resolve_many(root: PathLike, pairs: "Iterable[Key]") -> "Dict[Key, Optional[
 
 
 def symbols_in(root: PathLike, paths: "Iterable[str]", per_file: int = 3) -> "Dict[str, List[Dict[str, str]]]":
-    """``path -> [{path, qualified_name, sym}]``: up to *per_file* symbols example-retrieval-repo indexed in each
+    """``path -> [{path, qualified_name, sym}]``: up to *per_file* symbols project-rag indexed in each
     path, top-level before scoped, only those with exactly one SCIP string. Paths with none are absent."""
     wanted = sorted(set(paths))
     rows = _read_rows(root, wanted)
@@ -98,12 +98,12 @@ def symbols_in(root: PathLike, paths: "Iterable[str]", per_file: int = 3) -> "Di
 
 
 def resolve(root: PathLike, path: str, qualified_name: str) -> Optional[str]:
-    """The SCIP symbol string example-retrieval-repo indexed for *qualified_name* in *path*, or None."""
+    """The SCIP symbol string project-rag indexed for *qualified_name* in *path*, or None."""
     return resolve_many(root, [(path, qualified_name)])[(path, qualified_name)]
 
 
 def gaps(anchors: "Mapping[Key, Optional[str]]") -> "List[Key]":
-    """The ``(path, qualified_name)`` pairs example-retrieval-repo could not answer, sorted, for the gap report."""
+    """The ``(path, qualified_name)`` pairs project-rag could not answer, sorted, for the gap report."""
     return sorted(k for k, v in anchors.items() if v is None)
 
 

@@ -57,7 +57,7 @@ def _next_action(manifest: dict) -> str:
         f"const _manifest = {json.dumps(manifest)}; const _planRel = 'p.md'; const _sizingRel = 'state/sizings/x.yaml';"
         f"const _r = {expr}; console.log(_r.next_action);"
     )
-    return subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")

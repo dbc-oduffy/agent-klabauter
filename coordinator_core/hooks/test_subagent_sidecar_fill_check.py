@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 from coordinator_core.session import machinery_paths
+from coordinator_core.testing import git_setup
 
 # SPAWN-RATCHET Rule 2/4: _git_init below spawns a real `git init` for every
 # test in this file. See coordinator_core/tests/test_no_new_spawning_tests.py.
@@ -45,7 +46,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git_init(worktree_root: Path) -> None:
-    subprocess.run(  # popup-safe-env-suppressed
+    git_setup.run(  # popup-safe-env-suppressed
         ["git", "init", "-q", str(worktree_root)],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -302,4 +303,4 @@ class TestRegistrationQuad:
         assert key in _REGISTRY
         assert OP_CLASSIFICATION[key] == OpClass.MUTATING
         assert OP_KEY_SCOPE[key] == "common_dir"
-        assert OP_MODULE_MAP[key] == "coordinator_core.hooks"
+        assert OP_MODULE_MAP[key] == "coordinator_core.hooks.subagent_sidecar_fill_check"

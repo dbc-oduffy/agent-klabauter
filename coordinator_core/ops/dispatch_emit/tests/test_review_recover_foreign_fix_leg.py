@@ -173,3 +173,36 @@ def test_foreign_scope_after_an_own_red_was_fixed_keeps_the_own_self_correction_
     assert out["self_correction"]["attempts"] == 1
     assert out["foreign_correction"]["status"] == "scope"
     assert out["reverify"]["foreign_attributed"] == [_ATTR]
+
+
+_JS_RED = "src/app/a/route.test.ts"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("also, reverified", [("src/app/b/route.test.ts", True), ("src/app/b/route.ts", False)])
+def test_a_fix_that_reaches_a_second_js_test_file_is_reverified_and_one_that_reaches_product_code_is_not(also, reverified):
+    still = {"test": _foreign_rec(_JS_RED), "slices": []}
+    out = _drive(
+        reverify=_foreign_rec(_JS_RED),
+        replies={HALT_FIX_LABEL: [_done(_JS_RED, also)], HALT_REVERIFY_LABEL: [still, {"test": _green(), "slices": []}]},
+    )
+
+    assert _labels(out) == [HALT_REVERIFY_LABEL, HALT_FIX_LABEL] + [HALT_REVERIFY_LABEL] * reverified
+    assert out["foreign_correction"]["status"] == ("fixed" if reverified else "scope")
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_green_foreign_retest_leaves_the_runs_own_unmeasured_red_on_the_record():
+    out = _drive(
+        reverify=_red(_OWNED, _PEER, foreign_red={_PEER: [_PEER_SRC]}),
+        replies={HALT_FIX_LABEL: [_scope(needs_paths=["tools/new_cli.py"])],
+                 HALT_REVERIFY_LABEL: [{"test": _green(), "slices": []}]},
+    )
+
+    assert _labels(out) == [HALT_FIX_LABEL, HALT_REVERIFY_LABEL]
+    assert out["halted"]["halted"] == "review_blocked"
+    assert [f["node_id"] for f in out["halted"]["failing"]] == [_OWNED]
+    assert out["halted"]["failing"][0]["message"].startswith("AssertionError in")
+    assert out["foreign_correction"]["status"] == "fixed"

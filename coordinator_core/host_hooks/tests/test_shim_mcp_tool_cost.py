@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.host_hooks import shim
+from coordinator_core.testing import git_setup
 from coordinator_core.session import engine_route_state, xs_lane_budget
 from coordinator_core.warm import telemetry
 
@@ -37,7 +38,7 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _git(root, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, creationflags=_NO_WINDOW,
     ).stdout.strip()
@@ -56,7 +57,7 @@ def repo(tmp_path, monkeypatch):
     _git(root, "commit", "-q", "-m", "base")
     base = _git(root, "rev-parse", "HEAD")
     for name in paths:
-        (root / name).write_text("b\n" * 40, encoding="utf-8")
+        (root / name).write_text("b\n" * 200, encoding="utf-8")
     monkeypatch.setattr(xs_lane_budget, "lane_path", lambda r, sid: tmp_path / "hub" / sid / "lane.json")
     monkeypatch.setattr(xs_lane_budget, "read_lane", lambda r, sid: {"base_sha": base, "paths": list(paths)})
     return root, base, paths

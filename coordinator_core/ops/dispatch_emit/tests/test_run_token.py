@@ -83,6 +83,73 @@ def _claimed_path(repo):
     return run_token._record_path(repo, "ask-1", claimed=True)
 
 
+def _past_deadline_claim(repo, *, pid_offset: int = 0) -> str:
+    import json
+
+    token = run_token.mint(repo, "ask-1", "a.mjs")
+    assert run_token.redeem(repo, "ask-1", token, "a.mjs", budget_secs=60)
+    path = _claimed_path(repo)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(
+        json.dumps({**record, "deadline": time.time() - 30, "pid": record["pid"] + pid_offset}), encoding="utf-8"
+    )
+    return token
+
+
+def test_a_landing_past_its_deadline_with_a_live_holder_is_held(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _past_deadline_claim(repo)
+    assert run_token.landing_held(repo, "ask-1")
+
+
+def test_a_claim_whose_holder_is_gone_is_not_held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    _past_deadline_claim(repo, pid_offset=1)  # another process
+    monkeypatch.setattr(run_token, "_holder_alive", lambda pid: False)
+    assert not run_token.landing_held(repo, "ask-1")
+
+
+def test_a_released_consumed_or_never_claimed_run_is_not_held(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert not run_token.landing_held(repo, "ask-1")
+    token = run_token.mint(repo, "ask-1", "a.mjs")
+    assert not run_token.landing_held(repo, "ask-1")
+    assert run_token.redeem(repo, "ask-1", token, "a.mjs")
+    assert run_token.landing_held(repo, "ask-1")
+    assert run_token.release(repo, "ask-1", token, "a.mjs")
+    assert not run_token.landing_held(repo, "ask-1")
+    assert run_token.redeem(repo, "ask-1", token, "a.mjs")
+    run_token.consume(repo, "ask-1")
+    assert not run_token.landing_held(repo, "ask-1")
+    assert not run_token.landing_held(repo, "../bad")
+
+
+@pytest.mark.parametrize("script_written", [True, False])
+def test_a_refire_keeps_the_token_only_of_a_never_fired_minted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script_written: bool
+) -> None:
+    import json
+
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, record_dir, write_run_stage_at
+
+    repo = _repo(tmp_path)
+    run_id = "warp-minted-1"
+    if script_written:
+        (repo / "a.mjs").write_text("// script\n", encoding="utf-8")
+    run_token.mint(repo, run_id, "a.mjs", sizing_rel="state/sizings/a.yaml")
+    rd = record_dir(repo, run_id)
+    rd.mkdir(parents=True)
+    write_run_stage_at(rd, "minted", session_id="s1")
+    spooled: list = []
+    monkeypatch.setattr(spool, "spool_ask", lambda root, raw, **kw: spooled.append(json.loads(raw)))
+
+    assert run_token._refire_stage_waiter(repo, {"run_id": run_id}) == run_token.REFIRE_SPOOLED
+
+    assert (run_token.live_record(repo, run_id) is not None) is script_written
+    assert (RESUME_RUN_ID_ARG in spooled[0]["tool_input"]["args"]) is not script_written
+
+
 def test_a_live_in_budget_holder_keeps_its_claim(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     token = run_token.mint(repo, "ask-1", "a.mjs")

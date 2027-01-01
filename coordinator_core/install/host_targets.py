@@ -17,12 +17,36 @@ from typing import Mapping, Optional
 from coordinator_core.codex_runner.resolve import CodexUnavailable, resolve_codex
 
 from coordinator_core.install import host_registry
+from coordinator_core.rag_servers import LOOKUP_SERVERS, RAG_SERVER
 
 HOSTS = host_registry.FOREIGN
 HOST_CODEX, HOST_AGY, HOST_GROK, HOST_MISTRAL = "codex", "agy", "grok", "mistral"
 
-#: Managed MCP server name both writers own.
-MCP_SERVER_NAME = "project-rag"
+#: Managed MCP servers the writers own, each at <base url>/<name>. index-builder is registered by hand only.
+MCP_SERVER_NAMES = LOOKUP_SERVERS
+MCP_SERVERS_LABEL = " and ".join(MCP_SERVER_NAMES)
+#: The single entry the writers used to own, at the base url.
+RETIRED_MCP_SERVER_NAME = RAG_SERVER
+
+
+def server_urls(base: str) -> dict[str, str]:
+    """The address of each managed MCP server under the daemon's base MCP url."""
+    return {name: f"{base}/{name}" for name in MCP_SERVER_NAMES}
+
+
+def foreign_differences(path: Path, found: Mapping[str, Optional[str]], urls: Mapping[str, str]) -> list[str]:
+    """One note per server in `urls` that the operator's own entries `{name: url or None}` do not reach."""
+    notes = []
+    for name, want in urls.items():
+        if name not in found:
+            notes.append(f"{path}: no {name} entry beside the foreign one; not written")
+        elif found[name] != want:
+            notes.append(f"{path}: foreign {name} entry differs from {want} (found {found[name] or 'a non-url transport'}); not overwritten")
+    return notes
+
+
+def retired_entry_note(path: Path) -> str:
+    return f"{path}: foreign {RETIRED_MCP_SERVER_NAME} entry left in place; it lists the same tools again under their old names"
 
 
 @dataclass(frozen=True)
@@ -106,8 +130,8 @@ def plan(
             instructions_path=root / "AGENTS.md",
             skills_dir=root / "skills",
             changes=(
-                f"managed [mcp_servers.{MCP_SERVER_NAME}] block in {root / 'config.toml'} "
-                "(skipped when a example-retrieval-repo entry already exists)",
+                f"managed [mcp_servers.*] block for {MCP_SERVERS_LABEL} in {root / 'config.toml'} "
+                "(skipped when either entry already exists)",
             ),
             host_provides=(
                 "hooks.json PreToolUse/SessionStart wiring, trusted by hash in config.toml",
@@ -154,8 +178,8 @@ def plan(
             instructions_path=root / "AGENTS.md",
             skills_dir=root / "skills",
             changes=(
-                f"managed [[mcp_servers]] {MCP_SERVER_NAME} block appended to {root / 'config.toml'} "
-                "(streamable-http; skipped when a example-retrieval-repo entry already exists)",
+                f"managed [[mcp_servers]] block for {MCP_SERVERS_LABEL} appended to {root / 'config.toml'} "
+                "(streamable-http; skipped when either entry already exists)",
             ),
             host_provides=(
                 "hooks.toml pre_tool/session_start wiring with JSON stdin and structured decisions",
@@ -180,7 +204,7 @@ def plan(
         instructions_path=gemini / "GEMINI.md",
         skills_dir=gemini / "config" / "skills",
         changes=(
-            f"managed {MCP_SERVER_NAME} entry merged into {gemini / 'config' / 'mcp_config.json'}",
+            f"managed {MCP_SERVERS_LABEL} entries merged into {gemini / 'config' / 'mcp_config.json'}",
         ),
         host_provides=(
             "mcp_config.json mcpServers loading",

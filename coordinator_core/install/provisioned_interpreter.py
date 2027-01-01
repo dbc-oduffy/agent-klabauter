@@ -1,4 +1,4 @@
-"""Resolve the host provisioned interpreter: the one example-retrieval-repo pins and
+"""Resolve the host provisioned interpreter: the one project-rag pins and
 provisions with tree-sitter + tree-sitter-pwsh. Never raises; an unresolved
 pin is a result with `path=None` and a reason, never a PATH fallback."""
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from coordinator_core.install.write_surface import WriteSurfaceDeclaration
 
-# Read-only: the pin is read in-process from example-retrieval-repo's reader module.
+# Read-only: the pin is read in-process from project-rag's reader module.
 WRITE_SURFACE = WriteSurfaceDeclaration(
     writer_id="provisioned-interpreter",
     source_module="coordinator_core.install.provisioned_interpreter",
@@ -29,15 +29,15 @@ _AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
 class ProvisionedInterpreter:
     path: str | None
     reason: str = ""
-    example_retrieval_repo_root: str | None = None
+    project_rag_root: str | None = None
     never_installed: bool = False  # reader exit 3: registered, no host pin written
     install_command: str = ""  # set with never_installed: the one command that writes the pin
 
 
-def resolve_provisioned_interpreter(example_retrieval_repo_root: str | None = None) -> ProvisionedInterpreter:
-    """Return the interpreter example-retrieval-repo's installer pinned for `example_retrieval_repo_root`
+def resolve_provisioned_interpreter(project_rag_root: str | None = None) -> ProvisionedInterpreter:
+    """Return the interpreter project-rag's installer pinned for `project_rag_root`
     (default: machine-local `repos.project_rag`)."""
-    root = example_retrieval_repo_root
+    root = project_rag_root
     if not root:
         try:
             from coordinator_core.machine_resolver import registry_get
@@ -61,21 +61,21 @@ def resolve_provisioned_interpreter(example_retrieval_repo_root: str | None = No
         if code != 3:
             return ProvisionedInterpreter(None, reason, root)
         command = f"{sys.executable} {_INSTALLER_REL.as_posix()} (in {root})"
-        reason += f" -- example-retrieval-repo is registered but never host-installed here; run {command}"
+        reason += f" -- project-rag is registered but never host-installed here; run {command}"
         return ProvisionedInterpreter(None, reason, root, never_installed=True, install_command=command)
     return ProvisionedInterpreter(pin, "", root)
 
 
 def _read_pin_in_process(reader: Path) -> tuple[int, str, str]:
-    """`(exit_code, pin, stderr)` from example-retrieval-repo's `read_pin`, called in-process (stdlib-only module, no spawn).
+    """`(exit_code, pin, stderr)` from project-rag's `read_pin`, called in-process (stdlib-only module, no spawn).
 
     Trap: the module is executed unregistered in `sys.modules` so a test's fake reader never shadows a real one."""
-    spec = importlib.util.spec_from_file_location("_example_retrieval_repo_read_claude_pin", reader)
+    spec = importlib.util.spec_from_file_location("_project_rag_read_claude_pin", reader)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {reader}")
     module = importlib.util.module_from_spec(spec)
     err = io.StringIO()
-    # The reader prepends example-retrieval-repo's root to sys.path and imports example_retrieval_repo_* packages; the engine
+    # The reader prepends project-rag's root to sys.path and imports project_rag_* packages; the engine
     # is long-lived, so both are rolled back rather than left to shadow agent-klabauter's own modules.
     saved_path = list(sys.path)
     saved_modules = set(sys.modules)
@@ -83,7 +83,7 @@ def _read_pin_in_process(reader: Path) -> tuple[int, str, str]:
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             try:
                 spec.loader.exec_module(module)
-                # Contract (example-retrieval-repo interpreter-pin.md § Consumer contract): the argument is the CONSUMER's root.
+                # Contract (project-rag interpreter-pin.md § Consumer contract): the argument is the CONSUMER's root.
                 pin = module.read_pin(str(_AGENT_KLABAUTER_ROOT))
             except SystemExit as exc:
                 return (exc.code if isinstance(exc.code, int) else 1), "", err.getvalue()

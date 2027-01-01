@@ -43,11 +43,13 @@ def test_revise_and_reblitz_sit_only_under_the_unsaveable_guard():
 
 def test_ok_branch_adopts_on_ready_with_pull_class_none_or_mechanical():
     block = _pulled_block()
-    assert (
-        "_revised?.verdict === 'ready' && (_revised?.pull_class === 'mechanical' || _revised?.pull_class === 'none')"
-        in block
+    script = compose_ask_script(
+        repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1",
+        session_id=None, wrap_stage=_stub_wrap, plan_blitz_text="stub", **REVIEW_KW,
     )
-    adopt = block.index("_planRel = _pullPlan")
+    assert "const _applied = (r) => r?.verdict === 'ready' && (r?.pull_class === 'mechanical' || r?.pull_class === 'none');" in script
+    assert "if (_applied(r)) { _planRel = q;" in script
+    adopt = block.index("await _settle(_revised, _pullPlan)")
     assert adopt < block.index("await planBlitz(")
 
 

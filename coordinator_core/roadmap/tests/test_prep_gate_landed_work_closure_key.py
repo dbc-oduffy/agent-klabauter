@@ -16,7 +16,7 @@ _ROW = """- id: C1
   queue_scope: project
   disposition: open
   external_gate:
-    - owner_repo: example-retrieval-repo
+    - owner_repo: project-rag
       condition: peer lands
       requires: landed-work
 {extra}"""

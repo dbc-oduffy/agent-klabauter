@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, notice, record
+from coordinator_core.testing import git_setup
 from coordinator_core.ask_spool.tests.test_drain_one_listing import _plain_owed_entry
 from coordinator_core.ask_spool.tests.test_drain_refire_spool_fires_once import RUN as RESUME_RUN, _resume_child
 from coordinator_core.benchmarks import predecessor_never_cleared_replay as pending_replay
@@ -21,7 +23,7 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 PLAIN_RUN = "ask-20261130T100000-000000"
-KINDS = ("pending_recovery", "minted_recovery", "plain_fire", "resume_launcher")
+KINDS = ("pending_recovery", "minted_recovery", "own_mint_recovery", "plain_fire", "resume_launcher")
 NOTICE_STATUSES = (notice.LANDED_NOT_REFIRED, "withdrawn")
 
 
@@ -33,7 +35,7 @@ def _isolated(tmp_path, monkeypatch):
 
 
 def _git(root: Path, *args: str) -> str:
-    out = subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags())
+    out = git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags())
     return out.stdout.strip()
 
 
@@ -103,6 +105,17 @@ def _build(kind: str, tmp_path: Path, mp: pytest.MonkeyPatch, *, declare: bool =
         base = _real_repo(root)
         _declare(root, replay.PREDECESSOR, base, "halted")
         return {"root": root, "run": replay.PREDECESSOR, "base": base, "fire": fx.fire, "evaluate": None,
+                "session": replay.OWNER_SESSION, "minted": lambda: 0, "fires": lambda: fx.fire.calls, "sid": fx.sid}
+    if kind == "own_mint_recovery":
+        root = replay.make_root(tmp_path / "repo", mp)
+        fx = replay.mint_entry(root, mp, witness_kind="run_landed")
+        base = _real_repo(root)
+        _declare(root, replay.RUN, base, "resumed")
+        path = record.entry_path(str(root), fx.sid, record.MINTED_SUFFIX)
+        header, payload = record.read_entry(path)
+        sealed = hashlib.sha256((record_dir(root, replay.RUN) / "halted.json").read_bytes()).hexdigest()
+        drain._rewrite(path, {**header, "recovery_resumed_sha256": sealed}, payload)
+        return {"root": root, "run": replay.RUN, "base": base, "fire": fx.fire, "evaluate": None,
                 "session": replay.OWNER_SESSION, "minted": lambda: 0, "fires": lambda: fx.fire.calls, "sid": fx.sid}
     root = tmp_path / "repo"
     root.mkdir()

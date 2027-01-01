@@ -59,50 +59,34 @@ first-non-empty-stdout-wins, in hooks.json REGISTRATION order:
      hard-deny run: every guard above it protects git history or an identity
      confinement, both of which outrank a machine-load deny when two would
      fire on the same command.
- 5c. check_raw_pid_liveness                (hard, fail-closed) -- NO legacy
-     bash predecessor; added 2026-07-27 (DoE C14/RAW-PID-LIVENESS-GUARD) to
-     close the RAW-PID-LIVENESS tripwire's long-standing "forthcoming"
-     mechanical-enforcement tier. Not identity-gated (unlike 5/5a/5b above,
-     it fires on EVERY caller including the EM -- the raw-pid liveness
-     anti-pattern is wrong regardless of who types it), and has no parity
-     ordering to preserve, so it sits at the very tail: nothing above it
-     shares its detection surface.
  5d. block_worktree_creation                (hard, fail-closed) -- NO legacy
      bash predecessor; added 2026-07-28 (coordinator-content-repo, fleet-wide structural
-     git-worktree ban, main-loop leg). Not identity-gated, same posture as
-     5c: `block_subagent_destructive_action` (5) already denies `git
+     git-worktree ban, main-loop leg). Not identity-gated. The guard
+     `block_subagent_destructive_action` (5) already denies `git
      worktree add` but ONLY for a resolved subagent, leaving the main-loop
-     EM exempt -- this guard has no such exemption. Positioned after 5c for
-     the same reason: no parity ordering to preserve, and it shares no
+     EM exempt. This guard has no such exemption. It has no parity
+     ordering to preserve, and it shares no
      detection surface with anything above it (it classifies exclusively on
      `git worktree <subcommand>`, never on the destructive-action cohort's
      broader git/rm/chmod surfaces).
  5e. block_approval_sentinel_creation       (hard, fail-closed) -- NO legacy
      bash predecessor; added 2026-07-28 (coordinator-content-repo, doctrine-approval
      sentinel un-creatable-by-agent guard). Not identity-gated, same
-     posture as 5c/5d -- the EM is exactly who this sentinel exists to
+     posture as 5d -- the EM is exactly who this sentinel exists to
      constrain, so an EM exemption would defeat its own purpose. Registered
      directly adjacent to 5d ahead of `offer-git-c` for the identical
      short-circuit reason (see its own registration comment above and its
      module docstring "REGISTRATION ORDERING").
- 5g. block_stash_destruction                (hard, fail-closed) -- NO legacy
-     bash predecessor; added 2026-07-30 (coordinator-content-repo) as the main-loop leg of
-     the `git stash drop`/`clear` ban. Entry 5 already classifies both verbs
-     as a deny, but its identity gate fails OPEN when no subagent resolves,
-     so an EM-typed `git stash drop` was allowed -- and the EM is the caller
-     with the most stack drift between its own stash push and its own drop
-     (confirmed live: an EM dropped `stash@{0}` believing it its own, and it
-     described a peer session's work). Not identity-gated, same posture as
-     5c-5f. Deliberately narrower than entry 5: `pop`/`apply` stay allowed
-     for the EM, since `pop` is its own restore path -- see that module's
-     "WHY DROP/CLEAR AND NOT POP/APPLY".
+ 5g. block_stash_destruction                (hard, fail-closed)
+     Denies git stash drop and clear for every caller. Entry 5 also checks
+     subagents. EM pop and apply remain allowed.
 
 Because each of the (now 5, post-2026-07-24 retirement of the former #6
 advisory nudge) legacy-shaped processes only ever emits EITHER nothing
 (silent allow) OR a single deny/advisory envelope, "first-deny-wins" and
 "first-non-empty-stdout-wins" coincide: the combined dispatcher below is
 therefore ONE FLAT SEQUENTIAL LIST in exactly this 1a..1k, 2, 3, 4, 5, 5a,
-5b, 5c order, evaluated strictly top-to-bottom, returning the first
+5b, 5d order, evaluated strictly top-to-bottom, returning the first
 non-``None`` result. Each entry error-handling (crash-deny vs fail-open) is decided by
 its OWN class (hard vs soft/content/advisory), not by its position in a
 batched phase -- see the per-entry ``fail_closed`` flag in ``guard_chain``
@@ -460,7 +444,6 @@ is keyed by guard name rather than derived from anything heuristic:
   - ``p4_verb_fence``                -- a p4/git/attrib/chmod head, ``P4ALIASES``,
                                         ``-EncodedCommand``, or a governed mention
   - ``block_stash_destruction``      -- ``_STASH_WORD_RE`` on the raw text
-  - ``guard_repo_setup_claude_home_refusal`` -- a scaffold-mechanism marker
 
 A word-boundary regex is strictly narrower than the bare substring, and the
 two conjunction cases are weakened to one conjunct, so each entry over-matches
@@ -493,20 +476,12 @@ basename``, ``SentinelCreationDetector._is_target``).
 
 _CRASH_DENY_EXEMPT: Tuple[Tuple[str, str], ...] = (
     (
-        "block-topic-branch",
-        "advisory only, never denies; the held-branch push deny is block-held-push",
-    ),
-    (
         "block-noncanonical-branch-creation",
         "denies only inside a hazard repo resolved at call time, so no command text alone proves a crash-path deny",
     ),
     (
         "block-dev-repo-sentinel-removal",
         "its deny leg depends on the resolved repo carrying the dev-repo sentinel, not on command text alone",
-    ),
-    (
-        "block-subagent-plan-body-bash-write",
-        "denies only for a subagent caller, which a command-text trigger cannot carry",
     ),
     (
         "deny-subagent-engine-fire",
@@ -533,32 +508,12 @@ _CRASH_DENY_EXEMPT: Tuple[Tuple[str, str], ...] = (
         "its pre-filter is 'commit' plus a 24-name hand-maintained op set plus python -c; a copy here would drift",
     ),
     (
-        "guard-host-subagent-bash-ban",
-        "denies every Bash command for a dispatched agent on an opted-in host; the command text is irrelevant",
-    ),
-    (
-        "guard-host-subagent-bash-spawn-shapes",
-        "denies by token-structure shape (loops, pipe stages, echo banners, % alias); no necessary substring",
-    ),
-    (
         "check-test-suite-invocation",
         "its dynamic pre-filter matches whatever test command the repo configures, which is arbitrary text",
     ),
     (
-        "guard-post-executor-verification",
-        "denies by token-structure shape (a pytest command word in any segment); no necessary substring",
-    ),
-    (
         "guard-doctrine-surface-bash-write",
         "its trigger set is the runtime governed-surface manifest plus indirection markers, not a fixed list",
-    ),
-    (
-        "multiprobe-banner",
-        "shape classifier over probe segments (echo/printf/git/pwd/date) joined by ===; no cheap necessary substring",
-    ),
-    (
-        "plumbing-and-loops",
-        "shape classifier over loops, head/tail pipes and PowerShell foreach aliases; no cheap necessary substring",
     ),
 )
 """Fail-closed guards that keep the chain-wide deny on crash because no cheap,
@@ -570,7 +525,7 @@ from its own early returns and proving it with a per-guard property case."""
 
 
 _SENTINEL_ELIGIBLE_ADVISORY_GUARDS: "frozenset[str]" = frozenset(
-    {"bump-foreign-repo-write", "bump-outside-repo-write"}
+    {"bump-foreign-repo-write"}
 )
 """Explicit per-guard opt-in for in-session-operator-unlock sentinel
 eligibility among `fail_closed=False` `guard_chain` entries -- Review:
@@ -590,13 +545,8 @@ a given guard, read its backing module and confirm it can return a
 `{"permissionDecision": "deny", ...}` envelope (directly, or via
 `_hook_envelope.deny()`) on a path that isn't a bare exception-swallow
 `return None`/allow default -- `guard_chain`'s own entries name each
-guard's backing check. Audit history, not a live count: a first walk
-found two (`bump-foreign-repo-write`, `bump-outside-repo-write`); a
-second found two more (`validate-commit`,
-`git-commit-safe-commit-advise`); a third found a fifth
-(`inprocess-search`, correctly excluded here -- its deny means "already
-answered", not "refused", and satisfies (a) but not (b) for the same
-reason as the commit-safety pair below).
+guard's backing check. The commit-safety pair below and in-process search
+answer a request without refusing it.
 
 Every `fail_closed=True` (CONFINEMENT_DENY / PLATFORM_CONDITIONED_DENY)
 guard stays unconditionally sentinel-eligible (see `_sentinel_eligible`'s
@@ -698,9 +648,11 @@ def _crash_probe_variants(cmd: str) -> Tuple[str, ...]:
     individually without having to decide which normalization dominates. Adding
     a variant can only widen the deny, never narrow it.
     """
+    from coordinator_core.bash_guards._dc_shell_text import joined_lines
+
     base = _dc._crlf_strip(cmd)
     base = _dc._join_backslash_newlines(base)
-    variants = [cmd, base]
+    variants = [cmd, base, joined_lines(_dc._crlf_strip(cmd))]
     for transform in (_dc._strip_ws_quoted_spans, _dc._normalize_git_exe_head_to_bare):
         try:
             variants.append(transform(base))
@@ -883,10 +835,8 @@ def _crash_deny(guard_name: str, exc: BaseException, resolution_class: Optional[
 
 _PINNED_DICT_RETURNS: Dict[str, str] = {
     "block-drive-root-new-dir-bash-write": "box-degrading deny: returns the deny envelope dict",
-    "block-symlink-escape-bash-write": "box-degrading deny: returns the deny envelope dict",
-    "block-home-root-bash-write": "returns apply_guard_level's warn advisory below strict",
-    "block-worktree-sentinel-creation": "returns apply_guard_level's warn advisory below strict",
     "block-approval-sentinel-creation": "returns apply_guard_level's warn advisory below strict",
+    "guard-memory-store-cap": "preserves an older memory before a new one displaces it",
     "bump-outside-repo-write": "returns apply_guard_level's warn advisory below strict",
     "bump-foreign-repo-write": "returns apply_guard_level's warn advisory below strict",
     "guard-doctrine-surface-bash-write": "returns apply_guard_level's warn advisory below strict",
@@ -1561,6 +1511,7 @@ def evaluate_payload_json(
     collect_advisories: bool = False,
     verdict_only: Optional[bool] = None,
     on_verdict: Optional[Callable[[Any], None]] = None,
+    on_refusers_done: Optional[Callable[[Any], None]] = None,
 ) -> Union[Dict[str, Any], List[Dict[str, Any]], None]:
     """Arm this dispatch's git-probe budget, then run the chain (see
     ``_evaluate_payload_json_budgeted`` for the whole contract -- this
@@ -1606,6 +1557,7 @@ def evaluate_payload_json(
             resolved,
             resolution_class,
             collect_advisories=collect_advisories,
+            on_refusers_done=on_refusers_done,
         )
     finally:
         try:
@@ -1649,6 +1601,25 @@ def _event_id(payload: Any, raw_hint: str = "") -> str:
     return ""
 
 
+def _refuses_only_with() -> Dict[str, Tuple[str, ...]]:
+    """Refusing guards that judge only a command holding one of these words; any other command passes them unread."""
+    from coordinator_core.bash_guards.em_code_edit_pause import CODE_WRITE_WORDS
+
+    return {"validate-commit": ("commit",), "em-code-edit-pause": CODE_WRITE_WORDS}
+
+
+def _refusers_end(guard_chain: List[GuardEntry], cmd: str) -> int:
+    """Index after the last guard of the chain that can refuse `cmd`; every guard from there on only advises or rewrites."""
+    from coordinator_core.deny_registry import GUARD_DENY_CLASS
+
+    only_with = _refuses_only_with()
+    return max((
+        i + 1 for i, entry in enumerate(guard_chain)
+        if (entry.fail_closed or entry.name in GUARD_DENY_CLASS)
+        and any(word in cmd for word in only_with.get(entry.name, ("",)))
+    ), default=0)
+
+
 def _evaluate_payload_json_budgeted(
     raw: str,
     policy_file: Optional[str] = None,
@@ -1657,6 +1628,7 @@ def _evaluate_payload_json_budgeted(
     resolution_class: Optional[str] = None,
     *,
     collect_advisories: bool = False,
+    on_refusers_done: Optional[Callable[[Any], None]] = None,
 ) -> Union[Dict[str, Any], List[Dict[str, Any]], None]:
     """Parse ``raw`` (the full PreToolUse JSON payload) exactly ONCE and run
     every folded guard in the COMBINED legacy cross-process order (see module
@@ -1954,7 +1926,11 @@ def _evaluate_payload_json_budgeted(
     _event_id_value = _event_id(payload)
     _nudge_claimed = False
 
-    for entry in guard_chain:
+    _judged_at = _refusers_end(guard_chain, cmd) if on_refusers_done is not None else -1
+
+    for _position, entry in enumerate(guard_chain):
+        if _position == _judged_at and on_refusers_done is not None:
+            on_refusers_done(_held_demoted)
         name, fn, fail_closed, _band = entry.name, entry.fn, entry.fail_closed, entry.band
         if _gating_tool_name not in entry.matchers:
             continue
@@ -2052,21 +2028,14 @@ def _evaluate_payload_json_budgeted(
             # operator-unlock-for-the-hard-.md § C3): mirrors write_guards/
             # engine.py's own intercept (C2) at the single seam every
             # hard-deny firing passes through here, regardless of which of
-            # the 23 CONFINEMENT_DENY/PLATFORM_CONDITIONED_DENY guards fired
+            # CONFINEMENT_DENY/PLATFORM_CONDITIONED_DENY guards fired
             # -- this loop is one flat sequential chain, so this is the ONLY
             # place a hard-deny envelope is ever returned. `fail_closed` is
             # this entry's own hard-deny classification (module docstring
-            # F1); it is not sufficient alone -- `block-dev-repo-sentinel-
-            # removal` is `fail_closed=True` (CONFINEMENT_DENY) yet can also
-            # return an ALLOW+additionalContext advisory envelope for
-            # genuinely unexaminable indirection (see its own module
-            # docstring "POSTURE"), which must never be treated as a deny to
-            # unlock. Gating on the envelope's own `permissionDecision ==
-            # "deny"` is what distinguishes an actual hard-deny firing from
-            # that allow leg. AC4 is satisfied by construction: this seam is
-            # per-guard AT FIRING TIME, not per-guard-name, so the removal-
-            # leg guards (block-dev-repo-sentinel-removal, block-worktree-
-            # sentinel-creation, block-stash-destruction, and every sibling
+            # F1). The envelope must also carry `permissionDecision == "deny"`.
+            # Only an actual refusal can consume an unlock.
+            # AC4 applies per guard at firing time. The removal guards
+            # (block-dev-repo-sentinel-removal, block-stash-destruction, and every sibling
             # in the CONFINEMENT_DENY band) route through the identical
             # check as every other hard-deny -- no exemption list, no
             # guard-name carve-out.
@@ -2096,32 +2065,7 @@ def _evaluate_payload_json_budgeted(
             # any deny envelope reaches stdout) if a guard ever returned
             # `{"hookSpecificOutput": None}` or another non-dict value there.
             _hso = out.get("hookSpecificOutput")
-            # Gated on the ENVELOPE ALONE (permissionDecision == "deny"),
-            # NOT on `fail_closed` -- `fail_closed` is this entry's own
-            # crash-routing policy (module docstring F1), orthogonal to
-            # whether the envelope its `fn()` actually returned is a real
-            # deny. Before this fix the `fail_closed and` conjunct silently
-            # excluded every `fail_closed=False` guard that nonetheless
-            # emits a genuine deny verdict on its NORMAL (non-crash) path --
-            # `bump-foreign-repo-write`/`bump-outside-repo-write` are
-            # deliberately `fail_closed=False` (a crash must swallow to
-            # allow, per each one's own registration comment) while still
-            # returning `permissionDecision: "deny"` as their real, intended
-            # verdict, so their deny was neither `guard_unlock_sentinel`-
-            # clearable nor advertised one. CORRECTION (Review:
-            # coordinator:code-reviewer P1, re-derived independently by
-            # review-integrator): the claim below this comment originally
-            # made -- that only these two bump guards are affected -- was
-            # incomplete. Other `fail_closed=False` entries also compose a
-            # genuine `"deny"` on their own normal path (`validate-commit`,
-            # `git-commit-safe-commit-advise`, and more found on later
-            # audits); see `_SENTINEL_ELIGIBLE_ADVISORY_GUARDS`'s own
-            # docstring immediately above this function for the membership
-            # rule (not a fixed count -- repeated independent audits have
-            # each found a case the last one missed) and why sentinel
-            # eligibility for `fail_closed=False` entries is now an
-            # explicit per-guard allowlist rather than following from
-            # `_is_hard_deny_envelope` alone.
+            # invariant: crash policy and the returned permission decision are independent.
             _is_hard_deny_envelope = (
                 isinstance(out, dict)
                 and isinstance(_hso, dict)
@@ -2368,14 +2312,6 @@ def _build_guard_chain(
     _rows = _guard_table.ROWS
 
     if _no_identity:
-        _check_plan_body_bash_write = _pruned_check
-        _matchers_plan_body_bash_write = _rows["block-subagent-plan-body-bash-write"].matchers
-    else:
-        from coordinator_core.bash_guards.block_subagent_plan_body_bash_write import (
-            check as _check_plan_body_bash_write,
-            MATCHERS as _matchers_plan_body_bash_write,
-        )
-    if _no_identity:
         _check_reviewer_bash_outside_allowlist = _pruned_check
         _matchers_reviewer_bash_outside_allowlist = _rows["block-reviewer-bash-outside-allowlist"].matchers
     else:
@@ -2386,10 +2322,6 @@ def _build_guard_chain(
     from coordinator_core.bash_guards.block_subagent_destructive_action import (
         check as _check_subagent_destructive_action,
         MATCHERS as _matchers_subagent_destructive_action,
-    )
-    from coordinator_core.bash_guards.block_illegal_filename import (
-        check as _check_illegal_filename,
-        MATCHERS as _matchers_illegal_filename,
     )
     from coordinator_core.bash_guards.check_test_suite_invocation import (
         check as _check_test_suite_invocation,
@@ -2402,22 +2334,6 @@ def _build_guard_chain(
         from coordinator_core.bash_guards.block_subagent_commit import (
             check as _check_subagent_commit,
             MATCHERS as _matchers_subagent_commit,
-        )
-    if _no_identity:
-        _check_host_subagent_bash_ban = _pruned_check
-        _matchers_host_subagent_bash_ban = _rows["guard-host-subagent-bash-ban"].matchers
-    else:
-        from coordinator_core.bash_guards.guard_host_subagent_bash_ban import (
-            check as _check_host_subagent_bash_ban,
-            MATCHERS as _matchers_host_subagent_bash_ban,
-        )
-    if _no_identity:
-        _check_host_subagent_bash_spawn_shapes = _pruned_check
-        _matchers_host_subagent_bash_spawn_shapes = _rows["guard-host-subagent-bash-spawn-shapes"].matchers
-    else:
-        from coordinator_core.bash_guards.guard_host_subagent_bash_spawn_shapes import (
-            check as _check_host_subagent_bash_spawn_shapes,
-            MATCHERS as _matchers_host_subagent_bash_spawn_shapes,
         )
     if _no_identity:
         _check_subagent_heavy_ue_launch = _pruned_check
@@ -2442,10 +2358,13 @@ def _build_guard_chain(
         check as _check_disk_fill,
         MATCHERS as _matchers_disk_fill,
     )
-    from coordinator_core.bash_guards.check_raw_pid_liveness import (
-        check as _check_raw_pid_liveness,
-        MATCHERS as _matchers_raw_pid_liveness,
-    )
+    if _wants("check-raw-pid-liveness"):
+        from coordinator_core.bash_guards.check_raw_pid_liveness import (
+            check as _check_raw_pid_liveness,
+            MATCHERS as _matchers_raw_pid_liveness,
+        )
+    else:
+        _check_raw_pid_liveness, _matchers_raw_pid_liveness = _pruned_check, ()
     if _wants("block-worktree-creation"):
         from coordinator_core.bash_guards.block_worktree_creation import (
             check as _check_worktree_creation,
@@ -2474,17 +2393,6 @@ def _build_guard_chain(
         )
     else:
         _check_doctrine_guard_lowering, _matchers_doctrine_guard_lowering = _pruned_check, ()
-    if _wants("block-worktree-sentinel-creation"):
-        from coordinator_core.bash_guards.block_worktree_sentinel_creation import (
-            check as _check_worktree_sentinel_creation,
-            MATCHERS as _matchers_worktree_sentinel_creation,
-        )
-    else:
-        _check_worktree_sentinel_creation, _matchers_worktree_sentinel_creation = _pruned_check, ()
-    from coordinator_core.bash_guards.block_home_root_bash_write import (
-        check as _check_home_root_bash_write,
-        MATCHERS as _matchers_home_root_bash_write,
-    )
     from coordinator_core.bash_guards.block_drive_root_new_dir_bash_write import (
         check as _check_drive_root_new_dir_bash_write,
         MATCHERS as _matchers_drive_root_new_dir_bash_write,
@@ -2509,20 +2417,8 @@ def _build_guard_chain(
         check as _check_symlink_escape_bash_write,
         MATCHERS as _matchers_symlink_escape_bash_write,
     )
-    # block_dev_repo_sentinel_removal.py DOES declare a module-level MATCHERS,
-    # but on the module whose registered leg here is `check_advisory` -- the
-    # `check()` leg that pairs with the declaration was RETIRED from guard_chain
-    # (see that registration's own comment below). Treat this registration as
-    # having no applicable declaration: no MATCHERS import from this module, and
-    # its GuardEntry below passes the ("Bash",) default literally, same as any
-    # other registration whose backing module declares nothing.
     from coordinator_core.bash_guards.block_dev_repo_sentinel_removal import (
         check as _check_dev_repo_sentinel_removal,
-        check_advisory as _check_dev_repo_sentinel_removal_advisory,
-    )
-    from coordinator_core.bash_guards.block_topic_branch import (
-        check as _check_topic_branch,
-        MATCHERS as _matchers_topic_branch,
     )
     if _wants("block-perforce-submit"):
         from coordinator_core.bash_guards.block_perforce_submit import (
@@ -2616,17 +2512,6 @@ def _build_guard_chain(
         check as _check_deny_subagent_engine_fire,
         MATCHERS as _matchers_deny_subagent_engine_fire,
     )
-    from coordinator_core.bash_guards.guard_post_executor_verification import (
-        check as _check_post_executor_verification,
-        MATCHERS as _matchers_post_executor_verification,
-    )
-    if _wants("guard-repo-setup-claude-home-refusal"):
-        from coordinator_core.bash_guards.guard_repo_setup_claude_home_refusal import (
-            check as _check_repo_setup_claude_home_refusal,
-            MATCHERS as _matchers_repo_setup_claude_home_refusal,
-        )
-    else:
-        _check_repo_setup_claude_home_refusal, _matchers_repo_setup_claude_home_refusal = _pruned_check, ()
     from coordinator_core.bash_guards.guard_doctrine_surface_bash_write import (
         check as _check_doctrine_surface_bash_write,
         MATCHERS as _matchers_doctrine_surface_bash_write,
@@ -2636,6 +2521,7 @@ def _build_guard_chain(
     )
     from coordinator_core.bash_guards.bump_outside_repo_write import (
         check_bump_outside_repo_write as _check_bump_outside_repo_write,
+        check_memory_write as _check_memory_write,
     )
     from coordinator_core.bash_guards.guard_inprocess_search import (
         check as _check_inprocess_search,
@@ -2668,10 +2554,34 @@ def _build_guard_chain(
     from coordinator_core.bash_guards.guard_reap_stale_git_lock import (
         check_reap_stale_git_lock as _check_reap_stale_git_lock,
     )
-    from coordinator_core.bash_guards.guard_piped_pytest_exit import (
-        check_piped_pytest_exit as _check_piped_pytest_exit,
-        MATCHERS as _matchers_piped_pytest_exit,
-    )
+    if _wants("piped-pytest-exit-advisory"):
+        from coordinator_core.bash_guards.guard_piped_pytest_exit import (
+            check_piped_pytest_exit as _check_piped_pytest_exit,
+            MATCHERS as _matchers_piped_pytest_exit,
+        )
+    else:
+        _check_piped_pytest_exit, _matchers_piped_pytest_exit = _pruned_check, ()
+    if _wants("trailing-background-ampersand"):
+        from coordinator_core.bash_guards.guard_trailing_background_ampersand import (
+            check_trailing_background_ampersand as _check_trailing_background_ampersand,
+        )
+        _matchers_trailing_background_ampersand = ("Bash",)
+    else:
+        _check_trailing_background_ampersand, _matchers_trailing_background_ampersand = _pruned_check, ()
+    if _wants("grep-via-bash-guard"):
+        from coordinator_core.bash_guards.guard_grep_via_bash import (
+            check as _check_grep_via_bash,
+            MATCHERS as _matchers_grep_via_bash,
+        )
+    else:
+        _check_grep_via_bash, _matchers_grep_via_bash = _pruned_check, ()
+    if _wants("powershell-via-bash-guard"):
+        from coordinator_core.bash_guards.guard_powershell_via_bash import (
+            check as _check_powershell_via_bash,
+            MATCHERS as _matchers_powershell_via_bash,
+        )
+    else:
+        _check_powershell_via_bash, _matchers_powershell_via_bash = _pruned_check, ()
     from coordinator_core.bash_guards.guard_headless_claude_plugin_dir import (
         check_headless_claude_plugin_dir as _check_headless_claude_plugin_dir,
         MATCHERS as _matchers_headless_claude_plugin_dir,
@@ -2679,26 +2589,9 @@ def _build_guard_chain(
     from coordinator_core.bash_guards.guard_head_tail_rewrite import (
         check_head_tail_plumbing_rewrite as _check_head_tail_plumbing_rewrite,
     )
+    from coordinator_core.bash_guards.em_code_edit_pause import check as _check_em_code_edit_pause
     from coordinator_core.bash_guards.guard_em_post_fire_shell_write import (
         check as _check_em_post_fire_shell_write,
-    )
-    from coordinator_core.bash_guards.guard_trailing_background_ampersand import (
-        check_trailing_background_ampersand as _check_trailing_background_ampersand,
-    )
-    from coordinator_core.bash_guards.guard_move_from_inside_cwd import (
-        check_move_from_inside_cwd as _check_move_from_inside_cwd,
-    )
-    from coordinator_core.bash_guards.guard_grep_via_bash import (
-        check as _check_grep_via_bash,
-        MATCHERS as _matchers_grep_via_bash,
-    )
-    from coordinator_core.bash_guards.guard_powershell_via_bash import (
-        check as _check_powershell_via_bash,
-        MATCHERS as _matchers_powershell_via_bash,
-    )
-    from coordinator_core.bash_guards.guard_multiprobe_banner import (
-        check as _check_multiprobe_banner,
-        MATCHERS as _matchers_multiprobe_banner,
     )
     if _wants("offer-invoke-params-stdin"):
         from coordinator_core.bash_guards.guard_offer_invoke_params_stdin import (
@@ -2707,10 +2600,6 @@ def _build_guard_chain(
         _matchers_offer_invoke_params_stdin = ("Bash",)
     else:
         _check_offer_invoke_params_stdin, _matchers_offer_invoke_params_stdin = _pruned_check, ()
-    from coordinator_core.bash_guards.guard_plumbing_and_loops import (
-        check as _check_plumbing_and_loops,
-        MATCHERS as _matchers_plumbing_and_loops,
-    )
 
     # `check_destructive_git_revert`'s hard-deny leg and its advisory sibling
     # (`check_destructive_git_revert_advisory`) both compute from
@@ -2874,22 +2763,6 @@ def _build_guard_chain(
             matchers=tuple(_matchers_doctrine_guard_lowering),
         ),
         GuardEntry(
-            "block-worktree-sentinel-creation",
-            lambda: _check_worktree_sentinel_creation(payload),
-            True,
-            GuardBand.CONFINEMENT_DENY,
-            AdvisoryValue.NOT_COST_ARGUED,
-            matchers=tuple(_matchers_worktree_sentinel_creation),
-        ),
-        GuardEntry(
-            "block-home-root-bash-write",
-            lambda: _check_home_root_bash_write(payload),
-            False,
-            GuardBand.CONFINEMENT_DENY,
-            AdvisoryValue.NOT_COST_ARGUED,
-            matchers=tuple(_matchers_home_root_bash_write),
-        ),
-        GuardEntry(
             "block-drive-root-new-dir-bash-write",
             lambda: _check_drive_root_new_dir_bash_write(payload),
             False,
@@ -2905,8 +2778,7 @@ def _build_guard_chain(
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_symlink_escape_bash_write),
         ),
-        # Deny leg of `block-dev-repo-sentinel-removal` (direct match); its
-        # advisory leg (indirection) is registered in ADVISORY_REWRITE below.
+        # Direct matches of `block-dev-repo-sentinel-removal`.
         # Same ahead-of-`offer-git-c` ordering as the sentinel guards above.
         GuardEntry(
             "block-dev-repo-sentinel-removal",
@@ -2923,14 +2795,6 @@ def _build_guard_chain(
             GuardBand.CONFINEMENT_DENY,
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_stash_destruction),
-        ),
-        GuardEntry(
-            "block-topic-branch",
-            lambda: _check_topic_branch(payload),
-            True,
-            GuardBand.CONFINEMENT_DENY,
-            AdvisoryValue.NOT_COST_ARGUED,
-            matchers=tuple(_matchers_topic_branch),
         ),
         # Box policy: no changelist reaches this box's Perforce server.
         GuardEntry(
@@ -3091,27 +2955,6 @@ def _build_guard_chain(
             matchers=tuple(_matchers_deny_subagent_engine_fire),
         ),
         GuardEntry(
-            "block-subagent-plan-body-bash-write",
-            lambda: _check_plan_body_bash_write(payload),
-            True,
-            GuardBand.CONFINEMENT_DENY,
-            AdvisoryValue.NOT_COST_ARGUED,
-            matchers=tuple(_matchers_plan_body_bash_write),
-        ),
-        #
-        # The three identity/confinement hard-denies below sit AHEAD of
-        # `offer-git-c` for the same reason as the three sentinel/worktree
-        # guards above it, and they were the ones that had drifted behind it.
-        # `offer-git-c` returns allow+updatedInput for any `cd <dir> && git
-        # <sub>`, which short-circuits the rest of the chain -- so while these
-        # sat below it, every one of them was bypassable by prefixing a `cd`:
-        # a subagent barred from committing could commit by typing
-        # `cd <repo> && git commit`, and the reviewer bash confinement and the
-        # destructive-git ban were both evadable the same way. The guards
-        # were reachable only for commands `offer-git-c` happened not to
-        # rewrite, which is the opposite of a confinement. Anything that
-        # returns a rewrite must come after every hard-deny.
-        GuardEntry(
             "block-reviewer-bash-outside-allowlist",
             lambda: _check_reviewer_bash_outside_allowlist(payload, policy_path=policy_file),
             True,
@@ -3121,69 +2964,6 @@ def _build_guard_chain(
         ),
         GuardEntry("block-subagent-destructive-action", lambda: _check_subagent_destructive_action(payload), True, GuardBand.CONFINEMENT_DENY, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_subagent_destructive_action)),
         GuardEntry("block-subagent-commit", lambda: _check_subagent_commit(payload), True, GuardBand.CONFINEMENT_DENY, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_subagent_commit)),
-        # guard-host-subagent-bash-ban -- registered port of DoE's folded
-        # `_run_folded_bash_guards` entry (C6, state/dispatch-briefs/2026-08-
-        # 28-the-four-folded-bash-guards-get-registered-not-folded/C6.md).
-        # Pinned alongside the three identity/confinement guards above for
-        # the identical reason: fires on identity confinement (a resolved
-        # subagent + this host's `subagent_bash_policy: deny` opt-in), which
-        # outranks a machine-load deny, and must sit ahead of `offer-git-c`
-        # so a `cd <dir> && <cmd>` prefix cannot bypass it via that guard's
-        # rewrite short-circuit. MATCHERS pinned to ("Bash",) ONLY -- see
-        # that module's own docstring "SCOPED TO `Bash`" section; do not
-        # widen this one onto COMMAND_TOOL_NAMES alongside its siblings.
-        GuardEntry(
-            "guard-host-subagent-bash-ban",
-            lambda: _check_host_subagent_bash_ban(
-                payload,
-                resolve_wiki_citation=lambda citation: resolve_wiki_citation(
-                    citation, resolve_plugin_root_loud(payload, session_id, cwd)
-                ),
-            ),
-            True,
-            GuardBand.CONFINEMENT_DENY,
-            AdvisoryValue.NOT_COST_ARGUED,
-            matchers=tuple(_matchers_host_subagent_bash_ban),
-        ),
-        # guard-host-subagent-bash-spawn-shapes -- registered port of DoE's
-        # folded `_run_folded_bash_guards` entry (C7, state/dispatch-briefs/
-        # 2026-08-28-the-four-folded-bash-guards-get-registered-not-folded/
-        # C7.md). Same cohort/CONFINEMENT_DENY posture as the sibling
-        # guard-host-subagent-bash-ban above -- registered directly adjacent
-        # to it, ahead of `offer-git-c`. Unlike that guard, this one is NOT
-        # Bash-only -- it denies a SHAPE (fan-out spawn), not the shell
-        # itself, and the fan-out harm exists identically in PowerShell; see
-        # that module's own docstring "BOTH DIALECTS" section.
-        #
-        # COLLISION 1 (staff-eng review, findings 1/7): this guard's own
-        # `check()` DECLINES (returns None) on a command whose primary
-        # shape is GREP_VIA_BASH -- `inprocess-search` (registered below,
-        # ADVISORY_REWRITE) already answers that family in-process at zero
-        # spawn cost, so a CONFINEMENT_DENY entry here would deny toward an
-        # outcome the chain already achieves for free. This is guard-level
-        # logic (`_declines_for_inprocess_answer`), not a chain-order
-        # dependency -- see that module's own "DECLINE PREDICATE" section.
-        #
-        # COLLISION 2: this guard SHADOWS `plumbing-and-loops`'s advisory
-        # (registered far below, PLATFORM_CONDITIONED_DENY) for the opt-in
-        # subagent cohort on HEAD_TAIL_PLUMBING/FOR_LOOP/WHILE_READ_LOOP --
-        # DECIDED as advisory-subsumed-by-design, not preserved: this
-        # guard's own deny message already names the tripped shape and
-        # offers the identical in-process alternative. See that module's
-        # own "SECOND COLLISION" section for the full reasoning.
-        GuardEntry(
-            "guard-host-subagent-bash-spawn-shapes",
-            lambda: _check_host_subagent_bash_spawn_shapes(
-                payload,
-                resolve_wiki_citation=lambda citation: resolve_wiki_citation(
-                    citation, resolve_plugin_root_loud(payload, session_id, cwd)
-                ),
-            ),
-            True,
-            GuardBand.CONFINEMENT_DENY,
-            AdvisoryValue.NOT_COST_ARGUED,
-            matchers=tuple(_matchers_host_subagent_bash_spawn_shapes),
-        ),
         # guard-subagent-heavy-ue-launch -- port of DoE's cold script (169088ceb): a
         # dispatched agent never launches UBT/RunUAT/build-plugin/UnrealEditor; those are
         # Group EM slot legs. Same subagent cohort and CONFINEMENT_DENY posture as above.
@@ -3242,24 +3022,6 @@ def _build_guard_chain(
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_disk_fill),
         ),
-        # block-subagent-grant-acquisition -- see module docstring entry 5i.
-        # guard-post-executor-verification -- main-EM-only: after the session has
-        # dispatched a coordinator:executor, a second pytest run routes through
-        # coordinator:test-runner. Hard-deny, spawn-free, escape = dispatch sentinel.
-        GuardEntry("guard-post-executor-verification", lambda: _check_post_executor_verification(payload), True, GuardBand.CONFINEMENT_DENY, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_post_executor_verification)),
-        # guard-repo-setup-claude-home-refusal -- ported from coordinator-content-repo's
-        # in-process fold (docs/plans/2026-08-28-the-four-folded-bash-
-        # guards-get-registered-not-folded.md, C5). Hard-deny, NOT identity-
-        # gated (fires for every caller, EM included): makes repo-setup's
-        # "never target ~/.claude" precondition executable rather than
-        # prose. Its predicate keys on command text naming the scaffold
-        # mechanism plus a resolved target root, structurally disjoint from
-        # every guard above and below it, so its position among the
-        # CONFINEMENT_DENY entries is a convenience, not a behaviour
-        # dependency -- registered at the tail of the hard-deny run, same
-        # `offer-git-c` short-circuit ordering requirement as every entry in
-        # this CONFINEMENT_DENY run.
-        GuardEntry("guard-repo-setup-claude-home-refusal", lambda: _check_repo_setup_claude_home_refusal(payload), True, GuardBand.CONFINEMENT_DENY, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_repo_setup_claude_home_refusal)),
         # guard-doctrine-surface-bash-write -- ported from coordinator-content-repo's
         # in-process fold (docs/plans/2026-08-28-the-four-folded-bash-
         # guards-get-registered-not-folded.md, C4). Hard-deny, NOT identity-
@@ -3318,48 +3080,7 @@ def _build_guard_chain(
         # otherwise a PowerShell sweep that does not meet the deny bar
         # passes with no nudge at all.
         GuardEntry("destructive-git-revert-advisory", lambda: _git_revert_full()[1], False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),
-        # Advisory (never a deny) sibling of `block-dev-repo-sentinel-
-        # removal` above (same CONFINEMENT_DENY shadowing hazard
-        # `destructive-git-revert-advisory` above fixes; see this guard's
-        # own module docstring "TWO-LEG SPLIT"). Registered here -- after
-        # EVERY CONFINEMENT_DENY hard-deny guard, and ahead of
-        # `offer-git-c`'s allow+updatedInput rewrite further below -- so it
-        # can never shadow a hard deny: an input tripping both this
-        # advisory and a later hard deny (e.g. `block-approval-sentinel-
-        # creation` at an earlier chain position) still returns that deny
-        # first, unaffected by this entry's position.
-        # Widened from ("Bash",) to COMMAND_TOOL_NAMES (C4,
-        # docs/plans/2026-08-26-the-destructive-core-learns-the-shell-it-
-        # guards.md, Bucket B): `check_advisory` itself is ALREADY fully
-        # dialect-aware -- it resolves `dialect_from_tool_name(payload.get(
-        # "tool_name"))` and declines to rule (`dialect is None`) rather than
-        # assuming Bash, then calls the shared `_evaluate(cmd, dialect)`. The
-        # registered leg has carried working PowerShell detection since it
-        # was authored; only the chain-entry `matchers` gate here kept a
-        # PowerShell payload from ever reaching it, per the master-gate note
-        # in `_any_declared_matchers`. This is connecting a built dialect
-        # leg to the dispatcher, not authoring new detection -- same shape as
-        # `bump-outside-repo-write`'s own C4 widening above. The literal
-        # tuple (not a `MATCHERS` import) stays for the reason given in the
-        # comment above: the declaration on this module's dead `check()` leg
-        # does not describe `check_advisory`'s own tool-name coverage.
-        GuardEntry("block-dev-repo-sentinel-removal-advisory", lambda: _check_dev_repo_sentinel_removal_advisory(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),
-        # `stash-apply-verification-advisory` -- the ADVISORY_REWRITE sibling
-        # of the two CONFINEMENT_DENY stash guards above, and deliberately
-        # NOT one of them. `git stash apply` used as a data-loss CHECK is a
-        # false-green generator: a clean result proves only that the
-        # OVERLAPPING files match, and says nothing about content unique to
-        # the stash when the stash's base is behind HEAD. Measured incident
-        # 2026-08-29 -- a peer read that no-op as "no data loss" and filed
-        # it, while three assertions in test_no_uncounted_spawn_on_budgeted_
-        # path.py sat red at HEAD from the content it had not looked at.
-        # ADVISORY per DR-277's default, argued rather than assumed: the
-        # harm is a wrong CONCLUSION, not lost work (the entry survives), and
-        # the command text cannot separate "verifying" from the EM's
-        # legitimate "inspecting an entry I own without popping it" -- so a
-        # deny would block real work to prevent a misreading. Ordering matches
-        # the sentinel/worktree/stash guards above for the same `offer-git-c`
-        # short-circuit reason.
+        # invariant: ahead of offer-git-c, whose rewrite of `cd <dir> && git <sub>` would shadow it.
         GuardEntry("stash-apply-verification-advisory", lambda: _check_stash_apply_advisory(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_stash_destruction)),
         # Same ordering requirement as the sentinel/worktree/stash/branch
         # guards above, for the identical `offer-git-c` short-circuit
@@ -3375,38 +3096,6 @@ def _build_guard_chain(
         # every un-pathspec'd `cd <dir> && git commit` and the bump C2 built
         # a destination-class message axis for was never seen -- a message
         # split nobody ever sees is not a fix.
-        #
-        # `bump-outside-repo-write` (C5, immediately below C4) moves here
-        # too, but NOT for that same defect: its own module docstring
-        # ("WRITE-SINK CLASSIFICATION") deliberately excludes git
-        # subcommands from its candidate set, and `_write_bump_sink_shapes.
-        # py`'s binary table has no `"git"` entry at all -- a `cd <dir> &&
-        # git <sub>` shape was never in this guard's candidate scope, at
-        # any chain position, so `offer-git-c` never had anything to shadow
-        # for it. It moves purely for registration-shape consistency with
-        # its sibling C4, both C4/C5 speed bumps sitting together ahead of
-        # the git-rewrite guard they're grouped with in the plan, not
-        # because of a `cd <foreign-repo> && git commit` reachability gap.
-        #
-        # Reordering also moves both bumps ahead of the now-deleted nudge
-        # guard this comment used to name (docs/plans/2026-08-21-the-
-        # advisory-band-gets-smaller-cheaper-and-honest.md C5) and
-        # `block-illegal-filename` below (previously the bumps sat at the
-        # TAIL of the ADVISORY_REWRITE band, after both) -- a repeated or
-        # illegally-named cross-repo/outside-repo bash write now hits the
-        # bump's stronger, destination-specific signal first instead of
-        # those guards' more generic advisories. Judged safe: both shadowed
-        # guards are non-blocking advisories and the bump's deny is the more
-        # useful signal on overlap.
-        #
-        # Not identity-gated -- fires for every caller including the
-        # main-loop EM. Unlike the CONFINEMENT_DENY guards above, these two
-        # stay ADVISORY_REWRITE (see each one's own attribute-explanation
-        # comment immediately below) -- band and chain-order are
-        # orthogonal; a guard need not be a hard-deny for `offer-git-c`'s
-        # rewrite to be capable of shadowing it, it only needs to sit after
-        # it in registration order.
-        #
         # C4, docs/plans/2026-08-02-write-confinement-guards.md (coordinator-content-repo
         # repo) -- the Bash-surface CROSS-REPO write-confinement speed bump.
         # THIS IS A SPEED BUMP, NOT A SECURITY BOUNDARY (see that plan's
@@ -3457,55 +3146,20 @@ def _build_guard_chain(
             # Widened from ("Bash",) to COMMAND_TOOL_NAMES by
             matchers=COMMAND_TOOL_NAMES,
         ),
-        # C5, docs/plans/2026-08-02-write-confinement-guards.md (coordinator-content-repo
-        # repo) -- the Bash-surface OUTSIDE-repo write-confinement speed
-        # bump, C4's sibling: fires when a plain-bash write-sink TARGET
-        # resolves under NO git root at all (C4 fires when it resolves
-        # under a DIFFERENT git root -- see that guard's own module
-        # docstring for the full split). THIS IS A SPEED BUMP, NOT A
-        # SECURITY BOUNDARY -- every attribute below mirrors C4's own
-        # registration exactly, for the identical stated reasons:
-        #
-        #   fail_closed=False -- a crash inside this guard must swallow to
-        #     "allow", never route through the hard-deny crash path, for the
-        #     same reason C4's own registration comment states.
-        #   band=GuardBand.ADVISORY_REWRITE, NOT CONFINEMENT_DENY -- the
-        #     blanket-disarm marker can suppress every band except
-        #     CONFINEMENT_DENY; registering a deliberately passable bump
-        #     there would make it the LEAST passable, least disarmable guard
-        #     in the suite. Matches C7's `CLASS = 'advisory'` choice on the
-        #     tool-surface guard, and C4's identical band choice, for
-        #     cross-surface consistency.
-        #   advisory_value=AdvisoryValue.NOT_COST_ARGUED -- this guard's
-        #     message is about which git root (if any) a write lands under,
-        #     never about Windows spawn cost, so it is neither
-        #     WINDOWS_COST_ONLY nor HOST_INDEPENDENT; left at the
-        #     UNCLASSIFIED default would fail `dispatch.py`'s own
-        #     registry-validation test (AC19).
-        #
-        # `cwd` consumption is genuinely required here for the identical
-        # reason C4's own registration comment states: a plain-bash-write-
-        # sink target is always resolved RELATIVE to wherever the command
-        # actually runs (the live payload cwd), not the session's stable
-        # launch anchor C2 uses for applicability.
+        GuardEntry(
+            name="guard-memory-store-cap",
+            fn=lambda: _check_memory_write(cmd, session_id, cwd, payload),
+            fail_closed=False,
+            band=GuardBand.ADVISORY_REWRITE,
+            advisory_value=AdvisoryValue.NOT_COST_ARGUED,
+            matchers=COMMAND_TOOL_NAMES,
+        ),
         GuardEntry(
             name="bump-outside-repo-write",
             fn=lambda: _check_bump_outside_repo_write(cmd, session_id, cwd, payload),
             fail_closed=False,
             band=GuardBand.ADVISORY_REWRITE,
             advisory_value=AdvisoryValue.NOT_COST_ARGUED,
-            # Widened from ("Bash",) to COMMAND_TOOL_NAMES by
-            # docs/plans/2026-08-07-liveness-seam-validates-its-repo-root.md
-            # C4 (2026-08-07): this module already carried a complete
-            # `_check_bump_outside_repo_write_powershell` leg behind a
-            # `Dialect.POWERSHELL` gate that could never fire while this
-            # entry stayed pinned to ("Bash",) -- the dispatcher's C1 master
-            # gate rejected any PowerShell payload before the chain ran, so
-            # the leg had been dead since it shipped. C4 does not author
-            # detection, only connects the built PowerShell leg to the
-            # dispatcher. `bump-foreign-repo-write` immediately above is
-            # deliberately NOT widened here -- it has no PowerShell leg yet;
-            # that is C5's job.
             matchers=COMMAND_TOOL_NAMES,
         ),
         # Soft: one of two checks that receive `cwd` (F0-adjacent note
@@ -3517,6 +3171,7 @@ def _build_guard_chain(
         # invariant: this stays ahead of offer-git-c (its allow+updatedInput rewrite would shadow
         # its deny) and fail_closed=False (DR-402: a crash allows).
         GuardEntry("block-em-post-fire-product-write", lambda: _check_em_post_fire_shell_write(cmd, session_id, cwd, payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
+        GuardEntry("em-code-edit-pause", lambda: _check_em_code_edit_pause(cmd, session_id, cwd, payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
         GuardEntry("offer-git-c", lambda: _check_offer_git_c(cmd, session_id, cwd), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
         # Self-heal leg of the fleet-wide `.git/index.lock` contention
         # campaign: a stat-gated (zero-subprocess in the common no-lock case)
@@ -3554,23 +3209,17 @@ def _build_guard_chain(
         # Widened from ("Bash",) to COMMAND_TOOL_NAMES (C4, same plan/Bucket
         GuardEntry("validate-commit", lambda: _dc.check_validate_commit(cmd, session_id, cwd, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),
         GuardEntry("inprocess-search", lambda: _check_inprocess_search(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_inprocess_search)),
-        GuardEntry("block-illegal-filename", lambda: _check_illegal_filename(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_illegal_filename)),
         # 5b. check-test-suite-invocation -- no legacy bash predecessor (new
         # 2026-07-23, DoE DR-088 layers 1/2/6). Positioned at the TAIL of the
         # hard-deny cohort-1 run rather than interleaved: it has no parity
         # ordering to preserve, and every guard above it protects git history
         # or an identity confinement, which outrank a machine-load deny when
         # two would fire on the same command.
-        # 5c. check-raw-pid-liveness -- no legacy bash predecessor (new
-        # 2026-07-27, DoE C14/RAW-PID-LIVENESS-GUARD). Not identity-gated
-        # (fires on every caller, EM included -- see its module docstring);
-        # has no parity ordering to preserve, so it sits at the very tail.
         # BX-16 (DoE docs/plans/2026-07-29-windows-viability-stop-the-spawn-
         # storms.md) -- generalises offer-git-c's rewrite seam from
         # cd-over-git to bash-over-op. Registered at the very TAIL,
-        # deliberately after every hard-deny above (including the two
-        # (check-test-suite-invocation, check-raw-pid-liveness) that
-        # themselves sit after offer-git-c and so already carry the same
+        # deliberately after every hard deny above. A check that sits after
+        # offer-git-c already carries the same
         # "must not be preceded by anything that can short-circuit the
         # chain" requirement -- appending here rather than interleaving
         # near offer-git-c cannot introduce a NEW bypass of any existing
@@ -3584,12 +3233,10 @@ def _build_guard_chain(
         # docs/reference/guard-tool-name-membership.md §8.
         GuardEntry("find-exec-rewrite", lambda: _dc.check_find_exec_rewrite(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.WINDOWS_COST_ONLY, matchers=("Bash",)),
         GuardEntry("grep-via-bash-rewrite", lambda: _dc.check_grep_via_bash_rewrite(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
-        GuardEntry("cat-heredoc-write-advise", lambda: _dc.check_cat_heredoc_write_advise(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
-        GuardEntry("heredoc-repo-write-advise", lambda: _dc.check_heredoc_repo_write_advise(cmd, session_id, payload, cwd), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
         # Bash-only: PowerShell's `&` is the call operator, not job control
         # (docs/reference/guard-tool-name-membership.md §8).
-        GuardEntry("trailing-background-ampersand", lambda: _check_trailing_background_ampersand(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=("Bash",)),
-        GuardEntry("move-from-inside-cwd", lambda: _check_move_from_inside_cwd(cmd, session_id, payload=payload, cwd=cwd), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.WINDOWS_COST_ONLY, matchers=COMMAND_TOOL_NAMES),
+        GuardEntry("trailing-background-ampersand", lambda: _check_trailing_background_ampersand(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_trailing_background_ampersand)),
+        GuardEntry("move-from-inside-cwd", lambda: _dc.check_move_from_inside_cwd(cmd, session_id, payload=payload, cwd=cwd), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.WINDOWS_COST_ONLY, matchers=COMMAND_TOOL_NAMES),
         GuardEntry("git-commit-safe-commit-advise", lambda: _dc.check_git_commit_safe_commit_advise(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash", "PowerShell")),
         # BX-7/BX-8's missing rewrite targets, closing the two-shape gap this
         # dispatch was sent to close (DoE docs/plans/2026-07-29-windows-
@@ -3614,9 +3261,7 @@ def _build_guard_chain(
         # wired (Bucket D, state/audits/2026-08-26-guard-detection-
         # language-dependence-recensus.md Finding 4); C9 closes the
         # deferral by widening to the declared universe AND passing
-        # `dialect=` explicitly -- unlike `bump-outside-repo-write`'s own
-        # callee, this function does not derive dialect from `payload`
-        # internally; its `dialect is Dialect.POWERSHELL` gate only fires
+        # the explicit dialect. The PowerShell gate only fires
         # on an explicit caller-supplied `dialect=`, per this function's
         # own AC16 docstring.
         GuardEntry("head-tail-plumbing-rewrite", lambda: _check_head_tail_plumbing_rewrite(cmd, session_id, dialect=_dialect_from_tool_name(payload.get("tool_name") if isinstance(payload, dict) else None), payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.WINDOWS_COST_ONLY, matchers=COMMAND_TOOL_NAMES),
@@ -3646,67 +3291,12 @@ def _build_guard_chain(
         # Bash-only is correct by construction, not unconverted -- reason:
         # docs/reference/guard-tool-name-membership.md §8.
         GuardEntry("offer-invoke-params-stdin", lambda: _check_offer_invoke_params_stdin(cmd, session_id), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_offer_invoke_params_stdin)),
-        # `grep-via-bash-guard` moved from PLATFORM_CONDITIONED_DENY to
-        # ADVISORY_REWRITE (H11(a), 2026-07-30, docs/plans/2026-07-30-os-
-        # aware-guard-advisory-defaults.md) -- its own substitutable/deny
-        # branch (`_platform_verdict_for_shape`) was removed the same day
-        # because it produced 0 denies on either platform across the full
-        # corpus, provably unreachable. What remains (`_composed_advisory`)
-        # never denied on any host to begin with, so this guard has no deny
-        # vocabulary left -- band and `fail_closed` are deliberately
-        # orthogonal (see `GuardBand`'s own docstring above), so BOTH are
-        # changed explicitly in this one edit: band to ADVISORY_REWRITE, and
-        # `fail_closed` to `False` (was `True`) so a crash inside this
-        # now-purely-advisory guard degrades to allow via `_crash_deny`'s
-        # own `fail_closed=False` contract, rather than denying a
-        # machine-wide 30.8%-of-Bash-traffic shape for a crash in a guard
-        # that can no longer deny on its own verdict.
-        #
-        # PHYSICALLY RELOCATED here (was at the tail, alongside
-        # multiprobe-banner/plumbing-and-loops) -- the band model's own
-        # contiguity invariant (`test_bands_are_contiguous_and_in_fixed_
-        # sequence`) requires every ADVISORY_REWRITE entry to sit together,
-        # ahead of the PLATFORM_CONDITIONED_DENY band; a band-label change
-        # with no matching move would put this entry's rank BEHIND the two
-        # still-PLATFORM_CONDITIONED_DENY guards below, breaking that
-        # invariant. Chain position still does not affect this guard's own
-        # correctness (`check()` re-derives substitutability internally and
-        # self-suppresses for anything `grep-via-bash-rewrite` already
-        # claims, regardless of relative registration order), so the move is
-        # purely to satisfy band contiguity, not a behavioural requirement.
-        #
-        # `advisory_value` ALSO reclassified, WINDOWS_COST_ONLY ->
-        # HOST_INDEPENDENT (H11 dispatch, 2026-07-30 -- not itself named by
-        # the plan row, found while confirming AC-4). Left at
-        # WINDOWS_COST_ONLY, H4's own suppression default would SILENCE
-        # this guard on non-Windows -- exactly the host its own surviving
-        # message is about (`_composed_advisory`'s GNU-only-construct leg
-        # names "behavior can diverge on BSD grep (macOS)" -- a BSD-vs-GNU
-        # divergence has nothing to do with Windows spawn cost). Verified
-        # empirically: at WINDOWS_COST_ONLY the guard fired on Windows and
-        # was silently suppressed on macOS for the one command class its
-        # message is written for. The guard's OTHER remaining leg (the
-        # partial-pipe fork-reduction advisory) is the same fork-reduction
-        # argument its sibling `grep-via-bash-rewrite` already carries as
-        # HOST_INDEPENDENT (line above, in this same band) -- matching that
-        # precedent rather than inventing a third value for a guard that is
-        # now, in substance, this guard's own narrower cousin.
+        # invariant: HOST_INDEPENDENT. Its text names a GNU-grep divergence on macOS, which WINDOWS_COST_ONLY
+        # would silence there.
         GuardEntry("grep-via-bash-guard", lambda: _check_grep_via_bash(payload, host_is_windows=host_is_windows), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_grep_via_bash)),
-        # cross-repo/inbox/ dispatch, "Guard powershell-via-bash mangling"
-        # (2026-08-08): registered adjacent to `grep-via-bash-guard` above --
-        # same theme (an advisory naming a Bash-spawn hazard, never a deny),
-        # same band-contiguity requirement (ADVISORY_REWRITE, ahead of the
-        # two PLATFORM_CONDITIONED_DENY guards below). Never denies (module
-        # docstring "Never denies"), so `fail_closed=False` -- a crash here
-        # degrades to allow/no-context, matching every other pure-advisory
-        # entry in this band.
-        # Bash-only is correct by construction, not unconverted -- its whole
-        # subject is PowerShell invoked FROM bash, so widening to the
-        # PowerShell tool matches nothing it exists to catch. Reason:
-        # docs/reference/guard-tool-name-membership.md §8.
+        # Its subject is PowerShell started FROM bash (docs/reference/guard-tool-name-membership.md §8).
         GuardEntry("powershell-via-bash-guard", lambda: _check_powershell_via_bash(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_powershell_via_bash)),
-        # check-raw-pid-liveness returns a deny that the policy point levels;
-        # it is no confinement, so it sits at the band tail, behind the rewrites.
+        # Returns a deny that the policy point turns into advice.
         GuardEntry(
             "check-raw-pid-liveness",
             lambda: _check_raw_pid_liveness(payload),
@@ -3718,64 +3308,7 @@ def _build_guard_chain(
         # Rewrite/deny on headless `claude -p` without --plugin-dir; tail of the
         # advisory band, after every hard block.
         GuardEntry("headless-claude-plugin-dir", lambda: _check_headless_claude_plugin_dir(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_headless_claude_plugin_dir)),
-        # Advisory-only: piped pytest whose exit code is the filter's.
         GuardEntry("piped-pytest-exit-advisory", lambda: _check_piped_pytest_exit(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_piped_pytest_exit)),
-        # BX-7/BX-8's own platform-conditioned advisory policy
-        # (`guard_multiprobe_banner.py` / `guard_plumbing_and_loops.py`) --
-        # deliberately registered at the very TAIL, AFTER every rewrite/
-        # advise entry above (including `offer-git-c` and, as of H11,
-        # `grep-via-bash-guard` right above this comment -- ADVISORY_REWRITE
-        # now, no longer part of this cohort, but still registered adjacent
-        # to it for the same reason: after every rewrite, before nothing
-        # else matters ordering-wise).
-        #
-        # Each of these two is CLASS="hard-deny"/`fail_closed=True` (a crash
-        # inside either still fails closed), but NEITHER GUARD CAN ITSELF
-        # PRODUCE A DENY VERDICT ANY MORE: each guard's
-        # own platform-conditioned deny branch gated on
-        # `_seam_confirmed_rewrite` against the SAME seam an
-        # earlier-registered `ADVISORY_REWRITE` chain entry (e.g.
-        # `multiprobe-banner-rewrite`) already consumes and returns on
-        # first, so that gate could never open through the real dispatcher
-        # -- the deny branch was retired as dead code, not narrowed. Both
-        # guards still fire, and still call
-        # `_platform_verdict.platform_verdict_for_shape`, but now always
-        # render its advisory template (see each guard's own `check()`
-        # docstring). `fail_closed=True` and `PLATFORM_CONDITIONED_DENY`
-        # membership are unchanged by this -- `band` is verdict-vocabulary
-        # classification, not a promise every member currently uses every
-        # verdict in that vocabulary (see `GuardBand`'s own docstring:
-        # `fail_closed` and `band` are explicitly orthogonal fields).
-        #
-        # Tail placement itself is UNCHANGED and still load-bearing: placed
-        # BEFORE the rewrites, on macOS the guard's own shape would stop
-        # being auto-rewritten into the cheaper equivalent and become an
-        # ignorable advisory instead -- the fix this guard exists to
-        # encourage would never apply. Placed AFTER (here), every
-        # shape/platform combination correctly auto-rewrites first, and
-        # each guard's own advisory still fires when the rewrite's own
-        # `COORDINATOR_ALLOW_*` override has disabled it (or the seam
-        # offers no confirmed outlet for this exact command -- see
-        # `guard_plumbing_and_loops._seam_confirmed_rewrite`); that
-        # override/no-outlet case is each guard's actual value, and it only
-        # works correctly at the tail. An integration review once
-        # recommended moving these two ahead of the rewrites (this rationale
-        # applied identically to `grep-via-bash-guard` before H11 narrowed
-        # its own deny branch away entirely -- see that guard's own
-        # registration comment above); that was tested empirically and
-        # REVERTED for the reason just given.
-        #
-        # Deliberately NOT added to `CONFINEMENT_HARD_DENIES` in
-        # `test_hard_denies_precede_rewrites.py`: that invariant exists to
-        # stop a caller EVADING a security boundary (identity gates,
-        # git-history protection, the subagent-commit ban) by reshaping a
-        # command around a rewrite. These two are machine-load guards with
-        # no adversarial-evasion shape -- none of their target shapes are
-        # reachable via the `cd <dir> && git ...` mechanism that invariant
-        # closes -- so forcing them into that set would require the exact
-        # ordering that causes the regression described above.
-        GuardEntry("multiprobe-banner", lambda: _check_multiprobe_banner(payload, host_is_windows=host_is_windows), True, GuardBand.PLATFORM_CONDITIONED_DENY, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_multiprobe_banner)),
-        GuardEntry("plumbing-and-loops", lambda: _check_plumbing_and_loops(payload, host_is_windows=host_is_windows), True, GuardBand.PLATFORM_CONDITIONED_DENY, AdvisoryValue.WINDOWS_COST_ONLY, matchers=tuple(_matchers_plumbing_and_loops)),
     ]
     return guard_chain
 

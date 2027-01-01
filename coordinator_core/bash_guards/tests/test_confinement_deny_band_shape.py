@@ -43,12 +43,8 @@ DESIGN
      `block-dev-repo-sentinel-removal` used to return an `allow`+
      `additionalContext` envelope on its own "genuinely unexaminable
      indirection" leg directly from its CONFINEMENT_DENY-registered
-     `check()`. Split into `check()` (deny-or-None only, stays in
-     CONFINEMENT_DENY) and `check_advisory()` (its own ADVISORY_REWRITE
-     entry, `block-dev-repo-sentinel-removal-advisory`, registered after
-     every CONFINEMENT_DENY guard) -- mirrors `check_destructive_git_
-     revert` / `check_destructive_git_revert_advisory`'s split, commit
-     `e63c42e39`. `_KNOWN_ALLOW_WITH_CONTENT_EXCEPTIONS` below is now the
+     `check()`. The direct leg now returns only a refusal or `None`.
+     `_KNOWN_ALLOW_WITH_CONTENT_EXCEPTIONS` below is now the
      empty frozenset -- kept as a named, typed constant (not deleted
      outright) so a future violator has an obvious, already-wired place to
      register a NEW named exception rather than reaching for a blanket
@@ -81,6 +77,7 @@ below pins as its own live-derived coverage assertion).
 from __future__ import annotations
 
 import tempfile
+import types
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -95,7 +92,6 @@ from coordinator_core.bash_guards.tests.guard_message_corpus import (
     _CWD_OVERRIDE_KEY,
     CONFINEMENT_ROWS,
     _held_push_setup,
-    _post_executor_setup,
     CorpusRow,
 )
 
@@ -147,8 +143,34 @@ def _noncanonical_branch_hazard_setup(
     return {_CWD_OVERRIDE_KEY: root}
 
 
-#: Five firing rows (module docstring point 2) topping up the five
-#: CONFINEMENT_DENY guards `guard_message_corpus.CONFINEMENT_ROWS` leaves
+def _codex_win32_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-codex-exec-windows-sandbox` speaks only on win32 and without its override."""
+    from coordinator_core.bash_guards import guard_codex_exec_windows_sandbox as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    mp.delenv(guard.OVERRIDE_KEY, raising=False)
+    return {}
+
+
+def _msys_win32_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """`guard-msys-ps-wait` speaks only on win32."""
+    from coordinator_core.bash_guards import guard_msys_ps_wait as guard
+
+    mp.setattr(guard, "sys", types.SimpleNamespace(platform="win32"))
+    return {}
+
+
+def _clone_into_work_tree_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    """Make the row's cwd a work tree; withhold the registry scratch-root exemption."""
+    from coordinator_core.bash_guards import guard_self_clone_into_repo as guard
+
+    (scratch_dir / ".git").mkdir()
+    mp.setattr(guard, "_scratch_root", lambda: None)
+    return {}
+
+
+#: Firing rows (module docstring point 2) topping up the CONFINEMENT_DENY
+#: guards `guard_message_corpus.CONFINEMENT_ROWS` leaves
 #: control-only, per that module's own "C3c" drift-fix comment. Verified
 #: live against this tree before being pinned here (each command below was
 #: run directly against the guard's own `check()` and confirmed to deny/
@@ -224,16 +246,6 @@ _EXTRA_FIRING_ROWS: List[CorpusRow] = [
         False,
     ),
     CorpusRow(
-        "block-topic-branch",
-        "block-topic-branch-fire",
-        "git checkout -b topic/shape-probe",
-        # A topic-branch create emits nothing since 900eac166a; the guard is
-        # off deny_registry (DR-475, 307ea22403; advisory by b17ec35251).
-        False,
-        GuardBand.CONFINEMENT_DENY,
-        False,
-    ),
-    CorpusRow(
         "block-stash-destruction",
         "block-stash-destruction-fire",
         "git stash drop",
@@ -241,17 +253,48 @@ _EXTRA_FIRING_ROWS: List[CorpusRow] = [
         GuardBand.CONFINEMENT_DENY,
         False,
     ),
-    # EM-only guard: a subagent render is silent by design, so its firing row
-    # cannot sit in CONFINEMENT_ROWS (the register lint's B8 leg forces the
-    # subagent audience over every row there).
     CorpusRow(
-        "guard-post-executor-verification",
-        "guard-post-executor-verification-fire",
-        "python -m pytest",
+        "block-doctrine-guard-lowering",
+        "block-doctrine-guard-lowering-fire",
+        "doctrine-guard-break-glass",
         True,
         GuardBand.CONFINEMENT_DENY,
         False,
-        setup=lambda scratch_dir, mp: _post_executor_setup(scratch_dir, runs_so_far=1),
+    ),
+    CorpusRow(
+        "guard-recursive-grep-repo-root",
+        "guard-recursive-grep-repo-root-fire",
+        "grep -rn shape-probe .",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+    ),
+    CorpusRow(
+        "guard-self-clone-into-repo",
+        "guard-self-clone-into-repo-fire",
+        "git clone https://example.invalid/r.git shape-probe",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+        setup=_clone_into_work_tree_setup,
+    ),
+    CorpusRow(
+        "guard-msys-ps-wait",
+        "guard-msys-ps-wait-fire",
+        "until ! ps -ef | grep -q runner; do sleep 5; done",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+        setup=_msys_win32_setup,
+    ),
+    CorpusRow(
+        "guard-codex-exec-windows-sandbox",
+        "guard-codex-exec-windows-sandbox-fire",
+        "codex exec shape-probe",
+        True,
+        GuardBand.CONFINEMENT_DENY,
+        False,
+        setup=_codex_win32_setup,
     ),
 ]
 
@@ -386,12 +429,7 @@ def test_every_live_confinement_deny_guard_has_a_firing_row_in_corpus():
     chain = _dummy_chain()
     confinement_names = {e.name for e in chain if e.band is GuardBand.CONFINEMENT_DENY}
     firing_names = {row.guard for row in ALL_ROWS if row.expected_speaker}
-    from coordinator_core import deny_registry
-
-    # block-topic-branch: advisory-only, off deny_registry, its topic-branch
-    # row emits nothing (900eac166a); it keeps a row below pinned to None.
-    assert deny_registry.guard_deny_class("block-topic-branch") is None
-    missing = confinement_names - firing_names - {"block-topic-branch"}
+    missing = confinement_names - firing_names
     assert not missing, (
         "CONFINEMENT_DENY guards registered in the live chain with no "
         "firing row in this file's corpus -- their non-None branch was "
@@ -419,9 +457,8 @@ def test_no_confinement_deny_guard_is_currently_exempted():
     The formerly-exempted xargs-indirection shape must now classify CLEAN
     with NO exceptions applied at all: the deny leg (`check()`, the only
     function this file's `_classify_chain` exercises) no longer returns
-    the advisory envelope for it -- see `test_block_dev_repo_sentinel_
-    removal.py::TestAdvisoryLegAtItsNewChainPosition` for the guard-level
-    proof of both legs. Asserting this here (rather than trusting an
+    the advisory envelope for it. The separate advisory leg has since
+    been retired. Asserting this here (rather than trusting an
     empty-set default to pass vacuously -- the exact `all()`-over-nothing
     hazard `test_guard_message_size.py::test_gate_fails_on_deliberately_
     vacuous_population` exists to catch) proves the clean result comes
@@ -514,30 +551,6 @@ def test_extra_firing_rows_actually_fire():
                     "guard's non-None branch has stopped firing"
                     % (row.row_id, row.guard, cmd)
                 )
-
-
-def test_topic_branch_create_row_stays_silent(tmp_path):
-    """The silent side of the `block-topic-branch` re-pin: a topic-branch
-    create returns None (900eac166a), so the row above cannot be a speaker."""
-    cmd = "git checkout -b topic/shape-probe"
-    session_id = "confinement-deny-band-shape-topic-%s" % uuid.uuid4().hex
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("CLAUDE_CODE_SESSION_ID", session_id)
-        chain = dispatch._build_guard_chain(
-            cmd=cmd,
-            session_id=session_id,
-            cwd=str(tmp_path),
-            payload={
-                "tool_name": "Bash",
-                "tool_input": {"command": cmd},
-                "session_id": session_id,
-                "cwd": str(tmp_path),
-            },
-            policy_file=None,
-            host_is_windows=False,
-        )
-        entry = next(e for e in chain if e.name == "block-topic-branch")
-        assert entry.fn() is None
 
 
 def test_gate_catches_a_synthetic_confinement_deny_violation():

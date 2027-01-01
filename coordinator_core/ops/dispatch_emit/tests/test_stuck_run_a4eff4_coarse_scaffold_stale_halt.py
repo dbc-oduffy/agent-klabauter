@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
 PATH = "tests/big.py"
@@ -34,7 +35,7 @@ def repo(tmp_path, monkeypatch):
     (root / "tests").mkdir(parents=True)
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
                               **no_console_creationflags()).stdout.decode().strip()
 
     git("init", "-q")
@@ -210,7 +211,7 @@ def test_an_unfilled_scaffold_is_no_verdict_and_never_a_finding(tmp_path):
     from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
 
     (tmp_path / "s.md").write_text(_SCAFFOLD, encoding="utf-8")
-    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == ([], [])
+    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == []
     assert tcr.review_owed_findings(tmp_path, _inline("s.md")) is None
 
 
@@ -218,7 +219,7 @@ def test_a_filled_findings_section_still_owes(tmp_path):
     from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
 
     (tmp_path / "s.md").write_text(_SCAFFOLD.replace("-->", "-->\n- [high] the cap is unchecked"), encoding="utf-8")
-    assert tcr._unverifiable_standing(tmp_path, _inline("s.md"))[0] == ["s.md:no-ledger-rows"]
+    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == ["s.md:no-ledger-rows"]
 
 
 def test_a_later_halt_reason_replaces_a_stale_one_and_keeps_the_earlier_in_history(tmp_path):
@@ -273,7 +274,7 @@ def test_pre_stage_lines_a_same_session_run_recorded_are_explained(repo):
 @pytest.mark.spawns_process
 @pytest.mark.parametrize("peer_em, accepted", [("EM1", True), ("EM2", False)])
 def test_pre_stage_bytes_a_sibling_ask_of_the_same_em_withheld_are_explained(repo, peer_em, accepted):
-    """example-retrieval-repo b505b8 over 804267, 2026-12-17: sibling asks, distinct driver sessions, the older run released."""
+    """project-rag b505b8 over 804267, 2026-12-17: sibling asks, distinct driver sessions, the older run released."""
     root, git = repo
     pre = _body("own", extra="x = 1")
     tree = pre + b"y = 2\n"

@@ -215,6 +215,21 @@ def test_member_result_helper_returns_each_members_own_line_or_null():
     assert out.stdout.strip() == '["DONE: ok","PARTIAL: half",null,null]'
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+def test_a_gate_line_reaches_the_partial_member_it_names_and_no_other():
+    from coordinator_core.ops.dispatch_emit import gate_owed
+
+    line = gate_owed.report_line(gate_owed.KIND_GUARD_DENIED, "pnpm run typecheck (guard-heavy-command-admission): no")
+    reply = f"done\nC1: {line}\n**C6**: {line}\nC1: PARTIAL types\nC3: PARTIAL half missing\nC6: DONE all\nC10: PARTIAL x"
+    c1, c3, c6, c10 = _member_results(json.dumps(reply), ["C1", "C3", "C6", "C10"])
+    assert c1 == f"PARTIAL: types\n{line}"
+    assert gate_owed.match(c1, gate_owed.KIND_GUARD_DENIED)
+    assert (c3, c6, c10) == ("PARTIAL: half missing", "DONE: all", "PARTIAL: x")
+    shared = _member_results(json.dumps(f"{line}\nC1: PARTIAL a\nC3: PARTIAL b"), ["C1", "C3"])
+    assert shared == ["PARTIAL: a", "PARTIAL: b"]
+    assert "`<ID>: gate-blocker:" in f.GROUP_HEADER_TAIL
+
+
 def _member_results(reply_js: str, ids: list[str]) -> list:
     probe = (
         f.GROUP_MEMBER_RESULT_JS

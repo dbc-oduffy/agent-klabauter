@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_RECORD
 
@@ -15,7 +16,7 @@ CRLF = b"x = 1\r\ny = 2\r\n"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
@@ -37,8 +38,7 @@ def test_crlf_run_write_without_text_attribute_is_measured_to_gits_blob(repo):
     (repo / "self_match.py").write_bytes(CRLF)
     (repo / "other.py").write_bytes(CRLF)
     (repo / "plain.txt").write_bytes(b"plain\n")
-    with pytest.raises(commit.FilterUnsupported):
-        commit._checkin_bytes(repo, "self_match.py", CRLF)
+    assert commit._checkin_bytes(repo, "self_match.py", CRLF) == CRLF
     out = mr.measured_rev("run-crlf", ["self_match.py", "other.py", "plain.txt"], repo_root=repo)
     for rel in ("self_match.py", "other.py", "plain.txt"):
         assert out["blobs"][rel] == _git(repo, "hash-object", "--", rel)

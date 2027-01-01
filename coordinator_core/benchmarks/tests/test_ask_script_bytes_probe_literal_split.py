@@ -9,7 +9,7 @@ import pytest
 
 from coordinator_core.benchmarks import ask_script_bytes_probe as probe
 
-# The script quotes the throwaway home path once (example-retrieval-repo degraded line); two quarantines differ by that length.
+# The script quotes the throwaway home path once (project-rag degraded line); two quarantines differ by that length.
 _HOME_PATH_SLACK = 400
 
 

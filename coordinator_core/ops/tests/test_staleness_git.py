@@ -13,6 +13,7 @@ from coordinator_core.ops.staleness_git import (
     git_root,
     verdict_from_range,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -22,7 +23,7 @@ pytestmark = [
 
 
 def _run(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,
@@ -59,7 +60,7 @@ def _commit(repo: Path, message: str, files: dict[str, str], *, when: str | None
         env = dict(os.environ)
         env["GIT_AUTHOR_DATE"] = when
         env["GIT_COMMITTER_DATE"] = when
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(repo),
         capture_output=True,

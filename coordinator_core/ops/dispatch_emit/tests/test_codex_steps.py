@@ -21,7 +21,8 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _LIVE_RECORDS = run_token.live_records
 REFIRE = "warp-2026-12-21-made-up-refire-20261221T010000-0e0dbb"
 PEER = "ask-20261221T000000-9723ea"
-WAIT, MAIN, TEST_WAIT, TEST_CLIENT = FILES = ("pkg/wait.py", "pkg/main.py", "pkg/test_wait.py", "pkg/test_client.py")
+FILES = ("pkg/wait.py", "pkg/main.py", "pkg/test_wait.py", "pkg/test_client.py")
+WAIT, MAIN, TEST_WAIT, TEST_CLIENT = FILES
 
 
 def _base(rel: str) -> str:

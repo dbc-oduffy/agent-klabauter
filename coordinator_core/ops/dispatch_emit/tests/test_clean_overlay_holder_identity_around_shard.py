@@ -84,7 +84,7 @@ def test_holder_removed_after_seeds_before_shard_spawn_never_runs_the_shard(tmp_
 
     def seeds_then_lose(argv, dest, env):
         done = real(argv, dest, env)
-        shutil.rmtree(seen["holders"][0])
+        shutil.rmtree(seen["holders"][-1])
         return done
 
     _spy_launch(monkeypatch, seen, after=seeds_then_lose)
@@ -94,7 +94,7 @@ def test_holder_removed_after_seeds_before_shard_spawn_never_runs_the_shard(tmp_
     holder = seen["holders"][0]
     assert out.verdict != "green", out
     assert "infrastructure" in out.detail and f"claim parent missing: {holder}" in out.detail, out.detail
-    assert len(seen["launched"]) == 1, seen["launched"]
+    assert len(seen["launched"]) == 2 and seen["launched"][0][-1] == seen["launched"][1][-1], seen["launched"]
     assert holder.parent.is_dir() and not holder.exists()
     _assert_identity_rows(root, holder)
 
@@ -184,6 +184,7 @@ def test_shard_session_scratch_never_removes_or_recreates_attempt_dir(tmp_path):
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(root),
              "--basetemp", str(basetemp), "t/test_session_tmp.py"],
             cwd=root, env=env, capture_output=True, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert child.returncode == 0, child.stdout + child.stderr
         assert holder.stat().st_ino == before_ino

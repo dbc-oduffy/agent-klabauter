@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import residue_classes as rc
+from coordinator_core.testing import git_setup
 from coordinator_core.git.tests.test_residue_classes import _dirty
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -13,7 +14,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, **no_console_creationflags()
     )
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
 from coordinator_core.git import pack_deletion_pause
 from coordinator_core.git import store_hygiene as sh
 
@@ -441,7 +442,7 @@ def test_light_daily_under_the_pause_reaps_an_aged_midx_lock_and_the_midx_write_
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(tmp_path), *args], capture_output=True, text=True, **no_console_creationflags()
         )
 

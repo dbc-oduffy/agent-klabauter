@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops import reverify_base_measure as rbm
 from coordinator_core.ops.review_reverify import _read_base_export
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -17,10 +18,39 @@ RED_AT_BASE = "tests/test_a.py::test_red_at_base"
 GREEN = "tests/test_b.py::test_green"
 ABSENT = "tests/test_c.py::test_added_later"
 
+#: Stands in for `rbm._LAUNCH`: baseline_export builds no second tree, so a test that needs a measured base
+#: exports the commit itself and runs the runner argv there, then prints the result line baseline_export prints.
+EXPORT_LAUNCH = (
+    "import io, json, subprocess, sys, tarfile, tempfile\n"
+    "argv = sys.argv[2:]\n"
+    "sha = argv[argv.index('--sha') + 1]\n"
+    "runner = argv[argv.index('--') + 1:]\n"
+    "def emit(export, code=None):\n"
+    "    print(json.dumps({'baseline_export': {'sha': sha, 'export': export, 'runner_exit': code, 'removed': True}}))\n"
+    "    sys.exit(0 if export == 'ok' else 3)\n"
+    "full = subprocess.run(['git', 'rev-parse', '--verify', '--end-of-options', sha + '^{commit}'], capture_output=True, text=True)\n"
+    "if full.returncode:\n"
+    "    emit('failed')\n"
+    "tar = subprocess.run(['git', 'archive', '--format=tar', full.stdout.strip()], capture_output=True)\n"
+    "if tar.returncode:\n"
+    "    emit('failed')\n"
+    "with tempfile.TemporaryDirectory() as tree:\n"
+    "    tarfile.open(fileobj=io.BytesIO(tar.stdout)).extractall(tree)\n"
+    "    ran = subprocess.run(runner, cwd=tree, capture_output=True, text=True, errors='replace')\n"
+    "sys.stdout.write(ran.stdout)\n"
+    "sys.stderr.write(ran.stderr)\n"
+    "emit('ok', ran.returncode)\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _exporting_launch(monkeypatch):
+    monkeypatch.setattr(rbm, "_LAUNCH", EXPORT_LAUNCH)
+
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                         capture_output=True, text=True, check=True)
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()
 
 

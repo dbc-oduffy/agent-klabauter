@@ -30,7 +30,6 @@ from coordinator_core.bash_guards.tests.guard_message_corpus import (
     GUARD_NAMES,
     PLATFORM_CONDITIONED_ROWS,
     WRITE_GUARD_ROWS,
-    _FLIPPED_TO_ADVISORY_REWRITE,
     _LIVE_CHAIN_FOR_SANITY,
     _WG_IMPORT_FAILED,
     _WG_NAMES,
@@ -38,10 +37,10 @@ from coordinator_core.bash_guards.tests.guard_message_corpus import (
 
 
 def test_confinement_guards_bank_subset_of_confinement_rows():
-    """Every `CONFINEMENT_GUARDS` name (minus the two live band-flips)
+    """Every `CONFINEMENT_GUARDS` name
     must appear in `CONFINEMENT_ROWS` at least once -- was
     `guard_message_corpus.py`'s first module-level bare assert (~767)."""
-    missing = {name for name, _ in CONFINEMENT_GUARDS} - _FLIPPED_TO_ADVISORY_REWRITE - {
+    missing = {name for name, _ in CONFINEMENT_GUARDS} - {
         row.guard for row in CONFINEMENT_ROWS
     }
     assert not missing, (
@@ -50,10 +49,10 @@ def test_confinement_guards_bank_subset_of_confinement_rows():
 
 
 def test_guard_names_bank_subset_of_confinement_rows():
-    """Every `GUARD_NAMES` entry (minus the two live band-flips) must
+    """Every `GUARD_NAMES` entry must
     appear in `CONFINEMENT_ROWS` at least once -- was
     `guard_message_corpus.py`'s second module-level bare assert (~770)."""
-    missing = set(GUARD_NAMES) - _FLIPPED_TO_ADVISORY_REWRITE - {
+    missing = set(GUARD_NAMES) - {
         row.guard for row in CONFINEMENT_ROWS
     }
     assert not missing, "GUARD_NAMES entry(ies) with no CONFINEMENT_ROWS corpus row: %s" % sorted(

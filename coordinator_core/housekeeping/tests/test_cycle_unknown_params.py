@@ -8,7 +8,7 @@ from coordinator_core.housekeeping import cycle
 from coordinator_core.ops import handoff_archive_transition
 
 
-@pytest.mark.parametrize("extra", [{"dry_run": True}, {"dry_run": False}, {"mode": "chain"}])
+@pytest.mark.parametrize("extra", [{"dry_run": True}, {"dry_run": False}, {"mode": "chain"}, {"__probe": 1}])
 def test_unknown_param_is_refused_before_anything_runs(tmp_path, monkeypatch, extra):
     def _never(*args, **kwargs):
         raise AssertionError("a leg was reached")

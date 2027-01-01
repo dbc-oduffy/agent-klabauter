@@ -23,6 +23,15 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_met_by_resume_ski
 from coordinator_core.ops.review_mint.execute_review import NO_SLICES_HALT
 from coordinator_core.win_portability import no_console_creationflags
 
+
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The composed script is asserted as formatted text, so the overflow minifier and the runner cap are lifted."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _node = pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")

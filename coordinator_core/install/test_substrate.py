@@ -156,7 +156,7 @@ def test_resolve_baked_python_bin_surfaces_resolution_error(monkeypatch, capsys)
 # --- _resolve_baked_python_bin -- console-vs-windowless bake safety ---------
 #
 # Regression coverage for the pythonw.exe-baked-as-general-shim defect
-# (cross-repo/inbox/2026-07-28-example-retrieval-repo-ue-addon-em-install-substrate-
+# (cross-repo/inbox/2026-07-28-project-rag-ue-addon-em-install-substrate-
 # persistent-path-write-and-pythonw-shim.md § 2): pythonw.exe is
 # /SUBSYSTEM:WINDOWS -- a general-purpose python3.cmd shim baked with it gave
 # a caller with a live stdin pipe a null std handle, observed as a silent
@@ -1084,10 +1084,44 @@ def test_engine_site_absent_dir_skips_provider_import(monkeypatch, tmp_path):
 
     monkeypatch.setattr("coordinator_core._settings_home.settings_home", lambda: tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.delitem(sys.modules, "coordinator_core.install.engine_interpreter")
+    monkeypatch.delitem(sys.modules, "coordinator_core.install.engine_interpreter", raising=False)
     ipc._prepend_engine_site()
     assert "coordinator_core.install.engine_interpreter" not in sys.modules
     assert str(tmp_path / ipc._ENGINE_SITE_DIR_NAME) not in sys.path
+
+
+def test_engine_site_check_knows_every_settings_home(monkeypatch, tmp_path):
+    import coordinator_core
+    from coordinator_core import _settings_home
+
+    assert set(coordinator_core._SETTINGS_DIR_NAMES) == {
+        _settings_home.SETTINGS_DIR_NAME, _settings_home.LEGACY_SETTINGS_DIR_NAME,
+    }
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    for n, name in enumerate(coordinator_core._SETTINGS_DIR_NAMES):
+        for var in ("CLAUDE_HOME", "HOME"):
+            base = tmp_path / f"{var}-{n}"
+            monkeypatch.delenv("CLAUDE_HOME", raising=False)
+            monkeypatch.setenv(var, str(base))
+            if var == "HOME":
+                monkeypatch.setenv("USERPROFILE", str(base))
+            assert coordinator_core._no_engine_site_anywhere()
+            (base / name / "engine-site").mkdir(parents=True)
+            assert not coordinator_core._no_engine_site_anywhere()
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "empty"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "own"))
+    assert coordinator_core._no_engine_site_anywhere()
+    (tmp_path / "own" / "engine-site").mkdir(parents=True)
+    assert not coordinator_core._no_engine_site_anywhere()
+
+
+def test_a_process_with_no_engine_site_never_loads_the_settings_home(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "COORDINATOR_SETTINGS_HOME"}
+    env.update(CLAUDE_HOME=str(tmp_path), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    code = "import sys, coordinator_core; sys.exit('coordinator_core._settings_home' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=60).returncode == 0
+    (tmp_path / ".agent-coordinator-settings" / "engine-site").mkdir(parents=True)
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=60).returncode == 1
 
 
 def test_engine_site_gate_name_matches_provider():
@@ -1258,7 +1292,7 @@ def test_ipc_import_stamps_the_engine_site_without_loading_the_provisioning_half
     import os
 
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120, check=True)
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     seen = json.loads(out.stdout.strip().splitlines()[-1])
     assert seen["site_last"] == str(site)
     assert seen["loaded"] == []

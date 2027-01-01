@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet.memo_reconcile_outbox import _memo_reconcile_outbox
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet.memo_send import _memo_send
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -40,7 +41,7 @@ _OUTBOX = ("state", "memo-outbox")
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check,
         **no_console_creationflags(),
     )
@@ -89,7 +90,7 @@ def _make_claude_home(tmp_path: Path, receiver_repos: dict[str, Path]) -> Path:
     return claude_home
 
 
-def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-repo-em") -> Path:
+def _write_draft(sender_repo: Path, topic: str, *, to: str = "project-rag-em") -> Path:
     outbox = sender_repo / "state" / "memo-outbox"
     outbox.mkdir(parents=True, exist_ok=True)
     draft_path = outbox / f"{topic}.md"
@@ -160,7 +161,7 @@ def _write_memo(root: Path, name: str, status: str) -> Path:
     outbox.mkdir(parents=True, exist_ok=True)
     path = outbox / name
     path.write_text(
-        f'---\ntitle: "t"\nto: "example-retrieval-repo-em"\nstatus: {status}\n---\n\nbody\n',
+        f'---\ntitle: "t"\nto: "project-rag-em"\nstatus: {status}\n---\n\nbody\n',
         encoding="utf-8",
     )
     return path

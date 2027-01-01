@@ -278,7 +278,7 @@ def test_action_table_tokens_are_exact_match_not_case_folded(tmp_path):
 
 
 def test_action_table_legacy_row_joins_on_basename_across_month_foldering(tmp_path):
-    # Regression: cross-repo memo 2026-08-06-example-retrieval-repo-em-distill-fate-coverage-
+    # Regression: cross-repo memo 2026-08-06-project-rag-em-distill-fate-coverage-
     # and-legacy-log-reader.md, ask 2. A legacy action-table row's path predates a
     # later month-foldering rewrite (archive/specs/foo-plan.md logged, but the file
     # now lives at archive/specs/2026-07/foo-plan.md) — a path join silently fails

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import multiprocessing
 import os
 
 import threading
@@ -24,7 +25,10 @@ def test_sequential_calls_on_a_real_pool_start_one_worker(monkeypatch):
     ctx = server._ServerContext.__new__(server._ServerContext)
     ctx._dispatch_pool_lock = threading.Lock()
     ctx._pool_outstanding = server.InFlightCounter()
-    pool = concurrent.futures.ProcessPoolExecutor(max_workers=server.DISPATCH_PROCESS_POOL_SIZE)
+    pool = concurrent.futures.ProcessPoolExecutor(
+        max_workers=server.DISPATCH_PROCESS_POOL_SIZE,
+        mp_context=multiprocessing.get_context(server._POOL_START_METHOD),  # trap: a `fork` pool starts every worker at once
+    )
     monkeypatch.setattr(ctx, "_ensure_dispatch_pool", lambda: pool, raising=False)
     try:
         pids = {

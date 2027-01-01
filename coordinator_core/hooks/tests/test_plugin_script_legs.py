@@ -1,4 +1,4 @@
-"""The six plugin script legs: applicability, pass-through of the script's answer, misses, the direct
+"""The seven plugin script legs: applicability, pass-through of the script's answer, misses, the direct
 start of a guard its host does not answer, real denials through a host, and one forward when the leg
 and the plugin's own route script run at once."""
 
@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from coordinator_core import request_cwd
 from coordinator_core.ask_spool.record import pid_create_time
 from coordinator_core.hooks import _preuse_phases
 from coordinator_core.hooks import event_dispatch
@@ -55,6 +56,8 @@ CASES = {
         _file("PreToolUse", "Write", "a.txt"), _file("PreToolUse", "Read", "a.txt")),
     "hooks.plugin_leg_pretooluse_config_abs_path_guard": (
         _file("PreToolUse", "Edit", "a\\b.TOML"), _file("PreToolUse", "Edit", "a.txt")),
+    "hooks.plugin_leg_guard_python_syntax_on_write": (
+        _file("PreToolUse", "Write", "coordinator/hooks/a.py"), _file("PreToolUse", "Write", "tools/a.py")),
     "hooks.plugin_leg_postuse_sendmessage_unimatrix_route": (_SEND, _bash("ls")),
     "hooks.plugin_leg_postuse_split_readme_autosync": (
         _file("PostToolUse", "Write", "d/a.md"), _file("PostToolUse", "Write", "d/a.py")),
@@ -77,7 +80,7 @@ def _with_fields(fn):
 
 @pytest.fixture
 def hosted(tmp_path, monkeypatch):
-    """A plugin root holding all six scripts, and a `submit` that answers `answer`."""
+    """A plugin root holding all seven scripts, and a `submit` that answers `answer`."""
     scripts = tmp_path / "plugin" / "hooks" / "scripts"
     scripts.mkdir(parents=True)
     for leg, _, _ in legs.SCRIPT_LEGS.values():
@@ -122,6 +125,18 @@ def test_an_admitted_payload_returns_the_scripts_object_unchanged(hosted, op):
     assert args[7] == timeout
     abandon = timeout if lane == "effect" and "route" in leg else None
     assert kwargs == {"lane": lane, "no_direct": True, "abandon": abandon}
+
+
+@pytest.mark.parametrize("sent, folder", [({}, ""), ({"cwd": ""}, ""), ({"cwd": "sub"}, "sub")])
+@pytest.mark.parametrize("op", CASES)
+def test_a_script_runs_in_the_folder_bound_to_the_call(hosted, tmp_path, monkeypatch, op, sent, folder):
+    server = tmp_path / "server"
+    server.mkdir()
+    monkeypatch.chdir(server)
+    event = {k: v for k, v in CASES[op][0].items() if k != "cwd"}
+    with request_cwd.bind(str(tmp_path / "caller")):
+        legs.run_script_leg(op, {**event, **sent, "plugin_root": hosted["root"]})
+    assert Path(hosted["calls"][0][0][6]) == tmp_path / "caller" / folder
 
 
 @pytest.mark.parametrize("op", CASES)
@@ -350,6 +365,37 @@ def test_a_real_guard_denies_through_a_host(real_guards, op):
         if fields.get(field) == "done":
             return
         assert time.monotonic() < end, fields
+
+
+@pytest.mark.spawns_process
+def test_the_real_syntax_script_advises_through_a_host_and_never_refuses(real_guards, tmp_path, monkeypatch):
+    root, work = real_guards
+    # external-constraint: the script imports a helper from a stamped engine root and is silent without one.
+    package = tmp_path / "engine" / "coordinator_core"
+    package.mkdir(parents=True)
+    (package / "_engine_stamp").write_text("sha:0\n", encoding="utf-8")
+    real = Path(legs.__file__).resolve().parents[1]
+    (package / "__init__.py").write_text(f"__path__.append({str(real)!r})\n", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(package.parent))
+    op = "hooks.plugin_leg_guard_python_syntax_on_write"
+
+    def write(content: str) -> dict:
+        return {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": str(work),
+                "tool_input": {"file_path": str(work / "coordinator" / "x.py"), "content": content},
+                "env": {"CLAUDE_PLUGIN_ROOT": str(root)}}
+
+    end = time.monotonic() + 60
+    while True:
+        out, fields = _with_fields(lambda: legs._python_syntax(write("def f(:\n")))
+        if fields.get("script_leg_guard_python_syntax_on_write") == "done":
+            break
+        assert out == {} and time.monotonic() < end, (out, fields)
+    said = out.get("hookSpecificOutput")
+    assert said, (out, fields)
+    assert said["permissionDecision"] == "allow"
+    assert "unparseable at line 1" in said["additionalContext"]
+    assert "cannot land" not in said["additionalContext"]
+    assert legs._python_syntax(write("def f():\n    return 1\n")) == {}
 
 
 @pytest.mark.spawns_process

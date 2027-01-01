@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.daily_branch import read_configured_day_branch
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.day_branch_assert import (
     COMPLIANT,
     NOT_A_REPO,
@@ -19,7 +20,7 @@ pytestmark = pytest.mark.spawns_process
 
 
 def _run(argv) -> None:
-    subprocess.run(argv, check=True, **no_console_creationflags())
+    git_setup.run(argv, check=True, **no_console_creationflags())
 
 
 def _init_repo(tmp_path, branch: str):

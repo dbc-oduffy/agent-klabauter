@@ -270,10 +270,8 @@ def test_install_removes_shadowing_ps1_sibling(tmp_path: Path) -> None:
 
     # Ownership moved 2026-08-22: `install_door()` is the WINDOWS-only
     # path, so claiming the bare name from inside it was dead code on
-    # POSIX. `scripts/setup.py :: install_warm_door` now calls
-    # `claim_bare_name` once, after either branch lands a real door.
-    # This test covers the helper; the real-path coverage lives in
-    # scripts/test_setup.py :: test_install_warm_door_posix_branch_claims_the_bare_name.
+    # POSIX. A caller claims it with `claim_bare_name`, after either
+    # branch lands a real door. This test covers `install_door`.
     door_install.install_door(bin_dst, engine_root)
     assert shadow.exists(), (
         "install_door must NOT claim the bare name itself -- it is unreachable "
@@ -1138,7 +1136,7 @@ def test_posix_install_door_rebuilds_only_on_real_stamp_drift(tmp_path, monkeypa
         door_install, "verify_installed_provenance", lambda _b: door_install.ProvenanceVerdict("ok", "fine"))
     calls: list[Path] = []
 
-    def fake_build(_root, output):
+    def fake_build(_root, output, python_bin=None):
         calls.append(output)
         return type("R", (), {"built": True, "advisory": ""})()
 

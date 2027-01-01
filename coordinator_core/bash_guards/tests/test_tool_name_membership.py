@@ -89,7 +89,7 @@ def test_discovery_found_a_plausible_number_of_guard_modules():
     assert len(guard_modules) >= 20, guard_modules
     names = {p.name for p in guard_modules}
     assert "block_stash_destruction.py" in names
-    assert "guard_grep_via_bash.py" in names
+    assert "block_worktree_creation.py" in names
 
     literal_sweep_modules = _all_module_paths_for_literal_sweep()
     assert len(literal_sweep_modules) >= 30, literal_sweep_modules

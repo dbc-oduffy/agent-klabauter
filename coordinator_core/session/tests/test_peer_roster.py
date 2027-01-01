@@ -573,22 +573,22 @@ class TestDiscoveryJoin:
     def test_muse_joined_by_face_target(self, monkeypatch, home) -> None:
         snap = {
             MUSE_SID: _binding("muse", "muse-display"),
-            "peer-muse-83057": _face("example-retrieval-repo-muse-mac-mini-loc-3", "muse", target=MUSE_SID),
+            "peer-muse-83057": _face("project-rag-muse-mac-mini-loc-3", "muse", target=MUSE_SID),
         }
         rows = _discover(monkeypatch, snap)
         assert set(rows) == {MUSE_SID}
         row = rows[MUSE_SID]
         assert (row.address, row.name, row.ref, row.kind) == (
-            "example-retrieval-repo-muse-mac-mini-loc-3", "example-retrieval-repo-muse-mac-mini-loc-3", None, "muse")
+            "project-rag-muse-mac-mini-loc-3", "project-rag-muse-mac-mini-loc-3", None, "muse")
         assert (row.send_via, row.messaging_available) == ("unimatrix-send", True)
 
     def test_muse_joined_by_name_when_face_has_no_target(self, monkeypatch, home) -> None:
         snap = {
-            MUSE_SID: _binding("muse", "example-retrieval-repo-muse-mac-mini-loc-3"),
-            "peer-a": _face("example-retrieval-repo-muse-mac-mini-loc-3", "muse"),
+            MUSE_SID: _binding("muse", "project-rag-muse-mac-mini-loc-3"),
+            "peer-a": _face("project-rag-muse-mac-mini-loc-3", "muse"),
         }
         row = _discover(monkeypatch, snap)[MUSE_SID]
-        assert row.address == "example-retrieval-repo-muse-mac-mini-loc-3"
+        assert row.address == "project-rag-muse-mac-mini-loc-3"
 
     def test_name_match_needs_the_same_vendor(self, monkeypatch, home) -> None:
         snap = {

@@ -34,7 +34,6 @@ NO_COLD_FORM = {
     "destructive-git-orphan": "resolves the reset target and counts lost commits with git rev-parse / rev-list, which needs the object store",
     "guard-heavy-command-admission": "denies by caller identity and measured host load, which no command text carries",
     "check-test-suite-invocation": "a 470ms process-time check on the sentinel, over the 200ms cold budget",
-    "deploy-dirty-tree": "judges the deploy source's dirt with git status, which needs a spawn",
     "stale-write": "compares the target against the session's recorded read hash, a per-session store the cold chain never loads",
 }
 #: Table guards whose cold form errs open on a shape that needs a process: guard -> the shape. Reported, never dropped.
@@ -44,21 +43,32 @@ COLD_PARTIAL = {
 }
 
 _SHELL_TOOLS = frozenset({"Bash", "PowerShell", "exec_command", "shell"})
-_RM_WORDS = frozenset({"rm", "remove-item", "ri", "rd", "del", "erase"})
+_RM_WORDS = frozenset({"rm", "remove-item", "ri", "rd", "rmdir", "del", "erase"})
 _FILL_WORDS = frozenset({
     "cp", "rsync", "dd", "truncate", "tar", "zip", "copy-item", "copy", "cpi", "robocopy", "xcopy", "fsutil",
 })
 _SYMLINK_WRITE_WORDS = frozenset({"cp", "install", "ditto", "tee", "ln", "rsync"})
 _SCAN_WORDS = frozenset({"find", "rg", "grep", "egrep", "fgrep", "fd", "fdfind", "du"})
 _PYTEST_WORDS = frozenset({"pytest", "py.test"})
+_GREP_WORDS = frozenset({"grep", "egrep", "fgrep", "ggrep", "rg", "ripgrep", "claude"})
 _REVERT_VERBS = frozenset({"checkout", "restore", "reset", "stash", "switch"})
 _EDITOR_MARKS = ("unrealeditor", "ue5editor", "shadercompileworker", "livecodingconsole", "unrealtraceserver")
 _SCRIPT_MARKS = (".sh", ".bash", ".ps1", ".py", ".cmd", ".bat")
-_DETACH_MARKS = ("nohup", "setsid", "disown", "start-process", "saps")
+_DETACH_MARKS = ("nohup", "setsid", "disown", "start-process", "saps", "start", "sajb", "-asjob")
 # A lone `&` backgrounds; `&&`, `2>&1` and `&>` do not.
 _LONE_AMP = re.compile(r"(?<![&>])&(?![&>])")
 _KILL_MARKS = ("kill", "stop-process", "spps", "fuser", ".sh", ".bash", ".ps1", ".py")
 _PATCH_MARKERS = ("*** Add File:", "*** Move to:")
+# invariant: a superset of the drive-root shell guard's sinks (_write_bump_sink_shapes heads, redirects, out flags and
+# temp-variable assignments), so a main session's command that could create a path is never screened out.
+_CREATE_WORDS = frozenset({
+    "mkdir", "md", "ni", "new-item", "tee", "cp", "mv", "install", "sed", "rsync", "tar",
+    "set-content", "add-content", "copy-item", "move-item", "out-file", "tee-object",
+})
+_CREATE_MARKS = (
+    ">", " -o", "\t-o", "\n-o", "--out", "--basetemp",
+    "tmp=", "tmpdir=", "temp=", "temproot=", "env:tmp", "env:temp", "env:pytest_debug", "setenvironmentvariable",
+)
 # The command shapes that may write a file; the host shim records an unanswered engine only for these.
 _SHELL_WRITE_MARKS = (">", "tee", "<<", "-c", "sed", "cp", "mv", " -e", " -E", " -C", " -s", " - ", "--eval")
 
@@ -129,11 +139,11 @@ def _spawn_free(module: Any) -> Generator[None, None, None]:
 def _run_guard(module_name: str, call: Callable[[Any], Any]) -> Any:
     """`call(module)` under the spawn-free swap; a spawn attempt surfaces as a RuntimeError (the chain skips the guard)."""
     module = importlib.import_module(module_name)
-    try:
-        with _spawn_free(module):
+    with _spawn_free(module), step_trace.judging():
+        try:
             return call(module)
-    except _ColdSpawn as exc:
-        raise RuntimeError(str(exc)) from None
+        except _ColdSpawn as exc:
+            raise RuntimeError(str(exc)) from None
 
 
 def _check_in(name: str) -> Callable[[Dict[str, Any], str], Any]:
@@ -143,10 +153,32 @@ def _check_in(name: str) -> Callable[[Dict[str, Any], str], Any]:
 
 
 def _invoke_rm(payload: Dict[str, Any], command: str) -> Any:
-    # The spawn-free `.git` walk classifier the launcher-timeout backstop also uses; the full guard spawns git.
+    from coordinator_core import protected_rm_target
     from coordinator_core.host_hooks import backstop
 
-    return {"decision": "deny", "reason": backstop.RM_DENY_REASON} if backstop._recursive_rm(command, str(payload.get("cwd") or "")) else None
+    # The git walk alone cannot see protected targets outside a repository.
+    with step_trace.judging():
+        reason = protected_rm_target.native_refusal(payload)
+        if reason:
+            return {"decision": "deny", "reason": reason}
+        hit = backstop._recursive_rm(command, str(payload.get("cwd") or ""))
+    return {"decision": "deny", "reason": backstop.RM_DENY_REASON} if hit else None
+
+
+def _invoke_stash(payload, command):
+    check = _check_in("block-stash-destruction")
+    answer = check(payload, command)
+    if any(c in command for c in "'\"\\`"):
+        try:
+            from coordinator_core.host_hooks.host_commands import stash_questions
+
+            for event in stash_questions(payload, command):
+                extra = check(event, event["tool_input"]["command"])
+                answer = answer or extra
+        except Exception:
+            if not answer:
+                raise
+    return answer
 
 
 def _invoke_git_clean(payload: Dict[str, Any], command: str) -> Any:
@@ -154,10 +186,12 @@ def _invoke_git_clean(payload: Dict[str, Any], command: str) -> Any:
     from coordinator_core.host_hooks import backstop
 
     cwd = str(payload.get("cwd") or "")
-    lost = backstop._git_clean_loses_loadbearing(command, cwd)
-    if lost:
-        return {"decision": "deny", "reason": backstop.CLEAN_LOADBEARING_REASON % (len(lost), ", ".join(lost[:8]))}
-    return {"decision": "deny", "reason": backstop.CLEAN_DENY_REASON} if backstop._git_clean_forced(command, cwd) else None
+    with step_trace.judging():
+        lost = backstop._git_clean_loses_loadbearing(command, cwd)
+        if lost:
+            return {"decision": "deny", "reason": backstop.CLEAN_LOADBEARING_REASON % (len(lost), ", ".join(lost[:8]))}
+        forced = backstop._git_clean_forced(command, cwd)
+    return {"decision": "deny", "reason": backstop.CLEAN_DENY_REASON} if forced else None
 
 
 def _invoke_revert(payload: Dict[str, Any], command: str) -> Any:
@@ -195,7 +229,8 @@ SHELL_GUARDS: Tuple[ShellGuard, ...] = (
     ShellGuard(SUBAGENT_DENY_GUARD, lambda w, t, sub: sub and "git" in w, _check_in(SUBAGENT_DENY_GUARD)),
     ShellGuard("destructive-rm", lambda w, t, sub: bool(w & _RM_WORDS), _invoke_rm),
     ShellGuard("destructive-git-clean", lambda w, t, sub: "git" in w and "clean" in w and _forces(w), _invoke_git_clean),
-    ShellGuard("block-stash-destruction", lambda w, t, sub: "stash" in w, _check_in("block-stash-destruction")),
+    ShellGuard("block-stash-destruction", lambda w, t, sub: "stash" in w or
+               ("`" in t and "stash" in t.replace("`", "")), _invoke_stash),
     ShellGuard("guard-disk-fill", lambda w, t, sub: bool(w & _FILL_WORDS), _check_in("guard-disk-fill")),
     ShellGuard(BRANCH_GUARD, lambda w, t, sub: "git" in w and bool(w & _BRANCH_VERBS), _check_in(BRANCH_GUARD)),
     ShellGuard("block-worktree-creation", lambda w, t, sub: "worktree" in w, _check_in("block-worktree-creation")),
@@ -207,8 +242,11 @@ SHELL_GUARDS: Tuple[ShellGuard, ...] = (
     ShellGuard("block-editor-kill-by-name", lambda w, t, sub: _any_in(t, _EDITOR_MARKS) or _any_in(t, _SCRIPT_MARKS), _check_in("block-editor-kill-by-name")),
     ShellGuard("deny-kill-by-port-or-tree", lambda w, t, sub: _any_in(t, _KILL_MARKS), _check_in("deny-kill-by-port-or-tree")),
     ShellGuard("refuse-unrecordable-detached-spawn", lambda w, t, sub: _any_in(t, _DETACH_MARKS) or bool(_LONE_AMP.search(t)),_check_in("refuse-unrecordable-detached-spawn")),
-    ShellGuard("block-drive-root-new-dir-bash-write", lambda w, t, sub: sub and ("/" in t or "\\" in t), _check_in("block-drive-root-new-dir-bash-write")),
-    ShellGuard("block-symlink-escape-bash-write", lambda w, t, sub: bool(w & _SYMLINK_WRITE_WORDS) or ">" in t, _check_in("block-symlink-escape-bash-write")),
+    ShellGuard("block-drive-root-new-dir-bash-write", lambda w, t, sub: ("/" in t or "\\" in t) and (sub or bool(w & _CREATE_WORDS) or _any_in(t, _CREATE_MARKS)), _check_in("block-drive-root-new-dir-bash-write")),
+    ShellGuard("guard-recursive-grep-repo-root", lambda w, t, sub: bool(w & _GREP_WORDS), _check_in("guard-recursive-grep-repo-root")),
+    ShellGuard("guard-self-clone-into-repo", lambda w, t, sub: "git" in w and "clone" in w, _check_in("guard-self-clone-into-repo")),
+    ShellGuard("block-symlink-escape-bash-write",lambda w, t, sub: bool(w & _SYMLINK_WRITE_WORDS) or ">" in t, _check_in("block-symlink-escape-bash-write")),
+    ShellGuard("guard-ue-automation-nullrhi", lambda w, t, sub: "unrealeditor" in t, _check_in("guard-ue-automation-nullrhi")),
 )
 _BY_NAME = {guard.name: guard for guard in SHELL_GUARDS}
 #: The deny-class shell guard ids the cold chain evaluates (the advisory branch guard is not one).
@@ -273,6 +311,7 @@ def _shell(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
             advisory = name in ADVISORY_SHELL_GUARDS
             verdict = None if advisory else _flat_deny(result, name)
         except Exception:  # noqa: BLE001 -- a raising guard is skipped, never a hook failure
+            step_trace.unanswered("partial")
             _trace.append((name, "raised"))
             continue
         completed = True

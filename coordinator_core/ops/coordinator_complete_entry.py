@@ -332,7 +332,7 @@ def _refuse_if_live_foreign_entry_holder(entry_path: str, repo_root: str, closin
     """Refuse a stand-down onto an existing completion entry AUTHORED BY a
     DIFFERENT, LIVE session — defence-in-depth for the same session-shape-
     misdetection incident `plan_status_transition._refuse_if_live_foreign_
-    holder` guards against (cross-repo memo `2026-08-10-example-retrieval-repo-em-wsc-
+    holder` guards against (cross-repo memo `2026-08-10-project-rag-em-wsc-
     misdetection-wrote-to-a-live-peers-plan.md`), but for the completion-
     entry stand-down path rather than the plan stamp: a misdetected session
     shape resolves the SAME `chain_slug` a live peer session already holds

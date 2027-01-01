@@ -13,6 +13,7 @@ import pytest
 
 def _patch(monkeypatch, pending: bool):
     calls = []
+    monkeypatch.setitem(ipc._REGISTRY, "test.drain_probe", lambda params, repo_root=None: {"ok": True})
     monkeypatch.setattr(ipc, "_telemetry_sid", lambda: "sid-1")
     monkeypatch.setattr(deferred_release, "has_pending", lambda s, c: pending)
     monkeypatch.setattr(deferred_release, "drain", lambda s, c: calls.append((s, c)) or [])
@@ -20,7 +21,6 @@ def _patch(monkeypatch, pending: bool):
 
 
 def _dispatch(tmp_path):
-    ipc.register_op("test.drain_probe")(lambda params, repo_root=None: {"ok": True})
     msg = {"jsonrpc": "2.0", "id": 1, "method": "test.drain_probe", "params": {},
            "_origin_worktree": str(tmp_path)}
     return asyncio.run(ipc._dispatch_message_impl(msg))

@@ -40,11 +40,36 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _VITEST_TESTS_RE = re.compile(r"^\s*Tests\s+(.*)$", re.MULTILINE)
 _VITEST_FILES_RE = re.compile(r"^\s*Test Files\s+(.*)$", re.MULTILINE)
 _VITEST_FAIL_RE = re.compile(r"^\s*FAIL\s+(\S.*?)\s*$", re.MULTILINE)
+# external-constraint: vitest names a file that did not load `<file> [ <file> ]`.
+_VITEST_UNLOADED_RE = re.compile(r"^(?:.* )?(\S.*) \[ \1 \]$")
 _JEST_TESTS_RE = re.compile(r"^\s*Tests:\s+(.*)$", re.MULTILINE)
 _JEST_SUITES_RE = re.compile(r"^\s*Test Suites:\s+(.*)$", re.MULTILINE)
 _JEST_FILE_RE = re.compile(r"^\s*FAIL\s+(\S.*?)\s*$")
 _JEST_BULLET_RE = re.compile(r"^\s*●\s+(.+?)\s*$")
 _COUNT_RE = {w: re.compile(rf"(\d+)\s+{w}\b") for w in ("passed", "failed")}
+
+
+_RUNNER_ID_RE = re.compile(r"^(?:\|[^|]*\| )?(\S.*?\.[cm]?[jt]sx?)(?: > (.*))?$")
+
+
+def repo_node_id(runner_id: str, prefix: str = "") -> str:
+    """`<prefix><file>::<title>` for a vitest/jest `<file> > <title>` id, `<prefix><file>` for a bare file; an id
+    naming no JS/TS file is returned as it is."""
+    found = _RUNNER_ID_RE.match(runner_id)
+    if not found or "::" in found[1]:
+        return runner_id
+    return f"{prefix}{found[1]}" + (f"::{found[2]}" if found[2] else "")
+
+
+def runner_id_of(node_id: str) -> str:
+    """The `<file> > <title>` id records carried for `<file>::<title>` before `repo_node_id`; any other id as it is."""
+    file, sep, title = node_id.partition("::")
+    return f"{file} > {title}" if sep and is_js_target(file) else node_id
+
+
+def node_file(target: str) -> str:
+    """The file a target names: `target` less a `::<title>` or ` > <title>` part."""
+    return str(target).split("::", 1)[0].split(" > ", 1)[0]
 
 
 def is_js_target(path: str) -> bool:
@@ -351,7 +376,7 @@ def _dedupe(ids: List[str]) -> List[str]:
 def _parse_vitest(text: str) -> Dict[str, Any]:
     tests = _VITEST_TESTS_RE.search(text)
     files = _VITEST_FILES_RE.search(text)
-    failing = _dedupe(_VITEST_FAIL_RE.findall(text))
+    failing = _dedupe([_VITEST_UNLOADED_RE.sub(r"\1", name) for name in _VITEST_FAIL_RE.findall(text)])
     if tests:
         passed, failed = _count(tests.group(1), "passed"), _count(tests.group(1), "failed")
     elif files and _count(files.group(1), "failed"):

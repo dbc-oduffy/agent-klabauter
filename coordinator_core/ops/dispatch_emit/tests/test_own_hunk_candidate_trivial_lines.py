@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from coordinator_core.ops import review_prep
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -55,7 +57,7 @@ def repo(tmp_path, monkeypatch):
     (root / "pkg").mkdir(parents=True)
 
     def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+        return git_setup.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
                               **no_console_creationflags()).stdout.decode().strip()
 
     git("init", "-q")
@@ -100,9 +102,9 @@ def test_thirty_owners_sharing_only_trivial_lines_name_nobody(repo):
     root, _git = repo
     _coincident_owners(repo)
 
-    start = time.perf_counter()
+    start = time.process_time()
     res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras())), declared=True)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
 
     assert res.get("refused") != ohc.COARSE and "peers" not in res
     assert res == {"bytes": _tree(_extras()), "excluded": []}
@@ -182,3 +184,37 @@ def test_a_young_peer_whose_recorded_blob_is_gone_is_still_named(repo):
     res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
 
     assert res["refused"] == ohc.COARSE and res["peers"] == {young: 1}
+    assert res["missing"] == {young: ["1" * 12]}
+    why = review_prep._refusal_why(RUN, res, young, root, PATH)
+    assert f"blob is missing from this repo, so its lines cannot be compared ({young}: {'1' * 12})" in why
+    assert "adds lines the file also adds" not in why
+    assert "dispatch.release_halted_path" in why and "lapses 7 days" in why
+
+
+def _halt(root, name: str, **marker) -> None:
+    (root / RECORD_DIR_ROOT / name / "halted.json").write_text(
+        json.dumps({"run_id": name, "status": "halted", **marker}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("marker", [
+    {"released_paths": {PATH: {"reason": "not mine", "at": "2026-12-20T00:00:00Z"}}},
+    {"status": "superseded"},
+])
+def test_a_young_peer_that_gave_the_path_up_no_longer_claims_it_by_a_missing_blob(repo, marker):
+    root, _git = repo
+    _halt(root, _unreadable_peer(repo, time.strftime("%Y%m%dT%H%M", time.gmtime())), **marker)
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
+
+    assert res.get("refused") != ohc.COARSE and "peers" not in res
+
+
+def test_a_released_peers_readable_lines_still_name_it(repo):
+    root, _git = repo
+    real = _peer(repo, OWNERS, [DISTINCT])
+    _halt(root, real, released_paths={PATH: {"reason": "not mine", "at": "2026-12-20T00:00:00Z"}})
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
+
+    assert res["refused"] == ohc.COARSE and res["peers"] == {real: 1} and "missing" not in res
+    assert "blob is missing" not in review_prep._refusal_why(RUN, res, real, root, PATH)

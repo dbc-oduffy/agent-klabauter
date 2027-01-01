@@ -6,13 +6,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.sync_main import main
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=root,
         capture_output=True,
@@ -25,7 +26,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 def _make_origin_and_clone(tmp_path: Path) -> tuple[Path, Path]:
     origin = tmp_path / "origin.git"
     origin.mkdir()
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, **no_console_passthrough_kwargs())
 
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True, **no_console_passthrough_kwargs())
@@ -64,7 +65,7 @@ def test_unknown_argument_exits_1(capsys):
 
 
 def test_origin_unreachable_skips_silently(tmp_path, capsys, monkeypatch):
-    _git_init = subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_passthrough_kwargs())
+    _git_init = git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_passthrough_kwargs())
     monkeypatch.chdir(tmp_path)
     rc = main([])
     err = capsys.readouterr().err

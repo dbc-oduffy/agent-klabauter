@@ -666,7 +666,7 @@ def _derive_baton_count(raw: str) -> Optional[int]:
     table references, given the record's already-read text, or `None` when
     that cannot be determined from EXISTING record content (2026-08-04 sizing,
     `state/sizings/2026-08-04-mise-run-record-should-carry-baton-count.yaml`;
-    source memo `cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-
+    source memo `cross-repo/inbox/2026-08-04-project-rag-em-brightline-
     partition-mandatory-does-not-halt.md`).
 
     Deliberately NOT a new authored frontmatter field the Phase-1 scout
@@ -776,7 +776,7 @@ def _measure_range(repo_root: Path, range_: str) -> Optional[dict[str, int]]:
     exclusion is not the same predicate as de-weighting a deletion or a
     planning artifact — see `_is_noise_path`'s own module docstring for the
     two-category noise list; nothing here exempts a deletion.
-    `code_loc` (2026-08-20, cross-repo/inbox/2026-08-20-example-retrieval-repo-em-
+    `code_loc` (2026-08-20, cross-repo/inbox/2026-08-20-project-rag-em-
     review-gate-doc-only-em-discretion.md) is `gross_loc`'s PROSE-excluded
     sibling: markdown and YAML rows (`_is_prose_bearing_path`) contribute
     nothing to it, while still counting toward `gross_loc` and toward
@@ -845,7 +845,7 @@ def _unresolved_range_judgment_point(reason: str, evidence: str) -> ReaderResult
     surface's whole purpose — it would hand the EM engine-blessed cover for
     proceeding at a review scale nothing computed, which is worse than the
     prose this chunk replaces. This is the failure
-    `cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-partition-
+    `cross-repo/inbox/2026-08-04-project-rag-em-brightline-partition-
     mandatory-does-not-halt.md` § mechanism 3 reports from the field:
     workstream-complete's own `jp-review-scale` offering
     `proceed-unresolved` as its sole disposition, which routes around the

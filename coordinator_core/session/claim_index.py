@@ -884,6 +884,31 @@ def _read_index_names(file_path: str) -> Optional[Set[str]]:
     return names
 
 
+def agent_sink_ids(base: str, paths: Iterable[str]) -> Optional[Set[str]]:
+    """Ids of the ``.agents/<id>/`` sinks holding any event, released ones included, for any of
+    ``paths``; a superset of the writers. ``None`` when the index cannot answer: absent, not
+    complete, unreadable, or rebuilt during the reads. Never builds the index."""
+    index_dir = touch_record.claim_index_dir(base)
+    complete = os.path.join(index_dir, touch_record.CLAIM_INDEX_COMPLETE)
+
+    def _stamp() -> Optional[str]:
+        return _read_build_token(index_dir) if os.path.isfile(complete) else None
+
+    before = _stamp()
+    if before is None:
+        return None
+    out: Set[str] = set()
+    try:
+        for key in {_normalize_key(path) for path in paths}:
+            for name in _read_index_names(touch_record.claim_index_file(index_dir, "p", key)) or ():
+                parts = name.split("/")
+                if len(parts) == 3 and parts[0] == _AGENTS_SUBDIR:
+                    out.add(parts[1])
+    except (OSError, ValueError):
+        return None
+    return out if _stamp() == before else None
+
+
 def _lookup_from_index(base: str, paths: List[str]) -> "Optional[_LookupResult]":
     """Answer ``paths`` from the per-path sink index, or ``None`` when the index is absent, not
     complete or unreadable (the caller then builds it).

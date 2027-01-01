@@ -46,7 +46,7 @@ Guard coverage in this file:
   - guard_settings_json_write   — drive-letter deny (both `/` and `\\`
     forms), POSIX-home-path deny under `_is_windows()=True`, and the
     `https://` passing-side regression (AC-11's own named case).
-  - block_worktree_sentinel_write / _sentinel_write_guard — sentinel-write
+  - _sentinel_write_guard — sentinel-write
     detection against a Windows-shaped, case-varied absolute path, via the
     `os.path` -> `ntpath` swap.
   - guard_doctrine_surface_edits — `_norm()` and the full `check()` deny
@@ -76,12 +76,10 @@ import os
 import pytest
 
 from coordinator_core.write_guards import (
-    block_worktree_sentinel_write,
     guard_doctrine_surface_edits,
     guard_settings_json_write,
 )
 from coordinator_core.write_guards import _sentinel_write_guard
-from coordinator_core.write_guards import validate_frontmatter_schema_deny as vfs_deny
 from coordinator_core.hooks import _em_write_budget
 
 
@@ -125,7 +123,7 @@ def test_settings_guard_denies_windows_drive_letter_backslash_form(monkeypatch):
     )
     assert result is not None
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "Users" in reason and "me" in reason and "DoE-claude" in reason
+    assert "Users" in reason and "me" in reason and "coordinator-content-repo" in reason
 
 
 def test_settings_guard_denies_posix_home_path_when_simulated_windows(monkeypatch):
@@ -243,21 +241,6 @@ def test_sentinel_write_guard_does_not_match_windows_shaped_near_miss(_windows_o
     )
 
 
-def test_block_worktree_sentinel_write_denies_windows_shaped_target(_windows_os_path):
-    payload = {
-        "tool_name": "Write",
-        "tool_input": {
-            "file_path": "C:\\Users\\me\\project\\.coordinator-override-worktree-guard",
-            "content": "",
-        },
-    }
-    result = block_worktree_sentinel_write.check(payload)
-    assert result is not None
-    out = result["hookSpecificOutput"]
-    assert out["permissionDecision"] == "deny"
-    assert ".coordinator-override-worktree-guard" not in out["permissionDecisionReason"]
-
-
 def test_norm_is_stable_under_windows_path_semantics(_windows_os_path):
     a = guard_doctrine_surface_edits._norm("C:\\Users\\me\\.claude\\CLAUDE.md")
     b = guard_doctrine_surface_edits._norm("C:\\Users\\me\\.claude\\CLAUDE.md")
@@ -266,6 +249,11 @@ def test_norm_is_stable_under_windows_path_semantics(_windows_os_path):
 
 
 def test_doctrine_guard_denies_on_windows_shaped_home_claude_md(_windows_os_path, monkeypatch):
+    # The doctrine guard warns unless its own per-guard key says strict (e775490f0c).
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD-DOCTRINE-SURFACE-EDITS", "strict")
+    from coordinator_core import machine_profile
+
+    machine_profile.reset_cache()
     windows_home_claude_md = guard_doctrine_surface_edits._norm(
         "C:\\Users\\me\\.claude\\CLAUDE.md"
     )
@@ -286,7 +274,7 @@ def test_doctrine_guard_denies_on_windows_shaped_home_claude_md(_windows_os_path
     assert result is not None
     out = result["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
-    assert "CLAUDE.md, AGENTS.md and rules files" in out["permissionDecisionReason"]
+    assert "CLAUDE.md/AGENTS.md/rules: EM write denied" in out["permissionDecisionReason"]
 
 
 def test_doctrine_guard_allows_unrelated_windows_shaped_path(_windows_os_path, monkeypatch):
@@ -307,19 +295,6 @@ def test_doctrine_guard_allows_unrelated_windows_shaped_path(_windows_os_path, m
         },
     }
     assert guard_doctrine_surface_edits.check(payload) is None
-
-
-def test_to_repo_relative_normalizes_mixed_separators():
-    abs_path = "C:\\coordinator-content-repo\\state\\handoffs\\foo.md"
-    repo_root = "C:\\coordinator-content-repo"
-    rel = vfs_deny._to_repo_relative(abs_path, repo_root)
-    assert rel == "state/handoffs/foo.md"
-
-
-def test_to_repo_relative_mismatched_root_returns_none():
-    abs_path = "C:\\coordinator-content-repo\\state\\handoffs\\foo.md"
-    repo_root = "C:\\some-other-repo"
-    assert vfs_deny._to_repo_relative(abs_path, repo_root) is None
 
 
 @pytest.mark.skipif(

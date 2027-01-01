@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from coordinator_core.hooks.example_retrieval_repo_detect import find_example_retrieval_repo_dir
+from coordinator_core.hooks.project_rag_detect import find_project_rag_dir
 from coordinator_core.ops.dispatch_emit.executor_economy import SYMBOL_CONTEXT_MAX_ENTRIES
 from coordinator_core.ops.dispatch_emit.row_excerpts import symbol_spans
 
@@ -43,7 +43,7 @@ class SymbolContext:
 _STORE = "structural_project.sqlite3"
 
 # Role rank orders callers before callees so the cap drops callees first. The store's schema is
-# example-retrieval-repo's; any drift surfaces as sqlite3.Error and degrades to "store-error".
+# project-rag's; any drift surfaces as sqlite3.Error and degrades to "store-error".
 _QUERY = """
 SELECT DISTINCT 0 AS rank, 'caller' AS role, p.name, p.file, p.line, e.name AS of
 FROM symbols e JOIN calls c ON c.callee_id = e.id JOIN symbols p ON p.id = c.caller_id
@@ -122,7 +122,7 @@ def lookup(repo_root, rows, cache: dict | None = None) -> dict[str, SymbolContex
     if repo_root is None:
         return {_row_id(r): SymbolContext((), "no-index") for r in rows}
     root = Path(repo_root)
-    rag_dir = find_example_retrieval_repo_dir(str(root))
+    rag_dir = find_project_rag_dir(str(root))
     store = Path(rag_dir) / _STORE if rag_dir else None
     if store is None or not store.is_file():
         return {_row_id(r): SymbolContext((), "no-index") for r in rows}

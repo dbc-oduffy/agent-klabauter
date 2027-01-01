@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -26,6 +27,7 @@ from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, Commi
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -41,7 +43,7 @@ B_LINE = 115
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()
@@ -92,7 +94,7 @@ def repo(tmp_path, monkeypatch):
     _declare(root, RUN_B, baseline)
     run_token.mint(root, RUN_P, "run-p.mjs", session_id=PEER_SESSION)
     run_token.mint(root, RUN_B, "run.mjs", session_id=SELF)
-    (root / X).write_text(_body(p_edit=True, b_edit=True), encoding="utf-8")
+    journaled_write(root, RUN_B, X, _body(p_edit=True, b_edit=True))
     return root
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.external_workspace.vcs_guard_contract import TOKEN_ENV
+from coordinator_core.testing import git_setup
 from coordinator_core.install import external_workspace_git_guard as installer
 from coordinator_core.ipc import get_op_handler
 
@@ -20,7 +21,7 @@ _IDENT = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 
 
 def _run(args, cwd=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, creationflags=_NO_WINDOW
     )
 

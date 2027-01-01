@@ -9,6 +9,7 @@ import pytest
 
 BIN = Path(__file__).resolve().parents[1]
 SID = "11111111-2222-3333-4444-555555555555"
+FRAME = b'{"message": {"content": "x"}}\n'
 
 
 def load(name, filename):
@@ -22,10 +23,12 @@ def load(name, filename):
 def relay(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     mod = load("unimatrix_relay_named_or_refuses", "unimatrix-relay.py")
+    monkeypatch.setattr(mod, "entries", lambda: iter([]))
     monkeypatch.setattr(mod, "_session_path", lambda *a, **k: (mod._REACHED.update(pid=7, name="far", session=SID), "/tmp/cc-socks/x.sock")[1])
     monkeypatch.setattr(mod, "local_box", lambda: "machine-a")
     monkeypatch.setattr(mod, "local_reply_address", lambda line: line)
     monkeypatch.setattr(mod, "endpoint_kind", lambda platform=None: "socket")
+    monkeypatch.setattr(mod, "entries", lambda: iter([]))  # never read this box's live session registry
     return mod
 
 
@@ -50,7 +53,7 @@ def fake_socket_module(relay, monkeypatch, peer_pid, sent):
 
 def run(relay, monkeypatch, capsys):
     class Stdin:
-        buffer = io.BytesIO(b'{"m":"x"}\n')
+        buffer = io.BytesIO(FRAME)
 
     monkeypatch.setattr(relay.sys, "stdin", Stdin)
     relay.send_batch(7, "d" * 16, "e" * 16, SID)
@@ -71,9 +74,18 @@ def test_an_endpoint_served_by_the_addressed_pid_delivers_with_the_box_named(rel
     sent = []
     fake_socket_module(relay, monkeypatch, 7, sent)
     (reply,) = run(relay, monkeypatch, capsys)
-    assert reply["ok"] is True and reply["reached_box"] == "machine-a" and sent == [b'{"m":"x"}\n']
+    assert reply["ok"] is True and reply["reached_box"] == "machine-a" and sent == [FRAME]
     (row,) = [json.loads(x) for x in relay.receipts_path().read_text(encoding="utf-8").splitlines()]
     assert row["box"] == "machine-a" and row["session"] == SID
+
+
+def test_an_unframed_line_refuses_and_writes_nothing(relay, monkeypatch, capsys):
+    sent = []
+    fake_socket_module(relay, monkeypatch, 7, sent)
+    monkeypatch.setattr(relay.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(b'{"m":"x"}\n')))
+    relay.send_batch(7, "d" * 16, "e" * 16, SID)
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["ok"] is False and reply["error"] == relay.UNFRAMED_REFUSAL and sent == []
 
 
 def test_an_unanswerable_peer_query_refuses_nothing(relay, monkeypatch, capsys):
@@ -98,7 +110,8 @@ def test_the_pipe_server_pid_is_confirmed_on_the_handle_before_the_write(relay, 
         WriteFile=lambda h, line: written.append(line), FlushFileBuffers=lambda h: None, CloseHandle=lambda h: None)
     monkeypatch.setitem(_sys.modules, "win32file", fake)
     monkeypatch.setattr(relay, "endpoint_kind", lambda platform=None: "pipe")
-    monkeypatch.setattr(relay, "load_roster", lambda: types.SimpleNamespace(authenticated_data=lambda p, l, s: l))
+    monkeypatch.setattr(relay, "load_roster", lambda: types.SimpleNamespace(
+        authenticated_data=lambda p, l, s: l, key_name=lambda pid, endpoint: f"{pid}.key"))
     monkeypatch.setattr(relay, "record_receipt", lambda sid, line: "digest")
     monkeypatch.setattr(relay, "_pipe_server_pid", lambda h: 4242)
     (reply,) = run(relay, monkeypatch, capsys)
@@ -195,7 +208,7 @@ def test_a_client_no_roster_row_vouches_for_is_labelled_by_its_address_with_no_b
 
 def run_pinned(relay, monkeypatch, capsys):
     class Stdin:
-        buffer = io.BytesIO(b'{"m":"x"}\n')
+        buffer = io.BytesIO(FRAME)
 
     monkeypatch.setattr(relay.sys, "stdin", Stdin)
     relay.send_batch(7, relay.socket_digest("/tmp/cc-socks/x.sock"), None, SID)
@@ -229,7 +242,7 @@ def test_a_stand_in_whose_session_is_still_held_delivers(session_relay, monkeypa
     sent = []
     fake_socket_module(session_relay, monkeypatch, 7, sent)
     fake_os = types.SimpleNamespace(**vars(session_relay.os))
-    fake_os.stat = lambda p: types.SimpleNamespace(st_mode=0)
+    fake_os.stat = lambda p: types.SimpleNamespace(st_mode=0, st_mtime_ns=0, st_size=0)
     monkeypatch.setattr(session_relay, "os", fake_os)
     monkeypatch.setattr(session_relay, "SOCKS", "/tmp/cc-socks")
     monkeypatch.setattr(session_relay.stat, "S_ISSOCK", lambda mode: True)
@@ -267,7 +280,7 @@ def test_a_receipt_row_quotes_the_reached_session_as_the_name_box_address(relay,
 
 def named_send(relay, monkeypatch, name_for_digest):
     fake_os = types.SimpleNamespace(**vars(relay.os))
-    fake_os.stat = lambda p: types.SimpleNamespace(st_mode=0)
+    fake_os.stat = lambda p: types.SimpleNamespace(st_mode=0, st_mtime_ns=0, st_size=0)
     monkeypatch.setattr(relay, "os", fake_os)
     monkeypatch.setattr(relay, "SOCKS", "/tmp/cc-socks")
     monkeypatch.setattr(relay.stat, "S_ISSOCK", lambda mode: True)
@@ -276,7 +289,7 @@ def named_send(relay, monkeypatch, name_for_digest):
         session_identity=lambda d: {"name": d["name"]}, authenticated_data=lambda p, l, s: l))
 
     class Stdin:
-        buffer = io.BytesIO(b'{"m":"x"}\n')
+        buffer = io.BytesIO(FRAME)
 
     monkeypatch.setattr(relay.sys, "stdin", Stdin)
     relay.send_batch(7, None, relay.name_digest(name_for_digest), None)

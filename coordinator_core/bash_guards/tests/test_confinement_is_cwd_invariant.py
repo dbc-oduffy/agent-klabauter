@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import block_reviewer_bash_outside_allowlist as guard
+from coordinator_core.testing import git_setup
 from coordinator_core.subagent_sandbox import engine as _sandbox_engine
 from coordinator_core.bash_guards import _helpers
 from coordinator_core.session_hub_path import hub_for_common
@@ -39,7 +40,7 @@ def named_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(root)],
         check=True, capture_output=True,
     **no_console_creationflags())

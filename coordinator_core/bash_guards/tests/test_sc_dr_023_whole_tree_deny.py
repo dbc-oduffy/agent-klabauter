@@ -24,6 +24,7 @@ from typing import List, Optional, Tuple
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards.dispatch_checks import check_destructive_git_revert
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.guard_messages.testing import envelope_of
@@ -82,12 +83,12 @@ class TestWholeTreeFormsDenyWithoutAProbe:
     def test_denies_over_a_clean_repo(self, tmp_path: Path) -> None:
         repo = tmp_path / "clean"
         repo.mkdir()
-        subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
-        subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
-        subprocess.run(["git", "config", "user.name", "t"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "config", "user.email", "t@t"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "config", "user.name", "t"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
         (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
-        subprocess.run(["git", "add", "app.py"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
-        subprocess.run(["git", "commit", "-qm", "baseline"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "add", "app.py"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "commit", "-qm", "baseline"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
         for tail in ("stash", "reset --hard", "checkout .", "restore ."):
             result = _enveloped(check_destructive_git_revert)("git -C %s %s" % (repo, tail))

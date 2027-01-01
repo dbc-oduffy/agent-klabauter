@@ -14,6 +14,8 @@ import pytest
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, halted_withheld_index, live_run_index, run_token, stage_wait
+from coordinator_core.testing import git_setup
+
 
 def _day(days_ago: int) -> str:
     """A run-id date stamp `days_ago` days back: a halted run's index entry goes stale past `halted_withheld_index.stale_after_days`."""
@@ -423,7 +425,7 @@ def _git(root: Path, *args: str) -> str:
 
     from coordinator_core.win_portability import no_console_creationflags
 
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

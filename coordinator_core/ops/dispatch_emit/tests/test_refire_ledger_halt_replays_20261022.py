@@ -22,6 +22,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     halted_record_message,
 )
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
+from coordinator_core.ops.dispatch_emit.tests._node_support import slot_gate
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL
@@ -115,6 +116,7 @@ def _s_replay_repo(repo):
 
 def _compose(monkeypatch, arm):
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
+    slot_gate(monkeypatch)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=REL, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -128,9 +130,8 @@ def _staged_rows(repo):
 
 def _assert_script_keeps_arm(script):
     block = script[script.index("const _resumeLedger = !_halted"):]
-    resume = block[: block.index("label: 'verify'")]
-    assert not re.search(r"_gate\s*=\s*\{\s*\.\.\._gate,\s*arm\s*:", resume), "ledger resume reassigns _gate.arm"
-    assert "_ledgerDerived.length) { _ledgerExec = true; }" in block
+    assert not re.search(r"_gate\s*=\s*\{\s*\.\.\._gate,\s*arm\s*:", block), "ledger resume reassigns _gate.arm"
+    assert "(_ledgerUnlanded.length || _ledgerDerived.length)) { _ledgerExec = true; }" in block
 
 
 def _assert_row(repo, out, arm, owed):

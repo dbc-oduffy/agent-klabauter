@@ -283,7 +283,7 @@ _TERMINAL_WRITE_OWED_STATUS = "landed"
 def _terminal_write_owed(governing_plan: dict[str, Any]) -> bool:
     """Does this governing plan still owe a terminal status write?
 
-    `cross-repo/archive/2026-08-21-example-retrieval-repo-em-quick-wrap-landed-plan-stalls-
+    `cross-repo/archive/2026-08-21-project-rag-em-quick-wrap-landed-plan-stalls-
     silently.md`, the sender's own option (3) and stated first preference: *"A
     `close_gate.governing_plan.terminal_write_owed: true` ... would have turned my
     misread into a directive. This is the cheapest of the three fixes and the one

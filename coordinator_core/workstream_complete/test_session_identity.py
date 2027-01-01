@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from coordinator_core.workstream_complete import session_identity
 from pathlib import Path
 
@@ -16,7 +17,7 @@ pytestmark = [
 
 
 def _git(*args: str, cwd, input: str | None = None) -> subprocess.CompletedProcess:  # noqa: A002 - shadow ok, local helper
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

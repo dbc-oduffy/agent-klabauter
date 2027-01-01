@@ -4,8 +4,7 @@ bin/agent-klabauter-doctor-probe.py — Tier-1 static diagnostic probe for the a
 
 Purpose: Exercises the agent-klabauter bootstrap chain without depending on a live coordinator_core
 process or any resident process.  Invoked directly as `python bin/agent-klabauter-doctor-probe.py`;
-run by scripts/setup.py (guarantee-3 post-install verification) and by
-the test suite.
+run by the test suite, and on demand.
 
 coordinator_core is a command-type, spawn-per-call engine — no resident process,
 no UDS server, no MCP shim liveness to check.  All probes in this file are static checks.
@@ -52,6 +51,8 @@ prerequisites before any selection is applied — see `_ensure_core_importable`)
                          processes whose controller has died (DEGRADED on any found with
                          no live controller; PASS when none found or all found are under
                          a live controller — a healthy in-flight run, never flagged).
+  agent-klabauter.registry.shallow_checkout  OPTIONAL — names a shallow engine or source checkout
+                         and its `git fetch --unshallow` command; never fetches.
 
 Run modes:
 
@@ -85,6 +86,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -130,7 +133,7 @@ _SZ_ADVISORY = "advisory"
 # UNCHANGED — they have documented external consumers (see _write_doctor_sentinel's
 # ADDITIVE-KEY POLICY). What changes is that the free-text `detail` an
 # advisory-severity failure carries now SAYS it is advisory, so a renderer that
-# prints status + detail (scripts/setup.py's human branch does exactly that)
+# prints status + detail
 # cannot show the failure without also showing that it is non-gating.
 #
 # Negative-spec:
@@ -199,8 +202,7 @@ _PYVER_DETAIL = (
     f"(running {sys.version.split()[0]}); tomllib unavailable."
 )
 _PYVER_REMEDIATION = (
-    "Install or select Python 3.11+ (python3 scripts/setup.py provisions a supported "
-    "interpreter), then re-run the probe."
+    "Install or select Python 3.11+, then re-run the probe."
 )
 
 
@@ -638,7 +640,7 @@ def _run_probe_registry_key() -> _ProbeResult:
     with FileNotFoundError on Windows even when the shim IS installed and registered
     (Win32 CreateProcess does not apply PATHEXT to extension-less names, so
     machine-local.cmd at the settings-home/claude-home bin dirs is never found) — this
-    previously made the probe report "machine-local not found" right after setup.py's
+    previously made the probe report "machine-local not found" right after the installer's
     own registration step had just PASSed.
     """
     machine_local_cmd = _resolve_machine_local()
@@ -699,7 +701,7 @@ def _run_probe_registry_key() -> _ProbeResult:
         status=_BROKEN,
         detail="repos.agent_klabauter not registered in the machine-local registry.",
         remediation=(
-            "Register the key by running scripts/setup.py, or manually: "
+            "Register the key: "
             "machine-local set repos.agent_klabauter /path/to/agent-klabauter"
         ),
     )
@@ -827,7 +829,7 @@ def _run_probe_dialect_guard_armed(agent_klabauter_root: Path | None) -> _ProbeR
     "does this guard's own attributable row exist" -- see
     `_dialect.dialect_degrade_rows`).
 
-    Checks the example-retrieval-repo provisioned interpreter (the guard interpreter,
+    Checks the project-rag provisioned interpreter (the guard interpreter,
     door/warm server), bare `python3` on PATH (what DoE's bare-python3
     hooks run under), and `sys.executable` (the interpreter running THIS
     probe), deduped by realpath.
@@ -878,7 +880,7 @@ def _run_probe_dialect_guard_armed(agent_klabauter_root: Path | None) -> _ProbeR
         provisioned_path = None
     seen_real = {os.path.realpath(sys.executable)}
     if provisioned_path and os.path.realpath(provisioned_path) not in seen_real:
-        interpreters["guard interpreter (example-retrieval-repo pin; door/warm server)"] = provisioned_path
+        interpreters["guard interpreter (project-rag pin; door/warm server)"] = provisioned_path
         seen_real.add(os.path.realpath(provisioned_path))
     bare_python3 = shutil.which("python3")
     if bare_python3 and os.path.realpath(bare_python3) not in seen_real:
@@ -971,16 +973,14 @@ def _run_probe_settings_home_complete(agent_klabauter_root: Path | None) -> _Pro
 
     Reports whether `<settings-home>` (`~/.agent-coordinator-settings`) is
     actually populated, per `coordinator_core.install.settings_home_report`
-    — the same enumeration+check `scripts/setup.py :: install_verify_settings_home`
-    uses, so a cold re-check here and the install-time report line share one
-    oracle rather than two that can drift apart (docs/plans/
+    — the one oracle for that question (docs/plans/
     2026-08-17-machine-first-install-surface.md § C5).
 
     Every sub-check is a live `Path.exists()`/dir-listing read against the
     resolved settings-home path — never a read of a self-reported manifest
     the installer itself wrote (see that module's docstring for why). A
     disarmed/incomplete settings home is a real, currently-reachable state
-    (a partial install, an interrupted `scripts/setup.py` run, a manually
+    (a partial install, an interrupted installer run, a manually
     pruned `bin/`) rather than something this probe can fix — it only
     reports, loudly, what is actually on disk. required=False: an
     incomplete settings home does not represent a broken agent-klabauter *engine*,
@@ -1072,8 +1072,7 @@ def _run_probe_settings_home_complete(agent_klabauter_root: Path | None) -> _Pro
         probe=_SETTINGS_HOME_COMPLETE_PROBE,
         status=_DEGRADED,
         detail=f"Settings home at {settings_home_path} is incomplete: " + "; ".join(problems) + unmoved_suffix,
-        remediation="Re-run scripts/setup.py from agent-klabauter — its "
-                     "'Install: settings-home completeness' step re-lands the missing members.",
+        remediation="Run `agent-klabauter install` to re-land the missing members.",
         required=False,
         data=data,
     )
@@ -1197,7 +1196,7 @@ def _run_probe_entrypoints_path_resolved(agent_klabauter_root: Path | None) -> _
         probe=_ENTRYPOINTS_PATH_RESOLVED_PROBE,
         status=_DEGRADED,
         detail=detail,
-        remediation="Re-run scripts/setup.py from agent-klabauter, then open a NEW shell/session "
+        remediation="Run `agent-klabauter install`, then open a NEW shell/session "
                      "before re-checking — a PATH write only takes effect in a shell started after it.",
         required=False,
         data=data,
@@ -2209,7 +2208,7 @@ def _run_probe_launch_chain() -> _ProbeResult:
     `cloud`). There the harness launches the session and loads the plugin from
     `settings.json`'s `enabledPlugins`; no human types bare `claude` into a shell that
     dot-sources a profile, so "shim absent" is the healthy state, not a degradation.
-    Gating on it made `scripts/setup.py` exit 94 on every cloud container
+    Gating on it made the installer exit 94 on every cloud container
     (pre-rename repo issue #29). A `suspect` locality still gates — rounding an ambiguous
     box to "headless" would silence the probe on a desk.
 
@@ -2290,7 +2289,7 @@ def _run_probe_launch_chain() -> _ProbeResult:
     from coordinator_core.machine_resolver import registry_get
 
     owner_roots = [root]
-    for key in ("engine.working_repos.content_root", "plugin.mirrors.coordinator-claude.live_path"):
+    for key in ("engine.working_repos.content_root", "plugin.mirrors.agent-coordinator.live_path"):
         if owner := registry_get(key):
             owner_roots.append(Path(owner))
     tmpl = next(
@@ -2436,7 +2435,7 @@ def _run_probe_cross_session_inbound() -> _ProbeResult:
             data=data,
         )
     fix = (
-        f"python scripts/setup.py (seeds {seeder.KEY}={seeder.DEFAULT} when unset), or set "
+        f"`agent-klabauter install` (seeds {seeder.KEY}={seeder.DEFAULT} when unset), or set "
         f"'Messages from your other sessions' to accept in /config; an explicit value is "
         f"never overwritten"
     )
@@ -2448,7 +2447,7 @@ def _run_probe_cross_session_inbound() -> _ProbeResult:
             probe=_CROSS_SESSION_INBOUND_PROBE,
             status=_DEGRADED,
             detail=f"{settings} unreadable ({exc}); {seeder.KEY} cannot be verified",
-            remediation=f"Repair the JSON in {settings}, then re-run scripts/setup.py.",
+            remediation=f"Repair the JSON in {settings}, then run `agent-klabauter install`.",
             required=False,
             data=data,
         )
@@ -2496,7 +2495,8 @@ def _run_probe_vendored_schema_drift(agent_klabauter_root: Path | None) -> _Prob
     compares against DoE **HEAD**, while the GATING tamper-check
     (`check_schema_drift(..., ref=...)` in
     `coordinator_core/frontmatter/tests/test_schema_validate.py`) compares against a
-    per-schema pinned SHA in `_QUEUE_SCHEMA_PINS`. Copying DoE's file in by hand
+    per-schema pinned SHA in `_QUEUE_SCHEMA_PINS`
+    (`crates/agent-klabauter-publish/data/schema-pins.txt`). Copying DoE's file in by hand
     satisfies this probe and breaks that gate — an installing agent did exactly that
     on 2026-07-28 (state/audits/2026-07-28-windows-install-dogfood-friction.md § F3).
     The remediation therefore names `bin/agent-klabauter-revendor-schema.py`, which moves the
@@ -2606,7 +2606,7 @@ def _run_probe_vendored_schema_drift(agent_klabauter_root: Path | None) -> _Prob
                     "python3 bin/agent-klabauter-revendor-schema.py <name> --dry-run, then re-run "
                     "without --dry-run (add --reason '<why>' when it reports a pin move). "
                     "It writes the bytes AND updates the gating pin in "
-                    "coordinator_core/frontmatter/tests/test_schema_validate.py"
+                    "crates/agent-klabauter-publish/data/schema-pins.txt"
                     "::_QUEUE_SCHEMA_PINS in one verified operation. Do NOT cp the file in "
                     "by hand: THIS probe compares against DoE HEAD, but the gating "
                     "tamper-check compares against that pinned SHA, so a hand copy turns "
@@ -3257,13 +3257,10 @@ def _run_probe_engine_target_rollout() -> _ProbeResult:
     engine (that read-site default lives in
     `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py::resolve_engine_target`,
     untouched here) — but AC20 also disposes of the "silent rollout no-op"
-    day-one consequence by making the absent state MEANINGFUL: since C8's
-    installer (`scripts/setup.py::register_agent_klabauter_root`) now writes
-    `engine.target` on the SAME pass that registers
-    `repos.agent_klabauter`, a machine holding the mirror key with no
-    `engine.target` can only be one thing — not yet rolled onto this
-    chunk's installer, never a deliberate opt-out (absence is never an
-    opt-out, since opting out is itself a WRITTEN value). This probe
+    day-one consequence by making the absent state MEANINGFUL: a machine
+    holding the mirror key with no `engine.target` has not had the default
+    written, never a deliberate opt-out (absence is never an opt-out,
+    since opting out is itself a WRITTEN value). This probe
     enumerates that set.
 
     Verdict shape — reports, never blocks (C8's body, verbatim):
@@ -3340,9 +3337,9 @@ def _run_probe_engine_target_rollout() -> _ProbeResult:
             "not yet rolled out."
         ),
         remediation=(
-            "Run python3 scripts/setup.py to write the install-class engine.target "
-            "default (candidate for a agent-klabauter developer box, main for a "
-            "agent-klabauter install)."
+            "Run `machine-local set engine.target candidate` on a agent-klabauter "
+            "developer box, `machine-local set engine.target main` on an "
+            "agent-klabauter install."
         ),
         required=False,
         data={"repos.agent_klabauter": klabauter_mirror, "engine.target": None},
@@ -3507,7 +3504,7 @@ def _run_probe_publish_mirror_clean(agent_klabauter_root: Path | None) -> _Probe
                 probe=_PUBLISH_MIRROR_CLEAN_PROBE,
                 status=_INFO,
                 detail=f"publish mirror path {mirror} is not a directory; nothing to check.",
-                remediation="Re-run python3 scripts/setup.py, or correct publish.mirrors.agent_klabauter.path.",
+                remediation="Run `machine-local set publish.mirrors.agent_klabauter.path <publish-repo>`.",
                 required=False,
                 skipped=True,
             )
@@ -3563,6 +3560,111 @@ def _run_probe_publish_mirror_clean(agent_klabauter_root: Path | None) -> _Probe
         )
 
 
+_SHALLOW_CHECKOUT_PROBE = "agent-klabauter.registry.shallow_checkout"
+
+
+def _shell_arg(value: str) -> str:
+    """`value` as one argument of a pasted command: bare when safe, else quoted."""
+    if re.fullmatch(r"[A-Za-z0-9_./:~+-]+", value):
+        return value
+    if not any(ch in value for ch in '"$`'):
+        return f'"{value}"'
+    return shlex.quote(value)
+
+
+def _run_probe_shallow_checkout(agent_klabauter_root: Path | None) -> _ProbeResult:
+    """Probe agent-klabauter.registry.shallow_checkout -- is the engine or source checkout shallow?
+
+    The engine checkout is `agent_klabauter_root`; the source checkout is `engine_source_root()`,
+    else `repos.agent_klabauter`. One checkout under both names is reported once.
+    DEGRADED names each shallow path and its repair command; PASS covers only the
+    checkouts read; INFO/skipped when none could be read.
+
+    Negative-spec: report-only -- never fetches, never starts a process.
+    """
+    try:
+        try:
+            from coordinator_core.git.git_dir import checkout_is_shallow, resolve_git_common_dir
+        except ImportError as exc:
+            return _ProbeResult(
+                probe=_SHALLOW_CHECKOUT_PROBE,
+                status=_INFO,
+                detail=_skipped_probe_detail(exc, "the shallow checkout check"),
+                remediation="Publish or update the engine, then re-run the doctor.",
+                required=False,
+                skipped=True,
+            )
+        from coordinator_core.engine_root import engine_source_root
+        from coordinator_core.machine_resolver import registry_get
+
+        source = engine_source_root() or registry_get("repos.agent_klabauter")
+        read: dict[str, dict[str, Any]] = {}
+        unread: list[str] = []
+        for name, raw in (("engine", agent_klabauter_root), ("source", source)):
+            if not raw:
+                unread.append(f"{name} checkout not checked: no root is resolved or registered.")
+                continue
+            root = Path(raw).expanduser()
+            try:
+                shallow = checkout_is_shallow(root)
+                if shallow is None:
+                    unread.append(f"{name} checkout not checked: {root.as_posix()} has no readable git dir.")
+                    continue
+                key = os.path.normcase(os.path.realpath(resolve_git_common_dir(root)))
+            except OSError as exc:
+                unread.append(f"{name} checkout not checked: {root.as_posix()}: {type(exc).__name__}: {exc}")
+                continue
+            if key in read:
+                read[key]["names"].append(name)
+            else:
+                read[key] = {"names": [name], "path": root.as_posix(), "shallow": shallow}
+
+        data = {"checkouts": list(read.values()), "not_checked": unread}
+        lines = [
+            f"{' and '.join(c['names'])} checkout {c['path']} is shallow; repair: "
+            f"git -C {_shell_arg(c['path'])} fetch --unshallow"
+            for c in read.values()
+            if c["shallow"]
+        ]
+        if lines:
+            return _ProbeResult(
+                probe=_SHALLOW_CHECKOUT_PROBE,
+                status=_DEGRADED,
+                detail="\n".join(lines + unread),
+                remediation="Run each fetch command named in the detail, then re-run the doctor.",
+                required=False,
+                data=data,
+            )
+        if not read:
+            return _ProbeResult(
+                probe=_SHALLOW_CHECKOUT_PROBE,
+                status=_INFO,
+                detail="\n".join(unread),
+                remediation="Register repos.agent_klabauter, then re-run the doctor.",
+                required=False,
+                skipped=True,
+                data=data,
+            )
+        clean = [f"{' and '.join(c['names'])} checkout {c['path']} is not shallow." for c in read.values()]
+        return _ProbeResult(
+            probe=_SHALLOW_CHECKOUT_PROBE,
+            status=_PASS,
+            detail="\n".join(clean + unread),
+            remediation="—",
+            required=False,
+            data=data,
+        )
+    except Exception as exc:
+        return _ProbeResult(
+            probe=_SHALLOW_CHECKOUT_PROBE,
+            status=_INFO,
+            detail=f"Unexpected error in shallow checkout probe: {type(exc).__name__}: {exc}",
+            remediation="Re-run the probe after investigating the error.",
+            required=False,
+            skipped=True,
+        )
+
+
 _ROOT_POINTER_PROBE = "agent-klabauter.root.pointer"
 
 
@@ -3571,9 +3673,7 @@ def _run_probe_root_pointer(agent_klabauter_root: Path | None) -> _ProbeResult:
     try:
         pointer_path = _resolve_settings_home() / "machine-local" / ".agent-klabauter-root"
         data = {"pointer_path": str(pointer_path), "present": pointer_path.exists()}
-        engine = Path(__file__).resolve().parents[1]
-        python = "python" if os.name == "nt" else "python3"
-        remedy = f'Run {python} "{engine / "scripts" / "setup.py"}" --register-only from the installed engine.'
+        remedy = f"Write the published engine root's absolute path, as one line, to {pointer_path}."
         try:
             content = pointer_path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
@@ -3857,7 +3957,7 @@ def _run_probe_publish_provenance(agent_klabauter_root: Path | None) -> _ProbeRe
 
 
 _DOOR_PROVENANCE_PROBE = "agent-klabauter.door.provenance"
-_DOOR_REBUILD_REMEDIATION = "Run python3 scripts/setup.py from the engine root to rebuild the installed door"
+_DOOR_REBUILD_REMEDIATION = "Run `agent-klabauter install` to rebuild the installed door"
 
 
 def _door_prebuilt_leg_applies() -> bool:
@@ -3922,7 +4022,7 @@ def _run_probe_door_provenance(agent_klabauter_root: Path | None) -> _ProbeResul
                     + (f"; installed door provenance {verdict.status}" if verdict.status not in ("ok", "no-door") else "")
                     + (f"; orphan sidecar(s): {', '.join(orphans)}" if orphans else ""),
                     remediation="Rebuild and commit door.exe with python coordinator_core/warm/door/build.py "
-                    "on a Windows box, publish, then run python3 scripts/setup.py",
+                    "on a Windows box, publish, then run `agent-klabauter install`",
                     required=False,
                     data={**data, "prebuilt_drift": drifted},
                 )
@@ -4436,12 +4536,11 @@ _WARM_SERVER_CMDLINE_SIGNATURE = "coordinator_core/warm/server.py"
 def _warm_check_pipe_reachable(pipe_name: str) -> tuple[bool | None, bool]:
     """Connect-and-close reachability primitive for a warm server's named pipe.
 
-    Returns (reachable, primitive_skipped). Hand-rolled because there is no
-    connect-only helper to reuse: `coordinator_core.warm.client._open_pipe`
-    is a plain `open(pipe, "r+b")`, and `try_warm_dispatch`'s liveness path
-    is a full dispatch send, not a bare probe. Mirrors client.py's own
-    anti-storm exception table (module docstring):
-      - FileNotFoundError -> no server -> unreachable.
+    Returns (reachable, primitive_skipped). Opens through
+    `coordinator_core.warm.client._open_pipe`, which refuses a pipe another
+    account owns. Mirrors client.py's own anti-storm exception table (module
+    docstring):
+      - FileNotFoundError -> no server, or another account's pipe -> unreachable.
       - OSError winerror == 231 (ERROR_PIPE_BUSY) -> server up, busy -> REACHABLE.
         Treating 231 as failure would report every healthy busy server as
         unreachable.
@@ -4463,7 +4562,9 @@ def _warm_check_pipe_reachable(pipe_name: str) -> tuple[bool | None, bool]:
     if sys.platform != "win32":
         return None, True
     try:
-        fh = open(pipe_name, "r+b")
+        from coordinator_core.warm import client as warm_client
+
+        fh = warm_client._open_pipe(pipe_name)
     except FileNotFoundError:
         return False, False
     except PermissionError:
@@ -5030,7 +5131,7 @@ def _run_probe_warm_generation(agent_klabauter_root: Path | None) -> _ProbeResul
     its own remediation is the reason: a stale generation drains via
     warm.idle's superseded-generation arm and names no action.
     `required` is what `_sz_severity` maps to step-zero `hard`, and
-    `scripts/setup.py` exits 94 on any hard probe that is not `pass` — so
+    the installer exited 94 on any hard probe that is not `pass` — so
     leaving that arm required made every install on a box with an in-flight
     warm server exit non-zero for a condition nobody can act on. That arm's
     status is `_INFO` (step-zero `warn`) for the same reason the severity
@@ -5748,13 +5849,13 @@ def _load_probe_manifest(agent_klabauter_root: Path | None, step_zero: bool = Fa
             "verify doctor-probes.toml exists at bin/doctor-probes.toml in COORDINATOR_ENGINE_ROOT."
         )
         _remediation = (
-            "Re-run python3 scripts/setup.py or restore bin/doctor-probes.toml "
+            "Run `agent-klabauter install` or restore bin/doctor-probes.toml "
             "from version control."
         )
         print(f"Error: {_detail}", file=sys.stderr)
         # Emit a parseable stdout envelope before exit so the probe's
         # always-emit-parseable-verdict contract is honoured for callers
-        # (e.g. setup.py --step-zero) that rely on parseable stdout at all exit codes.
+        # (e.g. a `--step-zero` consumer) that rely on parseable stdout at all exit codes.
         if step_zero:
             sys.stdout.write(
                 json.dumps(
@@ -6087,6 +6188,7 @@ def run_probes(
     _add(_ROOT_CHANNELS_PROBE, _run_probe_root_channels_reconciled, agent_klabauter_root)
     _add(_CONTENT_ROOT_STALE_PROBE, _run_probe_content_root_stale, agent_klabauter_root)
     _add(_PUBLISH_MIRROR_CLEAN_PROBE, _run_probe_publish_mirror_clean, agent_klabauter_root)
+    _add(_SHALLOW_CHECKOUT_PROBE, _run_probe_shallow_checkout, agent_klabauter_root)
     _add(_PUBLISH_PROVENANCE_PROBE, _run_probe_publish_provenance, agent_klabauter_root)
     _add(_DOOR_PROVENANCE_PROBE, _run_probe_door_provenance, agent_klabauter_root)
     _add(_ENGINE_TARGET_ROLLOUT_PROBE, _run_probe_engine_target_rollout)
@@ -6541,7 +6643,7 @@ def _emit_severity_legend(results: list[_ProbeResult]) -> None:
     question a fresh installer actually has ("is anything here blocking me?").
 
     STDERR only — stdout is reserved for the JSON envelope / NDJSON contract, and
-    `scripts/setup.py` concatenates our stderr onto our stdout before rendering, so
+    a consumer may concatenate our stderr onto our stdout before rendering, so
     a stdout write here would corrupt a machine consumer's parse. Deliberately NOT
     called from the `--step-zero` path for the same reason: that mode's consumer
     reads strict NDJSON, and interleaving prose into it is exactly the corruption

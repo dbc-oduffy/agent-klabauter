@@ -186,8 +186,10 @@ def test_the_86400_fallback_is_a_separate_constant_from_the_600_second_watchdog(
     header = _door("door_core.h")
     watchdog = re.search(r"#define DOOR_COLD_CHILD_DEADLINE_S\s+(\d+)", header)
     assert watchdog and int(watchdog.group(1)) == 600
+    wait_cap = "dw_number(value, 86400, &limit)"  # `--for` of the launcher's wait command, no child of its own
     for name in ("door_core.h", "door_core.c", "door_posix.c", "door.c"):
-        assert not re.search(r"\b86400(?:000)?u?\b", _door(name)), (
+        source = "\n".join(line for line in _door(name).splitlines() if wait_cap not in line)
+        assert not re.search(r"\b86400(?:000)?u?\b", source), (
             f"{name} carries the 86400 value the door watchdog must not share"
         )
     workflow = (_REPO_ROOT / "coordinator_core" / "codex_runner" / "workflow.py").read_text(

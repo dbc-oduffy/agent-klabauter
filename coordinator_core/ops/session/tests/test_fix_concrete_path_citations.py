@@ -22,7 +22,7 @@ Coverage:
       all four detection rule shapes and both family categories.
   (f) `discover_families` builds repo/publish_mirror families from an
       injected registry-key lister, longest-match_name-first (so
-      `example-retrieval-repo-ue-addon` is tried before the strict-prefix `example-retrieval-repo`).
+      `project-rag-ue-addon` is tried before the strict-prefix `project-rag`).
   (g) A family name that is a normalized PREFIX of an unrelated folder (e.g.
       `agent-klabauter` inside `agent-klabauter-backup-2026`) never matches --
       a family match must fill an entire path segment, not merely appear as
@@ -275,7 +275,7 @@ def test_only_family_restricts_apply(tmp_path: Path) -> None:
     target = tmp_path / "doc.md"
     target.write_text(
         "a: /Users/example-operator/X/agent-klabauter/coordinator/foo\n"  # abs-path-ok: synthetic test fixture
-        "b: C:\\example-retrieval-repo\\addon\n",  # abs-path-ok: synthetic test fixture
+        "b: C:\\project-rag\\addon\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     result = sweep(
@@ -287,7 +287,7 @@ def test_only_family_restricts_apply(tmp_path: Path) -> None:
     )
     text = target.read_text(encoding="utf-8")
     assert "agent-klabauter:coordinator/foo" in text
-    assert "C:\\example-retrieval-repo\\addon" in text  # abs-path-ok: synthetic test fixture -- unmodified because --only excluded it
+    assert "C:\\project-rag\\addon" in text  # abs-path-ok: synthetic test fixture -- unmodified because --only excluded it
 
 
 # ---------------------------------------------------------------------------
@@ -590,7 +590,7 @@ def test_idempotency_drive_letter_and_mixed_separator_shapes(tmp_path: Path) -> 
     target = tmp_path / "note.md"
     target.write_text(
         "drive form: C:\\agent-klabauter\\coordinator\\foo.py\n"  # abs-path-ok: synthetic test fixture
-        "mixed form: C:\\example-retrieval-repo/addon\\bits\n",  # abs-path-ok: synthetic test fixture
+        "mixed form: C:\\project-rag/addon\\bits\n",  # abs-path-ok: synthetic test fixture
         encoding="utf-8",
     )
     files = _list_files(["note.md"])

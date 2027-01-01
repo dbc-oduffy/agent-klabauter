@@ -541,10 +541,10 @@ class BacklogItemSummary(BaseModel):
     from_repo: str = Field(
         description=(
             "Coordinator queue-scope origin label — the YAML-authored "
-            "from_repo: authoring-EM identity (e.g. 'claude-central-em', "
-            "'example-cockpit-repo-em'). This is NOT a repository identity. "
+            "from_repo: authoring-EM identity (e.g. 'central-em', "
+            "'sample-repo-em'). This is NOT a repository identity. "
             "Free-text and unvalidated; known to drift (e.g. '.claude', "
-            "bare 'agent-klabauter', underscore variants). Do NOT use it as "
+            "bare 'sample-repo', underscore variants). Do NOT use it as "
             "a join key, BucketId, or ACL anchor — use `repo` "
             "(owner-qualified '<owner>/<repo>') for the canonical "
             "cross-entity join."
@@ -608,11 +608,16 @@ class ReviewTrail(BaseModel):
     reviewed_at BETWEEN ...` queries — provenance.observed_at is the
     OBSERVATION time, not the review date.
     """
-    workstream: str | None
+    workstream: str | None = Field(
+        description=(
+            "Workstream slug, the same value HandoffSummary.workstream carries; not a handoff id. "
+            "It joins a review to every handoff of that workstream, and a review of one handoff "
+            "cannot be told from it. Null when the review named no workstream."
+        )
+    )
     """
-    Join key back to the handoff's `workstream` slug. D9: nullable, never
-    optional — archived review-trail records predate this field;
-    tolerant-reader rule: present-as-null for records that lack it.
+    D9: nullable, never optional — present-as-null for records that lack it. The corpus is
+    closed: `review_trail.write` is gravestoned (DR-374), so no writer can add a handoff id.
     """
     provenance: ProvenanceEnvelope
 

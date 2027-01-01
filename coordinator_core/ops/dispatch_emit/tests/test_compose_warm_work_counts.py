@@ -1,11 +1,16 @@
-"""Counts that pin the warm compose's repeated work: one EM-family resolution per compose, one hoist per script shape."""
+"""Counts that pin the warm compose's repeated work: one EM-family resolution per compose, one hoist per script shape,
+one delivery compaction per raw submit."""
 
 from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose as ac
-from coordinator_core.ops.dispatch_emit import em_family
+from coordinator_core.ops.dispatch_emit import ask_staged_prompts as staged
+from coordinator_core.ops.dispatch_emit import em_family, op
 
 
 def _script(run_id: str, stem: str, baton_id: str, staged: str) -> str:
@@ -60,6 +65,41 @@ def test_two_staged_names_that_coincide_in_one_run_and_not_in_another_do_not_sha
     _hoist(same, "warp-run-aaaaaa111111", "2026-12-22-probe-2", "hnd-probe-2-1f1bd1")
     _hoist(differ, "warp-run-bbbbbb222222", "2026-12-23-probe-3", "hnd-probe-3-30d10c")
     assert len(hoist_calls) == 2
+
+
+def _probe():
+    path = Path(__file__).resolve().parents[4] / "scripts" / "measure_submit_path_cpu.py"
+    spec = importlib.util.spec_from_file_location("measure_submit_path_cpu", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+def test_a_raw_submit_whose_agent_types_are_rewritten_compacts_once(tmp_path, monkeypatch):
+    probe = _probe()
+    for name in ("CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_CONTAINER_ID",
+                 "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PLUGIN_ROOT", "DELIVERABLE_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", probe.SESSION_ID)
+    monkeypatch.setattr(ac, "_read_plan_blitz", lambda: probe.BLITZ_STUB)
+    monkeypatch.setattr(op, "resolve_script_agent_types", lambda script, **kw: (script + "log('swapped');\n", None))
+    root = probe.build_repo(tmp_path / "repo", foreign_runs=0)
+    probe.write_plan(root, "# plan\n")
+    staged.compact_delivered.cache_clear()
+    row = probe.run_submit(root, "raw", "", run=1, plan_text_new=False, raw_only=True)[0]
+    assert row["answered_in_place"], row
+    assert staged.compact_delivered.cache_info().misses == 1, "compose measures the bytes the writer delivers"
+
+
+def test_delivered_size_measures_the_written_form_only_inside_measured_as():
+    text = "const a = 1;\n"
+    plain = staged.delivered_size(text)
+    bound = staged.measured_as(lambda s: s + "const longer = 2;\n", lambda: str(staged.delivered_size(text)))()
+    assert int(bound) > plain
+    assert staged.delivered_size(text) == plain
 
 
 def test_em_family_resolves_once_per_scope_and_not_across_scopes(monkeypatch):

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import _write_bump_applicability as applicability
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import event_dispatch
 from coordinator_core.subagent_sandbox import engine as _sandbox_engine
 from coordinator_core.testing.home_sandbox import sandbox_home
@@ -28,7 +29,7 @@ def _repo(root: Path) -> Path:
         ("init", "-q", "-b", "main"),
         ("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"),
     ):
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags())
     return root
 
 

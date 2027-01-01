@@ -12,8 +12,8 @@ archived-memo.schema.json, consumed by agents and coordinator-content-repo's rou
 — so they are in scope for that discriminator.
 
 Investigation for this chunk (C7c) found no navigation prose: the handful of
-`coordinator-content-repo` / `example-retrieval-repo` mentions inside description strings were
-historical attribution ("example-retrieval-repo-em's inbox-blitz proposal", "DoE-
+`coordinator-content-repo` / `project-rag` mentions inside description strings were
+historical attribution ("project-rag-em's inbox-blitz proposal", "DoE-
 claude-local extension") or `repos.<key>` functional-identifier examples,
 never a "go read <repo>" instruction. A follow-up EM ruling overrode that
 disposition: this module's emitted JSON is a row in a later chunk's
@@ -38,7 +38,7 @@ from typing import Any, Iterator
 
 from coordinator_core.contract.emit_memo_schema import emit_schemas
 
-_CODENAMES = ("DoE-claude", "project-rag", "cockpit", "example-fleet", "example-game-repo")
+_CODENAMES = ("coordinator-content-repo", "project-rag", "cockpit", "example-fleet", "example-game-repo")
 _NAVIGATION_PATTERN = re.compile(
     r"\b(see|read|check|visit)\b[^.]{0,60}(" + "|".join(_CODENAMES) + r")",
     re.IGNORECASE,
@@ -80,7 +80,7 @@ class TestDescriptionsDoNotDirectReadersToUnreachableRepos:
         `repos.project_rag`) are functional identifiers, not prose mentions,
         and are exempted below via `test_functional_repo_keys_still_present`
         rather than here."""
-        redaction_tokens = ("DoE-claude", "project-rag", "cockpit", "example-fleet", "example-game-repo")
+        redaction_tokens = ("coordinator-content-repo", "project-rag", "cockpit", "example-fleet", "example-game-repo")
         emitted = emit_schemas(out_dir=tmp_path)
         for name, schema in emitted.items():
             for description in _iter_descriptions(schema):

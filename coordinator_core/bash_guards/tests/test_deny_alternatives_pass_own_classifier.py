@@ -13,10 +13,9 @@ text offered ``pytest -k the_behaviour_you_changed`` as the narrowest thing
 to run, and the guard refused that command when it carried a redirection --
 an operator following the message verbatim was denied twice, by the message
 that told them what to run. Second leg of the same defect: three of the four
-bullets named a bare ``pytest``, which ``scripts/setup.py`` deliberately does
-not provision (§ ``--with-test-deps``: the installer provisions the engine,
-not the dev loop), so on a correctly-installed box the offered command has no
-resolvable entrypoint.
+bullets named a bare ``pytest``, which an install deliberately does not
+provision (it provisions the engine, not the dev loop), so on a
+correctly-installed box the offered command has no resolvable entrypoint.
 
 Distinct from ``_alternative_liveness.py``, which measures whether an
 alternative EXECUTES: this asks whether the guard that printed it would let

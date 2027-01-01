@@ -13,11 +13,7 @@ advances the parked map, only ever appends, and treats spool absence as
 Rides the same event as the source (`Stop`), ordered — per the source
 docstring — AFTER the receiver-state ladder has already written this turn's
 verdict; this op reads that verdict via `coordinator_core.session.
-receiver_state.read_receiver_state` (the agent-klabauter-native reader — NOT the
-cross-plane `coordinator.lib.receiver_state_reader` the DoE script imported
-by path, which has no analogue on this side of the port; see
-`coordinator_core/receiver_state_reader.py`'s own module docstring for why
-the two readers are a distinct surface).
+receiver_state.read_receiver_state` (the agent-klabauter-native reader).
 
 Op contract: `params` reaches this op in either shape a `hooks.*` handler
 receives — wrapped as `params["payload"]` by both engine doors, flat by the

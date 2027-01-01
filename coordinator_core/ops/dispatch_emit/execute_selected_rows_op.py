@@ -137,14 +137,17 @@ def _fired(root: Path, run_id: str, script_path: str) -> bool:
 
 def _mint(root: Path, run_id: str, script_path: str, params: dict, *, carry_prior: bool) -> str:
     session = _receipt_session_id(params)
-    prior = run_token._read_rec(root, run_id) or {}
     try:
+        with run_token._patient():
+            prior = run_token._read_rec(root, run_id) or {}
         return mint_retiring_terminal_holder(
             root, run_id, script_path, caller_session=session or None, params=params,
             session_id=session or None, sizing_rel=prior.get("sizing_rel"), carry_prior=carry_prior,
         )
     except run_token.RunInFlight as exc:
         raise _Refused(f"run {run_id} is already in flight: {exc}") from exc
+    except run_token.TokenUnreadable as exc:
+        raise _Refused(str(exc)) from exc
 
 
 def _reply(root: Path, record: Mapping, token: str, exact: tuple) -> dict:

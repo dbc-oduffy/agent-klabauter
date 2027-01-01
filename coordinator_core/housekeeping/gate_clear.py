@@ -57,7 +57,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from coordinator_core.frontmatter.primitives import (
     _is_nested_block_key,
@@ -103,6 +103,22 @@ class GateVerdict:
     clears: bool
     blocker_id: Optional[str]
     resolved_deployment_state: Optional[str] = None
+    #: Fields that hold a gate whose blockers are all over; empty otherwise.
+    held_by: Tuple[str, ...] = ()
+
+
+def _is_said(value: Any) -> bool:
+    """False for an empty value. `head_scan` hands a YAML null on as its text."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "null", "~")
+    return bool(value)
+
+
+def _held_by(record: Dict[str, Any]) -> Tuple[str, ...]:
+    held = [key for key in ("gate_notes", "blocking_notes") if _is_said(record.get(key))]
+    if _is_said(record.get("plan_blitz_hold_reason")) and not _is_said(record.get("plan_blitz_hold_cleared_by")):
+        held.append("plan_blitz_hold_reason")
+    return tuple(held)
 
 
 def evaluate_gate_clear(
@@ -131,6 +147,9 @@ def evaluate_gate_clear(
     release a gate that was held, and a record naming no blocker was not
     held by one. `deployment_state: awaiting_gate` with no `blocked_by` is a
     data defect, and quietly promoting it would hide that.
+
+    With every blocker over, a non-empty `gate_notes`, `blocking_notes` or
+    uncleared `plan_blitz_hold_reason` still holds the gate: `held_by` names them.
     """
     blocker_ids = _blocker_ids(record)
     if not blocker_ids:
@@ -150,10 +169,12 @@ def evaluate_gate_clear(
             )
         resolved_states.append(deployment_state)
 
+    held = _held_by(record)
     return GateVerdict(
-        clears=True,
+        clears=not held,
         blocker_id=blocker_ids[-1],
         resolved_deployment_state=resolved_states[-1],
+        held_by=held,
     )
 
 

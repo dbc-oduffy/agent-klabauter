@@ -12,10 +12,7 @@ work from them because the tree is shared.
 Keyed on the WORKTREE, never the session id — a session-keyed lock cannot
 serialise sessions. Specifically keyed on
 ``coordinator_core.git.git_dir.resolve_git_common_dir(repo_root)``, with the
-lock file placed INSIDE the common dir, the same placement
-``coordinator_core/hooks/auto_push.py``'s now-deleted pending-record path
-used (2026-08-30, overengineering-reviewer finding 1 -- that record's sole
-writer was already gravestoned, so the read half followed it out).
+lock file placed INSIDE the common dir.
 
     Negative-spec — do NOT key this on a hashed path string. ``C:\\coordinator-content-repo``,
     ``C:/coordinator-content-repo``, a substituted-drive view and a UNC view all denote the
@@ -32,8 +29,7 @@ writer was already gravestoned, so the read half followed it out).
     work. Cited here to be distinguished from, not assumed: this lock is a
     sub-second mutex over one ``git checkout -b``, and importing claim
     semantics would wedge a tree-wide invariant behind a dead process. The
-    idiom actually REUSED is the shape ``auto_push.py``'s now-deleted pending
-    record used — ``holder_pid`` plus ``hold_until``, takeover on
+    idiom is ``holder_pid`` plus ``hold_until``, takeover on
     CONFIRMED-DEAD holder OR ``_STALE_GRACE_SECONDS`` elapsed past
     ``hold_until`` (below, this module's own copy — the sole surviving one).
     PID-liveness gives immediate takeover on

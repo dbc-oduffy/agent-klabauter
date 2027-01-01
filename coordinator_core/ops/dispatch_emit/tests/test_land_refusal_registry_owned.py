@@ -40,8 +40,9 @@ def test_every_engine_bug_owner_is_a_sibling_ask_or_a_queue_row(key, entry):
         return
     assert entry.owner.startswith(PREFIX), key
     row = ROWS[entry.owner[len(PREFIX):]]
-    assert row["class"] == key
-    assert row["emitted_by"] == entry.emitted_by
+    assert row["class"] == key or reg.LAND_REFUSAL_REGISTRY[row["class"]].owner == entry.owner
+    if row["class"] == key:
+        assert row["emitted_by"] == entry.emitted_by
     assert row["fix"].strip()
 
 

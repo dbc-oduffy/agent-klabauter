@@ -1,4 +1,4 @@
-"""Unit tests for atlas_freshness: plan_repair, apply_repair and the acted ledger."""
+"""Spawn-free unit tests for atlas_freshness: plan_repair, apply_repair and the acted ledger."""
 
 from __future__ import annotations
 
@@ -56,34 +56,16 @@ def no_spawn(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", _boom)
 
 
-def test_added_covered_path_is_plus_one(tmp_path, no_spawn):
+def test_covered_additions_and_deletions_record_no_fact(tmp_path, no_spawn):
     _atlas(tmp_path)
-    p = "coordinator_core/cartography/new_mod.py"
-    plans, facts = plan_repair(tmp_path, [p], set(), {p})
-    assert plans == [RepairPlan(_PAGE, 1)]
-    assert facts == []
+    a, d = "coordinator_core/cartography/new_mod.py", "coordinator_core/cartography/old.py"
+    assert plan_repair(tmp_path, [a, d], {d}, {a}) == []
 
 
-def test_deleted_covered_path_is_minus_one(tmp_path, no_spawn):
-    _atlas(tmp_path)
-    p = "coordinator_core/cartography/old.py"
-    plans, facts = plan_repair(tmp_path, [p], {p})
-    assert plans == [RepairPlan(_PAGE, -1)]
-    assert facts == []
-
-
-def test_add_and_delete_net_zero_emits_no_plan(tmp_path, no_spawn):
-    _atlas(tmp_path)
-    a, d = "coordinator_core/cartography/a.py", "coordinator_core/cartography/d.py"
-    plans, _ = plan_repair(tmp_path, [a, d], {d}, {a})
-    assert plans == []
-
-
-def test_modified_covered_path_is_content_drift_not_a_plan(tmp_path, no_spawn):
+def test_modified_covered_path_is_content_drift(tmp_path, no_spawn):
     _atlas(tmp_path)
     p = "coordinator_core/cartography/tree.py"
-    plans, facts = plan_repair(tmp_path, [p], set())
-    assert plans == []
+    facts = plan_repair(tmp_path, [p], set())
     assert [(f.page, f.kind) for f in facts] == [(_PAGE, "content_drift")]
     assert p in facts[0].detail and facts[0].at
 
@@ -91,8 +73,7 @@ def test_modified_covered_path_is_content_drift_not_a_plan(tmp_path, no_spawn):
 def test_uncovered_source_candidate_is_flagged(tmp_path, no_spawn):
     _atlas(tmp_path)
     p = "coordinator_core/mystery_pkg/thing.py"
-    plans, facts = plan_repair(tmp_path, [p], set(), {p})
-    assert plans == []
+    facts = plan_repair(tmp_path, [p], set(), {p})
     assert [f.kind for f in facts] == ["uncovered"]
     assert p in facts[0].detail
 
@@ -104,31 +85,48 @@ def test_non_candidates_are_ignored(tmp_path, no_spawn):
         "coordinator_core/cartography/readme.md",
         "state/handoffs/x.py",
     ]
-    assert plan_repair(tmp_path, paths, set(), set(paths)) == ([], [])
+    assert plan_repair(tmp_path, paths, set(), set(paths)) == []
 
 
 def test_unreadable_atlas_is_empty(tmp_path, no_spawn):
     p = "coordinator_core/cartography/new_mod.py"
-    assert plan_repair(tmp_path, [p], set(), {p}) == ([], [])
+    assert plan_repair(tmp_path, [p], set(), {p}) == []
 
 
 def test_missing_package_table_section_is_empty_and_never_uncovered(tmp_path, no_spawn):
     _write(tmp_path, "docs/architecture/file-index.md", "---\nlast_mapped: 2026-08-06\n---\n\n# File index\n")
     _write(tmp_path, _PAGE, _PAGE_TEXT)
     p = "coordinator_core/anything/new_mod.py"
-    assert plan_repair(tmp_path, [p], set(), {p}) == ([], [])
+    assert plan_repair(tmp_path, [p], set(), {p}) == []
 
 
 def test_windows_separators_are_normalised(tmp_path, no_spawn):
     _atlas(tmp_path)
-    p = "coordinator_core\\cartography\\new_mod.py"
-    plans, _ = plan_repair(tmp_path, [p], set(), {p})
-    assert plans == [RepairPlan(_PAGE, 1)]
+    p = "coordinator_core\\cartography\\tree.py"
+    facts = plan_repair(tmp_path, [p], set())
+    assert [f.detail for f in facts] == ["coordinator_core/cartography/tree.py"]
+
+
+def test_recorded_files_count_reads_only_the_frontmatter():
+    assert af.recorded_files_count(_PAGE_TEXT.encode()) == 7
+    assert af.recorded_files_count(b"---\nsystem: x\n---\nfiles: 3\n") is None
+
+
+def test_with_page_counts_sets_both_frontmatter_counts_only():
+    page = _PAGE_TEXT.replace("\n", "\r\n").encode()
+    want = page.replace(b"files: 7", b"files: 8").replace(b"lines: 10", b"lines: 11")
+    assert af.with_page_counts(page, 8, 11) == want
+    assert af.with_page_counts(page, 7, 10) is None
+
+
+def test_with_page_counts_adds_no_field_a_page_lacks():
+    assert af.with_page_counts(b"---\nsystem: x\nfiles: 1\n---\n", 2, 9) == b"---\nsystem: x\nfiles: 2\n---\n"
+    assert af.with_page_counts(b"---\nsystem: x\nlines: 1\n---\n", 2, 9) is None
 
 
 def test_apply_repair_without_a_git_index_treats_page_as_dirty(tmp_path):
     _atlas(tmp_path)
-    assert apply_repair(tmp_path, [RepairPlan(_PAGE, 1)]) == []
+    assert apply_repair(tmp_path, [RepairPlan(_PAGE, 8)]) == []
     assert (tmp_path / _PAGE).read_text(encoding="utf-8") == _PAGE_TEXT
 
 

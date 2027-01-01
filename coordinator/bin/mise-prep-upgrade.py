@@ -103,6 +103,7 @@ disagree about what a plan declares.
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
 from pathlib import Path
@@ -153,6 +154,7 @@ from coordinator_core.ops.dispatch_emit import spine_read  # noqa: E402
 #: ambiguity (it may be a second sha) but is never itself taken as the sha.
 _PROSE_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
 
+
 def _content_root_alias() -> Dict[str, str]:
     """`{lowercased name: name}` of the content-root checkout's directory, `{}` when it does not resolve.
 
@@ -167,24 +169,32 @@ def _content_root_alias() -> Dict[str, str]:
     return {name.lower(): name} if name else {}
 
 
-#: Fleet repo names a prose ref may qualify a sha with, each to its canonical name.
-_REPO_ALIASES = {
-    **_content_root_alias(),
-    "agent-klabauter": "agent-klabauter",
-    "agent-klabauter": "agent-klabauter",
-    "agent-klabauter": "agent-klabauter",
-    "klabauter": "agent-klabauter",
-    "project-rag": "project-rag",
-    "coordinator-claude": "coordinator-claude",
-}
-_REPO_NAME = re.compile(
-    # Any `project-*` / `claude-*` word is a repo name too, known or not: an
-    # unrecognised repo is still some OTHER repo.
-    r"(?<![\w-])("
-    + "|".join(sorted(map(re.escape, _REPO_ALIASES), key=len, reverse=True))
-    + r"|(?:project|claude)-[a-z0-9][a-z0-9-]*)(?![\w-])",
-    re.I,
-)
+@functools.lru_cache(maxsize=1)
+def _repo_aliases() -> Dict[str, str]:
+    """Fleet repo names a prose ref may qualify a sha with, each to its canonical name."""
+    return {
+        **_content_root_alias(),
+        "agent-klabauter": "agent-klabauter",
+        "agent-klabauter": "agent-klabauter",
+        "agent-klabauter": "agent-klabauter",
+        "klabauter": "agent-klabauter",
+        "project-rag": "project-rag",
+        "coordinator-claude": "coordinator-claude",
+    }
+
+
+@functools.lru_cache(maxsize=1)
+def _repo_name() -> "re.Pattern[str]":
+    """Any `project-*` / `claude-*` word is a repo name too, known or not: an unrecognised repo is
+    still some OTHER repo."""
+    return re.compile(
+        r"(?<![\w-])("
+        + "|".join(sorted(map(re.escape, _repo_aliases()), key=len, reverse=True))
+        + r"|(?:project|claude)-[a-z0-9][a-z0-9-]*)(?![\w-])",
+        re.I,
+    )
+
+
 _BASELINE_LINE = re.compile(r"^(?P<indent>[ \t]+)baseline_ref:[ \t]*(?P<value>\S.*?)[ \t]*$", re.M)
 
 _repo_cache: Dict[Path, Optional[str]] = {}
@@ -252,7 +262,7 @@ def plan_repo(path: Path) -> Optional[str]:
     start = path.resolve().parent
     if start not in _repo_cache:
         root = _repo_root_of(path)
-        _repo_cache[start] = _REPO_ALIASES.get(root.name.lower(), root.name) if root else None
+        _repo_cache[start] = _repo_aliases().get(root.name.lower(), root.name) if root else None
     return _repo_cache[start]
 
 
@@ -262,8 +272,8 @@ def bare_baseline_sha(ref: str, own_repo: Optional[str]) -> Optional[str]:
     shas = _PROSE_SHA.findall(ref)
     if len(shas) != 1 or shas[0].isdigit():
         return None
-    for name in _REPO_NAME.findall(ref):
-        if _REPO_ALIASES.get(name.lower(), name) != own_repo:
+    for name in _repo_name().findall(ref):
+        if _repo_aliases().get(name.lower(), name) != own_repo:
             return None
     return shas[0]
 

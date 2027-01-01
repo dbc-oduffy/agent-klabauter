@@ -554,7 +554,7 @@ def admission_check_for_surface(
         if new_size > old_size:
             return False, (
                 f"Refused: {surface} has no ledger yet ({ledger_path}). "
-                f"Growth blocked; shrinkage OK. {_DEFAULT_DEMOTE_TARGET_HINT}"
+                f"Only shrinking passes. {_DEFAULT_DEMOTE_TARGET_HINT}"
             )
         return True, ""
 

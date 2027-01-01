@@ -14,7 +14,7 @@ run_post_toolchain's Step 4c). Step 4b
 coordinator-venv.md chunk C4): `coordinator_core.install.ensure_venv
 .ensure_coordinator_venv` is reachable only via the explicit
 `--allow-venv-fallback` opt-in elsewhere in the install chain
-(`scripts/setup.py`, `coordinator_core.install.substrate`'s Step C10a-3),
+(`coordinator_core.install.substrate`'s Step C10a-3),
 never unconditionally from this module.
 
 Unit decomposition (matches the DOE-PORT brief):
@@ -315,6 +315,7 @@ class _Env:
         self.python_ok = False
         self.node_ok = False
         self.uv_ok = False
+        self.rg_ok = False
         self.brew_ok = False
         self.pkg_manager: Optional[str] = None
 
@@ -358,6 +359,8 @@ def detect_environment() -> _Env:
 
     env.uv_ok = shutil.which("uv") is not None
 
+    env.rg_ok = shutil.which("rg") is not None
+
     env.brew_ok = shutil.which("brew") is not None
     if _host_platform() == "linux":
         env.pkg_manager = _detect_linux_pkg_manager()
@@ -398,6 +401,8 @@ def build_plan(env: _Env) -> List[str]:
         steps.append(_plan_install_line(env, "node"))
     if not env.uv_ok:
         steps.append(_plan_install_line(env, "uv"))
+    if not env.rg_ok:
+        steps.append(_plan_install_line(env, "ripgrep"))
     steps.append("seed machine-local registry  (post-toolchain, C1b, Step 3)")
     steps.append("run install-substrate -> platform-localize  (post-toolchain, C1b, Step 4)")
     steps.append("tell you to /reload-plugins")
@@ -429,7 +434,7 @@ def _record_resolution(clause_index: int, entries) -> None:
     resolution_journal.record_resolution("first-run", clause_index, entries)
 
 _BREW_INSTALL_REASON = (
-    "`brew install <formula>` (bash/python@3.12/node/uv, via "
+    "`brew install <formula>` (bash/python@3.12/node/uv/ripgrep, via "
     "`_brew_install`) invokes Homebrew, a third-party installer whose "
     "on-disk footprint (Cellar paths, symlinks, formula-specific post-"
     "install steps) is unbounded and not ours to enumerate — none of the "
@@ -581,7 +586,7 @@ def _choose_doctrine_guard_mode(confirm: bool, non_interactive: bool) -> None:
 # Advisory, never fail-closed: this step WARNS and continues on any failure
 # (git unavailable, publish.py exiting non-zero) -- C1 ships and is verified BEFORE C4 removes
 # the unstamped fallback (Hard constraint 3), so a failure here must not
-# brick the rest of first-run/setup.py.
+# brick the rest of first-run.
 # NOT a member of the `install` timeout family, and it must never be moved
 # there. `install/timeouts.py` admits only work we do not own; what this
 # bounds is `coordinator/bin/publish.py` — agent-klabauter's own compute — so it is
@@ -630,12 +635,9 @@ def provision_stamped_engine(
     advisory (a printed WARNING with a runnable remediation), never raised.
 
     Idempotent: a already-stamped destination is a no-op past the registry
-    write. Safe to call from both `first_run.py`'s own post-toolchain
-    sequence (the coordinator-claude bootstrap, which may run before
-    agent-klabauter is even cloned -- see the engine-root resolution guard
-    below) and `scripts/setup.py`'s `register_agent_klabauter_root` (agent-klabauter's
-    own AUTHORITATIVE registration surface, which is where this reliably has
-    a resolved `agent_klabauter_root` to work with).
+    write. Safe to call from `first_run.py`'s own post-toolchain sequence
+    (the coordinator-claude bootstrap), which may run before agent-klabauter is
+    even cloned -- see the engine-root resolution guard below.
 
     The publish round is bounded by `_PUBLISH_ROUND_ADVISORY_BUDGET_SECS`, a
     budget on how long an ADVISORY install step may block — deliberately not
@@ -814,18 +816,16 @@ def _run_post_toolchain_steps(plugin_root: Path, args: _Args) -> int:
     # Step 3b: provision a stamped engine root (docs/plans/2026-08-19-an-
     # engine-root-is-a-stamped-build.md C1), best-effort. On a genuinely
     # fresh box this usually no-ops here (agent-klabauter is not yet cloned,
-    # so the engine root is unresolvable) -- `scripts/setup.py`'s own
-    # `register_agent_klabauter_root` is the AUTHORITATIVE call site for that case
-    # and calls the same function once agent-klabauter's own installer runs.
-    # This call site exists for the re-run/already-registered case.
+    # so the engine root is unresolvable). This call site exists for the
+    # re-run/already-registered case.
     try:
         agent_klabauter_root_for_engine_str, _resolution_class = _engine_root_or_raise()
         provision_stamped_engine(Path(agent_klabauter_root_for_engine_str))
     except RuntimeError:
         print(
             "[post-toolchain] Skipping stamped-engine provisioning: the engine root not yet "
-            "resolvable (agent-klabauter not cloned yet). scripts/setup.py provisions it "
-            "once agent-klabauter is installed.",
+            "resolvable (agent-klabauter not cloned yet). Run `agent-klabauter install` "
+            "once agent-klabauter is cloned.",
         )
 
     print("[post-toolchain] Step 4a: install-substrate...")
@@ -1037,6 +1037,11 @@ def _main_body(argv: Optional[List[str]] = None) -> int:
         if rc != EXIT_OK:
             return rc
 
+    if not env.rg_ok:
+        rc = _pkg_install("ripgrep", "ripgrep")
+        if rc != EXIT_OK:
+            return rc
+
     return run_post_toolchain(plugin_root, args)
 
 
@@ -1051,7 +1056,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 key=f"{_ML_REPOS_KEY_PREFIX}<derived-key>",
             ),
         ),
-        # Clause 2 — `_brew_install` (bash/python@3.12/node/uv
+        # Clause 2 — `_brew_install` (bash/python@3.12/node/uv/ripgrep
         # formulae, invoked from `_main_body` when `detect_environment`
         # finds a tool absent). No kind in the eight-kind vocabulary
         # honestly names an unbounded third-party-installer footprint (see

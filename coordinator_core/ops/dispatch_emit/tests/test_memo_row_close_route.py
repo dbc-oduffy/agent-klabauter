@@ -189,7 +189,7 @@ def test_registered_receiver_url_close_still_refuses(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "verdict", [None, "example-retrieval-repo-em", {"rejection_class": "registry_error"}, {"rejection_class": "ambiguous_receiver"}]
+    "verdict", [None, "project-rag-em", {"rejection_class": "registry_error"}, {"rejection_class": "ambiguous_receiver"}]
 )
 def test_only_unknown_receiver_verdict_counts_as_unregistered(verdict) -> None:
     from coordinator_core.ops.dispatch_emit.memo_rows import memo_receiver_unregistered
@@ -214,6 +214,7 @@ def test_successful_resolve_of_unregistered_receiver_row_is_silent(monkeypatch: 
     from coordinator_core.ops.fleet import memo_draft
 
     monkeypatch.undo()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))  # a legacy home prints its own notice
     warm: list = []
     monkeypatch.setattr("coordinator_core.warm.entry_seam.emit_diagnostic", warm.append)
     row = {**_memo_row(), "memo_to": "zz-no-such-receiver-quiet-probe"}

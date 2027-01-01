@@ -63,7 +63,7 @@ def main(argv: List[str], plugin_root: Optional[str] = None, site: str = "genera
     if not _trusted_root(plugin_root):
         print(
             f"ERROR: {site} '{plugin_root}' outside trusted prefix — refusing to source; "
-            "re-run python3 <agent-klabauter>/scripts/setup.py (or set "
+            "run `agent-klabauter install` (or set "
             "COORDINATOR_PLUGIN_ROOT_TRUSTED=1 for a sanctioned --plugin-dir spike)",
             file=sys.stderr,
         )

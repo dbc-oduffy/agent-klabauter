@@ -5,7 +5,7 @@ predicate the Edit/Write and Bash doctrine-surface guards share (DR-502).
 label or None. Surfaces: the DoE subtree table (``DOE_SUBTREES``, including the
 ``coordinator/templates/global-doctrine`` copies), every rules root (``rules_roots``),
 and CLAUDE.md / AGENTS.md at any depth by exact case-folded basename. The derived live
-copy ``<claude_config_dir>/CLAUDE.md`` is None: ``block_derived_global_doctrine_write`` owns it.
+copy ``<claude_config_dir>/CLAUDE.md`` is excluded. ``is_derived_live_copy`` identifies it for edit admission.
 
 Pure and spawn-free: string work over realpaths, no walk, never raises. Imports no
 bash_guards module, so a bash guard can import it without a cycle.
@@ -108,3 +108,91 @@ def doctrine_deny_label(path: str) -> Optional[str]:
     global-doctrine copies, DR-502); None for labelled-but-advisory subtrees and non-surfaces."""
     label = doctrine_surface_label(path)
     return label if label in DENY_LABELS else None
+
+
+def _normalize(p: str) -> str:
+    return p.replace("\\", "/").casefold()
+
+
+def _home_candidates() -> List[str]:
+    """Return HOME, USERPROFILE and tilde homes in lookup order."""
+    homes: List[str] = []
+    for env_key in ("HOME", "USERPROFILE"):
+        val = os.environ.get(env_key, "")
+        if val and val.strip():
+            homes.append(val.strip())
+    try:
+        expanded = os.path.expanduser("~")
+        if expanded and expanded != "~":
+            homes.append(expanded)
+    except Exception:
+        pass
+
+    seen = set()
+    out: List[str] = []
+    for h in homes:
+        key = _normalize(h)
+        if key not in seen:
+            seen.add(key)
+            out.append(h)
+    return out
+
+
+def _expand_tilde(file_path: str, home: str) -> str:
+    if file_path in ("~", "~/", "~\\"):
+        return home
+    if file_path.startswith("~/") or file_path.startswith("~\\"):
+        return home.rstrip("/\\") + "/" + file_path[2:]
+    return file_path
+
+
+def _derived_live_target_suffixes() -> List[str]:
+    """The live CLAUDE.md can be anchored at any candidate home or configured explicitly."""
+    targets: List[str] = []
+    for home in _home_candidates():
+        targets.append(_normalize(home.rstrip("/\\") + "/.claude/CLAUDE.md"))
+
+    try:
+        targets.append(_normalize(str(claude_config_dir()).rstrip("/\\") + "/CLAUDE.md"))
+    except Exception:
+        pass
+
+    seen = set()
+    out: List[str] = []
+    for t in targets:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def _live_copy_dir() -> Optional[str]:
+    """Normalized ``<settings_home()>/global-doctrine/`` prefix (trailing slash), the
+    refreshed live copy the host slots render from; None when the settings home is unresolvable."""
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        return _normalize(str(settings_home()).rstrip("/\\") + "/global-doctrine/")
+    except Exception:
+        return None
+
+
+def is_derived_live_copy(file_path: str) -> bool:
+    """Only the live CLAUDE.md and direct Markdown children of the live settings copy."""
+    if not file_path:
+        return False
+
+    expanded = file_path
+    if file_path.startswith("~"):
+        homes = _home_candidates()
+        if homes:
+            expanded = _expand_tilde(file_path, homes[0])
+
+    normalized = _normalize(expanded)
+    if normalized in _derived_live_target_suffixes():
+        return True
+    live_dir = _live_copy_dir()
+    if live_dir and normalized.startswith(live_dir):
+        name = normalized[len(live_dir):]
+        return name.endswith(".md") and "/" not in name and name != ".md"
+    return False

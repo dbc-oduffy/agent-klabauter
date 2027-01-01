@@ -90,7 +90,7 @@ def _replay(monkeypatch, *, manifest, reject=None, host=None, verify_tests=None,
         ask_compose, "compose_time_gate_reply",
         lambda *_a, **_k: {**gate_reply, "run_id": "run-1", "sizing_path": _floor._SIZING},
     )
-    script = _floor._script(monkeypatch)
+    script = _floor._script(monkeypatch, manifest=manifest, resume_phases=gate_reply["resume_phases"])
     replies = {
         "gate": gate_reply, "gate-stage": gate_reply, "work:C2": "DONE: C2 wrote docs",
         "review:coordinator:code-reviewer": _floor._prep(1), "reverify": reverify or _floor._GREEN_REVERIFY,

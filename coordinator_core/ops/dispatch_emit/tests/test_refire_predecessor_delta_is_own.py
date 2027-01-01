@@ -146,15 +146,17 @@ def test_a_path_a_live_peer_also_declares_reaches_the_mirror_at_head_plus_the_ch
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {MOD: "warp-peer-run"})
     monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["warp-peer-run"] for p in paths if p == MOD})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: ["warp-peer-run"] for p in paths if p == MOD})
     monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
-    probe = (
-        "t = open('pkg/mod.py', encoding='utf-8').read();"
-        "raise SystemExit(0 if 'def added' in t and 'PEER' not in t and 'def old' in t else 3)"
-    )
+    # The run executes in the live tree (no export copy), so the split is asserted on `own_delta_detail`.
+    paths, overrides, excluded = cov.own_delta_detail(chain, REFIRE, list(WRITES))
+    probe = "raise SystemExit(0 if 'PEER' in open('pkg/mod.py', encoding='utf-8').read() else 3)"
+    ran = cov.run_in_export(chain, REFIRE, paths, [sys.executable, "-c", probe], overrides)
 
-    ran = _mirror(chain, [sys.executable, "-c", probe])
-
+    own = overrides[MOD].decode("utf-8")
+    assert "def added" in own and "def old" in own and "PEER" not in own, own
+    assert excluded[MOD] == ["warp-peer-run"], excluded
     assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
@@ -187,7 +189,6 @@ def _evict_own_delta(root: Path, run_id: str, rel: str) -> None:
 
 def test_the_default_export_mirror_of_a_halted_run_carries_its_evicted_own_blob_not_head(chain, no_peer):
     _evict_own_delta(chain, PRED, OWN_EVICTED)
-    _put(chain, OWN_EVICTED, OWN_HEAD_TEXT)
     probe = "raise SystemExit(0 if 'own uncommitted delta' in open('pkg/own_evicted.py', encoding='utf-8').read() else 3)"
 
     paths, overrides = cov.own_delta(chain, PRED, WRITES)
@@ -257,6 +258,7 @@ def test_the_default_export_mirror_of_a_refire_carries_its_predecessors_kept_blo
     (pred_home / "withheld-blobs").mkdir(parents=True, exist_ok=True)
     (pred_home / "withheld-blobs" / blob).write_bytes(OWN_DELTA_TEXT.encode("utf-8"))
     kept_work.write(pred_home, {}, None, post_checkpoint={OWN_KEPT: blob})
+    _put(chain, OWN_KEPT, OWN_DELTA_TEXT)
     probe = "raise SystemExit(0 if 'own uncommitted delta' in open('pkg/own_kept.py', encoding='utf-8').read() else 3)"
 
     paths, overrides = cov.own_delta(chain, REFIRE, WRITES)
@@ -299,8 +301,6 @@ def test_the_default_export_mirror_carries_an_evicted_tracked_edit_and_an_evicte
     from coordinator_core.ops.dispatch_emit import halt_tree_evict
 
     halt_tree_evict.evict(chain, ask_stage.record_dir(chain, REFIRE), WRITES)
-    _put(chain, MOD, HEAD_MOD)
-    (chain / TEST).unlink()
 
     paths, overrides = cov.own_delta(chain, REFIRE, WRITES)
     ran = cov.run_in_export(
@@ -335,11 +335,11 @@ def test_a_land_run_halt_then_the_review_mirror_carries_both_evicted_files_at_th
 
     out = land_run._handler(params, repo_root=chain / ".git")
 
-    assert out.get("committed") is True, out
+    # `state/` is ignored here, so the halt has nothing to commit: its record stays on disk only.
+    assert out.get("nothing_to_commit") is True and not out.get("refused"), out
     recorded = json.loads((rec / "evicted.json").read_text(encoding="utf-8"))
     assert {p: recorded[p]["blob"] for p in WRITES} == {p: fingerprint_blob(b.decode("utf-8")) for p, b in on_disk.items()}, recorded
-    _put(chain, MOD, HEAD_MOD)
-    (chain / TEST).unlink()
+    assert {MOD: (chain / MOD).read_bytes(), TEST: (chain / TEST).read_bytes()} == on_disk, "the halt moved the tree"
     probe = (
         "import hashlib\n"
         "def blob(rel):\n"

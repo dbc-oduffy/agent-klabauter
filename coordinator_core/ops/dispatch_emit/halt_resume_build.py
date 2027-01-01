@@ -13,6 +13,7 @@ import contextlib
 import contextvars
 import dataclasses
 import hashlib
+import json
 import os
 import sys
 import time
@@ -30,6 +31,7 @@ from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, d
 from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
 
 COMPOSED_SCRIPT_FILE = RESUME_SCRIPT_FILE
+_INVENTORY_RECEIPT = "sha256-v1"
 REFUSAL_BACKOFF_S = 300
 
 # recompose_script's reason prefix for a persisting storage stall: retryable, never a refusal.
@@ -129,6 +131,7 @@ def _compose_kwargs(
     *, session_id, run_base, stop_after,
 ) -> dict:
     """The `compose_ask_script` keyword arguments of a halted run's resume script; ``fragments`` is its staged-body sink."""
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import is_remote_venue
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.dispatch_emit.emit import resolve_agent_type_host
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
@@ -155,6 +158,7 @@ def _compose_kwargs(
         ),
         baton=ask_sizing.get("baton"),
         accept_pending=bool(ask_sizing.get("accept_pending")),
+        cross_repo_approved=is_remote_venue(),
         in_run_commit=True,
         resume_script=True,
         review_only=sizing_scope(root, sizing_rel) == REVIEW_ONLY_SCOPE,
@@ -249,6 +253,7 @@ def build(root, run_id: str) -> Optional[dict]:
 
 def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit import script_tier_admission as admission
     from coordinator_core.ops.dispatch_emit.ask_gate import orphan_lookup_notes
     from coordinator_core.ops.dispatch_emit.op import _write_staged_prompt
     from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
@@ -295,6 +300,7 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
         if old_sha is None and not target.is_symlink():
             with contextlib.suppress(OSError):
                 old_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        admission.invalidate(target)
         target.unlink(missing_ok=True)
 
     def make_record(rel: Optional[str], inventory, new_sha: Optional[str] = None) -> dict:
@@ -331,7 +337,7 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
         from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
         from coordinator_core.ops.dispatch_emit.requirements_ledger import write_late_leg_witness
 
-        delivered = record = None
+        delivered = compiled = record = None
         for attempt in range(2):
             try:
                 if delivered is None:
@@ -346,7 +352,8 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
                         except asp.StagedBodyRefused as exc:
                             raise exc from ValueError("fresh composition returned no staged bodies")
                     inventory = asp.manifest_of(fragments)
-                    delivered = deliver_script(script).encode("utf-8")
+                    compiled = deliver_script(script)
+                    delivered = compiled.encode("utf-8")
                     if not delivered.strip():
                         delivered = None
                         raise ValueError("fresh composition returned an empty resume script")
@@ -364,12 +371,18 @@ def _build_locked(root: Path, rd: Path, run_id: str) -> Optional[dict]:
                     atomic_write_bytes(target, delivered)
                     if target.read_bytes() != delivered:
                         raise asp.StagedBodyRefused(target.name, "changed")
+                    admission.publish(target, compiled, delivered)
                     write_late_leg_witness(rd, script_carries_late_leg(stop_after))
-                    _write_emission_receipt(
-                        target, resume_plan_rel or plan_rel, {}, {"session_id": session_id}, script_bytes=delivered,
+                    script_sha = hashlib.sha256(delivered).hexdigest()
+                    receipt = _write_emission_receipt(
+                        target, resume_plan_rel or plan_rel, {},
+                        extras={"session_id": session_id, "inventory_sha256": _inventory_digest(inventory)},
+                        sha256=script_sha, script_bytes=delivered,
                     )
                     rel = target.relative_to(root).as_posix()
-                    record = make_record(rel, inventory, hashlib.sha256(delivered).hexdigest())
+                    record = make_record(rel, inventory, script_sha)
+                    # trap: a failed atomic write can leave a matching receipt from the previous build.
+                    record["inventory_receipt"] = _INVENTORY_RECEIPT if receipt else "unwritten"
                 phase = "write resume record"
                 hrr.write(rd, record)
                 _rebind_escrowed_token(root, run_id, rel, sizing_rel, session_id)
@@ -454,7 +467,31 @@ def _composed_by_running_engine(rd: Path, root: Path, record: Optional[dict] = N
     )
 
 
-def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Optional[str]:
+def _inventory_digest(inventory: dict[str, str]) -> str:
+    pairs = json.dumps(sorted(inventory.items()), separators=(",", ":"))
+    return hashlib.sha256(pairs.encode("utf-8")).hexdigest()
+
+
+def _receipt_matches(script: Path, raw: bytes, record: dict) -> bool:
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
+
+    if not os.path.lexists(emission_receipt_path(script)):
+        return "inventory_receipt" not in record
+    receipt = _read_receipt(script)
+    if not receipt or receipt.get("sha256") != hashlib.sha256(raw).hexdigest():
+        return False
+    if "inventory_receipt" not in record:
+        return "inventory_sha256" not in receipt
+    return (
+        record["inventory_receipt"] == _INVENTORY_RECEIPT
+        and "hoisted_fragments" in record
+        and receipt.get("inventory_sha256") == _inventory_digest(record["hoisted_fragments"])
+    )
+
+
+def _kept_snapshot(
+    root: Path, rd: Path, built: Optional[dict] = None, *, stored: Optional[dict] = None,
+) -> Optional[str]:
     """Read the script and validate the record inventory under the publication locks."""
     kept = rd / COMPOSED_SCRIPT_FILE
     with _generation_lock(rd, timeout=asp.PUBLISH_LOCK_TIMEOUT_S):
@@ -464,6 +501,8 @@ def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Option
             # A legacy, unstaged build returns just the script path. Never use this for cache hits.
             record = built
         if not isinstance(record, dict) or record.get("composed_script_rel") != kept.relative_to(root).as_posix():
+            return None
+        if stored is not None and record != stored:
             return None
         if built is not None and any(record.get(key) != value for key, value in built.items()):
             # Another builder published first. Its script must pass the full cache checks.
@@ -480,20 +519,28 @@ def _kept_snapshot(root: Path, rd: Path, built: Optional[dict] = None) -> Option
             raw = kept.read_bytes()
             if not raw.strip():
                 return None
-            if built is None:
-                from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
-
-                if os.path.lexists(emission_receipt_path(kept)):
-                    receipt = _read_receipt(kept)
-                    if not receipt or receipt.get("sha256") != hashlib.sha256(raw).hexdigest():
-                        return None
+            if built is None and not _receipt_matches(kept, raw, record):
+                return None
             return raw.decode("utf-8")
+
+
+def stored_script_reusable(root: Path, rd: Path, stored: dict) -> Optional[bool]:
+    """Check the generation the submit hook fingerprinted. None selects its legacy prompt check."""
+    if "inventory_receipt" not in stored:
+        from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt
+
+        receipt = _read_receipt(root / stored["composed_script_rel"])
+        return False if receipt and "inventory_sha256" in receipt else None
+    try:
+        return _kept_snapshot(root, rd, stored=stored) is not None
+    except (LockTimeout, OSError, UnicodeDecodeError, asp.StagedBodyRefused):
+        return False
 
 
 def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     """The run script for a run that lost its scratch script, as ``(text, "")``; ``(None, reason)`` when
     it cannot be had (no halted marker, a gate refusal, an unreadable result). A readable
-    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies, any existing receipt digest
+    ``COMPOSED_SCRIPT_FILE`` already under the run dir is reused when its staged bodies, required receipt digests
     and the resume record match the current inputs. A stale or missing
     record runs `build` inline, which persists the resume record, the receipt and that file
     (overwriting them). A pack-read stall retries once. A persistent stall or a publisher

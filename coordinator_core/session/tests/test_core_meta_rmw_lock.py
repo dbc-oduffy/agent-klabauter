@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 from coordinator_core.session import core
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 import pytest
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _session_dir(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_passthrough_kwargs())
     sdir = tmp_path / ".coordinator-local" / "coordinator-sessions" / "sid-rmw"
     sdir.mkdir(parents=True)
     (sdir / "meta.json").write_text(json.dumps({"session_id": "sid-rmw"}))

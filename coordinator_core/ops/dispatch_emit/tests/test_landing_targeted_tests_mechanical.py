@@ -491,6 +491,7 @@ def test_a_change_breaking_a_pre_existing_consumer_layout_test_halts_the_landing
     _git(root, "commit", "-q", "-m", "base")
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
     (root / "coordinator_core").mkdir()
     landing = ["src/pkg/producer_runner.py"]
@@ -503,6 +504,7 @@ def test_a_change_breaking_a_pre_existing_consumer_layout_test_halts_the_landing
     _git(root, "commit", "-q", "-am", "break the runner")
     candidate = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
     out = cov.verify(root, "run1", candidate, seeds, base_sha=base, touched=landing)

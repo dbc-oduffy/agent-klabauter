@@ -455,7 +455,7 @@ def _spawn_detached_once(
     argv = _cli_argv(cli_path, args)
     if argv is None:
         return None, "no launcher resolved"
-    extra: dict[str, Any] = dict(no_console_creationflags())
+    extra: dict[str, Any] = {**no_console_creationflags()}
     if sys.platform != "win32":
         extra["start_new_session"] = True
     try:

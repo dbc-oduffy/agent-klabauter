@@ -120,7 +120,8 @@ def test_maintenance_keys_land_when_untracked_cache_early_returns(tmp_path: Path
     assert _config_get(repo, "core.untrackedCache") == "false"
     assert _config_get(repo, "gc.auto") == "0"
     assert _config_get(repo, "maintenance.auto") == "false"
-    assert any(line.startswith("set     maintenance.auto") for line in report), report
+    # maintenance.strategy: a key no ambient test config presets, so "set" proves this call wrote it.
+    assert any(line.startswith("set     maintenance.strategy") for line in report), report
 
 
 def test_maintenance_register_is_never_invoked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

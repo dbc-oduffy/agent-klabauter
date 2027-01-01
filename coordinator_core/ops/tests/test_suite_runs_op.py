@@ -11,13 +11,14 @@ from coordinator_core.ops import suite_runs_op
 from coordinator_core.testing import suite_run_record as srr
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout.strip()

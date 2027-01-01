@@ -15,7 +15,11 @@ from bisect import bisect_right
 from pathlib import Path
 from typing import Callable, Optional
 
+import yaml
+
 from coordinator_core.ops.dispatch_emit import emit as _emit
+from coordinator_core.ops.dispatch_emit import halted_run, plan_review_rounds
+from coordinator_core.roadmap import gate_v2
 from coordinator_core.ops.dispatch_emit import prompt_fragments as _prompt_fragments
 from coordinator_core.ops.dispatch_emit.compose_size import cap_refusal, component_sizes
 from coordinator_core.ops.dispatch_emit.fanout_cost import with_fanout
@@ -40,7 +44,7 @@ from coordinator_core.ops.dispatch_emit.ask_plan_blitz import (
     _meta_span,
     _TITLE,
 )
-from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines
+from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines, strip_docblocks
 
 STAGE_OP = "roadmap.blitz_stage"
 ROADMAP_STAGE_FN = "roadmapBlitz"
@@ -57,7 +61,7 @@ def wrap_roadmap_stage(text: str) -> tuple[str, list[str]]:
     if not phases:
         raise AskPlanBlitzRefused("roadmap-blitz.mjs meta declares no phase titles")
     fn = f"async function {ROADMAP_STAGE_FN}(args) {{\n{text[:start] + text[end:]}\n}}\n"
-    return _compact_lines(strip_comment_lines(fn)), phases
+    return _compact_lines(strip_docblocks(strip_comment_lines(fn))), phases
 
 
 def _compact_lines(js: str) -> str:
@@ -302,6 +306,102 @@ def _sidecar_only_advisory_lines(repo_root: str, run_id: str, trail_dir: str) ->
     ]
 
 
+APPLY_LAST_ROUND_LABEL = "plan-apply-last-round"
+
+_APPLY_LAST_ROUND_SCHEMA = {
+    "type": "object",
+    "required": ["verdict"],
+    "properties": {"verdict": {"type": "string"}, "defects": {"type": "array", "items": {"type": "string"}}},
+}
+
+_SIZING_LINE = re.compile(r"^sizing_object:[ \t]*[\"']?([^\"'\s#]+)", re.MULTILINE)
+
+
+def _tshirt_of(root: Path, plan_rel: str, cited: list) -> Optional[str]:
+    """The size of a baton: its plan's `sizing_object`, else the first of the baton's own citations."""
+    head = (root / plan_rel).read_text(encoding="utf-8", errors="replace")[:4000]
+    for rel in [*_SIZING_LINE.findall(head)[:1], *cited]:
+        try:
+            doc = yaml.safe_load((root / str(rel)).read_text(encoding="utf-8"))
+            size = doc["estimate"]["tshirt"]
+        except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError):
+            continue
+        if isinstance(size, str) and size:
+            return size
+    return None
+
+
+def roadmap_round_state(repo_root: Path, sizing_rel: str, run_id: str) -> tuple[dict, str]:
+    """`(capped, trail)` over the runs of `sizing_rel` plus `run_id`.
+
+    `capped` is `{baton_slug: {plan, findings}}` for each baton whose plan file exists and whose used
+    review rounds reached its size's cap; a baton with no readable size or gate row is not capped.
+    `trail` is the trail directory name for this fire's waves, one past every recorded round and every
+    trail `run_id` already holds.
+    """
+    root = Path(repo_root)
+    budgets = plan_review_rounds.baton_budgets(root, [*halted_run.bound_runs(root, sizing_rel), run_id])
+    highest = max((b["used"] for b in budgets.values()), default=0)
+    for trail in (root / RUN_DIR_ROOT / run_id).glob("blitz*"):
+        found = re.fullmatch(r"blitz(?:-r(\d+))?", trail.name)
+        if found and trail.is_dir():
+            highest = max(highest, int(found[1] or 1))
+    capped: dict = {}
+    if budgets:
+        try:
+            rows = gate_v2.compute_gate_report(root)["batons"]
+        except gate_v2.GateReadRefused:
+            rows = []
+        for row in rows:
+            slug = plan_review_rounds._slug(str(row.get("id") or ""))
+            plan = (row.get("plan") or {}).get("path")
+            if slug not in budgets or not plan or not (root / plan).is_file():
+                continue
+            cap = plan_review_rounds.round_cap(_tshirt_of(root, plan, row.get("sizing_objects") or []))
+            if cap is not None and budgets[slug]["used"] >= cap:
+                capped[slug] = {"plan": plan, "findings": budgets[slug]["findings"]}
+    return capped, plan_review_rounds.trail_name(highest + 1)
+
+
+def _capped_wave_lines(repo_root: str, run_id: str) -> list[str]:
+    """Inside the wave loop: splits `w.batons` into `_open` (goes to plan-blitz) and the capped ones,
+    each applied by one leg into `_capReady` or `_capPulled`."""
+    from coordinator_core.ops.dispatch_emit import ask_compose as ac
+
+    prompt = ac._cat(
+        f"{_emit._BRIEF_PRECEDENCE_CLAUSE}\n\n{ac._ANCHOR_CLAUSE.format(root=repo_root)}\n\n",
+        "This plan has used its review rounds: apply the last round's findings IN PLACE with Edit and "
+        "request no further review. Plan: ",
+        "js:_p",
+        ". Last-round review pointer files (each names its review sidecar): ",
+        "js:JSON.stringify(_c.findings)",
+        " (when empty, read the reviews of this plan recorded in state/warp/*/halted.json and kept.json). "
+        "Apply every finding, a held one from its proposed fix. Never scaffold a new plan or change its "
+        f"path. Then run `{ac._INVOKE} plan.readiness_verdict '",
+        "js:JSON.stringify({ plan: _p })",
+        f"'{ac._repo_flag(repo_root)}` (the plan alone: no coverage, no reviews), apply its mechanical "
+        "repairs and re-run it. Return its verdict and, as defects, each blocking finding it names. "
+        "Commit nothing.",
+    )
+    call = ac._agent(
+        prompt, label=APPLY_LAST_ROUND_LABEL, phase="roadmap-blitz", agent_type=ac._PLAN_AUTHOR_AGENT_TYPE,
+        schema=_APPLY_LAST_ROUND_SCHEMA, effort=ac._PLAN_AUTHOR_EFFORT, run_id=run_id,
+        sidecar_label_js=f"'{APPLY_LAST_ROUND_LABEL}-' + _slugOf(_bid(b))",
+    )
+    return [
+        "    const _open = [], _capReady = [], _capPulled = [];",
+        "    for (const b of (w.batons ?? [])) {",
+        "      const _c = _capped[_slugOf(_bid(b))];",
+        "      if (!_c) { _open.push(b); continue; }",
+        "      const _p = _pth(b) ?? _c.plan;",
+        f"      const _ap = await {call};",
+        "      if (_ap?.verdict === 'ready') _capReady.push({ batonId: _bid(b), planPath: _p });",
+        "      else _capPulled.push({ batonId: _bid(b), planPath: _p, reason: 'review round cap reached; "
+        "not ready after applying its findings: ' + ((_ap?.defects ?? []).join('; ') || 'no verdict returned') });",
+        "    }",
+    ]
+
+
 def roadmap_stage_lines(
     *,
     repo_root: str,
@@ -309,6 +409,8 @@ def roadmap_stage_lines(
     interaction_mode: object,
     plan_blitz_args: Optional[dict],
     script_path: Optional[str] = None,
+    capped: Optional[dict] = None,
+    trail: str = "blitz",
 ) -> list[str]:
     """roadmap-blitz, then plan-blitz per wave, each block under `if (!_halted)`; the last sets
     `_nextAction` to the fan-out commit. Waves come from the stage reply, never an agent. Reads
@@ -363,9 +465,27 @@ def roadmap_stage_lines(
         "...(p ? { plan: p } : {}), reason, ...(d ? { detail: d } : {}) });",
         "  const _bid = (x) => (x && typeof x === 'object') ? (x.batonId ?? x.baton ?? x.id ?? null) : x;",
         "  const _pth = (x) => (x && typeof x === 'object') ? (x.planPath ?? x.path ?? null) : null;",
+        *(
+            [
+                f"  const _capped = {json.dumps(capped, sort_keys=True)};",
+                "  const _slugOf = (x) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-')"
+                ".replace(/^-|-$/g, '');",
+            ]
+            if capped
+            else []
+        ),
         "  for (const w of _waves) {",
         "    if (_halted) break;",
-        f"    const _pb = await {_plan_blitz_call(spread, run_dir)};",
+        *(
+            [
+                *_capped_wave_lines(repo_root, run_id),
+                f"    const _fresh = _open.length ? await {_plan_blitz_call(spread, run_dir, trail, '_open')} : null;",
+                "    const _pb = { ..._fresh, ready: [...(_fresh?.ready ?? []), ..._capReady], "
+                "pulled: [...(_fresh?.pulled ?? []), ..._capPulled] };",
+            ]
+            if capped
+            else [f"    const _pb = await {_plan_blitz_call(spread, run_dir, trail)};"]
+        ),
         "    _ran++;",
         "    const _seen = new Set();",
         "    for (const r of (_pb?.ready ?? [])) { _seen.add(_bid(r)); _seen.add(_pth(r)); _seen.add(r); }",
@@ -454,6 +574,8 @@ def compose_roadmap_script(
         if belt else []
     )
 
+    capped, trail = roadmap_round_state(Path(repo_root), sizing_rel, run_id)
+
     b: list[str] = [
         f"  const REPO_ROOT = {lit(repo_root)};",
         f"  const _runId = {lit(run_id)};",
@@ -490,7 +612,7 @@ def compose_roadmap_script(
         *belt_pre_lines,
         *roadmap_stage_lines(
             repo_root=repo_root, run_id=run_id, interaction_mode=interaction_mode,
-            plan_blitz_args=plan_blitz_args, script_path=script_path,
+            plan_blitz_args=plan_blitz_args, script_path=script_path, capped=capped, trail=trail,
         ),
         *belt_end_lines,
         *ac.roadmap_commit_lines(
@@ -536,12 +658,12 @@ def roadmap_phase_titles(rb_phases: list[str], plan_blitz_phases: list[str]) -> 
     return [t for t in titles if not (t in seen or seen.append(t))]
 
 
-def _plan_blitz_call(spread: str, run_dir: str) -> str:
+def _plan_blitz_call(spread: str, run_dir: str, trail: str = "blitz", batons_js: str = "w.batons") -> str:
     from coordinator_core.ops.dispatch_emit.ask_compose import _lit
     from coordinator_core.ops.dispatch_emit.ask_plan_blitz import STAGE_FN
 
     return (
         f"{STAGE_FN}({{ {spread}repoRoot: REPO_ROOT, waveIndex: w.index, "
-        f"trailDir: {_lit(run_dir + '/blitz')} + '/wave-' + w.index, "
-        "gateReportPath: _rb.gate_report_path, batons: w.batons })"
+        f"trailDir: {_lit(run_dir + '/' + trail)} + '/wave-' + w.index, "
+        f"gateReportPath: _rb.gate_report_path, batons: {batons_js} }})"
     )

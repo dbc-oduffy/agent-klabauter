@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.commit_ledger import store as ledger_store
+from coordinator_core.testing import git_setup
 from coordinator_core.contract.cockpit_schema.entities.commit_closure import CommitClosure
 from coordinator_core.ops.emit.sections import commit_closures
 from coordinator_core.win_portability import no_console_creationflags
@@ -30,7 +31,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _run_git_or_raise(repo_root: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo_root), *args],
         capture_output=True,
         text=True,

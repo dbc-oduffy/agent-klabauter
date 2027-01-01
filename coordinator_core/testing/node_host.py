@@ -409,8 +409,9 @@ class NodeHost:
     def open(self, argv, **kwargs) -> _Child | subprocess.Popen:
         """A Popen-like object for a script driven over live pipes; it holds the host until it ends.
 
-        With COORDINATOR_NODE_HOST set to `native` or `count`, or a node too old, this is a real `subprocess.Popen`."""
-        if self._too_old or os.environ.get(_MODE_VAR) in ("native", "count"):
+        With COORDINATOR_NODE_HOST set to `native` or `count`, NODE_OPTIONS set, or a node too old, this is a
+        real `subprocess.Popen`."""
+        if self._too_old or os.environ.get(_MODE_VAR) in ("native", "count") or has_node_options(kwargs.get("env")):
             return _POPEN(argv, **kwargs)
         request = _parse(argv)
         if (
@@ -418,7 +419,6 @@ class NodeHost:
             or request["form"] not in ("eval", "file")
             or not set(kwargs) <= _OPEN_KWARGS
             or not _only_hides(kwargs.get("startupinfo"))
-            or has_node_options(kwargs.get("env"))
             or kwargs.get("stdin") != subprocess.PIPE
             or kwargs.get("stdout") != subprocess.PIPE
             or kwargs.get("stderr") not in (subprocess.PIPE, subprocess.DEVNULL)

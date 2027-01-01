@@ -102,3 +102,16 @@ def test_settings_home_comes_from_payload_env_not_os_environ(
     _ledger(repo / "ambient", "niagara ribbon width")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(repo / "ambient"))
     assert _fire(repo, "WebSearch", {"query": "niagara ribbon"}) == _answer(_WEB)
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp__reference-library__search", "mcp__reference_library__search", "mcp__this-repo__search",
+])
+def test_the_split_servers_search_is_guided_like_the_old_one(repo: Path, tool: str) -> None:
+    assert _fire(repo, tool, {"query": "niagara"}) == _answer(_CORPUS)
+    assert _fire(repo, tool, {"query": "niagara", "source": "engine-5"}) == {}
+
+
+@pytest.mark.parametrize("tool", ["mcp__github__search", "mcp__index-builder__build", "mcp__this-repo__read"])
+def test_a_tool_that_searches_no_corpus_is_not_guided(repo: Path, tool: str) -> None:
+    assert _fire(repo, tool, {"query": "niagara"}) == {}

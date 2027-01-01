@@ -134,7 +134,7 @@ def _code_references(path: Path) -> list[int]:
     return sorted(set(hits))
 
 
-#: The ONE function in the repo allowed to name `DETACHED_PROCESS`, keyed by
+#: The only functions in the repo allowed to name `DETACHED_PROCESS`, keyed by
 #: repo-relative module path -> enclosing function name. Scoped to the function
 #: rather than the file so a second, unreviewed reference elsewhere in
 #: `win_portability.py` still reds.
@@ -148,7 +148,7 @@ def _code_references(path: Path) -> list[int]:
 #: descendant of its own, which is exactly the case where the subtree-console
 #: storm this guard exists to prevent cannot arise. The primitive's own
 #: docstring carries that hazard and names `spawn-hidden.py :: _NO_WINDOW` and
-#: `auto_push.py :: _windows_detached_flags` as sites that must never migrate
+#: `detached_spawn.py :: _windows_detached_flags` as sites that must never migrate
 #: onto it. Behaviour is pinned separately by
 #: `coordinator_core/tests/test_leaf_spawn_creationflags.py`.
 #:
@@ -158,7 +158,13 @@ def _code_references(path: Path) -> list[int]:
 #: name and never needs to be here. An entry that stops matching must be
 #: deleted -- `test_allowlist_has_no_stale_entry` enforces that.
 _ALLOWED_SITES: dict[str, frozenset[str]] = {
-    "coordinator_core/win_portability.py": frozenset({"leaf_spawn_creationflags"}),
+    # `init` adds the flag only for `_is_leaf_git_spawn` (closed verb list, output captured);
+    # pinned by `coordinator_core/tests/test_hide_child_consoles.py`.
+    "coordinator_core/__init__.py": frozenset({"_hide_child_consoles", "init"}),
+    # The last two only test whether a caller chose the flag; neither sets it.
+    "coordinator_core/win_portability.py": frozenset(
+        {"leaf_spawn_creationflags", "install_console_less_spawn_default", "CreateProcess"}
+    ),
 }
 
 
@@ -228,12 +234,11 @@ def test_no_live_module_references_detached_process() -> None:
     "module_relpath",
     [
         "ops/workflow_fire/fire.py",
-        "hooks/auto_push.py",
         "ops/ceremony/detached_spawn.py",
     ],
 )
 def test_known_detached_spawn_sites_stay_windowless(module_relpath: str) -> None:
-    """The three sites that carried the defect are pinned by name.
+    """The sites that carried the defect are pinned by name.
 
     The sweep above would catch a regression here too, but naming them keeps the
     failure legible: these are the spawn paths whose SUBTREES flash, and a

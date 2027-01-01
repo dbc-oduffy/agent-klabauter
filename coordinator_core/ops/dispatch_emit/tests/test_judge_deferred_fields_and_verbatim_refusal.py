@@ -21,6 +21,8 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_verify_leg_empty_
 )
 from coordinator_core.win_portability import no_console_creationflags
 
+pytestmark = pytest.mark.usefixtures("readable_compose")
+
 _FIELDS = {"deferred_by": "apm", "deferral_reason": "waits on run 7", "blocking_run_ids": ["run-7"]}
 
 
@@ -42,7 +44,7 @@ def _drive(monkeypatch: pytest.MonkeyPatch, verdicts: list, ledger_ids: list, pm
         "const _runVerify = async () => { _calls += 1; _asks.push(_vMissing); "
         "_verify = JSON.parse(JSON.stringify(_verdicts[Math.min(_calls - 1, _verdicts.length - 1)])); return _verify; };\n"
         + VERIFY_OWED_IDS_JS
-        + "\nconst _reqText = {};\n"
+        + "\nconst _reqText = {};\nconst _sandboxDischarge = {};\n"
         + UNMET_ROWS_DETAIL_JS
         + "\n(async () => {\n"
         "_verify = await _runVerify();\n"
