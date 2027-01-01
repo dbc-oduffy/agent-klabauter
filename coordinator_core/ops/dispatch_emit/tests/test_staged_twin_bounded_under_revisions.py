@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_stage, emit, halt_resume_record as hrr, halted_run, prompt_fragments
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -70,7 +71,7 @@ def _sizing(root: Path) -> None:
 
 def _commit_all(root: Path) -> str:
     def git(*args: str) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *args], cwd=root, check=True,
             capture_output=True, text=True, **no_console_creationflags(),
         ).stdout.strip()

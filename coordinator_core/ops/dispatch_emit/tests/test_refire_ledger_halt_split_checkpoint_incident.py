@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate, sizing_fire
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RECORD_DIR_ROOT,
     halted_record_message,
@@ -23,7 +24,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *a], cwd=str(repo), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 

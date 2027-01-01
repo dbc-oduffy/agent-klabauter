@@ -39,7 +39,6 @@ _ALLOW = {
     "coordinator/bin/coordinator-session-loe.py",
     "coordinator/bin/handoff-loe-summary.py",
     "coordinator/bin/wsc-session-disposition.py",
-    "coordinator/lib/receiver_state_reader.py",
 }
 
 _JOIN_CALLS = {

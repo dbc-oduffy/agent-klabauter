@@ -13,6 +13,7 @@ import pytest
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.dispatch_emit import run_close
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit.run_close import LegResult
 from coordinator_core.quick_wrap_assemble import (
@@ -138,7 +139,7 @@ def test_birth_floor_never_uses_mtime(tmp_path):
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

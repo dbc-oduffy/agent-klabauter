@@ -936,7 +936,7 @@
     "cpu_pct": 0.0
    },
    {
-    "kind": "python3.exe example-retrieval-repo-nudge.py",
+    "kind": "python3.exe project-rag-nudge.py",
     "count": 1,
     "cpu_pct": 0.0
    },

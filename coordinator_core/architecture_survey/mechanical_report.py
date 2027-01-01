@@ -32,7 +32,7 @@ DEAD_KINDS = ("unresolved-file", "misrooted-file")
 CHECKER_REL = Path("coordinator") / "bin" / "atlas-citation-check.py"
 SYSTEMS_DIR = "systems"
 _CITED_RE = re.compile(r"`([^`]+)`")
-_ARROW_RE = re.compile(r"^(?P<path>.+?) -> (?P<system>\S+)$")
+_ARROW_RE = re.compile(r"^(?P<path>.+?) -> (?P<system>\S+)(?: \d+)?$")
 _OTHER_REPO_RE = re.compile(r"\b(?:DoE-side|DoE's|cross-repo)\b", re.IGNORECASE)
 
 
@@ -251,7 +251,7 @@ def build_report(
         base = _baseline_matrix(matrix_text)
         fresh = _fresh_matrix(ed_need["payload"])
         if base is None:
-            legs["connectivity-matrix"] = {"status": "ran", "producer": "project_architecture_graph",
+            legs["connectivity-matrix"] = {"status": "ran", "producer": ed_need["door"],
                                            "detail": f"{len(fresh)} edges; no committed baseline, no delta"}
         else:
             cells = _matrix_delta(fresh, base)
@@ -260,7 +260,7 @@ def build_report(
             for c in cells:
                 for system in (c["from"], c["to"]):
                     flag(f"{_atlas_rel()}/{SYSTEMS_DIR}/{system}.md", f"matrix cell {c['from']}->{c['to']}")
-            legs["connectivity-matrix"] = {"status": "ran", "producer": "project_architecture_graph",
+            legs["connectivity-matrix"] = {"status": "ran", "producer": ed_need["door"],
                                            "detail": f"{len(fresh)} edges; {len(cells)} cells changed"}
     else:
         legs["connectivity-matrix"] = {"status": "uncovered", "producer": None, "detail": str(ed_need["reason"])}
@@ -294,10 +294,12 @@ def _fetch_structure(root: Path, run_dir: Path) -> dict[str, Any]:
         local = copy.deepcopy(costs)
         local["needs"]["edges"]["fetch"] = False
         local["needs"]["dead-paths"].pop("batched_door", None)
+        local.setdefault("index_currency", {})["fetch"] = False
         fallback = structure_mod.fetch(root, run_dir, pages, costs=local)
-        edges = fallback["needs"]["edges"]
-        if not edges["covered"]:
-            edges["reason"] = f"rag-unavailable, edges not fetched: {exc}"
+        for name in ("edges", "system-map", "last-touch"):
+            need = fallback["needs"][name]
+            if not need["covered"]:
+                need["reason"] = f"rag-unavailable, not fetched: {exc}"
         return fallback
 
 

@@ -50,6 +50,7 @@ import pytest
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 import coordinator_core.ops.handoff_stamp  # noqa: F401 — module under test
+from coordinator_core.testing import git_setup
 
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
 from coordinator_core.ops.handoff_stamp import (
@@ -76,7 +77,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,
@@ -429,8 +430,8 @@ def test_stored_truncated_sha_resolves_same_commit_via_git(tmp_path):
     repo = _make_git_repo(tmp_path)
     hpath = _seed_archived_handoff(repo, "2026-07-10-git-equiv.md")
 
-    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-m", "chore: witness commit"],
         cwd=str(repo), check=True, capture_output=True,
     **no_console_creationflags(),

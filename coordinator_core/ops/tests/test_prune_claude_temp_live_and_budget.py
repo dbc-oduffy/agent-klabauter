@@ -226,7 +226,7 @@ def _pytest_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid == LIVE_PID)
     monkeypatch.setattr(pct, "fleet_temp_root", lambda: base / "_fleet")
     monkeypatch.setattr(pct, "default_roots", lambda repo_root="": [])
-    monkeypatch.setattr(pct, "_prune_top_level", lambda cutoff, budget=None, keep=frozenset(): 0)
+    monkeypatch.setattr(pct, "_prune_top_level", lambda cutoff, *_a, **_k: 0)
     monkeypatch.setattr(pct, "_Budget", _CountedBudget)
     dead = [_run_dir(pdir, p) for p in DEAD_PIDS]
     survivors = {
@@ -425,7 +425,7 @@ def test_an_over_bar_reap_writes_the_surface_line_and_withholds_the_stamp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     base, pdir, stuck = _over_bar_fixture(tmp_path, monkeypatch, bar=100)
-    monkeypatch.setattr(pct, "_run_pytest_leg", lambda budget, roots, now: 0)
+    monkeypatch.setattr(pct, "_run_pytest_leg", lambda *_a: 0)
     pct.prune(now=time.time(), pytest_roots=[base])
     err = capsys.readouterr().err
     assert "pytest-reap: backlog over bar " in err
@@ -437,7 +437,7 @@ def test_an_under_bar_reap_stays_silent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     base, pdir, stuck = _over_bar_fixture(tmp_path, monkeypatch, bar=10 ** 9)
-    monkeypatch.setattr(pct, "_run_pytest_leg", lambda budget, roots, now: 0)
+    monkeypatch.setattr(pct, "_run_pytest_leg", lambda *_a: 0)
     pct.prune(now=time.time(), pytest_roots=[base])
     assert "pytest-reap: backlog over bar" not in capsys.readouterr().err
 

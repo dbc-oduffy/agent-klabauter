@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.orientation import regenerate_cache as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -43,7 +44,7 @@ _TRACKER = """# Tracker
 _LOCAL_MD = """---
 fast_test_cmd: pytest -q fast
 capability_pointers:
-  - "example-retrieval-repo query surface: use project_semantic_search"
+  - "project-rag query surface: use project_semantic_search"
   - "klabauter publishes the engine"
 ---
 """
@@ -58,7 +59,7 @@ def _git(repo: Path, *args: str, date: str | None = None) -> None:
     if date:
         env["GIT_AUTHOR_DATE"] = date
         env["GIT_COMMITTER_DATE"] = date
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), check=True, env=env,
         **no_console_passthrough_kwargs(),
     )
@@ -94,7 +95,7 @@ def _repo(tmp_path: Path, *, commit: bool = True, extra: str | None = None) -> P
 
 def _bare_origin(tmp_path: Path, repo: Path) -> Path:
     origin = tmp_path / "origin.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)],
         check=True, **no_console_passthrough_kwargs(),
     )
@@ -223,7 +224,7 @@ _TAIL = """
 - `docs/architecture/systems/` — per-subsystem architecture pages: alpha, beta
 
 ## Capabilities
-- example-retrieval-repo query surface: use project_semantic_search
+- project-rag query surface: use project_semantic_search
 - klabauter publishes the engine
 
 ## Fast test
@@ -388,7 +389,7 @@ git_head_at_generation: <sha>
 # Orientation Cache
 
 ## Trust caveats
-- Unreal Engine project detected (`Game.uproject`) — do NOT trust your training data on UE5 APIs, classes, or Blueprint semantics. Verify every claim via `mcp__project-rag__*` tools or dispatch `game-dev:staff-game-dev` (the Game Dev Reviewer). This applies to your delegates — restate it in every UE dispatch brief.
+- Unreal Engine project detected (`Game.uproject`) — do NOT trust your training data on UE5 APIs, classes, or Blueprint semantics. Verify every claim via project-rag tools or dispatch `game-dev:staff-game-dev` (the Game Dev Reviewer). This applies to your delegates — restate it in every UE dispatch brief.
 
 ## Active workstreams
 1. Alpha stream

@@ -20,6 +20,12 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
+@pytest.fixture(autouse=True)
+def _records_committable(repo):
+    # The halt `land` route drops ignored records, so the records must be committable for it to commit.
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
+
+
 def _params(**extra) -> dict:
     return {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: LEDGER, **PASSING, **extra}
 

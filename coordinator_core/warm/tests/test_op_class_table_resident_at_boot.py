@@ -16,7 +16,7 @@ def test_server_boot_loads_op_class_table_so_compute_only_op_is_not_labelled_mut
         "assert _op_may_mutate('session.peer_roster') is False\n"
     )
     import os
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, **ENV_CAPS})
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, **ENV_CAPS}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
 
 

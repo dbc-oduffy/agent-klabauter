@@ -13,6 +13,7 @@ from coordinator_core.ops import baton_close_report as op
 from coordinator_core.ops.baton_close_report_contract import OP_KEY, REPORT_KEYS
 from coordinator_core.ops.baton_close_report_readers import read_baton_headers, successor_index
 from coordinator_core.ops.baton_close_report_targets import target_evidence
+from coordinator_core.testing import git_setup
 import pytest
 
 
@@ -481,7 +482,7 @@ def test_planning_run_is_not_done_evidence(tmp_path: Path) -> None:
 def _git(root: Path, *args: str) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
-    return subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True, text=True).stdout.strip()
+    return git_setup.run(["git", *args], cwd=root, env=env, check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
 
 
 def _git_root(tmp_path: Path, commits: int = 3) -> tuple[Path, list[str]]:

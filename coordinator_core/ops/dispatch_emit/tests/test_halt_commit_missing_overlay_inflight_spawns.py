@@ -11,11 +11,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.commit import CommitRefused, commit_paths
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run_halt, run_artifacts
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.clean_overlay_verify import INFLIGHT_FILE
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests.conftest import records_commit_sha
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -28,7 +30,7 @@ PASSING = {"targeted_tests": {"status": "pass", "tests_failed": 0, "baseline": N
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -81,10 +83,11 @@ def test_a_marker_released_after_listing_does_not_fail_the_halt_commit(repo, mon
 
     out = _land(repo)
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     assert MARKER not in out["run_artifacts"]["landed"]
     assert f"{RECORD}/run.json" in out["run_artifacts"]["landed"]
-    assert INFLIGHT_FILE not in _git(repo, "ls-tree", "-r", "--name-only", out["sha"])
+    assert f"{RECORD}/halted.json" in out["run_artifacts"]["landed"]
+    assert INFLIGHT_FILE not in _git(repo, "ls-tree", "-r", "--name-only", sha)
 
 
 def test_a_present_marker_is_left_out_of_the_halt_commit(repo):
@@ -92,8 +95,8 @@ def test_a_present_marker_is_left_out_of_the_halt_commit(repo):
 
     out = _land(repo)
 
-    assert out["committed"] is True, out
-    assert INFLIGHT_FILE not in _git(repo, "ls-tree", "-r", "--name-only", out["sha"])
+    sha = records_commit_sha(out)
+    assert INFLIGHT_FILE not in _git(repo, "ls-tree", "-r", "--name-only", sha)
     assert (repo / MARKER).is_file()
 
 
@@ -105,10 +108,10 @@ def test_a_tracked_marker_is_never_staged_as_a_deletion(repo):
 
     out = _land(repo)
 
-    assert out["committed"] is True, out
+    sha = records_commit_sha(out)
     assert MARKER not in out["run_artifacts"]["landed"]
     assert "Removes:" not in _git(repo, "log", "-1", "--format=%B")
-    assert MARKER in _git(repo, "ls-tree", "-r", "--name-only", out["sha"]).split()
+    assert MARKER in _git(repo, "ls-tree", "-r", "--name-only", sha).split()
 
 
 def test_commit_paths_still_refuses_a_listed_path_that_vanished(repo):

@@ -35,13 +35,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .build import build_attribution, source_sha256, write_sidecar
+from .build import (
+    build_attribution,
+    default_python_bin,
+    source_sha256,
+    write_python_sidecar,
+    write_sidecar,
+)
 
 _HERE = Path(__file__).resolve().parent
 _SOURCES = (_HERE / "door_posix.c", _HERE / "door_core.c")
@@ -58,6 +66,13 @@ _PROVENANCE_SUFFIX = ".provenance.json"
 
 def _shell_safe_define(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def image_bakes_interpreter(image: bytes, python_bin: Path | str) -> bool:
+    """True when the door `image` holds `python_bin`'s absolute path as a whole
+    NUL-delimited C string, so a path that is only the tail of a longer one does
+    not match."""
+    return b"\0" + os.fsencode(os.path.abspath(python_bin)) + b"\0" in image
 
 
 def _find_compiler(requested: str | None) -> str:
@@ -164,7 +179,9 @@ def build(
     output: Path | None = None,
     engine_stamp: str | None = None,
 ) -> Path:
-    """Compiles the POSIX `door` binary and writes its engine-root sidecar.
+    """Compiles the POSIX `door` binary and writes its engine-root and
+    interpreter sidecars. `python_bin` (default: `default_python_bin()`) is
+    both baked into the image and recorded in `door.python.txt`.
 
     `engine_root` is written to the sidecar -- the ONLY engine-root source,
     re-read at every invocation of the binary -- and feeds the engine-stamp
@@ -180,11 +197,13 @@ def build(
             "The door must be built against a published engine, never a live working tree."
         )
 
-    python_bin = Path(python_bin) if python_bin is not None else Path(sys.executable)
+    python_bin = Path(python_bin) if python_bin is not None else default_python_bin()
     output = Path(output) if output is not None else _HERE / "door"
     compiler_path = _find_compiler(compiler)
 
-    resolved_python = str(python_bin.resolve())
+    # abspath, never resolve(): following a venv's python symlink bakes the base
+    # interpreter, losing the venv's packages.
+    resolved_python = os.path.abspath(python_bin)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     # `-std=c11` selects STRICT ISO C on glibc, which hides every POSIX
@@ -200,13 +219,18 @@ def build(
     # the Darwin extensions this file uses under `__APPLE__`
     # (`<mach-o/dyld.h>`'s `_NSGetExecutablePath`). Leaving it undefined there
     # keeps the macOS compile byte-identical.
+    # invariant: callers start `output` at any moment, so it is replaced whole. The compiler would remove it first and
+    # make it executable last. The name stays: a Mac's linker signs the program with it.
+    building = Path(tempfile.mkdtemp(prefix=".door-build-", dir=output.parent))
+    os.chmod(building, 0o700)  # trap: a umask that takes the owner's x leaves the linker unable to write here
+    built = building / output.name
     posix_source_flags = [] if sys.platform == "darwin" else ["-D_POSIX_C_SOURCE=200809L"]
     cmd = [
         compiler_path,
         "-O2", "-Wall", "-Wextra", "-std=c11", "-pthread",
         *posix_source_flags,
         f'-DPYTHON_BIN="{_shell_safe_define(resolved_python)}"',
-        "-o", str(output),
+        "-o", str(built),
         *[str(path) for path in _SOURCES],
     ]
     try:
@@ -214,18 +238,22 @@ def build(
             cmd, capture_output=True, text=True, timeout=120,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        if proc.returncode != 0:
+            raise SystemExit(
+                f"door build: compile failed (exit {proc.returncode})\n"
+                f"command: {' '.join(cmd)}\n"
+                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            )
+        os.replace(built, output)
     except subprocess.TimeoutExpired:
         raise SystemExit(f"door build: compile timed out after 120s\ncommand: {' '.join(cmd)}")
-    if proc.returncode != 0:
-        raise SystemExit(
-            f"door build: compile failed (exit {proc.returncode})\n"
-            f"command: {' '.join(cmd)}\n"
-            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-        )
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
     sys.stderr.write(proc.stdout)
     sys.stderr.write(proc.stderr)
 
     write_sidecar(output, engine_root)
+    write_python_sidecar(output, Path(resolved_python))
     image_sha256 = hashlib.sha256(output.read_bytes()).hexdigest()
     write_provenance(
         output, compiler_path, engine_root,
@@ -250,7 +278,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--python", type=Path, default=None,
-        help="Python interpreter to bake as the fallback runtime (default: this interpreter).",
+        help=(
+            "Python interpreter to bake as the fallback runtime (default: the configured "
+            "coordinator.python, else this interpreter)."
+        ),
     )
     parser.add_argument(
         "--compiler", default=None,

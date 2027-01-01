@@ -14,7 +14,7 @@ Branch 1 (root does not exist): names the absent path and points at
 `root_channel_reconcile`, a cold-path-safe remediation with no session
 dependency.
 Branch 2 (root exists, unstamped): the ruling-shaped message, resolved and
-naming `scripts/setup.py` under the (resolved) root.
+naming `agent-klabauter install`.
 
 Negative-spec: this file does not assert anything about generation-token
 stability -- `compute_client_token` binds `root` UNRESOLVED and only calls
@@ -37,10 +37,10 @@ def test_absent_root_names_the_path_and_routes_to_root_channel_reconcile(tmp_pat
 
     assert str(absent) in message
     assert "Remediation: python3 -m coordinator_core.root_channel_reconcile" in message
-    assert "setup.py" not in message
+    assert "agent-klabauter install" not in message
 
 
-def test_present_unstamped_root_names_resolved_path_and_routes_to_setup_py(tmp_path: Path) -> None:
+def test_present_unstamped_root_names_resolved_path_and_routes_to_agent_klabauter_install(tmp_path: Path) -> None:
     present = tmp_path / "unstamped-clone"
     present.mkdir()
 
@@ -49,7 +49,7 @@ def test_present_unstamped_root_names_resolved_path_and_routes_to_setup_py(tmp_p
     resolved = present.resolve()
     assert str(resolved) in message
     assert f"{resolved} is not a published engine." in message
-    assert f"python3 {resolved / 'scripts' / 'setup.py'}" in message
+    assert "Remediation: agent-klabauter install" in message
     assert "root_channel_reconcile" not in message
 
 

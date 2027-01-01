@@ -9,10 +9,8 @@ import time
 
 import pytest
 
-from coordinator_core.bash_guards import guard_post_executor_verification as g
 from coordinator_core.hooks import dispatch_escape as de
 from coordinator_core.hooks import nudge_em_code_dispatch as nd
-from coordinator_core.session_hub_path import session_dir_for
 from pathlib import Path
 
 SID = "sess-inrun-1"
@@ -27,7 +25,6 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / "repo" / ".git").mkdir(parents=True)
     (tmp_path / "repo" / "pkg").mkdir()
     (tmp_path / "repo" / "pkg" / "__init__.py").write_text("")
-    g._PKG_CACHE.clear()
 
 
 @pytest.fixture
@@ -57,15 +54,6 @@ def _payload(repo) -> dict:
     return {"session_id": SID, "cwd": str(repo)}
 
 
-def _bash_armed(repo) -> dict:
-    d = session_dir_for(repo / ".git", SID)
-    d.mkdir(parents=True)
-    (d / "dispatched-agents.txt").write_text("abcdef0123456789\tsonnet\tcoordinator:executor\t1\n")
-    payload = {"tool_name": "Bash", "session_id": SID, "cwd": str(repo), "tool_input": {"command": "pytest"}}
-    assert g.check(payload) is None
-    return payload
-
-
 @pytest.mark.parametrize("first", ["status: BLOCKED", "status: failed"])
 def test_edit_route_honours_in_run_report_once(repo, first) -> None:
     _run(repo, SID, first)
@@ -75,23 +63,11 @@ def test_edit_route_honours_in_run_report_once(repo, first) -> None:
     assert de._take_escape(_payload(repo), SID, "x.py", "nudge-em-code-dispatch") is False
 
 
-def test_bash_route_honours_in_run_report_once(repo) -> None:
-    payload = _bash_armed(repo)
-    assert g.check(payload) is not None
-    _run(repo, SID)
-    _reason()
-    assert g.check(payload) is None
-    assert not os.path.exists(nd.dispatch_nudge_sentinel_path(SID))
-    assert g.check(payload) is not None
-
-
 def test_foreign_session_report_not_honoured(repo) -> None:
     _run(repo, FOREIGN)
     _reason()
     assert de._take_escape(_payload(repo), SID, "x.py", "nudge-em-code-dispatch") is False
     assert os.path.exists(nd.dispatch_nudge_sentinel_path(SID))
-    payload = _bash_armed(repo)
-    assert g.check(payload) is not None
     assert os.path.exists(nd.dispatch_nudge_sentinel_path(SID))
 
 
@@ -111,6 +87,4 @@ def test_non_failed_report_not_honoured(repo) -> None:
 def test_bare_reason_without_failed_executor_not_honoured(repo) -> None:
     _reason()
     assert de._take_escape(_payload(repo), SID, "x.py", "nudge-em-code-dispatch") is False
-    payload = _bash_armed(repo)
-    assert g.check(payload) is not None
     assert os.path.exists(nd.dispatch_nudge_sentinel_path(SID))

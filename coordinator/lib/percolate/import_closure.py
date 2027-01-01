@@ -126,7 +126,7 @@ manufactures false positives — the same defect as the 372 measured on
 `-coordinator-bin` (2026-08-13) that this gate's row scoping exists to
 avoid.
 
-`scripts/` publishes only `setup.py`/`setup.cmd` and `bin/` is not a
+`scripts/` publishes only a few standalone scripts and `bin/` is not a
 first-party import root in any row, so neither can produce that false
 positive. These are exactly the roots the klabauter#3 orphans were rooted
 in, and the reason a fail-closed gate passed them for three weeks."""

@@ -74,7 +74,7 @@ def test_read_door_route_classifies_warm_server_row(monkeypatch, tmp_path):
 
 def test_read_door_route_runs_the_door_in_the_repo_whose_sink_it_reads(monkeypatch, tmp_path):
     """The served row lands in the sink of the door's cwd. An inherited cwd
-    (setup.py launched from another checkout) wrote the row elsewhere, and
+    (an install launched from another checkout) wrote the row elsewhere, and
     the check reported UNRESOLVED -- or matched an unrelated row -- on a
     healthy warm install (measured 2026-09-23)."""
     seen = {}

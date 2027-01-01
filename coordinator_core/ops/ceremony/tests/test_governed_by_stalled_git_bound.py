@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import run as git_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import governed_by
 from coordinator_core.warm import server
 
@@ -18,9 +19,10 @@ MESSAGE = "subject\n\nbody\n\nPlan: docs/plans/p.md\n"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

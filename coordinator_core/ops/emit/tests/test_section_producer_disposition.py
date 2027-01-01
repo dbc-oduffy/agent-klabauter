@@ -26,13 +26,10 @@ _NON_PRODUCER_STEMS = frozenset({"__init__", "_shared", "_cockpit_required"})
 _KNOWN_PRODUCERS: frozenset[str] = frozenset(
     {
         "backlogs",
-        "branch",
         "commit_closures",
         "completion_receipts",
         "coordinator_roots",
         "cross_repo_memos",
-        "decision_guides",
-        "exec_summary",
         "goals",
         "handoff_columns",
         "handoffs",
@@ -45,7 +42,6 @@ _KNOWN_PRODUCERS: frozenset[str] = frozenset(
         "roadmaps",
         "rollups",
         "routine_signals",
-        "session_hierarchy",
         "sizings",
         "trackers",
         "workflow_runs",
@@ -59,6 +55,10 @@ _RETIRED_PRODUCERS: dict[str, str] = {
         "in this repo; see cross-repo/inbox/2026-08-23-example-cockpit-repo-em-file-attributions-"
         "is-dropped-your-deliberation-rests-on-a-superseded-record.md"
     ),
+    "branch": "no importer since the snapshot emitter was removed (DR-351); deleted 2026-12-30",
+    "decision_guides": "no importer since the snapshot emitter was removed (DR-351); deleted 2026-12-30",
+    "exec_summary": "no importer since the snapshot emitter was removed (DR-351); deleted 2026-12-30",
+    "session_hierarchy": "no importer since the snapshot emitter was removed (DR-351); deleted 2026-12-30",
 }
 
 

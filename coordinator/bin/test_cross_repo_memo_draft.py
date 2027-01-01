@@ -47,6 +47,7 @@ import tempfile
 import textwrap
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -89,7 +90,7 @@ def _sibling_content_root_probe() -> str:
         agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "DoE-claude")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )
@@ -98,9 +99,8 @@ def _sibling_content_root_probe() -> str:
 
 def _resolve_content_root_for_tests() -> str:
     """Best-effort coordinator-content-repo sibling root, forwarded as REPO_CONTENT_ROOT to every
-    spawned CLI invocation in this file, AND pinned into this process's own
-    `os.environ` (see below `_CONTENT_ROOT_FOR_TESTS` bootstrap) so any in-process
-    import of `coordinator_registry` resolves too.
+    spawned CLI invocation in this file, and set for each of its tests (`_content_root_env`)
+    so any in-process import of `coordinator_registry` resolves too.
 
     coordinator/bin/lib/coordinator_registry.py's manifest ladder falls back
     to a machine-local `repos.content_root` lookup that is itself CLAUDE_HOME/
@@ -130,13 +130,13 @@ def _resolve_content_root_for_tests() -> str:
 
 
 _CONTENT_ROOT_FOR_TESTS = _resolve_content_root_for_tests()
-# Pinned into THIS process's environ (not just forwarded per-subprocess) so
-# any in-process import of `coordinator_registry` sees the same override
-# coordinator_registry.py's own rung-1b (`REPO_CONTENT_ROOT` env) already honors,
-# rather than raising FileNotFoundError before any subprocess is even
-# spawned. `setdefault` respects an operator's own pre-set REPO_CONTENT_ROOT.
-if _CONTENT_ROOT_FOR_TESTS:
-    os.environ.setdefault("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
+
+# trap: written into os.environ at import, this outlived the module and answered for `repos.content_root` in every later
+# test of the same process.
+@pytest.fixture(autouse=True)
+def _content_root_env(monkeypatch):
+    if _CONTENT_ROOT_FOR_TESTS and "REPO_CONTENT_ROOT" not in os.environ:
+        monkeypatch.setenv("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
 
 
 def _load_dispatcher_module():
@@ -252,6 +252,8 @@ def _write_registry_toml(settings_home: str, entries: dict[str, str]) -> None:
     import json as _json
     reg_dir = os.path.join(settings_home, "machine-local")
     os.makedirs(reg_dir, exist_ok=True)
+    for path in entries.values():
+        os.makedirs(os.path.join(path, ".git"), exist_ok=True)
     with open(os.path.join(reg_dir, "registry.toml"), "w", encoding="utf-8") as f:
         for key, path in entries.items():
             f.write(f'"{key}" = {_json.dumps(path)}\n')
@@ -292,12 +294,12 @@ def _make_mock_machine_local(tmpdir: str, return_value: str | None) -> str:
 def _make_git_repo(parent_dir: str, name: str = "sender_repo") -> str:
     repo_dir = os.path.join(parent_dir, name)
     os.makedirs(repo_dir)
-    subprocess.run(["git", "init", repo_dir], capture_output=True, check=False)
-    subprocess.run(
+    git_setup.run(["git", "init", repo_dir], capture_output=True, check=False)
+    git_setup.run(
         ["git", "-C", repo_dir, "config", "user.email", "test@test.com"],
         capture_output=True, check=False,
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", repo_dir, "config", "user.name", "Test"],
         capture_output=True, check=False,
     )
@@ -528,7 +530,7 @@ def test_draft_resolved_sibling_receiver_ok() -> None:
         mock_impl = _make_mock_machine_local_keys_and_get(
             tmpdir, {"repos.project_rag": receiver_repo}
         )
-        _write_registry_toml(claude_home, {_repo_key_for("example-retrieval-repo-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
+        _write_registry_toml(claude_home, {_repo_key_for("project-rag-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
         env = {
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
@@ -538,7 +540,7 @@ def test_draft_resolved_sibling_receiver_ok() -> None:
 
         result = _run_dispatcher_in_repo(
             sender_repo,
-            ["draft", "sibling-recv", "--to", "example-retrieval-repo-em", "--title", "x", "--kind", "fyi"],
+            ["draft", "sibling-recv", "--to", "project-rag-em", "--title", "x", "--kind", "fyi"],
             env=env,
         )
 
@@ -585,7 +587,7 @@ def test_draft_premise_check_advisory_fires_and_does_not_crash() -> None:
         mock_impl = _make_mock_machine_local_keys_and_get(
             tmpdir, {"repos.project_rag": receiver_repo}
         )
-        _write_registry_toml(claude_home, {_repo_key_for("example-retrieval-repo-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
+        _write_registry_toml(claude_home, {_repo_key_for("project-rag-em"): receiver_repo, _repo_key_for("sender_repo-em"): sender_repo})
         env = {
             "MACHINE_LOCAL_IMPL": mock_impl,
             "CLAUDE_HOME": claude_home,
@@ -595,7 +597,7 @@ def test_draft_premise_check_advisory_fires_and_does_not_crash() -> None:
 
         result = _run_dispatcher_in_repo(
             sender_repo,
-            ["draft", "premise-pin", "--to", "example-retrieval-repo-em", "--title", "x", "--kind", "ask"],
+            ["draft", "premise-pin", "--to", "project-rag-em", "--title", "x", "--kind", "ask"],
             env=env,
         )
 
@@ -973,14 +975,14 @@ def test_compose_open_without_editor() -> None:
             raise AssertionError(f"{name}: " + (f"compose --open without EDITOR should warn about EDITOR. output: {combined!r}"))
 
 
-_KNOWN_FOR_FOLD = ["coordinator-content-repo-em", "example-retrieval-repo-em", "example-retrieval-repo-ue-addon-em"]
+_KNOWN_FOR_FOLD = ["coordinator-content-repo-em", "project-rag-em", "project-rag-ue-addon-em"]
 
 
 def test_repo_name_folds_to_canonical_receiver_id() -> None:
     mod = _load_dispatcher_module()
-    for spelled in ("DoE-claude", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
+    for spelled in ("coordinator-content-repo", "content_root", "COORDINATOR-CONTENT-REPO", "project-rag"):
         got = mod._canonical_receiver_for(spelled, _KNOWN_FOR_FOLD)
-        want = "coordinator-content-repo-em" if spelled.lower().startswith("doe") else "example-retrieval-repo-em"
+        want = "coordinator-content-repo-em" if spelled.lower().startswith("doe") else "project-rag-em"
         assert got == want, f"{spelled!r} -> {got!r}, want {want!r}"
 
 
@@ -1002,7 +1004,7 @@ def test_unresolved_error_names_canonical_id() -> None:
     mod._is_central_receiver = lambda to: False
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
-        rc = mod._print_receiver_unresolved_error("DoE-claude")
+        rc = mod._print_receiver_unresolved_error("coordinator-content-repo")
     assert rc == 1
     assert "'coordinator-content-repo-em'" in buf.getvalue() and "Did you mean" in buf.getvalue()
     buf = io.StringIO()

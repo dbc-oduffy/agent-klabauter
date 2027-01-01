@@ -12,6 +12,7 @@ from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.dispatch_emit import land_run_halt, landing_integrity
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_halt_record as halt
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_halt_record import repo as halt_repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo as product_repo  # noqa: F401
@@ -33,6 +34,11 @@ def _seed(root, write, git) -> None:
     git(root, "commit", "-q", "-m", "seed pk")
 
 
+def _run_writes(repo, rel: str, text: str) -> None:
+    journaled_write(repo, prod.RUN, rel, text)
+    prod._author(repo, rel, text)
+
+
 def _pair_entry(out: dict) -> dict:
     entries = [e for e in out.get("provenance") or [] if e["reason"] == REASON and e["path"] == "pk/u.py"]
     assert len(entries) == 1, out
@@ -41,8 +47,8 @@ def _pair_entry(out: dict) -> dict:
 
 def test_product_landing_carries_the_withheld_symbol_file(product_repo):
     _seed(product_repo, prod._write, lambda r, *a: prod._git(list(a), r))
-    prod._author(product_repo, "pk/u.py", U_NEW)
-    prod._author(product_repo, "pk/m.py", M_NEW)
+    _run_writes(product_repo, "pk/u.py", U_NEW)
+    _run_writes(product_repo, "pk/m.py", M_NEW)
     prod._declare(product_repo, "pk/u.py")
     prod._record_dir(product_repo)
 
@@ -70,8 +76,8 @@ def test_halted_record_landing_withholds_the_pair_and_lands_only_run_docs(halt_r
 
     out = halt._call(repo, halt.LEDGER, **halt.PASSING)
 
-    assert out["committed"] is True, out
-    names = halt._names(repo, out["sha"])
+    assert out["committed"] is False and out["holds"] == "records", out
+    names = halt._names(repo, halt._sha(out))
     assert "pk/u.py" not in names and "pk/m.py" not in names, out
     assert any(n.endswith("/halted.json") for n in names), names
     assert out["withheld"]["pk/m.py"] == "peer-held", out
@@ -82,9 +88,9 @@ def test_product_landing_does_not_carry_a_peer_held_symbol_file(product_repo, mo
     from coordinator_core.ops.dispatch_emit import land_run
 
     _seed(product_repo, prod._write, lambda r, *a: prod._git(list(a), r))
-    prod._author(product_repo, "pk/u.py", U_NEW)
-    prod._author(product_repo, "pk/m.py", M_NEW)
-    prod._author(product_repo, "pk/other.py", "X = 1\n")
+    _run_writes(product_repo, "pk/u.py", U_NEW)
+    _run_writes(product_repo, "pk/m.py", M_NEW)
+    _run_writes(product_repo, "pk/other.py", "X = 1\n")
     prod._declare(product_repo, "pk/u.py", "pk/other.py")
     prod._record_dir(product_repo)
     real = land_run._peer_held

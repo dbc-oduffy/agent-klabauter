@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_credit, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -21,6 +22,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -39,7 +41,7 @@ _PREFIX_REPORT = _PARTIAL_REPORT + f"created-under-prefix: {PREFIXED}\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -91,7 +93,6 @@ def _build(root: Path, monkeypatch, chunk: ChunkCommit, report_text: str) -> Pat
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
     _write(root, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")
     _write(root, REPORT, report_text)
-    _write(root, "docs/note.md", "note\n")
     request = CommitRequest(
         chunks=(chunk, ChunkCommit(id="docs", title="run docs", paths=("docs/note.md",)))
     )
@@ -102,6 +103,7 @@ def _build(root: Path, monkeypatch, chunk: ChunkCommit, report_text: str) -> Pat
     run_credit.record(root / RECORD_DIR_ROOT / EARLIER, [{"chunk": "C1", "evidence": "tests pass"}], "t")
     _git(root, "add", "-f", RECORD_DIR_ROOT)
     _git(root, "commit", "-q", "-m", "warp: record halted earlier")
+    journaled_write(root, RUN, "docs/note.md", "note\n")
     monkeypatch.setenv("COORDINATOR_SESSION_ID", _SID)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
@@ -135,7 +137,7 @@ def _call(repo: Path, **extra) -> dict:
 
 
 def _checkpoint(repo: Path, rel: str, text: str) -> None:
-    _write(repo, rel, text)
+    journaled_write(repo, RUN, rel, text)
     _git(repo, "add", "--", rel)
     _git(repo, "commit", "-q", "-m", f"wave checkpoint: {rel}")
 
@@ -151,7 +153,7 @@ def _credited_means_landed(out: dict, repo: Path, rel: str) -> None:
 
 def test_h1_checkpoint_landed_v1_then_run_wrote_v2(repo):
     _checkpoint(repo, ROW, V1)
-    _write(repo, ROW, V2)
+    journaled_write(repo, RUN, ROW, V2)
     out = _call(repo)
     assert out["committed"] is True, out
     assert out["regraded"]["C1"] == "credited: tests pass"
@@ -160,7 +162,7 @@ def test_h1_checkpoint_landed_v1_then_run_wrote_v2(repo):
 
 def test_h2_credited_row_path_withheld_is_not_credited_as_landed(repo):
     _checkpoint(repo, ROW, V1)
-    _write(repo, ROW, V2)
+    journaled_write(repo, RUN, ROW, V2)
     out = _call(repo, withhold_paths=[{"path": ROW, "reason": "peer holds it"}])
     assert "C1" not in out.get("regraded", {}), out
     assert out["incomplete_reasons"]["C1"] == "withheld: peer holds it"
@@ -169,23 +171,23 @@ def test_h2_credited_row_path_withheld_is_not_credited_as_landed(repo):
 
 def test_h2_credited_row_path_reverted_is_not_credited_as_landed(repo):
     _checkpoint(repo, ROW, V1)
-    _write(repo, ROW, V2)
+    journaled_write(repo, RUN, ROW, V2)
     out = _call(repo, targeted_tests={"reverted": [ROW]})
     _credited_means_landed(out, repo, ROW)
 
 
 def test_h3_refire_prefix_claim_of_v1_lands_v2(prefixed_repo):
     _checkpoint(prefixed_repo, PREFIXED, V1)
-    _write(prefixed_repo, PREFIXED, V2)
+    journaled_write(prefixed_repo, RUN, PREFIXED, V2)
     out = _call(prefixed_repo)
     assert out["committed"] is True, out
     assert_final_version_landed(prefixed_repo, PREFIXED, V2.encode())
 
 
 def test_h4_index_holds_v1_worktree_holds_v2(repo):
-    _write(repo, ROW, V1)
+    journaled_write(repo, RUN, ROW, V1)
     _git(repo, "add", "--", ROW)
-    _write(repo, ROW, V2)
+    journaled_write(repo, RUN, ROW, V2)
     out = _call(repo)
     assert out["committed"] is True, out
     assert_final_version_landed(repo, ROW, V2.encode())
@@ -200,7 +202,7 @@ def test_h5_v2_written_after_the_pre_commit_snapshot(repo, monkeypatch):
         answer = real(snapshot, worktree_root, paths)
         if not fired:
             fired.append(1)
-            _write(worktree_root, ROW, V2)
+            journaled_write(worktree_root, RUN, ROW, V2)
         return answer
 
     monkeypatch.setattr(terminal_commit, "_changed", changed_then_rewrite)

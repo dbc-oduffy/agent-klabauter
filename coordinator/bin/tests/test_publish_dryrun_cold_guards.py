@@ -50,6 +50,7 @@ def _load_publish_module():
 publish = _load_publish_module()
 
 from coordinator_core.percolate import engine as pct_engine  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.percolate.guards import check_registration_liveness  # noqa: E402
 
 
@@ -66,7 +67,7 @@ class _Engine:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW
     ).stdout
 
@@ -106,6 +107,8 @@ _BIN_FILES = {
     "lib/coordinator_registry.py": "KNOWN_TYPES = ()\n",
     "lib/coordinator_data_root.py": "x = 1\n",
 }
+
+_REAL_PUSH_STAMPED = publish._push_stamped_source_commits
 
 
 class World:
@@ -259,6 +262,7 @@ def _outcome_block(out: str) -> str:
 
 def test_exit_two_outcome_block_names_the_push_gate_and_its_refusal(tmp_path, monkeypatch, capsys):
     world = World(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(publish, "_push_stamped_source_commits", _REAL_PUSH_STAMPED)
     _git(world.source, "remote", "set-url", "origin", str(tmp_path / "no-such-remote"))
 
     rc, out = world.run()

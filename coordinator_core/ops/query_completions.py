@@ -148,7 +148,7 @@ def _format_commits(commits: Any) -> str:
     by YAML as an INT, and ``", ".join`` then raises ``TypeError: sequence item
     0: expected str instance, int found``. `/workstream-complete`'s mandatory
     LoE gate calls this formatter, so a display concern took down a gate --
-    reported by example-retrieval-repo-em (`cross-repo/archive/2026-08-16-example-retrieval-repo-em-
+    reported by project-rag-em (`cross-repo/archive/2026-08-16-project-rag-em-
     ceremony-cli-defects-found-running-workweek-complete.md` § 1), who quoted
     their own offending value at their `f3615dd0a` and confirmed it was the
     only instance in their corpus. Their framing is the one this fixes on:

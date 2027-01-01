@@ -5,7 +5,8 @@
 Linux ``CommitLimit``/``Committed_AS`` with swap as the fallback, macOS RAM plus swap), the CPU model,
 fixed disks with their floor, and top processes by resident memory. Every reader is injectable and
 ``sample()`` never raises: a failed reader leaves its fields ``None`` (``gpus``/``disks``/``jobs``
-and the top lists degrade to ``[]``). It spawns one ``ps`` child on POSIX (shared by ``top_cpu`` and ``top_ram``) and none on Windows.
+and the top lists degrade to ``[]``). It spawns one ``ps`` child on macOS (shared by ``top_cpu`` and ``top_ram``) and none on
+Windows or Linux.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from coordinator_core.group_em import box_hold, box_load, box_registry, capacity_admit, capacity_record, fleet_balance, fleet_live, gpu_sample
+from coordinator_core.group_em import box_hold, box_load, box_registry, capacity_admit, capacity_record, fleet_balance, fleet_live, gpu_sample, proc_census
 from coordinator_core.telemetry import host_sampler
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -68,7 +69,7 @@ def parse_meminfo(text: str) -> dict:
     return info
 
 
-def linux_commit(meminfo: dict) -> tuple:
+def linux_commit(meminfo: dict, ram_avail_mb: Optional[int] = None) -> tuple:
     """``(commit_limit_mb, commit_used_mb)``: ``CommitLimit``/``Committed_AS``; when a key is
     absent, RAM+swap total and RAM+swap in use."""
     total = meminfo.get("MemTotal")
@@ -77,8 +78,8 @@ def linux_commit(meminfo: dict) -> tuple:
     if limit is None and total is not None:
         limit = total + swap_total
     used = meminfo.get("Committed_AS")
-    if used is None and total is not None and meminfo.get("MemAvailable") is not None:
-        used = (total - meminfo["MemAvailable"]) + (swap_total - meminfo.get("SwapFree", swap_total))
+    if used is None and total is not None and ram_avail_mb is not None:
+        used = (total - ram_avail_mb) + (swap_total - meminfo.get("SwapFree", swap_total))
     return limit, used
 
 
@@ -101,7 +102,7 @@ def _windows_pagefile() -> Optional[tuple]:
             ("dwLength", ctypes.c_ulong),
             ("dwMemoryLoad", ctypes.c_ulong),
             ("ullTotalPhys", ctypes.c_ulonglong),
-            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("_ull_avail_phys_unread", ctypes.c_ulonglong),
             ("ullTotalPageFile", ctypes.c_ulonglong),
             ("ullAvailPageFile", ctypes.c_ulonglong),
             ("ullTotalVirtual", ctypes.c_ulonglong),
@@ -157,7 +158,7 @@ def read_memory(system: Optional[str] = None, meminfo_text: Optional[str] = None
             if meminfo_text is None:
                 with open("/proc/meminfo", "r", encoding="utf-8", errors="replace") as fh:
                     meminfo_text = fh.read()
-            limit, used = linux_commit(parse_meminfo(meminfo_text))
+            limit, used = linux_commit(parse_meminfo(meminfo_text), avail)
     except Exception:
         limit = used = None
     return total, avail, limit, used
@@ -407,7 +408,7 @@ def _top_cpu() -> list:
     try:
         if gpu_sample.host_system() == "Windows":
             return _windows_top_cpu()
-        return _posix_top_cpu(_posix_ps())
+        return _posix_top_cpu(_posix_rows())
     except Exception:
         return []
 
@@ -478,6 +479,25 @@ def _posix_ps() -> list:
     return rows
 
 
+def _linux_proc_rows() -> list:
+    """The rows of `_posix_ps`, read from ``/proc`` without a child."""
+    now, rows = time.time(), []
+    for r in proc_census._linux_rows():
+        if None in (r["ppid"], r["cpu_s"], r["rss_mb"]):
+            continue
+        row = {"pid": r["pid"], "ppid": r["ppid"], "comm": r["comm"], "pcpu": 0.0, "rss_mb": int(r["rss_mb"])}
+        if r["start"] is not None:
+            age = max(now - r["start"], 0.0)
+            row["age_s"] = int(age)
+            row["pcpu"] = round(100.0 * r["cpu_s"] / age, 1) if age else 0.0
+        rows.append(row)
+    return rows
+
+
+def _posix_rows() -> list:
+    return _linux_proc_rows() if gpu_sample.host_system() == "Linux" else _posix_ps()
+
+
 def _posix_top_cpu(rows: list) -> list:
     return _attributed_top(rows, {r["pid"]: r.get("ppid") for r in rows})
 
@@ -488,11 +508,11 @@ def _posix_top_ram(rows: list) -> list:
 
 
 def _top_ram() -> list:
-    return _windows_top_ram() if gpu_sample.host_system() == "Windows" else _posix_top_ram(_posix_ps())
+    return _windows_top_ram() if gpu_sample.host_system() == "Windows" else _posix_top_ram(_posix_rows())
 
 
 def _shared_top_readers(table: dict) -> None:
-    """Point default ``top_cpu``/``top_ram`` at one lazily-run POSIX ``ps``; injected readers stay."""
+    """Point default ``top_cpu``/``top_ram`` at one lazily-read POSIX process table; injected readers stay."""
     if table.get("top_cpu") is not _top_cpu or table.get("top_ram") is not _top_ram:
         return
     if gpu_sample.host_system() == "Windows":
@@ -501,7 +521,7 @@ def _shared_top_readers(table: dict) -> None:
 
     def rows() -> list:
         if not cache:
-            cache.append(_posix_ps())
+            cache.append(_posix_rows())
         return cache[0]
 
     table["top_cpu"] = lambda: _posix_top_cpu(rows())

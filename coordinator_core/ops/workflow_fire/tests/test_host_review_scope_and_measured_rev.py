@@ -1,11 +1,13 @@
 """Host review leg halts typed on an empty slice with declared code paths; the host verify leg records measured-rev."""
 
+import subprocess
 import json
 import sys
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.workflow_fire import headless
 
 RUN = "warp-witness-run"
@@ -68,13 +70,15 @@ def test_measured_rev_refusal_is_reported_not_raised(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("candidate, later", [(7, 4), (4, 7)])
 @pytest.mark.parametrize("stage", ["review", "verify"])
-def test_host_verify_runs_tests_at_measured_revision(tmp_path, monkeypatch, candidate, later, stage):
+def test_host_verify_runs_live_bytes_under_measured_rev(tmp_path, monkeypatch, candidate, later, stage):
+    """The verdict follows the working-tree bytes; the measured rev is only recorded, never materialised."""
     import subprocess
 
     def git(*args):
-        return subprocess.check_output(
+        return git_setup.check_output(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
             cwd=tmp_path, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).strip()
 
     git("init", "-q")
@@ -113,7 +117,7 @@ def test_host_verify_runs_tests_at_measured_revision(tmp_path, monkeypatch, cand
             str(tmp_path), artifacts, 60, run_id=RUN,
         )
         status = result["status"]
-    assert (status, result["tests_run"]) == ("pass" if candidate == 7 else "fail", 1), result
+    assert (status, result["tests_run"]) == ("pass" if later == 7 else "fail", 1), result
     argv = json.loads((artifacts / "test-leg-start.json").read_text())["argv"]
     assert "--measured" in argv
     assert json.loads((artifacts / "test-leg-result.json").read_text())["own_tree"]["at"] == sha

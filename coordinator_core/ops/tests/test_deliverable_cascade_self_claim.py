@@ -10,6 +10,7 @@ import asyncio
 import pytest
 
 import coordinator_core.ops.deliverable_cascade as cascade_mod
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.handoff_children as handoff_children_mod
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def test_plan_cascade_entry_passes_attributable_session_as_caller(tmp_path: Path
     from coordinator_core.ops import plan_status_transition as pst
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
     (tmp_path / "docs" / "plans").mkdir(parents=True)
     (tmp_path / "state" / "handoffs").mkdir(parents=True)
     plan = tmp_path / "docs" / "plans" / "2026-10-13-p.md"

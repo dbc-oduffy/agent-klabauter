@@ -52,7 +52,7 @@ def retire_terminal_holder(
         if not _write_retired_shape_ok():
             return False
         record = run_token._read_rec(root, run_id)
-        if not isinstance(record, dict) or record.get("run_id") != run_id:
+        if not isinstance(record, dict) or record.get("run_id") != run_id or run_token.is_unreadable(record):
             return False
         holder = record.get("session_id")
         if not isinstance(holder, str) or not holder:

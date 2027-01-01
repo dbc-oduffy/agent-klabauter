@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run, land_run_halt, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
@@ -27,7 +28,7 @@ PASSING = {"targeted_tests": {"status": "pass", "tests_failed": 0, "baseline": N
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 
@@ -103,7 +104,7 @@ def test_record_dir_lands_with_the_halt_in_the_message(repo):
     out = _call(repo, {"halted": "refusal", "reason": "estimate L needs a PM touchpoint"})
 
     assert out["committed"] is True, out
-    assert _names(repo, out["sha"]) == [f"{RECORD_DIR_ROOT}/{RUN}/halted.json"]
+    assert _names(repo, out["sha"]) == [f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "halted.json", "run.json")]
     message = _message(repo)
     assert "Halted-By: refusal" in message and "Halt-Reason: estimate L needs a PM touchpoint" in message
     assert _git(repo, "diff", "--cached", "--name-only") == ""
@@ -131,7 +132,6 @@ def test_token_is_released_not_spent_and_a_repeat_answers_already_landed(repo, f
     _record(repo)
     _write(repo, "run.mjs", "// script\n")
     token = run_token.mint(repo, RUN, "run.mjs")
-    _call(repo)  # the first landing records the ask's provenance into the marker
 
     first = _call(repo, run_token=token)
     assert first["committed"] is True, first

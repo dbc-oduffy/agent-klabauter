@@ -76,16 +76,16 @@ def test_every_declaring_plugin_runs_in_each_slot_and_none_replaces_another(tmp_
     })
     gamedev = _plugin(tmp_path, "game-dev", {"end-of-run-research-check.json": _end("game-dev", "ue-corpus-checker")})
     defs = _Defs({
-        "example-retrieval-repo-ue-addon:ue-research-belt": {"model": "opus"},
-        "example-retrieval-repo-ue-addon:ue-research-aligner": {"model": "sonnet"},
+        "project-rag-ue-addon:ue-research-belt": {"model": "opus"},
+        "project-rag-ue-addon:ue-research-aligner": {"model": "sonnet"},
         "game-dev:ue-corpus-checker": {"model": "sonnet"},
     })
     repo = _repo(tmp_path, uproject=True)
     pre = _resolve(rb.SLOT_PRE_PLANNING, repo, [addon, gamedev], defs)
-    assert [p["agent_type"] for p in pre["providers"]] == ["example-retrieval-repo-ue-addon:ue-research-belt"]
+    assert [p["agent_type"] for p in pre["providers"]] == ["project-rag-ue-addon:ue-research-belt"]
     end = _resolve(rb.SLOT_END_OF_RUN, repo, [addon, gamedev], defs)
     assert [p["agent_type"] for p in end["providers"]] == [
-        "game-dev:ue-corpus-checker", "example-retrieval-repo-ue-addon:ue-research-aligner",
+        "game-dev:ue-corpus-checker", "project-rag-ue-addon:ue-research-aligner",
     ]
     assert pre["issues"] == [] and end["issues"] == []
 

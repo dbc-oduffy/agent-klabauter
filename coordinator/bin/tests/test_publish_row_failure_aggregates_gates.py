@@ -108,6 +108,7 @@ def _wire_common_fakes(monkeypatch, tmp_path, *, identity_ok: bool, entrypoint_o
             print("  Error: end-of-run entrypoint gate FAILED (fixture)", file=sys.stderr)
         return entrypoint_ok
 
+    monkeypatch.setattr(publish, "dispatch_end_of_run_private_name_gate", lambda *a, **k: True)
     monkeypatch.setattr(publish, "dispatch_end_of_run_identity_check", fake_identity_check)
     monkeypatch.setattr(publish, "dispatch_end_of_run_install_doc_payload_check", lambda *a, **k: True)
     monkeypatch.setattr(publish, "dispatch_end_of_run_unscanned_published_check", lambda *a, **k: True)

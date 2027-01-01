@@ -1769,7 +1769,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     # `do_stamp_only` below: the stamp lands here, the flip is ~450 lines
     # later, and a record the validator refuses for a reason neither write
     # touches was left carrying shipped_in on a baton still reading
-    # ready_to_fire. Measured by example-retrieval-repo-ue-addon-d9 on rqsi-14: a
+    # ready_to_fire. Measured by project-rag-ue-addon-d9 on rqsi-14: a
     # session-handoff carrying roadmap_id, refused by the flip, stamped
     # anyway. Not run for mode="supersede" — that mode performs no ship
     # flip, so there is no refusal to project.

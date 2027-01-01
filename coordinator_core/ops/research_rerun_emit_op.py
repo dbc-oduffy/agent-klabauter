@@ -1,15 +1,19 @@
 """coordinator_core.ops.research_rerun_emit_op -- op "research.rerun_emit": the dispatch.emit call that re-runs a halted or held research run.
 
 Purpose: `research.close` replays the `rerun_emit` baked into a run's script at emit time, so a run emitted
-under an older engine keeps that engine's form. This op recomputes the call under the running engine from the
-run's own recorded emit input (the `dispatch.emit` command and reply in the fire journal that emitted this exact
-run id) through `_cadence_rerun_emit`, the rule the emit itself applies.
+under an older engine keeps that engine's form. This op recomputes the call under the running engine through
+`_cadence_rerun_emit`, the rule the emit itself applies. The emit input is the `dispatch.emit` command and reply
+in the fire journal that emitted this exact run id; with no such journal, it is read from the run's own emitted
+script.
 
 Also owns the owner inputs of a faithful re-emit: `question_source` (a sealed ask.md plus its sha256) and the
 wording diff against it, which `dispatch.emit` reads too.
 
-Negative-spec: computes only (no write, no emit, no fire); never reads the baked `rerun_emit`; never falls back
-to a parent run's current fire intake or sizing; refuses with a one-line reason when the input is not found.
+A `pipeline-<name>-*` re-run of a research run is answered from the records of the run it re-ran.
+
+Negative-spec: computes only (no write, no emit, no fire); never replays the baked `rerun_emit` as the reply
+(it only supplies input values when no journal does); apart from that origin run, never falls back to a
+parent or sibling run's input, fire intake or sizing; refuses with a one-line reason when the run's own records do not carry enough.
 """
 
 from __future__ import annotations
@@ -48,6 +52,9 @@ _SCHEMA = {
 
 _CLOSE_SIZING = re.compile(r'(?<![\w$])"?sizing"?\s*:\s*("(?:[^"\\]|\\.)*")')
 _EMIT_CALL = "dispatch.emit '"
+_CLOSE_ACTION = "const NEXT_ACTION = "
+#: A string literal (group 1, left alone) or a bare object key (group 2) of an emitted script's object literal.
+_JS_BARE_KEY = re.compile(r'("(?:[^"\\]|\\.)*")|([A-Za-z_$][\w$]*)(?=\s*:)')
 
 
 def _refuse(message: str) -> CallerFacingValidationError:
@@ -461,23 +468,50 @@ def recorded_emit_input(root: Path, run_id: str) -> Optional[dict]:
     return None
 
 
+def _recorded_close(text: str, run_id: str) -> dict:
+    """Read this run's resolved destination even when the fire journal has the original input."""
+    try:
+        start = text.index(_CLOSE_ACTION) + len(_CLOSE_ACTION)
+        literal = _JS_BARE_KEY.sub(lambda m: m[1] or f'"{m[2]}"', text[start:].split("\n", 1)[0])
+        action, _ = json.JSONDecoder().raw_decode(literal)
+        close = action["params"]
+        return close if close["run_id"] == run_id else {}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def _script_emit_input(close: dict, run_id: str) -> dict:
+    """Use only the emit inputs preserved in this run's own research.close."""
+    from coordinator_core.ops.dispatch_emit.op import _RESEARCH_REPLAY_PARAMS
+
+    baked = close.get("rerun_emit")
+    if not isinstance(baked, dict) or (close.get("local_root") and not close.get("scratch_dir")):
+        raise _refuse(f"no fire journal records {run_id}'s emit input and its script records no re-runnable one")
+    # A pipeline-route form carries resolved per-segment inputs, not the caller's research-route params.
+    keys = ("fanout_group",) if "pipeline" in baked else _RESEARCH_REPLAY_PARAMS
+    recorded = {key: baked[key] for key in keys if key in baked}
+    if baked.get("local_only"):
+        recorded["local_only"] = True
+    if close.get("sizing"):
+        recorded["from_sizing"] = close["sizing"]
+    return recorded
+
+
 def _normalized(root: Path, sizing_rel: str) -> str:
     from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
 
     return str(normalize_sizing_rel(root, sizing_rel))
 
 
-def _segments(root: Path, script: Path, run_id: str, emit_input: dict) -> list:
+def _segments(script: Path, run_id: str, emit_input: dict, scratch: str) -> list:
     """`(manifest, inputs, None)` stand-ins carrying exactly what `_cadence_rerun_emit` reads, from the run's receipt and emit input."""
     from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt
-    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
 
     receipt = _read_receipt(script)
     rows = receipt.get("segments") if receipt else None
     if not isinstance(rows, list) or not rows:
         raise _refuse(f"{run_id} has no emission receipt segments to recompute from")
     subjects = tuple(emit_input.get("subjects") or ())
-    scratch = f"{RUN_DIR_ROOT}/{run_id}"
     return [
         (
             SimpleNamespace(pipeline=str(row.get("pipeline") or "")),
@@ -494,7 +528,7 @@ def _segments(root: Path, script: Path, run_id: str, emit_input: dict) -> list:
 
 
 def _owner_inputs(
-    root: Path, run_id: str, sizing: Optional[str], emit_input: dict, params: dict
+    root: Path, run_id: str, sizing: Optional[str], emit_input: dict, params: dict, loaded: Optional[dict]
 ) -> tuple[dict, list, Optional[str]]:
     """`(owner params to replay, question_diff, wording_check)`; refuses a bad kind map or source, and, with no
     source, what `check_wording` refuses."""
@@ -503,7 +537,6 @@ def _owner_inputs(
     from coordinator_core.ops.dispatch_emit.op import _notes_of_run
     from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
     from coordinator_core.ops.dispatch_emit.research_requirement_map import recorded_requirements
-    from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing
 
     kinds, source = (
         params[k] if params.get(k) is not None else emit_input.get(k) for k in ("revision_kinds", "question_source")
@@ -524,12 +557,8 @@ def _owner_inputs(
         except ValueError as exc:
             raise _refuse(str(exc)) from exc
     overridden = (emit_input.get("lists") or {}).get("questions")
-    try:
-        loaded = load_sizing(root, rel)
-    except (OSError, ValueError) as exc:
-        if source is None:
-            return owner, [], None
-        raise _refuse(f"sizing {sizing} cannot be read ({type(exc).__name__})") from exc
+    if loaded is None:
+        return owner, [], None
     own = list((loaded.get("research") or {}).get("questions") or ())
     scratch = emit_input.get("scratch_dir") or f"{RUN_DIR_ROOT}/{run_id}"
     recorded = _recorded_run(root, run_id, root / scratch / research_emit.ASK_FILE)
@@ -545,6 +574,28 @@ def _owner_inputs(
         raise _refuse(str(exc)) from exc
 
 
+def _rerun_folders(run_id: str, emit_input: dict, close: dict, loaded: Optional[dict]) -> tuple[dict, str]:
+    """Prefer the emitted absolute scratch over a relative input or a new default after a registry change."""
+    from coordinator_core.ops import _research_local
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+
+    research = (loaded or {}).get("research") or {}
+    if close.get("local_root"):
+        emit_input = {**emit_input, "local_only": True}
+    if close.get("scratch_dir") and _research_local.is_local_only(emit_input, research):
+        emit_input = {**emit_input, "scratch_dir": close["scratch_dir"]}
+    try:
+        local = _research_local.run_folders(emit_input, research, run_id)
+    except _research_local.LocalRootError as exc:
+        raise _refuse(str(exc)) from exc
+    if local is None:
+        return emit_input, f"{RUN_DIR_ROOT}/{run_id}"
+    _, scratch = local
+    if not scratch.is_dir():
+        raise _refuse(f"{run_id}'s original scratch_dir is missing: {scratch.as_posix()!r}")
+    return {**emit_input, "local_only": True, "scratch_dir": scratch.as_posix()}, scratch.as_posix()
+
+
 @register_op(OP_KEY, params_schema=_SCHEMA)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "research.rerun_emit": param `run_id` (a halted or held research run), `repo_root`,
@@ -554,18 +605,20 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     the running engine; with a `question_source`, also `question_diff` (the sealed ask against the sizing); without
     one, `wording_check` when the run has a recorded ask.
     Refuses (caller-facing, one line) a run that is neither halted nor held, a run whose
-    emit input no fire journal records, a sizing that the input and the run's `research.close` disagree on,
+    emit input neither a fire journal nor its own script records, a sizing that the input and the run's `research.close` disagree on,
     an unknown revision id or kind, a `question_source` that fails its sha256, a sizing that rewords a question
     of the recorded ask when no source is named (or whose recorded ask differs from the original wording
     on record), and a shape with no re-run form. Writes nothing.
     """
-    from coordinator_core.ops.dispatch_emit import pipeline_run, run_hold
+    from coordinator_core.ops.dispatch_emit import pipeline_run, returned_halt, run_hold
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt
     from coordinator_core.ops.dispatch_emit.op import _cadence_rerun_emit
+    from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing
 
     run_id = params.get("run_id")
-    if not isinstance(run_id, str) or not run_id.startswith("pipeline-research-"):
-        raise _refuse("run_id must name a pipeline-research-* run")
+    if returned_halt.research_run_id(run_id) is None:
+        raise _refuse("run_id must name a pipeline-research-* run or a re-run of one")
     given_root = params.get("repo_root") or repo_root
     if not given_root:
         raise _refuse("no repo root")
@@ -576,26 +629,45 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     held = run_hold.read_hold_state(root / RECORD_DIR_ROOT / run_id).kind != run_hold.ABSENT
     if state != "halted" and not held:
         raise _refuse(f"{run_id} is neither halted nor held (state {state})")
-    script = pipeline_run.emitted_pipeline_run(root, run_id)
+    origin = returned_halt.origin_research_run(root, run_id)
+    script = pipeline_run.emitted_pipeline_run(root, origin) if origin else None
+    if script is None:
+        raise _refuse(f"{run_id} is not a re-run of an emitted pipeline-research-* run")
+    run_id = origin
+    text = _read_text(script)
+    close = _recorded_close(text, run_id)
     emit_input = recorded_emit_input(root, run_id)
     if emit_input is None:
-        raise _refuse(f"no fire journal records the dispatch.emit input that emitted {run_id}")
+        emit_input = _script_emit_input(close, run_id)
     try:
-        close_sizing = [json.loads(m) for m in _CLOSE_SIZING.findall(script.read_text(encoding="utf-8"))]
-    except (OSError, ValueError):
+        close_sizing = [json.loads(m) for m in _CLOSE_SIZING.findall(text)]
+    except ValueError:
         close_sizing = []
     close_sizing = next((s for s in close_sizing if isinstance(s, str) and s), None)
     given = emit_input.get("from_sizing")
     if isinstance(given, str) and given and close_sizing and _normalized(root, given) != _normalized(root, close_sizing):
         raise _refuse(f"the emit input's sizing {given} and the run's research.close sizing {close_sizing} disagree")
     sizing = given if isinstance(given, str) and given else close_sizing
-    owner, diff, wording = _owner_inputs(root, run_id, sizing, emit_input, params)
+    loaded = None
+    if sizing:
+        try:
+            loaded = load_sizing(root, _normalized(root, sizing))
+        except (OSError, ValueError) as exc:
+            if params.get("question_source") is not None or emit_input.get("question_source") is not None:
+                raise _refuse(f"sizing {sizing} cannot be read ({type(exc).__name__})") from exc
+    emit_input, scratch = _rerun_folders(run_id, emit_input, close, loaded)
+    owner, diff, wording = _owner_inputs(root, run_id, sizing, emit_input, params, loaded)
     replay = {**emit_input, **({"from_sizing": sizing} if sizing else {}), **owner}
-    rerun = _cadence_rerun_emit(
-        root, _segments(root, script, run_id, emit_input), {**replay, "local_only": bool(emit_input.get("local_only"))}
-    )
+    # The receipt's resolved lookup outranks the input: a repo setting is absent from it and HEAD may have moved.
+    lookup = (_read_receipt(script) or {}).get("code_lookup")
+    if isinstance(lookup, dict) and lookup.get("applied"):
+        replay["code_lookup"] = {"mode": lookup.get("mode"), "commit": lookup.get("commit")}
+    segments = _segments(script, run_id, emit_input, scratch)
+    if (len(segments) > 1 or replay.get("local_only")) and not (replay.get("from_sizing") or replay.get("ask")):
+        raise _refuse(f"{run_id} records neither a sizing nor an ask to re-run from")
+    rerun = _cadence_rerun_emit(root, segments, replay)
     if not rerun:
-        raise _refuse(f"{run_id} has no re-run form (local-only or subject-bearing emit)")
+        raise _refuse(f"{run_id} has no re-run form (subject-bearing emit or missing segments)")
     return {
         "ok": True, "op": "dispatch.emit", "params": rerun,
         **({"question_diff": diff} if "question_source" in owner else {}),

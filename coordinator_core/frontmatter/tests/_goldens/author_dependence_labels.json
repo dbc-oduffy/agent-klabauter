@@ -12338,7 +12338,7 @@
       "verdict_flagged": false,
       "verdict_reasons": []
     },
-    "docs/plans/config-slash-example-retrieval-repo-ue-addon.md": {
+    "docs/plans/config-slash-project-rag-ue-addon.md": {
       "b_blind": false,
       "corpus": "docs/plans",
       "proxy_a": null,
@@ -12347,7 +12347,7 @@
       "verdict_flagged": false,
       "verdict_reasons": []
     },
-    "docs/plans/config-slash-example-retrieval-repo.md": {
+    "docs/plans/config-slash-project-rag.md": {
       "b_blind": false,
       "corpus": "docs/plans",
       "proxy_a": null,
@@ -14608,7 +14608,7 @@
       "verdict_flagged": false,
       "verdict_reasons": []
     },
-    "state/handoffs/2026-08-30-the-example-retrieval-repo-index-refresh-trigger-dr.md": {
+    "state/handoffs/2026-08-30-the-project-rag-index-refresh-trigger-dr.md": {
       "b_blind": true,
       "corpus": "state/handoffs",
       "proxy_a": null,

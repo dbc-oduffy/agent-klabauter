@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_objects import read_object, write_object
 from coordinator_core.ops.dispatch_emit import grind_commit_contract as contract
 from coordinator_core.ops.dispatch_emit import grind_landing_select as sel
@@ -23,7 +24,7 @@ REL = "m.py"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -361,9 +362,10 @@ def test_image_form_crlf_head_without_attributes_returns_the_bytes(tmp_path: Pat
     assert sel._image_form(root, CRLF_REL, CRLF_BASE, CRLF_BASE) == CRLF_BASE
 
 
-def test_image_form_crlf_head_lone_cr_stays_refused(tmp_path: Path) -> None:
+def test_image_form_crlf_head_lone_cr_returns_the_bytes(tmp_path: Path) -> None:
     root = _crlf_repo(tmp_path)
-    assert sel._image_form(root, CRLF_REL, CRLF_EDIT + b"x\rend\r\n", CRLF_BASE) is None
+    image = CRLF_EDIT + b"x\rend\r\n"
+    assert sel._image_form(root, CRLF_REL, image, CRLF_BASE) == image
 
 
 def test_image_form_crlf_head_under_a_text_pin_stays_refused(tmp_path: Path) -> None:

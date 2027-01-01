@@ -1,7 +1,7 @@
 """A session-held predecessor that lives under its `state/handoffs/<YYYY-MM>/` shard
 self-resolves to the sharded path; the claim ledger records basenames only.
 
-Reproduces example-retrieval-repo-ue-addon's 2026-11-12 refusal: the resolver rebuilt
+Reproduces project-rag-ue-addon's 2026-11-12 refusal: the resolver rebuilt
 `state/handoffs/<basename>` and `brief` refused it as missing.
 """
 

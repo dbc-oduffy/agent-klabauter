@@ -16,7 +16,7 @@ DoE HEAD, so a local edit here reads as corruption, not as authorship. The
 `dlv-` pattern is DoE's to land and agent-klabauter's to re-vendor. Only the
 coverage.py half (C3) was ever agent-klabauter-owned, and it stands on its own merits:
 `_DELIVERABLE_ID_RE` did not admit `.`, which misclassified a live
-Example-retrieval-repo-ue-addon id in a guard whose whole job is avoiding a false COVERED.
+project-rag-ue-addon id in a guard whose whole job is avoiding a false COVERED.
 
 NEGATIVE SPEC: this file does NOT exercise end-to-end frontmatter
 validation (schema_validate.py's public entry points) for the

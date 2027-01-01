@@ -28,7 +28,7 @@
 # via the native `coordinator_core.install.prereq_probe` port (see that module's
 # docstring). `scripts/lib/prereq_probe.sh` itself was DELETED on 2026-07-22
 # (PM override of the prior DR-079 keep-as-vendor-SSOT ruling — see that DR's
-# amendment) despite example-retrieval-repo-ue-addon and deep-research vendoring it
+# amendment) despite project-rag-ue-addon and deep-research vendoring it
 # byte-stable; those repos' parity gates are expected to go red until they
 # re-vendor against the Python port (memo owed, see cross-repo/archive).
 #

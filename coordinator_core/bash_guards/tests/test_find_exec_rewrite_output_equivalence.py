@@ -163,8 +163,9 @@ def test_head_tail_rewrite_matches_real_semi_form(
         pytest.skip("PATH find is not POSIX find")
     _ht_fixture(tmp_path)
     cmd = "find . -type f -exec %s {} \\;" % verb_args
+    # The rewrite walks by name; find walks in the file system's order, so each file is asked for alone.
     proc = subprocess.run(
-        [find, ".", "-type", "f", "-exec", verb_args.split()[0], *verb_args.split()[1:], "{}", ";"],
+        [find, *("./" + name for name in sorted(_HT_FILES)), "-type", "f", "-exec", *verb_args.split(), "{}", ";"],
         cwd=tmp_path, capture_output=True, **no_console_creationflags(),
     )
     if proc.returncode != 0:

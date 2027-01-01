@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -106,7 +107,7 @@ def test_gate_stderr_capture_counts_under_the_gate_name(tmp_path: Path) -> None:
 
 
 def _git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True).stdout.strip()
+    return git_setup.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _plan(tmp_path: Path, *, no_delta: bool):

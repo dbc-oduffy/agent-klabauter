@@ -1,16 +1,16 @@
 """Directory pathspecs in a repo no peer can share; the many-files recipe runs and is allowed."""
 from __future__ import annotations
 
-import os
 
 from coordinator_core.session_hub_path import hub_for_common
-import re
+from coordinator_core.testing import git_setup
 import subprocess
 
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks as guard
 from coordinator_core.bash_guards import _dc_git_probe, _dc_git_shared
+from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_creationflags, no_console_passthrough_kwargs
 from pathlib import Path
@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True, text=True, check=True, **no_console_creationflags(),
     )
@@ -32,7 +32,7 @@ def _git(repo, *args):
 
 @pytest.fixture
 def fresh_repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -66,20 +66,8 @@ def test_subtree_foreign_paths_empty_in_a_fresh_repo(fresh_repo) -> None:
     ) == []
 
 
-def test_many_files_recipe_runs_and_the_guard_allows_it(fresh_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_blanket_add_deny_names_the_commit_route(fresh_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_dc_git_shared, "_is_hazard_repo", lambda root: True)
-    (fresh_repo / "docs").mkdir()
-    for n in range(3):
-        (fresh_repo / "docs" / ("f%d.md" % n)).write_text("x")
     monkeypatch.chdir(fresh_repo)
     denied = _enveloped(guard.check_blanket_git_add)("git add .", "s1")
-    reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
-    steps = re.findall(r"^  (git (?:ls-files|add --pathspec|commit -m <subject> --pathspec)[^\n]*)$", reason, re.M)
-    assert len(steps) == 3
-    env = {**os.environ, "TMPDIR": str(fresh_repo / ".git")}
-    for step in steps:
-        step = step.replace("<dir>", "docs").replace("<subject>", "'init'")
-        step = step.replace("git ", "git -c user.name=t -c user.email=t@t ", 1)
-        assert _enveloped(guard.check_blanket_git_add)(step, "s1") is None
-        subprocess.run(["bash", "-c", step], cwd=fresh_repo, env=env, check=True, capture_output=True, **no_console_creationflags())
-    assert "docs/f0.md" in _git(fresh_repo, "ls-files").stdout
+    assert COMMIT_ROUTE in denied["hookSpecificOutput"]["permissionDecisionReason"]

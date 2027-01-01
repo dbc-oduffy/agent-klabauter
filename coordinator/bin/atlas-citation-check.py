@@ -13,7 +13,7 @@ against example-retrieval-repo's on-disk planes or the filesystem — never by m
 judgment. For a `## Why It Is This Way` rationale citation, the claim's
 verbatim quoted span is checked for literal occurrence in the cited record.
 Atlas-global bookkeeping is also checked: every inventoried system has a
-page, every scoped source file appears in `file-index.md`, every declared
+page, every source file is accounted for in `file-index.md`, every declared
 `dependencies:` edge is reciprocated on the counterpart page, and every such
 edge has at least one corroborating row in the refs graph.
 
@@ -22,6 +22,12 @@ planes strictly read-only (`mode=ro`, short timeout) — this box runs ~40 live
 sessions and a write here would be a shared-substrate defect, not a local one.
 
 Spec backlink: docs/plans/2026-08-20-make-the-atlas-mechanical.md chunk C4.
+
+File-index coverage: the scope is the checked repo's own tracked files that
+`is_source_candidate` accepts, plus other types the index lists one by one in
+the same folder or two-segment tree. A file is indexed when a line or table
+names it, or when a directory row covers it and nothing under that row is listed
+one by one. No file in scope is reported as unverified, never as clean.
 
 Historical exemption: a dead-path citation (unresolved-file / misrooted-file) is
 not a finding, but counted in `Report.exempted` and printed, when (a) the page's
@@ -93,18 +99,20 @@ def scan_frontmatter(text: str | None) -> dict:
 
     return _impl(text)
 
-# file-index.md's own declared scope (its header, verbatim) — the directories
-# under coordinator/ this checker walks for the coverage check.
-SCOPED_SUBDIRS = [
-    "bin", "hooks", "lib", "cockpit", "skills", "commands", "agents",
-    "snippets", "pipelines", "schemas", "whoami", "docs/wiki",
-]
+# Suffixes `is_source_candidate` decides alone; a listing never widens them.
+_FILTERED_SUFFIXES = (".py", ".js")
+# A file-index entry line: `path` or `path -> system`.
+_INDEX_LINE_RE = re.compile(r"^([^\s|`#>*][^\s`]*)( -> \S.*)?\s*$")
+# `## core (768 files)`: the section's table lists every file.
+_COUNTED_HEADING_RE = re.compile(r"\(\s*[\d,]+ files?\s*\)\s*$")
+_ORDINAL_CELL_RE = re.compile(r"^\d+[a-z]?$")
 EXCLUDED_DIR_NAMES = {"tests", "test", "__pycache__", "node_modules", "dist"}
 # Atlas pages under these directories are point-in-time records: their cites
 # name files as they were, so a dead path there is history, not drift.
 _HISTORICAL_PAGE_DIRS = ("audit-records",)
 # First path segment naming another repo; a cite rooted there is not this repo's.
-_SIBLING_REPO_NAMES = {"coordinator-content-repo", "project-rag", "klabauter"}
+# trap: publish renames "coordinator-content-repo" to "coordinator-content-repo"; in one set literal that is a duplicate the publish gate refuses.
+_SIBLING_REPO_NAMES = {"coordinator-content-repo", "project-rag", "klabauter"} | {"coordinator-content-repo"}
 # Bare-rooted cites (`snippets/<file>`) into trees the coordinator content repo owns.
 _FOREIGN_BARE_TREES = {
     "hooks", "cockpit", "skills", "commands", "agents", "snippets", "pipelines", "schemas", "whoami",
@@ -161,6 +169,8 @@ class Report:
     # Dead-path citations on a HISTORICAL/RETIRED-bannered page or an inline-marked
     # line: not findings, but counted so the exemption is never silent.
     exempted: int = 0
+    # Source files the file-index coverage check examined.
+    coverage_checked: int = 0
 
     def add(self, kind: str, page: str, line: int | None, detail: str) -> None:
         self.findings.append(Finding(kind, page, line, detail))
@@ -463,6 +473,69 @@ def check_systems_index_coverage(atlas_root: Path, repo_root: Path, report: Repo
             )
 
 
+def read_file_index(text: str) -> tuple[set[str], set[str], set[str]]:
+    """What a `file-index.md` accounts for, as `(listed, named, directories)`.
+
+    `listed`: files indexed one by one -- `path -> system` lines and the `File`
+    tables under a heading that states its file count. `named`: files any other
+    table names. `directories`: `dir/` prefixes a table row maps.
+    """
+    listed: set[str] = set()
+    named: set[str] = set()
+    directories: set[str] = set()
+    counted_section = False
+    header: list[str] | None = None
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            header = None
+            if line.startswith("#"):
+                counted_section = bool(_COUNTED_HEADING_RE.search(line))
+                continue
+            entry = _INDEX_LINE_RE.match(line)
+            if entry:
+                path = entry.group(1)
+                if "/" in path or (entry.group(2) and _FILE_EXT_RE.search(path)):
+                    listed.add(path)
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if header is None:
+            header = cells
+            continue
+        cell = cells[1] if len(cells) > 1 and _ORDINAL_CELL_RE.match(cells[0]) else cells[0]
+        for span in _BACKTICK_RE.findall(cell):
+            # `dir/ (minus a/, b/)` and `a/, b/` are both one span.
+            for token in span.split("(", 1)[0].split(","):
+                token = token.strip().removesuffix("**")
+                if not token or any(ch in token for ch in _GLOB_MARKERS):
+                    continue
+                if token.endswith("/"):
+                    directories.add(token)
+                elif _FILE_EXT_RE.search(token):
+                    full_listing = counted_section and header[0].casefold() == "file"
+                    (listed if full_listing else named).add(token)
+    return listed, named, directories
+
+
+def _listed_non_source_types(
+    listed: set[str],
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """`(folder, suffix)` pairs the index lists one by one, for types
+    `is_source_candidate` does not decide: exact folders, and the two-segment
+    trees (`coordinator/skills`) whose new subfolders stay in scope."""
+    folders: set[tuple[str, str]] = set()
+    trees: set[tuple[str, str]] = set()
+    for path in listed:
+        folder, _, name = path.rpartition("/")
+        if not name:
+            continue
+        suffix = Path(name).suffix
+        folders.add((folder, suffix))
+        parts = folder.split("/")
+        if len(parts) > 1:
+            trees.add(("/".join(parts[:2]), suffix))
+    return folders, trees
+
+
 def check_file_index_coverage(
     atlas_root: Path, repo_root: Path, report: Report,
     files: list[str] | None = None,
@@ -472,36 +545,43 @@ def check_file_index_coverage(
     if not file_index_path.exists():
         report.degraded.append(f"{rel} absent — cannot check file coverage")
         return
-    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    # By path, not `import lib`: a by-path loader need not have coordinator/bin on sys.path.
+    bin_lib = str(Path(__file__).resolve().parent / "lib")
+    if bin_lib not in sys.path:
+        sys.path.insert(0, bin_lib)
     from cc_invoke import require_colocated_engine_on_path
 
     require_colocated_engine_on_path(__file__)
-    from coordinator_core.architecture_survey.render import BEGIN_MARKER
     from coordinator_core.cartography.atlas_record import is_source_candidate
 
-    text = file_index_path.read_text(encoding="utf-8")
-    generated = BEGIN_MARKER in text
-    indexed: set[str] = set()
-    for line in text.splitlines():
-        if not line.startswith("coordinator/"):
-            continue
-        path = line.split(" ->", 1)[0].strip()
-        if path:
-            indexed.add(path)
+    listed, named, directories = read_file_index(file_index_path.read_text(encoding="utf-8"))
+    # A directory row stands for its files only when nothing beneath it is listed one by one.
+    covering = tuple(d for d in directories if not any(p.startswith(d) for p in listed))
+    listed_types, listed_trees = _listed_non_source_types(listed)
 
     if files is None:
         files = tracked_files(repo_root)
-    scoped_prefixes = tuple(f"coordinator/{sub}/" for sub in SCOPED_SUBDIRS)
     missing: list[str] = []
     for rel_path in files:
-        if not rel_path.startswith(scoped_prefixes) or rel_path in indexed:
+        # A root dot folder (`.github/`) holds source; a dot name below the root is skipped.
+        parts = rel_path.split("/")
+        if EXCLUDED_DIR_NAMES.intersection(parts) or any(p.startswith(".") for p in parts[1:]):
             continue
-        if generated and not is_source_candidate(rel_path):
-            continue
-        parts = rel_path.split("/")[1:]
-        if any(p in EXCLUDED_DIR_NAMES or p.startswith(".") for p in parts):
+        if not is_source_candidate(rel_path):
+            folder, _, name = rel_path.rpartition("/")
+            suffix = Path(name).suffix
+            if suffix in _FILTERED_SUFFIXES or not (
+                (folder, suffix) in listed_types
+                or any(folder.startswith(t + "/") for t, s in listed_trees if s == suffix)
+            ):
+                continue
+        report.coverage_checked += 1
+        if rel_path in listed or rel_path in named or rel_path.startswith(covering):
             continue
         missing.append(rel_path)
+
+    if not report.coverage_checked:
+        report.degraded.append(f"{rel}: file-index coverage unverified — no source file in scope")
 
     # One Finding for the whole gap, not one row per file (Finding 4): a
     # 1,020-row file-index gap is a single fact — "file-index.md is this
@@ -544,9 +624,13 @@ def check_cross_system_reciprocity(atlas_root: Path, repo_root: Path, report: Re
                 )
                 continue
             counter_fm, counter_body, _ = counterpart
-            counter_deps = counter_fm.get("dependencies") or []
+            counter_edges: set[str] = set()
+            for key in ("dependencies", "connected_systems"):
+                listed = counter_fm.get(key)
+                if isinstance(listed, list):
+                    counter_edges.update(str(item).strip() for item in listed)
             reciprocated = (
-                name in counter_deps
+                name in counter_edges
                 or f"systems/{name}.md" in counter_body
                 or f"[{name}]" in counter_body
             )
@@ -638,6 +722,7 @@ def main(argv: list[str] | None = None) -> int:
         f"non-citation-shape={non_citation_skipped} (bare filenames, symbol-shaped "
         "identifiers, and prose words — see classify_backtick_token's docstring)"
     )
+    print(f"file-index coverage: {report.coverage_checked} source file(s) checked")
 
     if report.ok:
         print("atlas-citation-check: OK — all citations resolved, coverage/consistency checks passed")

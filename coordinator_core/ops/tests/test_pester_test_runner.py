@@ -55,6 +55,7 @@ def test_build_argv_script_parses_under_pwsh():
     done = subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", probe],
         capture_output=True, text=True, timeout=60, env={**os.environ, "PESTER_SCRIPT_UNDER_TEST": script},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert done.returncode == 0, done.stdout + done.stderr
 

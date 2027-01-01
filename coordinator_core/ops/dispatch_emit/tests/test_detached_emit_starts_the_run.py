@@ -58,10 +58,14 @@ def test_the_default_fire_is_the_drains(root, monkeypatch):
 
 
 def test_a_run_started_meanwhile_is_not_fired_again(root):
-    (record_dir(root, RUN) / RUN_STAGE_FILE).write_text('{"stage": "executing"}', encoding="utf-8")
+    def emit_while_started(params, repo_root):
+        reply = _emit_writing_script(params, repo_root)
+        (record_dir(repo_root, RUN) / RUN_STAGE_FILE).write_text('{"stage": "executing"}', encoding="utf-8")
+        return reply
+
     fired: list = []
     fire = lambda r, run_id, **kw: fired.append(run_id)  # noqa: E731
-    assert detached_emit.run(root, RUN, 0, _params(root), emit=_emit_writing_script, fire=fire, poll_s=0.01) == 0
+    assert detached_emit.run(root, RUN, 0, _params(root), emit=emit_while_started, fire=fire, poll_s=0.01) == 0
     assert fired == []
 
 
@@ -72,3 +76,34 @@ def test_a_failing_fire_leaves_the_emit_successful_and_logs_it(root):
     assert detached_emit.run(root, RUN, 0, _params(root), emit=_emit_writing_script, fire=boom, poll_s=0.01) == 0
     log = (root / "state" / "housekeeping-failures.log").read_text(encoding="utf-8")
     assert RUN in log and "could not start it" in log
+
+
+def test_a_child_handed_off_by_a_test_writes_the_script_and_starts_no_run(root, monkeypatch):
+    """The real hand-off marks the child, and a marked child with the real default fire launches nothing."""
+    from coordinator_core.hooks import submit_engine_ask
+    from coordinator_core.ops.ceremony import detached_spawn
+    from coordinator_core.ops.workflow_fire import fire as workflow_fire
+
+    launched: list = []
+    monkeypatch.setattr(workflow_fire, "fire_workflow", lambda *a, **k: launched.append(a) or {"fire_id": "f"})
+    handed: list = []
+    monkeypatch.setattr(detached_spawn, "spawn_detached", lambda *a, **k: handed.append(k.get("env_extra")) or True)
+    assert submit_engine_ask._hand_off_emit(root, {"ask": "x"}, RUN) is True
+    (marks,) = handed
+    assert marks, "the child of a test is not marked"
+
+    with monkeypatch.context() as child:
+        for name, value in marks.items():
+            child.setenv(name, value)
+        assert detached_emit.run(root, RUN, 0, _params(root), emit=_emit_writing_script, poll_s=0.01) == 0
+    script = root / RUN_DIR_ROOT / f"{RUN}{minted_run.RUN_SCRIPT_SUFFIX}"
+    assert script.is_file() and launched == []
+
+    script.unlink()
+    assert detached_emit.run(root, RUN, 0, _params(root), emit=_emit_writing_script, poll_s=0.01) == 0
+    assert len(launched) == 1
+
+
+def test_a_hand_off_outside_tests_is_not_marked(monkeypatch):
+    monkeypatch.setattr("coordinator_core.warm.client.process_is_test_marked", lambda: False)
+    assert detached_emit.child_env_extra() is None

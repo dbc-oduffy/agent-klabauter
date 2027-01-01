@@ -15,46 +15,42 @@ def _repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _count_resolutions(monkeypatch, answer: bool) -> list:
+def _count_resolutions(monkeypatch, answer: str) -> list:
     calls: list = []
 
     def fake(root):
         calls.append(root)
         return answer
 
-    monkeypatch.setattr(commit, "_repo_autocrlf_true", fake)
+    monkeypatch.setattr(commit, "autocrlf_setting", fake)
     return calls
 
 
 def test_checkin_sizes_resolves_autocrlf_once_for_many_crlf_paths(tmp_path, monkeypatch):
     root = _repo(tmp_path)
-    calls = _count_resolutions(monkeypatch, True)
+    calls = _count_resolutions(monkeypatch, "true")
     paths = [f"f{i}.txt" for i in range(N_PATHS)]
     sizes = commit.checkin_sizes(root, paths, blob_fallback=lambda p: {})
     assert len(calls) == 1
     assert all(sizes[p] == len(b"a\nb\n") for p in paths)
 
 
-def test_autocrlf_off_still_refuses_cr_bytes_with_one_resolution(tmp_path, monkeypatch):
+def test_autocrlf_off_sizes_raw_cr_bytes_with_one_resolution(tmp_path, monkeypatch):
     root = _repo(tmp_path)
-    calls = _count_resolutions(monkeypatch, False)
-    refused: list = []
+    calls = _count_resolutions(monkeypatch, "off")
 
     def fallback(ps):
-        refused.extend(ps)
-        raise RuntimeError("fallback reached")
+        raise AssertionError(f"raw bytes need no fallback: {ps}")
 
-    try:
-        commit.checkin_sizes(root, ["f0.txt", "f1.txt"], blob_fallback=fallback)
-    except RuntimeError:
-        pass
-    assert refused == ["f0.txt", "f1.txt"]
+    sizes = commit.checkin_sizes(root, ["f0.txt", "f1.txt"], blob_fallback=fallback)
+
+    assert sizes == {n: (root / n).stat().st_size for n in ("f0.txt", "f1.txt")}
     assert len(calls) == 1
 
 
 def test_unhoisted_checkin_bytes_still_resolves_per_call(tmp_path, monkeypatch):
     root = _repo(tmp_path)
-    calls = _count_resolutions(monkeypatch, True)
+    calls = _count_resolutions(monkeypatch, "true")
     for i in range(3):
         commit._checkin_bytes(root, f"f{i}.txt", b"a\r\n")
     assert len(calls) == 3

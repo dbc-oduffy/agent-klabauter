@@ -20,7 +20,7 @@ from coordinator_core.ops.dispatch_emit import nested_run_contract as nrc
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_twin_calls_no_workflow
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import HOST_GATE_ONCE_JS, REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (
     _BLITZ_FN,
     _LANDED,
@@ -51,6 +51,7 @@ const childWorkflowCalls = [];
 const childResults = [];
 const agent = async (prompt, opts) => {
   const label = opts && opts.label;
+  if (String(prompt).includes('dispatch.xs_verify_verdict ')) return { fast: true, verify: cfg.verify };
   if (label === 'halt-commit' || label === 'commit') return cfg.commit;
   if (label === 'verify') return cfg.verify;
   if (cfg.replies[label] !== undefined) return cfg.replies[label];
@@ -65,6 +66,7 @@ const childWorkflow = async (spec) => {
 const topWorkflow = async (spec, positionalArgs) => {
   topCalls.push({ scriptPath: String(spec.scriptPath), argsUndefined: positionalArgs === undefined, argKeys: Object.keys(positionalArgs || {}) });
   const body = strip(fs.readFileSync(spec.scriptPath, 'utf8'));
+  _gateServed = false;
   const child = new AsyncFunction('args', 'agent', 'parallel', 'pipeline', 'phase', 'workflow', body);
   const result = await child(positionalArgs, agent, parallel, noop, () => {}, childWorkflow);
   childResults.push(result);
@@ -124,7 +126,7 @@ def _run(root: Path, staged: dict) -> dict:
         "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}},
     }
     proc = subprocess.run(
-        [node, "-"], input=_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        [node, "-"], input=HOST_GATE_ONCE_JS + _PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "LAUNCHER_FILE": payload_file(_launcher(root, reply).read_text(encoding="utf-8")), "CFG": json.dumps(cfg)},
         **no_console_creationflags(),
     )

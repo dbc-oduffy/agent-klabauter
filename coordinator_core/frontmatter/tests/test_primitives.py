@@ -125,7 +125,7 @@ class TestPreambleHandling:
         assert result.fm_text == 'title: Hi\n'
 
     def test_html_comment_multiline_preamble(self):
-        preamble = '<!--\nexample_retrieval_repo_setup\nexample_game_repo installer\n-->\n'
+        preamble = '<!--\nproject_rag_setup\nexample_game_repo installer\n-->\n'
         doc = preamble + '---\ntitle: Hi\n---\n# Body\n'
         result = split_frontmatter(doc)
         assert result is not None
@@ -1090,7 +1090,7 @@ class TestIntegration:
         assert read_fm_field(out.fm_text, 'initiative') == 'null'
 
     def test_html_comment_preamble_preserved_through_mutation(self):
-        preamble = '<!-- example_retrieval_repo_setup baton v2 -->\n<!-- generated: 2026-07-05 -->\n'
+        preamble = '<!-- project_rag_setup baton v2 -->\n<!-- generated: 2026-07-05 -->\n'
         doc = (
             preamble
             + '---\n'
@@ -1106,7 +1106,7 @@ class TestIntegration:
         fm = replace_fm_field(split.fm_text, 'status', 'claimed')
         result = rebuild(split, fm)
         assert result.startswith(preamble)
-        assert '<!-- example_retrieval_repo_setup baton v2 -->' in result
+        assert '<!-- project_rag_setup baton v2 -->' in result
         assert read_fm_field(split_frontmatter(result).fm_text, 'status') == 'claimed'
 
     def test_crlf_document_produces_lf_output(self):

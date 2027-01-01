@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.assert_doctrine_cross_reference_counts  # noqa: F401
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.assert_doctrine_cross_reference_counts import _handler
@@ -23,9 +24,9 @@ pytestmark = [
 def _init_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
     result = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
         cwd=str(root), capture_output=True, check=True,

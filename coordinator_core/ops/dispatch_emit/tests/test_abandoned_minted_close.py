@@ -68,12 +68,17 @@ def test_unresumed_marker_survives_the_sweep_and_is_a_listed_pause_with_a_resume
     from coordinator_core.ops.dispatch_emit import halt_pauses
 
     rid = "ask-20261101T000000-a1b2c3"
+    sizing = repo / "state/sizings/2026-12-01-x.yaml"
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("run_id: x\n", encoding="utf-8")
     rdir = _abandoned(repo, rid, sizing_rel="state/sizings/2026-12-01-x.yaml")
     assert amc.close_abandoned(repo, NOW) == []
     assert _status(rdir) == "halted"
     pauses = {p.run_id: p for p in halt_pauses.open_pauses(repo)}
     assert pauses[rid].halt_kind == ABANDONED_AT_MINTED
-    assert pauses[rid].resume_command == halt_pauses.resume_command_for(rid)
+    command = halt_pauses.recovery_command_for(repo, rid, "state/sizings/2026-12-01-x.yaml", halted=ABANDONED_AT_MINTED)
+    assert pauses[rid].resume_command == command
+    assert rid in command and "state/sizings/2026-12-01-x.yaml" in command
     _resumed(repo, rdir)
     assert amc.close_abandoned(repo, NOW) == [rid]
     assert rid not in {p.run_id for p in halt_pauses.open_pauses(repo)}

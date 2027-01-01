@@ -12,6 +12,7 @@ from pathlib import Path
 from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe.contract import PIPE_DIRNAME, _checked_id
 from coordinator_core.agent_pipe.mailbox import _append_lock
+from coordinator_core.atomic_append import append_line
 
 SETTINGS_KEY = "COORDINATOR_SETTINGS_HOME"
 RECEIPTS_MAX_BYTES = 2 * 1024 * 1024
@@ -44,11 +45,7 @@ def write(sender_conversation: str, msg_id: str, receiver: str, ts: str) -> Path
                 os.replace(path, path.with_name(path.name + ".1"))
         except OSError:
             pass
-        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            os.write(fd, data)
-        finally:
-            os.close(fd)
+        append_line(path, data, wait_secs=None)
     return path
 
 

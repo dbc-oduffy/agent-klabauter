@@ -10,6 +10,8 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, cli
+from coordinator_core.testing import git_setup
+from coordinator_core.ops.dispatch_emit.tests.conftest import unshare_consts
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -62,7 +64,7 @@ def test_emit_with_baton_joins_it_and_embeds_accept_phase(repo, capsys: pytest.C
     from coordinator_core.ops.dispatch_emit import plan_blitz_args
 
     monkeypatch.setattr(plan_blitz_args, "_default_sidecar_cli", lambda *a, **k: "/x/provision-sidecar")
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _baton(repo)
     _sizing(repo, "M", mode="pm", route="pm-decision", xl_exit="accept_multi_session")
     rc = cli.main(["--ask", "--sizing", REL, "--baton", BATON, "--repo-root", str(repo)])
@@ -81,7 +83,7 @@ def test_raw_ask_with_baton_threads_id_into_size_and_gate(repo, capsys: pytest.C
     from coordinator_core.ops.dispatch_emit import plan_blitz_args
 
     monkeypatch.setattr(plan_blitz_args, "_default_sidecar_cli", lambda *a, **k: "/x/provision-sidecar")
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _baton(repo)
     rc = cli.main(["--ask", "do a thing", "--baton", BATON, "--repo-root", str(repo)])
     assert rc == 0
@@ -103,13 +105,13 @@ def test_prompt_ask_blitz_call_carries_resolved_args(repo, capsys: pytest.Captur
 
     monkeypatch.setattr(plan_blitz_args, "_default_sidecar_cli", lambda *a, **k: "/x/provision-sidecar")
     # A raw ask carries no plan-blitz stage; an M+ sizing-backed ask does.
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _sizing(repo, "XL", mode="pm")
     assert cli.main(["--ask", "--sizing", REL, "--repo-root", str(repo)]) == 0
     out = capsys.readouterr().out
     reply = json.loads(out[out.index("{") : out.rindex("}") + 1])
     text = Path(reply["path"]).read_text(encoding="utf-8")
-    call = text.split("await planBlitz(", 1)[1].split("\n", 1)[0]
+    call = unshare_consts(text, text.split("await planBlitz(", 1)[1].split("\n", 1)[0])
     assert '"provisionSidecarCli": "/x/provision-sidecar"' in call
     assert '"pluginAgentsAvailable"' in call
     assert "gateReportPath: REPO_ROOT + '/' + _sizingRel" in call

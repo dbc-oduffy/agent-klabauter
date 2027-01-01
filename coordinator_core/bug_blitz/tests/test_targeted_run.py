@@ -10,6 +10,7 @@ import jsonschema
 import pytest
 
 from coordinator_core.bug_blitz import targeted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.bug_blitz.contract import EXIT_CODES, record_schema_path
 from coordinator_core.bug_blitz.tests.test_runner_shapes_admitted import ADMITTED_HEADS
 from pathlib import Path
@@ -289,9 +290,10 @@ def test_provision_mode_is_gone_and_exits_usage(repo, capsys) -> None:
 
 def _commit_all(repo: Path) -> str:
     for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
-        subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
+        git_setup.run(["git", *cmd], cwd=repo, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 
@@ -301,3 +303,19 @@ def test_record_carries_head_sha_outside_a_clone_even_for_nothing_to_run(repo) -
     rec = targeted_run.run(repo, repo / "empty.yaml")
     assert rec.outcome == "nothing-to-run"
     assert rec.base_sha == head
+
+
+def test_runnerless_names_files_only_when_every_file_lacks_a_runner(tmp_path, monkeypatch):
+    asked = []
+
+    def head(root, files):
+        asked.append(files[0])
+        return ("pytest", ["py"]) if files[0].endswith(".py") else None
+
+    monkeypatch.setattr(targeted_run, "head_for", head)
+    assert targeted_run.runnerless(tmp_path, ["a.ts", "src/b.tsx"]) == ["a.ts", "src/b.tsx"]
+    assert targeted_run.runnerless(tmp_path, ["a.ts", "b.py", "c.py"]) == []
+    assert asked == ["a.ts", "a.ts", "b.py"]
+    for other in ("c.cpp", "docs", ""):
+        assert targeted_run.runnerless(tmp_path, ["a.ts", other]) == []
+        assert targeted_run.runnerless(tmp_path, [other, "a.ts"]) == []

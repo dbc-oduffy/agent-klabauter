@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 from .fixtures.real_git import real_git_repo
@@ -25,7 +26,7 @@ SIBLING = "scripts/leg_drive.ps1"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

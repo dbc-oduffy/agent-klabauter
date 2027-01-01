@@ -3,6 +3,8 @@
 The caller supplies everything process-local: its environment and its own pid. The engine's
 environment and process ancestry describe the server, never the Codex host.
 """
+from pathlib import Path
+
 from coordinator_core.ipc import register_op, CallerFacingValidationError
 
 EVENTS = ("SessionStart", "SessionEnd", "SubagentStart", "UserPromptSubmit", "PostToolUse",
@@ -32,12 +34,34 @@ def _observed_launch(caller_pid: int) -> dict:
     return observed_cli_launch([])
 
 
+def _record_patch_edits(payload: dict) -> list:
+    """Record each file of a successful apply_patch call as this session's edit; returns failure notices."""
+    import asyncio
+    from coordinator_core.hooks.track_touched_files import record_patched_file
+    from coordinator_core.host_hooks.codex_tools import patch_targets
+    from coordinator_core.warm.fail_open_friction import find_repo_root
+
+    async def record() -> None:
+        # trap: this op has scope "none", so dispatch hands it no repo_root and the recorder drops a touch without one.
+        cwd = str(payload.get("cwd") or "")
+        root = str(find_repo_root(Path(cwd).resolve()) or cwd) if cwd else cwd
+        for path in patch_targets(payload) if payload.get("session_id") else ():
+            await record_patched_file(str(payload.get("session_id") or ""), str(payload.get("agent_id") or ""), path, root)
+
+    try:
+        asyncio.run(record())
+    except Exception as exc:  # noqa: BLE001 -- a missed record never costs the session its hook answer
+        return [f"apply_patch edit record unavailable: {type(exc).__name__}: {exc}"]
+    return []
+
+
 @register_op("external_session.handle", params_schema=PARAMS_SCHEMA)
 def handle(params, repo_root=None) -> dict:
     """Apply one Codex lifecycle event: registry side effect, then the hook output for it.
 
     SessionEnd unregisters the thread; a top-level SessionStart registers it; SubagentStart binds a
-    named Codex teammate and a successful close_agent PostToolUse retires it; SessionStart and
+    named Codex teammate and a successful close_agent PostToolUse retires it; an apply_patch
+    PostToolUse records the files it wrote and does nothing else; SessionStart and
     SubagentStart render session context; every other event goes to the Codex lifecycle
     handler. Returns `{"output": <hook envelope>, "notices": [<stderr lines>]}`; a registry
     failure is a notice, never a lost context result.
@@ -55,6 +79,10 @@ def handle(params, repo_root=None) -> dict:
         raise CallerFacingValidationError("external_session.handle: caller_pid must be a positive integer")
     env = {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)}
     payload = {**payload, "hook_event_name": event}
+
+    # invariant: Codex sends PostToolUse only for a patch that applied, so every named file was written.
+    if event == "PostToolUse" and payload.get("tool_name") == "apply_patch":
+        return {"output": {}, "notices": _record_patch_edits(payload)}
 
     from coordinator_core.session import external_registry
     notices = []

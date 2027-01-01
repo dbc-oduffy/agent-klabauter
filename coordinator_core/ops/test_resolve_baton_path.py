@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.resolve_baton_path import _resolve_baton_path_and_repo
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -19,12 +20,12 @@ pytestmark = [
 
 def _init_repo(path):
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=str(path), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "t@t"], cwd=str(path), check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "t"], cwd=str(path), check=True,
         **no_console_passthrough_kwargs(),
     )

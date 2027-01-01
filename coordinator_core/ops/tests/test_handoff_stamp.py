@@ -40,6 +40,7 @@ import pytest
 # Import guard — MUST precede any test so @register_op fires first.
 # ---------------------------------------------------------------------------
 import coordinator_core.ops.handoff_stamp  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.locked_write import LockTimeout
@@ -86,7 +87,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,
@@ -1514,7 +1515,7 @@ def _shipped_baton_with_two_commits(tmp_path: Path):
         args = list(a)
         if args[:2] == ["commit", "-m"]:
             args[2] += "\n\nSession-Id: 11111111-1111-1111-1111-111111111111"
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
             **no_console_creationflags(),
         ).stdout.strip()

@@ -231,7 +231,7 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
         if family == "claude" else \
         [*CODEX_EM_EFFORT, *_add_dir()] if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
-        ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
+        ["--model", "mistral-5-0-flash", "--thinking", "high"] if family == "mistral" else \
         ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0",
          "--context-compaction-soft-threshold", "0.396827", "--context-compaction-hard-threshold", "1.0",
          "--reasoning-effort", "high",
@@ -681,6 +681,24 @@ def test_claude_new_session_is_created_under_the_reported_id(platform, name, cap
     assert kw["encoding"] == seed_kw["encoding"] == "utf-8" and kw["errors"] == "replace"
     _assert_one_id(_UID, seen, out, name)
     assert json.loads(out.out) == {"name": name, "id": _UID[:8], "session_id": _UID}
+
+
+def test_claude_session_loads_the_box_plugin_unless_the_caller_names_one_or_the_job_keeps_its_own(tmp_path, monkeypatch, capsys) -> None:
+    for name in ("coordinator", "hooks-module/watch", "hooks-module/module"):
+        (tmp_path / "clone" / name / ".claude-plugin").mkdir(parents=True)
+        (tmp_path / "clone" / name / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("coordinator_core.content_root.read_content_root", lambda: str(tmp_path / "clone"))
+
+    def folders(argv) -> list[str]:
+        return [value for flag, value in zip(argv, argv[1:]) if flag == "--plugin-dir"]
+
+    _, seen, _ = _bg("linux", capsys)
+    assert folders(seen[-1][0]) == [str(tmp_path / "clone" / p) for p in ("hooks-module/watch", "hooks-module/module", "coordinator")]
+    _, seen, _ = _bg("linux", capsys, extra=["--plugin-dir", "/mine"])
+    assert folders(seen[-1][0]) == ["/mine"]
+    _job(_UID)
+    _, seen, _ = _bg("linux", capsys, resume=_UID)
+    assert seen[-1][0][1:] == ["--bg", "--resume", _UID]
 
 
 @pytest.mark.parametrize("name", [None, "fleet-a"])
@@ -1746,7 +1764,7 @@ def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, mon
     """An installed launcher (parents[2] holds no catalogue) pins model+thinking via the
     bin-local klabauter resolver ladder; only a genuinely rootless copy omits the flags."""
     engine_root = BIN.parents[1]
-    assert hel._mistral_launch_args([], {})[:2] == ["--model", "zai-glm-5-3"]
+    assert hel._mistral_launch_args([], {})[:2] == ["--model", "mistral-5-0-flash"]
     assert "--thinking" in hel._mistral_launch_args([], {})
     bin_dir = tmp_path / "settings" / "unimatrix" / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
@@ -1758,7 +1776,7 @@ def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, mon
     )
     monkeypatch.setattr(hel, "__file__", str(bin_dir / "headless-em-launch.py"))
     installed = hel._mistral_launch_args([], {})
-    assert installed[:2] == ["--model", "zai-glm-5-3"]
+    assert installed[:2] == ["--model", "mistral-5-0-flash"]
     assert "--thinking" in installed
     muse = hel._muse_launch_args([], {})
     assert muse[0] == "exec" and "--model" in muse and "--reasoning-effort" in muse
@@ -2378,3 +2396,61 @@ def test_muse_offline_echo_comparator_native(home, tmp_path):
     if any(_MUSE_GRANT_CARD.encode() in bodies[index] for index in (0, 1, 3, 4)):
         failures.append("loopback control body contains card")
     assert not failures, failures
+
+
+def _admit_freely(monkeypatch):
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(hel, "_register_launch", lambda admission, child: None)
+    monkeypatch.setattr(spawn_admission, "release_spawn", lambda admission, child: None)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_run_admitted_uses_the_flag_form_that_keeps_output(monkeypatch, capture):
+    from coordinator_core import win_portability
+
+    _admit_freely(monkeypatch)
+    monkeypatch.setattr(win_portability, "no_console_creationflags", lambda: {"creationflags": 1})
+    monkeypatch.setattr(win_portability, "no_console_passthrough_kwargs",
+                        lambda: {"creationflags": 2, "stdout": 1, "stderr": 2})
+    seen: dict = {}
+
+    class _Child:
+        returncode = 0
+
+        def __init__(self, cmd, **kw):
+            seen.update(kw)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self):
+            return None, None
+
+    monkeypatch.setattr(hel.subprocess, "Popen", _Child)
+    hel._run_admitted(None, ["x"], {}, capture=capture)
+    assert seen["creationflags"] == (1 if capture else 2)
+    assert seen["stdout"] == (hel.subprocess.PIPE if capture else 1)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_run_admitted_delivers_child_output(monkeypatch, capsys, capture):
+    _admit_freely(monkeypatch)
+    child = "import sys; sys.stdout.write('to-out'); sys.stderr.write('to-err')"
+    done = hel._run_admitted(None, [sys.executable, "-c", child], dict(os.environ), capture=capture)
+    seen = capsys.readouterr()
+    if capture:
+        assert (done.stdout, done.stderr, seen.out) == (b"to-out", b"to-err", "")
+    else:
+        assert (done.stdout, seen.out, seen.err) == (None, "to-out", "to-err")
+
+
+def test_no_window_kwargs_without_an_engine(monkeypatch):
+    monkeypatch.setitem(sys.modules, "coordinator_core.win_portability", None)
+    monkeypatch.setattr(hel.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    assert hel._no_console_kwargs() == {"creationflags": 0x08000000}
+    assert hel._no_console_kwargs(passthrough=True) == {
+        "creationflags": 0x08000000, "stdout": sys.stdout, "stderr": sys.stderr}

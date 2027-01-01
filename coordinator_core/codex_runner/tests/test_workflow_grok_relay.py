@@ -36,7 +36,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def spawn(argv, prompt, *, env, repo_root, stdout, stderr, **_kw) -> "Popen[bytes]":
         seen.append(list(argv))
         child = subprocess.Popen([sys.executable, str(script)], env={**env, **_ENV_BOX}, stdout=stdout,
-                                 stderr=stderr, cwd=repo_root)
+                                 stderr=stderr, cwd=repo_root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         child.wait()
         return child
 
@@ -347,16 +347,16 @@ def _allows(argv):
 
 
 @pytest.mark.parametrize("agent_type", ["coordinator:executor"])
-def test_headless_grok_stage_may_call_example_retrieval_repo_tools(tmp_path: Path, stub, agent_type) -> None:
+def test_headless_grok_stage_may_call_project_rag_tools(tmp_path: Path, stub, agent_type) -> None:
     # A sizing scout gets only the shell allows (test_grok.py's sizing-scout argv contract);
-    # a code stage is the one told to call the example-retrieval-repo MCP read tools.
+    # a code stage is the one told to call the project-rag MCP read tools.
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}
     assert "MCPTool(project-rag__*)" in _allows(seen[0])
 
 
-def test_general_grok_stage_pre_approves_project_engine_examples_by_the_example_retrieval_repo_glob(tmp_path: Path, stub) -> None:
+def test_general_grok_stage_pre_approves_project_engine_examples_by_the_project_rag_glob(tmp_path: Path, stub) -> None:
     import fnmatch
 
     seen, box = stub
@@ -365,7 +365,7 @@ def test_general_grok_stage_pre_approves_project_engine_examples_by_the_example_
     argv = seen[0]
     assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
     mcp_rules = [r for r in _allows(argv) if r.startswith("MCPTool(") and r.endswith(")")]
-    tool = "example_retrieval_repo__project_engine_examples"
+    tool = "project-rag__project_engine_examples"
     assert any(fnmatch.fnmatchcase(tool, r[len("MCPTool("):-1]) for r in mcp_rules)
     assert not any("example_retrieval_repo" in r for r in mcp_rules)
 
@@ -403,7 +403,7 @@ def test_windows_grok_prompt_carries_no_quoted_settings_home_invoke(
 
 
 @pytest.mark.parametrize("agent_type", ["coordinator:op-relay", "coordinator:git-commit-agent"])
-def test_invoke_only_children_get_no_example_retrieval_repo_allow(tmp_path: Path, stub, agent_type) -> None:
+def test_invoke_only_children_get_no_project_rag_allow(tmp_path: Path, stub, agent_type) -> None:
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}

@@ -93,6 +93,26 @@ def test_spelling_ignores_disk_and_parent_dir_leg(tmp_path: Path) -> None:
     assert out == ["docs/plans/y.md"]
 
 
+_GLUED_LINE = (
+    "acceptance exit unreported: python -m pytest coordinator_core/test_machine_resolver.pyRead "
+    "D:/agent-klabauter/state/warp/warp-2026-12-23-disk-budget-caps-machine-key-5982bd-20261223T062851-6e1371"
+    "/prompts/p-4eb09a10.md in full and follow it as the rest of this brief.\n"
+)
+
+
+def test_glued_prompt_pointer_is_not_part_of_a_named_path(tmp_path: Path) -> None:
+    (tmp_path / "coordinator_core").mkdir()
+    (tmp_path / "coordinator_core/test_machine_resolver.py").write_text("x")
+    assert named_paths([_GLUED_LINE], tmp_path) == ["coordinator_core/test_machine_resolver.py"]
+
+
+def test_glued_prompt_pointer_is_not_part_of_a_node_id_file(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_named_files import _tokens
+
+    node = _GLUED_LINE.replace(".pyRead", ".py::test_aRead")
+    assert "coordinator_core/test_machine_resolver.py::test_a" in _tokens([node])
+
+
 def test_gated_paths_selects_claude_md_class() -> None:
     assert gated_paths(["CLAUDE.md", "docs/plans/x.md", "coordinator/CLAUDE.md", "docs/CLAUDE.md.bak"]) == [
         "CLAUDE.md",

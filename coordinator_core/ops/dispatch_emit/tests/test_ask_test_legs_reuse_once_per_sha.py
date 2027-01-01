@@ -150,13 +150,13 @@ def _compose() -> str:
         return compose_ask_script(
             repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
             wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="x.mjs",
-            **REVIEW_KW,
+            xs_minimal=False, **REVIEW_KW,
         )
     finally:
         mp.undo()
 
 
-def test_the_composed_script_consults_reuse_in_the_wave_gate_and_the_verify_tests_leg():
+def test_the_composed_script_consults_reuse_in_the_wave_gate_and_the_verify_tests_leg(readable_compose):
     script = _compose()
     assert script.count(f"engineOp('{_OP}'") >= 2
     verify = script[script.index("const _runTests = async"):]
@@ -165,7 +165,7 @@ def test_the_composed_script_consults_reuse_in_the_wave_gate_and_the_verify_test
     assert re.search(r"if \(!r\) try \{\s+r = await agent\(", script)
 
 
-def test_every_reuse_consult_passes_the_run_base_so_the_store_guard_is_two_sided():
+def test_every_reuse_consult_passes_the_run_base_so_the_store_guard_is_two_sided(readable_compose):
     script = _compose()
     consults = re.findall(rf"engineOp\('{_OP}', \{{[^}}]*\}}", script)
     assert consults and all("base_sha: (_runBase || 'HEAD')" in c for c in consults)

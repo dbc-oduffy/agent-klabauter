@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import orphan_branch_sweep as obs
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.orphan_branch_sweep import (
     main,
     _rev_list_count,
@@ -47,7 +48,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )
@@ -184,7 +185,7 @@ def _dated_commit(repo: Path, name: str, msg: str, ts: int) -> None:
     date_str = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(ts))
     (repo / name).write_text(msg)
     _git(repo, "add", ".")
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", msg, f"--date={date_str}"],
         cwd=repo, check=True, capture_output=True,
         env={**os.environ, "GIT_AUTHOR_DATE": date_str, "GIT_COMMITTER_DATE": date_str},

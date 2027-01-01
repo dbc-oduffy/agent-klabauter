@@ -10,6 +10,7 @@ from coordinator_core.testing.git_template import git_template_session, seed_com
 from pathlib import Path
 
 DAY = 86400
+_DELETION_LOG = ".coordinator-local/deletions.jsonl"
 
 
 def _run(root, name, *, outcome_age_days=None):
@@ -60,5 +61,5 @@ def test_prune_promotes_nothing_outside_state_warp(tmp_path: Path) -> None:
     before = _files(tmp_path)
     _prune(tmp_path)
     created = _files(tmp_path) - before
-    assert created == set()
-    assert all(p.startswith("state/warp/") for p in _files(tmp_path) - {"state/distillation-log.md"})
+    assert created == {_DELETION_LOG}
+    assert all(p.startswith("state/warp/") for p in _files(tmp_path) - {"state/distillation-log.md", _DELETION_LOG})

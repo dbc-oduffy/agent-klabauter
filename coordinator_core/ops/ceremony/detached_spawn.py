@@ -1,8 +1,8 @@
 """
 coordinator_core.ops.ceremony.detached_spawn — one shared detached-CLI-spawn helper.
 
-Purpose: `coordinator_core.hooks.auto_push.spawn_detached_push` proved the platform-correct
-respawn-Popen shape (POSIX ``start_new_session=True`` / Windows detached creation flags,
+Purpose: the platform-correct respawn-Popen shape (POSIX ``start_new_session=True`` /
+Windows detached creation flags,
 ``stdin=stdout=stderr=DEVNULL``, respawn by resolved absolute path, never ``-m``) for spawning
 a detached housekeeping child that must outlive its parent without blocking it or holding open
 its parent's pipes. C17's other chunks (C2/C5/C14) each need that exact same discipline for a
@@ -10,11 +10,10 @@ different target script; this module factors it into ONE call so the Windows-vs-
 selection, stdio redirection, and interpreter-resolution fallback are get-right-once, not
 hand-copied per call site and independently drift-prone.
 
-GAP CLOSED 2026-08-21 (state/handoffs/2026-08-21_103635_reaching-the-warm-engine.md): the
-precedent above carries TWO more properties this module had not copied -- `script_path`
-resolved against a fixed anchor rather than the calling process's own `os.getcwd()` (auto_push
-uses `__file__`, itself immune to caller cwd; this module now uses `repo_root`, its own
-explicit parameter, for the same reason), and the child's `PYTHONPATH` carrying that anchor's
+GAP CLOSED 2026-08-21 (state/handoffs/2026-08-21_103635_reaching-the-warm-engine.md):
+`script_path` is
+resolved against a fixed anchor rather than the calling process's own `os.getcwd()` (this
+module uses `repo_root`, its own explicit parameter), and the child's `PYTHONPATH` carrying that anchor's
 directory so `import coordinator_core` inside the child resolves the INTENDED tree rather than
 whatever this box's ambient editable install happens to be pinned to. Missing either one
 produced a detached child that either could not find its own script or booted against the
@@ -32,7 +31,7 @@ against this contract):
 
 - Path: ``<repo_root>/state/housekeeping-failures.log`` — one shared, append-only log for
   every `spawn_detached` call site across the repo (NOT split per-caller), mirroring the
-  single shared `.git/push-failures.log` precedent in `auto_push.py`.
+  single shared `.git/push-failures.log` precedent in `git/push_policy.py`.
 - Format: ONE record per line, UTF-8, newline-terminated, fields in this exact order,
   space-separated, no field itself containing a raw newline (multi-line detail is escaped to
   literal ``\\n`` before being written):
@@ -44,8 +43,6 @@ against this contract):
   contract is "never raise", full stop, even when its own forensics can't be recorded.
 
 Negative-spec:
-  - Does NOT convert any existing call site (`auto_push.spawn_detached_push` stays exactly
-    as it is in this chunk) — helper + test only, per C17a's remit.
   - Does NOT retry a failed spawn — a failed spawn is recorded once and dropped; retry policy
     (if any) is the caller's concern, not this helper's.
   - Does NOT choose the child's own housekeeping-outcome log path or format — this module
@@ -77,7 +74,7 @@ the read/clear half of the surfacing mechanism:
   once rather than repeating forever. `patch_pinboard_only` did not honour this until
   2026-07-28 (a third write path that delivered content without ever clearing — see that
   module's docstring, Defect 1 in
-  cross-repo/inbox/2026-07-28-example-retrieval-repo-em-orientation-cache-housekeeping-flood.md); all
+  cross-repo/inbox/2026-07-28-project-rag-em-orientation-cache-housekeeping-flood.md); all
   three write paths now do.
 """
 
@@ -133,16 +130,72 @@ def housekeeping_failures_archive_path(repo_root: str) -> Path:
 
 def _resolve_python_exe() -> str | None:
     """Resolve the interpreter to respawn with: `sys.executable` first, falling back to
-    `python3`/`python` on PATH. Mirrors `auto_push._resolve_python_exe`'s fallback order so
-    the two proven-precedent and new shared helper never silently diverge on this policy.
+    `python3`/`python` on PATH.
     """
     return sys.executable or shutil.which("python3") or shutil.which("python")
+
+
+def _configured_python() -> str | None:
+    """The configured pin (`COORDINATOR_PYTHON`, else machine-local `coordinator.python`)
+    when it is an absolute file that can start, a Windows windowless pin as its console sibling.
+    Reads the registry in-process: starts no process."""
+    from coordinator_core import pyresolve
+
+    pin = pyresolve.pinned_python_bin_in_process()
+    if not pin or not (os.path.isabs(pin) and os.path.isfile(pin) and _can_start(pin)):
+        return None
+    return pyresolve.normalised_interpreter(pin)
+
+
+def _can_start(python: str) -> bool:
+    """False for an interpreter that is not executable, or a venv's whose base install is gone.
+    Starts no process."""
+    if os.name != "nt" and not os.access(python, os.X_OK):
+        return False
+    try:
+        config = (Path(python).parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return True
+    homes = [value.strip() for key, _, value in (line.partition("=") for line in config.splitlines())
+             if key.strip().lower() == "home"]
+    return all(os.path.isdir(home) for home in homes)
+
+
+def _recorded_python() -> str | None:
+    """The interpreter the installed door records (settings home `bin/door.python.txt`),
+    when it is an absolute existing file."""
+    from coordinator_core._settings_home import settings_home
+
+    recorded = Path((settings_home() / "bin" / "door.python.txt").read_text(encoding="utf-8").strip())
+    return str(recorded) if recorded.is_absolute() and recorded.is_file() else None
+
+
+def _warm_python() -> str | None:
+    """The interpreter a warm script starts under: the configured pin, else the door's
+    record, else None. Under a `pythonw.exe` parent, its windowless sibling. Starts no
+    process. Never raises."""
+    chosen = None
+    for source in (_configured_python, _recorded_python):
+        try:
+            chosen = source()
+        except Exception:  # noqa: BLE001 -- spawn_detached never raises; try the next source
+            continue
+        if chosen:
+            break
+    if not chosen or Path(sys.executable or "").name.lower() != "pythonw.exe":
+        return chosen
+    try:
+        from coordinator_core.install.host_sampler_scheduler import _windowless_python
+
+        return _windowless_python(chosen)
+    except Exception:  # noqa: BLE001 -- spawn_detached never raises
+        return chosen
 
 
 def _windows_detached_flags() -> int:
     """Compose the Windows-only detached-process creation flags.
 
-    Mirrors `auto_push._windows_detached_flags` verbatim: CREATE_NEW_PROCESS_GROUP |
+    CREATE_NEW_PROCESS_GROUP |
     CREATE_NO_WINDOW, each looked up via `getattr` so the module
     still imports cleanly on POSIX (where these constants don't exist on `subprocess`).
 
@@ -229,15 +282,8 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None, engine_root: "st
     the engine) for its non-`coordinator_core` modules, and remains the child's cwd/argument.
     The `PathFinder`-before-editable-finder reasoning below holds for the engine root.
 
-    Mirrors `auto_push._respawn_env`'s `_agent_klabauter_package_root()` injection -- the SAME
-    defect class, the SAME proven fix. That precedent's own docstring names it exactly:
-    "Both respawn call sites launch the child by resolved ABSOLUTE SCRIPT PATH, never
-    `-m` ... Running the script directly puts only `<pkg>/hooks/` on `sys.path[0]`, so
-    `coordinator_core` itself isn't importable regardless of cwd" -- fixed there by
-    prepending the package's own containing directory to `PYTHONPATH`, not by switching
-    to `-m`. This module's own prior form respawned by absolute script path but never
-    carried this half of the precedent, which is exactly the gap this function closes:
-    without it, `import coordinator_core` inside the child resolves via whichever
+    The child is launched by resolved ABSOLUTE SCRIPT PATH, never `-m`, so only the
+    script's own directory is on `sys.path[0]`: without the prepended root, `import coordinator_core` inside the child resolves via whichever
     finder in `sys.meta_path` answers first once `sys.path[0]` (the SCRIPT's own
     directory, not `repo_root`) comes up empty -- on this box, this box's editable
     install's own finder, unconditionally pointing at wherever `pip install -e` last
@@ -248,7 +294,7 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None, engine_root: "st
     process's cwd and this box's ambient editable-install pin.
 
     `site_free=True` starts the child with `-S` (no site import, ~30ms saved) and appends the
-    parent's purelib and platlib to `PYTHONPATH`; `.pth`-based editable installs are NOT
+    parent's purelib, platlib and user site to `PYTHONPATH`; `.pth`-based editable installs are NOT
     processed, so only enable it for a script whose imports resolve from `repo_root` plus
     site-packages.
 
@@ -345,6 +391,7 @@ def desktop_session_refused() -> bool:
         return subprocess.run(
             [launchctl, "asuser", str(os.getuid()), "/usr/bin/true"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).returncode != 0
     except (OSError, subprocess.SubprocessError):
         return True
@@ -352,13 +399,13 @@ def desktop_session_refused() -> bool:
 
 def _darwin_launchctl_exe() -> str | None:
     cand = shutil.which("launchctl") or os.path.join(os.sep, "bin", "launchctl")
-    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+    return cand if os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)) else None
 
 
 def _posix_nice_exe() -> str | None:
     """Absolute path of the POSIX `nice` utility, or None when it is not installed."""
     for cand in (os.path.join(os.sep, "usr", "bin", "nice"), shutil.which("nice")):
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+        if cand and os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)):
             return cand
     return None
 
@@ -376,7 +423,7 @@ def spawn_detached(
 ) -> bool:
     """Spawn `script_path` as a detached child process, fully disowned from the parent's
     stdio, on both POSIX and Windows -- the shared shape C17's other chunks (C2/C5/C14)
-    reuse instead of hand-copying `auto_push.spawn_detached_push`'s Popen block.
+    reuse instead of hand-copying a Popen block.
 
     `record_owner`, when set, spawns through `engine_children.spawn_recorded` so the child (and, on Windows,
     its job's descendants) is recorded under that owner's ledger and reaped by `reap_owner(record_owner)`.
@@ -392,6 +439,10 @@ def spawn_detached(
 
     `stderr_path`, when given, receives the child's stderr (file truncated per spawn) so a
     death before the child's own guard leaves a tail; an unopenable path falls back to DEVNULL.
+
+    A `coordinator_core/warm/` script starts under the configured `coordinator.python`, else
+    the installed door's record (`_warm_python`); every other script, and any `site_free`
+    spawn, under this one.
 
     Respawns by the RESOLVED ABSOLUTE interpreter path against `script_path` (never `-m`),
     matching the proven precedent: a module-relative import can silently fail to resolve
@@ -451,7 +502,11 @@ def spawn_detached(
     script_path = str(resolved_path)
     if _warm_spawn_refused_for_test(resolved_path):
         return False
-    python_exe = _resolve_python_exe()
+    python_exe = None
+    # `site_free` appends this interpreter's own purelib, so it must keep this interpreter.
+    if resolved_path.parent.name == "warm" and not site_free:
+        python_exe = _warm_python()
+    python_exe = python_exe or _resolve_python_exe()
     if not python_exe:
         _log_spawn_failure(
             repo_root, script_path, args, RuntimeError("no python interpreter resolvable")
@@ -479,12 +534,15 @@ def spawn_detached(
     child_env = _child_env(repo_root, env_extra, engine_root)
     if site_free:
         # `-S` skips site import; never `-I`, which would drop the PYTHONPATH above. The
-        # parent's purelib is appended so third-party imports still resolve.
+        # parent's package folders are appended so third-party imports still resolve.
+        import site
         import sysconfig
 
         argv.insert(1, "-S")
         paths = sysconfig.get_paths()
-        for key in dict.fromkeys((paths["purelib"], paths["platlib"])):
+        # trap: `pip install --user` puts packages in the user site alone, and `-S` drops that too.
+        user_site = [site.getusersitepackages()] if site.ENABLE_USER_SITE else []
+        for key in dict.fromkeys((paths["purelib"], paths["platlib"], *user_site)):
             child_env["PYTHONPATH"] += os.pathsep + key
     if low_priority and posix:
         nice_exe = _posix_nice_exe()

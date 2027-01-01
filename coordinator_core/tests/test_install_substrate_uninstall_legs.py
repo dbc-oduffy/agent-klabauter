@@ -361,7 +361,7 @@ def test_remove_shim_strips_matching_legacy_block(tmp_path: Path, monkeypatch: p
 
 def test_register_hardware_concern_inline_array(tmp_path: Path) -> None:
     registry = tmp_path / "registry.toml"
-    registry.write_text('concerns = ["example_retrieval_repo", "unreal"]\n', encoding="utf-8")
+    registry.write_text('concerns = ["project_rag", "unreal"]\n', encoding="utf-8")
     substrate._register_hardware_concern(registry)
     import tomllib
 
@@ -527,6 +527,10 @@ def _build_success_fixture(tmp_path, monkeypatch, *, omit_plugin_root_lib: bool 
     # re-emit the retired-name advisory into these tests' captured stderr.
     monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
+    # An unstamped root is not an engine: run() refuses it and falls to the registry.
+    (agent_klabauter_root / "coordinator_core").mkdir(parents=True)
+    for stamp in ("_engine_stamp", "_engine_source_head"):
+        (agent_klabauter_root / "coordinator_core" / stamp).write_text("0" * 40 + "\n", encoding="utf-8")
 
     agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib"
     ch_bin = agent_klabauter_lib / "claude-home"
@@ -1071,6 +1075,8 @@ def test_resolve_coordinator_root_content_root_pointer_rung_uses_userprofile(tmp
     userprofile_home.mkdir()
     monkeypatch.setenv("USERPROFILE", str(userprofile_home))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home-absent"))
+    # POSIX Path.home() ignores USERPROFILE, so without this the registry rung reads the real home.
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry-absent"))
 
     coordinator_dir = userprofile_home / "coordinator"
     coordinator_dir.mkdir()
@@ -1091,7 +1097,7 @@ def test_resolve_coordinator_root_content_root_pointer_rung_uses_userprofile(tmp
 #
 # `_install_bin_resolvers` no longer accepts a `compat_bin_dst` parameter and
 # no longer writes anything under ``~/.claude/bin/`` — every consumer
-# (example-retrieval-repo, example-game-repo, example-retrieval-repo-ue-addon, cockpit, and agent-klabauter's own
+# (project-rag, example-game-repo, project-rag-ue-addon, cockpit, and agent-klabauter's own
 # resolvers) was repointed to try settings-home FIRST, with ``~/.claude/bin``
 # only as a fallback, before this producer was deleted; on a fresh install
 # after this chunk that fallback path is simply never triggered.

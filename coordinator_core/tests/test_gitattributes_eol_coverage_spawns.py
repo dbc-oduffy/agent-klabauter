@@ -73,6 +73,7 @@ from typing import NamedTuple
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -360,7 +361,7 @@ def test_every_tracked_text_file_declares_eol_and_no_index_blob_holds_crlf(track
 
 
 def _git(repo: Path, *args: str, autocrlf: str = "true") -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    return git_setup.run(
         [
             "git",
             "-c", f"core.autocrlf={autocrlf}",
@@ -403,7 +404,15 @@ def test_lf_yaml_commits_without_warning_and_clones_out_lf_under_any_autocrlf(tm
 
 def test_without_gitattributes_the_same_commit_warns(tmp_path):
     repo = _fixture_repo(tmp_path, "bare", with_attributes=False)
-    add = _git(repo, "add", "-A")
+    add = git_setup.real_git(
+        ["git", "-c", "core.autocrlf=true", "add", "-A"],
+        reason="git's own add warning is under test",
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, **_ISOLATED_GIT_ENV},
+    )
     assert "will be replaced by" in add.stderr
 
 

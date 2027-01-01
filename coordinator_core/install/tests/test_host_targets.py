@@ -62,7 +62,7 @@ def test_mistral_paths_from_home(tmp_path: Path, platform) -> None:
     assert p.hooks_path == tmp_path / ".vibe" / "hooks.toml"
     assert p.instructions_path == tmp_path / ".vibe" / "AGENTS.md"
     assert p.skills_dir == tmp_path / ".vibe" / "skills"
-    assert any("[[mcp_servers]]" in c and "project-rag" in c for c in p.changes)
+    assert any("[[mcp_servers]]" in c and "this-repo and reference-library" in c for c in p.changes)
     assert p.host_provides and p.unreachable
 
 
@@ -197,7 +197,7 @@ def test_codex_binary_via_resolve_codex(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(host_targets, "resolve_codex", lambda platform, env: [f"{fnm}/bin/node", codex_js])
     binary = plan("codex", tmp_path, _env(tmp_path)).binary
     assert binary == codex_js
-    assert not binary.endswith("/node")
+    assert not binary.replace("\\", "/").endswith("/node")
 
 
 def test_codex_single_element_argv_reports_that_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

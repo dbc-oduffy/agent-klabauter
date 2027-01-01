@@ -12,8 +12,8 @@ from coordinator_core.ops.dispatch_emit import research_emit as re_
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
 
 _PROBE_ROOT = Path(__file__).parent / "fixtures" / "pipeline_research_probe"
-_REASON = "UE repo research cannot route: plugin example-retrieval-repo-ue-addon declares no pre-planning provider; install it, never fall back to the web"
-_ROUTE = {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
+_REASON = "UE repo research cannot route: plugin project-rag-ue-addon declares no pre-planning provider; install it, never fall back to the web"
+_ROUTE = {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"}
 
 
 @pytest.fixture

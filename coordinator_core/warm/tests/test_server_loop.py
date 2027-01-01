@@ -770,7 +770,7 @@ def test_ctx_shutdown_does_not_clear_a_successors_breadcrumb(tmp_path: Path) -> 
 
 def test_idle_demotion_survives_token_rotation_after_serving(tmp_path: Path) -> None:
     """Composed regression for the leak's actual field shape (EM's
-    addendum, example-retrieval-repo-f7's finding): rotation MINTS an orphan (a new
+    addendum, project-rag-f7's finding): rotation MINTS an orphan (a new
     engine-stamp fingerprint -> a new `compute_client_token` -> a new pipe
     name, binding a successor without contesting the predecessor's
     still-listening pipe -- `election.py`'s own docstring), and dead
@@ -1545,5 +1545,7 @@ def test_refused_after_close_listener_leaves_in_flight_at_zero(monkeypatch: pyte
     ctx, closed = _admitting_ctx(monkeypatch)
     ctx.close_listener()
     ctx._accept_and_replenish(1)
+    for worker in [t for t in threading.enumerate() if t.name == "warm-pipe-drain-refusal"]:
+        worker.join(10)
     assert ctx.in_flight() == 0
     assert closed == [1]

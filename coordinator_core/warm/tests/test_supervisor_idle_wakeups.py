@@ -6,6 +6,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import pytest
+
 from coordinator_core.warm import supervisor
 
 
@@ -26,6 +28,7 @@ def test_idle_accept_poll_is_far_longer_than_the_old_half_second():
     assert supervisor._ACCEPT_POLL_SECS >= 60.0
 
 
+@pytest.mark.deliberate_wall_clock(reason="the loop is blocked in accept; closing must wake it")
 def test_close_listener_wakes_a_blocked_accept_loop_quickly():
     httpd, thread = _start(supervisor._ACCEPT_POLL_SECS)
     t0 = time.monotonic()
@@ -37,6 +40,7 @@ def test_close_listener_wakes_a_blocked_accept_loop_quickly():
     assert elapsed < 1.0
 
 
+@pytest.mark.deliberate_wall_clock(reason="the loop is blocked; stopping must wake it")
 def test_stop_path_through_the_context_wakes_the_loop():
     httpd, thread = _start(supervisor._ACCEPT_POLL_SECS)
     ctx = supervisor._ServerContext.__new__(supervisor._ServerContext)

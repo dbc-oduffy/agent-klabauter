@@ -129,8 +129,11 @@ def _claim_token(root: Path, params: dict):
     from coordinator_core.ops.dispatch_emit import run_token, terminal_commit_reconcile
 
     args = (root, params.get("run_id"), raw, params.get("script_path"))
-    if run_token.redeem(*args):
-        return True
+    try:
+        if run_token.redeem(*args):
+            return True
+    except run_token.TokenUnreadable as exc:
+        return _error(str(exc), refused="run-token-unreadable")
     landed = terminal_commit_reconcile.already_landed_reply(*args)
     if landed is not None:
         return landed
@@ -353,10 +356,8 @@ class _CheckinForm:
         if kind == "raw":
             return data
         if kind == "auto":
-            if b"\r" in data and self._autocrlf():
-                from coordinator_core.git import content_hash
-
-                return content_hash._autocrlf_checkin_normalize(data)
+            if b"\r" in data and self._autocrlf() == "true":
+                return self._gc.autocrlf_checkin_bytes(self.root, rel, data)
             return data
         return self._gc._checkin_bytes(self.root, rel, data, self._autocrlf)
 
@@ -797,11 +798,16 @@ def _write_register(root: Path, plan_path: str, inline_review: object, sha: str)
               if isinstance(r, dict) and r.get(rr.JUDGE_CLAIM, rr.CLAIM_THIS_PLAN) == rr.CLAIM_THIS_PLAN]
     if not judged:
         return {}
-    from coordinator_core.ops.dispatch_emit.register_gate import register_target
+    from coordinator_core.ops.dispatch_emit.register_gate import (
+        landing_verdict_source,
+        register_target,
+        verdict_evidence,
+    )
 
     sizing_rel, claimed, _own, _pins = register_target(root, plan_path)
     if sizing_rel is None:
         return {}
+    judged = verdict_evidence(root, plan_path, judged, landing_verdict_source(sha))
     from datetime import datetime, timezone
 
     from coordinator_core.frontmatter.schema_validate import format_validation_errors, validate_frontmatter
@@ -916,12 +922,14 @@ def _after_landing(root: Path, params: dict, request, book: SimpleNamespace, by_
 
 def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set, chunk_ids: list, sha: str,
                  run_id: str, extra_paths: list) -> dict:
-    """RL-11: flip the landed chunks' plan rows `open` -> `coded` at `sha`, and land those plan edits plus the
-    register writes in one in-process follow-up commit. It is a second commit because the stamp names
-    the landing's own sha, which cannot be inside the tree that sha hashes; the first commit carries
-    every trailer and record, so a re-fire sees one landing and one stamp. A row whose chunk landed no
-    changed path closes `coded` with the no-change detail."""
+    """RL-11: flip the landed chunks' plan rows `open` -> `coded` at `sha`, advance a plan with no open row
+    left to `landed`, and land those plan edits plus the register writes in one in-process follow-up
+    commit. It is a second commit because the stamp names the landing's own sha, which cannot be inside
+    the tree that sha hashes; the first commit carries every trailer and record, so a re-fire sees one
+    landing and one stamp. A row whose chunk landed no changed path closes `coded` with the no-change
+    detail. `rows_coded` names only the plans whose rows flipped, not a status-only advance."""
     from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
+    from coordinator_core.ops.dispatch_emit.landed_run_rows import land_if_rows_closed
     from coordinator_core.ops.dispatch_emit.plan_row_coding import NOOP_DETAIL, flip_rows_coded, source_rows_by_plan
     from coordinator_core.ops.spine_dump import SpineWriteRefused
     from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
@@ -950,7 +958,8 @@ def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set
             except SpineWriteRefused as exc:
                 restore()
                 return {"coded_stamp_error": f"{rel}: stamped spine refused: {exc}"}
-            if not flipped:
+            updated = land_if_rows_closed(updated, root)
+            if updated == original:
                 continue
             invalid = check_plan_tasks_source(updated)
             if invalid is not None and check_plan_tasks_source(original) is None:
@@ -958,12 +967,18 @@ def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set
                 return {"coded_stamp_error": f"{rel}: stamped spine fails schema: {invalid}"}
             replace_text(root / rel, updated)
             originals[rel] = original
-            rows_coded[rel] = flipped
-    paths = sorted(set(rows_coded) | set(extra_paths))
+            if flipped:
+                rows_coded[rel] = flipped
+    paths = sorted(set(originals) | set(extra_paths))
     if not paths:
         return {"rows_coded": {}, "coded_sha": None}
     n = sum(len(v) for v in rows_coded.values())
-    message = f"mark {n} rows coded ({sha[:7]})" if n else f"register writeback ({sha[:7]})"
+    if n:
+        message = f"mark {n} rows coded ({sha[:7]})"
+    elif originals:
+        message = f"move plan to landed ({sha[:7]})"
+    else:
+        message = f"register writeback ({sha[:7]})"
     message = _stamp_message(root, message)
     from coordinator_core.session import landing_hold
 
@@ -1364,7 +1379,7 @@ def _commit(root: Path, present: list, deleted: list, scans: dict, spine: dict, 
     if dispatch_abandon.is_abandoned():
         return _error("dispatch gave up before the ref update; the commit object is left unreferenced",
                       refused="dispatch-abandoned", sha=None)
-    index_bytes = _spliced_index(gitdir / "index", index_new)
+    index_bytes = _spliced_index(gitdir / "index", index_new, root)
     if index_bytes is None:
         return _fallback_commit(root, present, deleted, message, {})
     lock = gitdir / "index.lock"
@@ -1444,13 +1459,14 @@ def _write_trees(trees: dict, pending: dict) -> str:
     return root_sha
 
 
-def _spliced_index(index_path: Path, index_new: dict) -> Optional[bytes]:
+def _spliced_index(index_path: Path, index_new: dict, root: Path) -> Optional[bytes]:
     """RL-05: the current index with the landed entries replaced (an entry of None is a removal), so the
     index matches the committed tree for every landed path. None when the index is not the v2 shape
     this writer rebuilds."""
     from coordinator_core.git import index_write as iw
 
     try:
+        index_mtime_ns = index_path.stat().st_mtime_ns
         raw = index_path.read_bytes()
     except OSError:
         return None
@@ -1458,6 +1474,7 @@ def _spliced_index(index_path: Path, index_new: dict) -> Optional[bytes]:
         return None
     count = struct.unpack_from(">I", raw, 8)[0]
     starts, body_end = iw._walk_entries(raw, count)
+    raw = iw.reopen_racy_entries(raw, starts, root, index_mtime_ns)
     bounds = [*starts, body_end]
     merged = {iw._entry_name(raw, s): raw[s:bounds[i + 1]] for i, s in enumerate(starts)}
     for key, value in index_new.items():

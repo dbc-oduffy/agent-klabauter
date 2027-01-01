@@ -1,8 +1,8 @@
 """Live check: ``dispatch.commit_merge`` folds large-file distant hunks like ``git merge-file`` and names real overlaps.
 
-Builds scratch repos under ``tempfile.mkdtemp``, runs the installed ``coordinator-invoke`` against each (cold, with the
-engine root pinned to this checkout), and compares the folded worktree bytes and the refusal's ``detail.hunks`` with
-``git merge-file`` output. Prints one ``fold-10k-apart`` line and one ``overlap`` line; exits 0 only when both hold.
+Builds scratch repos under ``tempfile.mkdtemp``, runs this checkout's ``python -m coordinator_core.invoke`` against
+each (cold), and compares the folded worktree bytes and the refusal record's ``detail.hunks`` with ``git merge-file``
+output. Prints one ``fold-10k-apart``, one ``printed-refusal`` and one ``overlap`` line; exits 0 only when all hold.
 """
 
 from __future__ import annotations
@@ -69,37 +69,34 @@ def _build(root: Path, ours: dict, theirs: dict) -> dict:
     }
 
 
-def _invoke_bin() -> str:
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".agent-coordinator-settings")
-    found = Path(home) / "bin" / "coordinator-invoke"
-    return str(found) if found.exists() else (shutil.which("coordinator-invoke") or str(found))
-
-
 def _env() -> dict:
     env = {**os.environ, "COORDINATOR_ENGINE_ROOT": str(CHECKOUT), "COORDINATOR_DOOR_ENGINE_ROOT": str(CHECKOUT),
-           "COORDINATOR_WARM": "0"}
+           "COORDINATOR_WARM": "0",
+           "PYTHONPATH": os.pathsep.join(filter(None, [str(CHECKOUT), os.environ.get("PYTHONPATH")]))}
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         env.setdefault(key, "4")
     return env
 
 
 def _invoke(op: str, params: dict, repo: Path) -> dict:
-    res = _run([_invoke_bin(), "--allow-unstamped-dispatch", "--repo", str(repo), op, "--params-file", "-"],
+    """The CLI's stdout as a dict: the op's result, or the printed brief when it refused."""
+    res = _run([sys.executable, "-m", "coordinator_core.invoke", op, "--allow-unstamped-dispatch",
+                "--repo", str(repo), "--params-file", "-"],
                repo, env=_env(), input=json.dumps(params).encode("utf-8"), ok=(0, 1))
-    body = json.loads(res.stdout.decode("utf-8"))
-    if "error" in body:
+    try:
+        body = json.loads(res.stdout.decode("utf-8"))
+    except ValueError:
+        raise RuntimeError(f"{op} exited {res.returncode} without a JSON reply: "
+                           f"{res.stderr.decode('utf-8', 'replace')}") from None
+    if "error" in body and "refused" not in body:
         raise RuntimeError(f"{op} errored: {body['error']}")
-    return body["result"]
+    return body.get("result", body)
 
 
-def _check_engine_root(scratch: Path) -> str:
-    """Prints the engine root the door reports; raises unless it is this checkout."""
-    reported = _invoke("engine.drift", {}, scratch)
-    head = _git(["rev-parse", "HEAD"], CHECKOUT).strip()
-    if reported.get("basis") != "source-tree" or reported.get("engine_head") != head:
-        raise RuntimeError(f"engine root is not this checkout ({CHECKOUT}, HEAD {head}): {reported}")
-    print(f"engine-root: {CHECKOUT} engine_head={head[:12]} basis={reported['basis']}")
-    return head
+def _full_reply(printed: dict, repo: Path) -> dict:
+    """The unprojected result the CLI wrote to the printed brief's record file."""
+    body = json.loads((repo / printed["record"]).read_text(encoding="utf-8"))
+    return body.get("result", body)
 
 
 def _merge_file(scratch: Path, ours: dict, theirs: dict, *, diff3: bool = False):
@@ -134,7 +131,6 @@ def _fold(root: Path, ours: dict, theirs: dict, oracle: bytes) -> None:
 def main() -> int:
     scratch = Path(tempfile.mkdtemp(prefix="own-delta-fold-live-"))
     try:
-        _check_engine_root(scratch)
         for label, ours, theirs in (
             ("dirty@100 theirs@10100", {100: "LOCAL100"}, {10100: "THEIRS10100"}),
             ("dirty@10100 theirs@100", {10100: "LOCAL10100"}, {100: "THEIRS100"}),
@@ -153,7 +149,13 @@ def main() -> int:
         root = scratch / "overlap"
         params = _build(root, ours, theirs)
         before = (root / BIG).read_bytes()
-        out = _invoke("dispatch.commit_merge", params, root)
+        printed = _invoke("dispatch.commit_merge", params, root)
+        fact = str(printed.get("fact"))
+        if (printed.get("refused") != "dirty-target" or BIG not in fact or not printed.get("next")
+                or "the reply gave no reason" in fact):
+            raise RuntimeError(f"printed refusal lacks its reason or next action: {printed}")
+        print(f"printed-refusal: {json.dumps(printed)}")
+        out = _full_reply(printed, root)
         if out.get("ok") is not False or out.get("refused") != "dirty-target":
             raise RuntimeError(f"overlap was not refused dirty-target: {out}")
         hunks = (out.get("detail") or {}).get("hunks", {}).get(BIG)

@@ -17,7 +17,7 @@ eligible even on a baton another session authored — the label the guard prints
 (`possession-gated`, pinned by `test_correct_body_labeled_possession_not_authorship`)
 is the accurate one. This paragraph exists because the pre-possession framing ("this
 op exists solely for an author fixing a body they wrote") outlived the widening and
-sent at least one reader — example-retrieval-repo-ue-addon-em, 2026-08-20 memo — to conclude
+sent at least one reader — project-rag-ue-addon-em, 2026-08-20 memo — to conclude
 they were ineligible when the holder arm covered them. Do not restore an
 authorship-first summary above the possession arm.
 

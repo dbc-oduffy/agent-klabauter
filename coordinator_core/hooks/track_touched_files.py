@@ -456,6 +456,45 @@ async def _handler(params: dict, repo_root=None) -> dict:
     if not session_id or not file_path:
         return no_advisory()
 
+    opened = await _open_session_store(session_id, file_path, repo_root)
+    if opened is None:
+        return no_advisory()
+    file_path_norm = await asyncio.to_thread(
+        normalize_touch_path, file_path, opened[1], root=opened[1]
+    )
+    if file_path_norm:
+        await _append_touch(*opened, session_id, raw_agent_id, file_path_norm)
+    # Note: meta.json last_activity is NOT updated here (costs ~36ms on Windows;
+    # matches sh:225-226). Activity is updated by cs_touch at commit time.
+    # The record's CREATION is a different question and IS this hook's job --
+    # see _ensure_session_record_sync. Creation once per session, on
+    # absence; refresh never. Do not read this note as an argument against the
+    # former: it prices a per-call read-modify-write, not a one-time create.
+    return no_advisory()
+
+
+async def record_patched_file(session_id: str, raw_agent_id: str, file_path: str, repo_root) -> None:
+    """Record one file of an applied patch by its path alone.
+
+    invariant: starts no process. A patch deletes and moves files, and `normalize_touch_path` asks git about a path that is
+    gone, once per file. The folder is resolved, the name is not: a link that was edited is recorded as the link."""
+    import asyncio
+
+    opened = await _open_session_store(session_id, file_path, repo_root)
+    if opened is None:
+        return
+    path = Path(opened[1], file_path)
+    try:
+        rel = (path.parent.resolve() / path.name).relative_to(Path(opened[1]).resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return
+    await _append_touch(*opened, session_id, raw_agent_id, rel)
+
+
+async def _open_session_store(session_id: str, file_path: str, repo_root) -> "tuple[Path, str] | None":
+    """`(sessions folder, worktree root)` of the repo holding `file_path`, the session's own record created; None without one."""
+    import asyncio
+
     _effective_root = _owning_repo_root(file_path, repo_root)
     git_root = str(_effective_root) if _effective_root else ""
     _common_dir: Path | None = None
@@ -463,26 +502,27 @@ async def _handler(params: dict, repo_root=None) -> dict:
         _common_dir = git_common_dir(_effective_root) if _effective_root else None
         _sessions_base = hub_for_common(_common_dir) if _common_dir else None
         if _sessions_base is None:
-            return no_advisory()
+            return None
     except RuntimeError:
         _sessions_base = hub_for_common(Path(git_root))
-    session_dir = str(_sessions_base / session_id)
-    touch_record_sink = os.path.join(session_dir, _TOUCH_RECORD_FILENAME)
 
     _worktree_root = str(main_worktree_root(_common_dir)) if _common_dir else git_root
     await asyncio.to_thread(
         _ensure_session_record_sync,
-        session_dir,
+        str(_sessions_base / session_id),
         session_id,
         str(_sessions_base),
         _worktree_root,
     )
+    return _sessions_base, _worktree_root
 
-    file_path_norm = await asyncio.to_thread(
-        normalize_touch_path, file_path, _worktree_root, root=_worktree_root
-    )
-    if not file_path_norm:
-        return no_advisory()
+
+async def _append_touch(_sessions_base: Path, _worktree_root: str, session_id: str, raw_agent_id: str, file_path_norm: str) -> None:
+    """Append the touch to the session's record and, for a subagent, to its own."""
+    import asyncio
+
+    session_dir = str(_sessions_base / session_id)
+    touch_record_sink = os.path.join(session_dir, _TOUCH_RECORD_FILENAME)
 
     # --- C12 (plan 2026-08-27-a-pathspec-is-not-a-scope): fingerprint the
     # file this tool call just wrote, so a later commit-time comparator (C11)
@@ -614,11 +654,3 @@ async def _handler(params: dict, repo_root=None) -> dict:
                     file_path_norm,
                     _content_hash,
                 )
-
-    # Note: meta.json last_activity is NOT updated here (costs ~36ms on Windows;
-    # matches sh:225-226). Activity is updated by cs_touch at commit time.
-    # The record's CREATION is a different question and IS this hook's job --
-    # see _ensure_session_record_sync above. Creation once per session, on
-    # absence; refresh never. Do not read this note as an argument against the
-    # former: it prices a per-call read-modify-write, not a one-time create.
-    return no_advisory()

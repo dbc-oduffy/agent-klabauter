@@ -53,3 +53,13 @@ def head_red_ids(root: Path, ids: Sequence[str]) -> tuple[set[str], Optional[str
         return red & wanted, head, measured
     except Exception:
         return set(), None, False
+
+
+def all_red_at_head(root: Path, ids: Sequence[str]) -> Optional[str]:
+    """The head sha when ``ids`` is non-empty and every one is banked red at HEAD (``head_red_ids``); None
+    otherwise, including an id no clean slot records red there. Never raises, never spawns."""
+    wanted = {norm_node_id(i) for i in ids if i}
+    if not wanted:
+        return None
+    red, head, measured = head_red_ids(root, list(wanted))
+    return head if measured and wanted <= red else None

@@ -173,7 +173,7 @@ def test_mutate_skips_load_while_write_outstanding(tmp_path: Path, monkeypatch: 
     gate, _ = _blocker(monkeypatch)
     monkeypatch.setattr(idx, "WRITE_DEADLINE_MS", 50.0)
     loads = []
-    monkeypatch.setattr(idx, "_load", lambda *a: loads.append(1) or {})
+    monkeypatch.setattr(idx, "_read_runs", lambda *a: loads.append(1) or {})
     try:
         assert idx.add(tmp_path, "r1", 1.0) is False
         assert len(loads) == 1

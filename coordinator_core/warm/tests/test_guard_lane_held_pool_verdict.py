@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import _engine_landing
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.warm import dispatch_ack, hook_http, server, telemetry
 from coordinator_core.warm import warm_guard_result
@@ -451,7 +452,7 @@ def test_a_burst_on_a_full_pool_is_judged_with_real_guards_and_nothing_goes_cold
     (repo / "state" / "kept.md").write_text("kept", encoding="utf-8")
     identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     for args in (["init", "-q"], ["add", "state"], [*identity, "commit", "-q", "--no-verify", "-m", "state"]):
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
     for loose in (repo / "loose.md", repo / "state" / "loose.md"):
         loose.write_text("not committed", encoding="utf-8")
     (tmp_path / "third").mkdir()

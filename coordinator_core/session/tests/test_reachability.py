@@ -513,7 +513,7 @@ class TestFallbackChannel:
     `MESSAGING_UNAVAILABLE`, repo-conditional per `FallbackChannel`'s own
     docstring, never a guess toward `PEER_NOTICE` on an unconfirmed target.
 
-    Spec backlink: `cross-repo/inbox/2026-08-15-example-retrieval-repo-em-peer-session-
+    Spec backlink: `cross-repo/inbox/2026-08-15-project-rag-em-peer-session-
     messaging-unavailable.md`'s EM Response, Finding 1's correction.
     """
 

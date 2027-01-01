@@ -4,6 +4,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git.content_hash import eol_folded_sha256
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_hold_release, land_run, terminal_commit_refusals
 from coordinator_core.session import claim_index, liveness, touch_record
 from pathlib import Path
@@ -17,7 +18,7 @@ PATH = "t/test_x.py"
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     def git(*a) -> None:
-        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+        git_setup.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")
     git("config", "user.email", "a@b.c")

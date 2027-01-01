@@ -620,3 +620,138 @@ def test_every_repos_coordinator_root_is_pruned_by_idle_age(temp, monkeypatch) -
     pct.prune("", repo_root="")
     assert not stale.exists()
     assert young.exists()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path_factory, monkeypatch):
+    """No test reaches a real home, settings folder or machine registry."""
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+
+
+# -- keep list -------------------------------------------------------------
+
+_KEPT_RUN = "run-keepme-a1"
+_GONE_RUN = "run-other-b2"
+_KEPT_SID = "9a9a9a9a-1111-4111-8111-000000000001"
+_GONE_SID = "8b8b8b8b-2222-4222-8222-000000000002"
+
+
+def _keep_list(repo, text=None):
+    """A made-up listed run owning `_KEPT_SID`; `text` overrides the list's bytes."""
+    import json
+
+    machinery = repo / ".coordinator-local"
+    machinery.mkdir(parents=True, exist_ok=True)
+    (machinery / "kept-runs.json").write_text(
+        json.dumps({"runs": [_KEPT_RUN]}) if text is None else text, encoding="utf-8", newline="\n"
+    )
+    record = repo / "state" / "warp" / _KEPT_RUN
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "run.json").write_text(json.dumps({"session_id": _KEPT_SID}), encoding="utf-8")
+    (record / "agent_runs.json").write_text(json.dumps({"agent-kept": {}}), encoding="utf-8")
+
+
+def _bytes(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def _claude_sessions(temp: Path):
+    from coordinator_core.ops.discover_working_repos import encode_projects_dir_name
+
+    repo = _repo(temp)
+    root = temp / "claude"
+    slug = encode_projects_dir_name(os.path.realpath(repo))
+    kept = _session(root, slug, _KEPT_SID, 10)
+    gone = _session(root, slug, _GONE_SID, 10)
+    return repo, root, kept, gone
+
+
+def _prune_roots(repo: Path, *roots) -> int:
+    return pct.prune(roots=list(roots), repo_root=str(repo), drain=True)
+
+
+def test_keep_list_holds_a_listed_session_temp_folder(temp) -> None:
+    repo, root, kept, gone = _claude_sessions(temp)
+    _keep_list(repo)
+    before = _bytes(kept)
+    _prune_roots(repo, (root, 2, 7))
+    assert _bytes(kept) == before and not gone.exists()
+
+
+def test_malformed_keep_list_keeps_session_temp_folders(temp) -> None:
+    repo, root, kept, gone = _claude_sessions(temp)
+    _keep_list(repo, "{")
+    assert _prune_roots(repo, (root, 2, 7)) == 0
+    assert kept.exists() and gone.exists()
+
+
+def test_keep_list_holds_scratch_units_and_tombstones(temp) -> None:
+    repo = _repo(temp, "scratch/\n")
+    _keep_list(repo)
+    scratch = repo / "scratch"
+    kept = [_unit(scratch, _KEPT_RUN, 10), _unit(scratch / ".deleted", _KEPT_RUN, 10)]
+    gone = [_unit(scratch, _GONE_RUN, 10), _unit(scratch / ".deleted", _GONE_RUN, 10)]
+    _prune_roots(repo, (scratch, 1, 7))
+    assert all(p.exists() for p in kept)
+    assert not any(p.exists() for p in gone)
+
+
+def test_live_children_and_scratch_budget_ask_the_keep_list(temp) -> None:
+    repo, root, kept, gone = _claude_sessions(temp)
+    _keep_list(repo)
+    old = [_file(d / "scratchpad" / "big.bin", 10) for d in (kept, gone)]
+    keeper = pct._Keeper(str(repo), None)
+    budget = pct._Budget(None)
+    pct._prune_live_children(root, frozenset({_KEPT_SID, _GONE_SID}), time.time() - DAY, budget, kept=keeper)
+    assert old[0].exists() and not old[1].exists()
+    again = _file(gone / "scratchpad" / "big.bin", 10)
+    pct._enforce_scratch_budget(root, 0, time.time(), budget, kept=keeper)
+    assert old[0].exists() and not again.exists()
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_top_level_pass_drops_an_entry_no_list_names(temp, listed) -> None:
+    repo = _repo(temp)
+    if listed:
+        _keep_list(repo)
+    empty = temp / ".tmpAbC123"
+    empty.mkdir()
+    _age(empty, 30)
+    pct._prune_top_level(time.time() - DAY, kept=pct._Keeper(str(repo), None))
+    assert not empty.exists()
+
+
+def test_keep_list_is_not_opened_without_a_candidate(temp, monkeypatch) -> None:
+    from coordinator_core.ops import kept_runs
+
+    opened = []
+    monkeypatch.setattr(kept_runs, "open_pass", lambda *a, **k: opened.append(a))
+    root = temp / "claude"
+    _session(root, "proj", "fresh", 0)
+    assert pct.prune(roots=[(root, 2, 7)], drain=True) == 0
+    assert opened == []
+
+
+def test_unreadable_reader_keeps_everything(temp, monkeypatch) -> None:
+    from coordinator_core.ops import kept_runs
+
+    def boom(*a, **k):
+        raise RuntimeError("no reader")
+
+    monkeypatch.setattr(kept_runs, "open_pass", boom)
+    d = _session(temp / "claude", "proj", "s1", 30)
+    assert pct.prune(roots=[(temp / "claude", 2, 7)], drain=True) == 0
+    assert d.exists()
+
+
+def test_budgeted_pass_sets_a_folder_read_deadline(temp) -> None:
+    repo = _repo(temp)
+    _keep_list(repo)
+    keeper = pct._Keeper(str(repo), pct.BUDGET_SECONDS)
+    keeper.holds(str(temp / "anything"))
+    assert keeper._pass.deadline is not None

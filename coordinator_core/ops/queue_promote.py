@@ -73,7 +73,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core._content_root_primitive import FLAT_CONTENT_ROOT_MARKER
+from coordinator_core.data_root import FLAT_CONTENT_ROOT_MARKER
 from coordinator_core.frontmatter.schema_validate import describe as _describe_schema
 from coordinator_core.ipc import register_op
 from coordinator_core.content_root import read_content_root
@@ -99,7 +99,7 @@ class _OssMirrorWriteRefused(_ContentRootUnresolvable):
 def _is_oss_publish_mirror(root: str) -> bool:
     """True if `root` carries the OSS publish-mirror marketplace marker
     (``.claude-plugin/plugin.json``) — the SAME marker
-    ``coordinator_core._content_root_primitive.FLAT_CONTENT_ROOT_MARKER``
+    ``coordinator_core.data_root.FLAT_CONTENT_ROOT_MARKER``
     and ``content_root.py``'s own plugin-root rung already use to recognize a
     marketplace-clone/OSS-mirror layout. Reused rather than a second hand-rolled probe
     (claude-klabauter#39 asks for exactly this reuse).

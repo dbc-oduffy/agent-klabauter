@@ -120,15 +120,11 @@ def _one_leg(fx: dict, prep_s: float, budget_s: float) -> dict:
             skip([IMPORTER])
         return (*seeds, IMPORTER), ""
 
-    @contextlib.contextmanager
-    def fake_mirror_lock(*_args: Any, **_kwargs: Any):
-        yield fx["mroot"]
-
     with contextlib.ExitStack() as stack:
         for target, new in (
             (co_tenant_owner, ("_claim_index", claim_index)), (co_tenant_owner, ("holder_liveness", holder_liveness)),
-            (cov, ("_run", fake_run)), (cov, ("_prepare", fake_prepare)), (cov, ("_with_importers", fake_importers)),
-            (cov, ("_mirror_lock", fake_mirror_lock)), (cov, ("narrow_touched_tests", lambda _r, _d, _b, _p, picked, _t: tuple(picked))),
+            (cov, ("_run", fake_run)), (tlr, ("_prepare_live", fake_prepare)), (cov, ("_with_importers", fake_importers)),
+            (cov, ("narrow_touched_tests", lambda _r, _d, _b, _p, picked, _t: tuple(picked))),
             (tlr, ("_python", lambda _root: sys.executable)),
         ):
             stack.enter_context(mock.patch.object(target, new[0], new[1]))
@@ -160,10 +156,10 @@ def run_benchmark(peers: int = DEFAULT_PEERS, base: Optional[Path] = None) -> di
     """The falsifier report; `ok` is false (and the figures inadmissible) unless both legs ran two green pytest phases."""
     from coordinator_core.benchmarks import fixture_settings_home
     from coordinator_core.ops import test_leg_run as tlr
-    from coordinator_core.temp_layout import make_managed_temp_dir
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
 
     owned = base is None
-    base = make_managed_temp_dir(prefix="test-leg-claim-index-") if owned else Path(base)
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="test-leg-claim-index-") if owned else Path(base)
     budget_s = tlr.TEST_LEG_MINUTES_BUDGET * 60.0
     try:
         with fixture_settings_home(base):

@@ -178,6 +178,7 @@ from coordinator_core.bash_guards.block_subagent_destructive_action import (
 from coordinator_core.bash_guards._command_tokenizer import (
     _skip_wrapper_own_argv,
 )
+from coordinator_core.bash_guards._dc_shell_text import joined_lines, without_heredoc_text
 from coordinator_core.bash_guards._dialect import (
     Dialect,
     dialect_from_tool_name,
@@ -228,6 +229,21 @@ def _skip_leading_env_assignments(tokens: "list[str]") -> "list[str]":
     return tokens[i:]
 
 
+def _skip_shell_leads(tokens: "list[str]") -> "list[str]":
+    """`tokens` from the command on: behind a keyword, a function's name, `case x in` or the pattern of its arm."""
+    while tokens:
+        first = tokens[0]
+        if first in ("if", "then", "elif", "else", "while", "until", "do", "{", "!") or first.endswith("()"):
+            tokens = tokens[1:]
+        elif first == "case" and tokens[2:3] == ["in"]:
+            tokens = tokens[3:]
+        elif first.endswith(")") and "(" not in first:
+            tokens = tokens[1:]
+        else:
+            break
+    return tokens
+
+
 def _classify_stash_subcommand(second: Optional[str]) -> Optional[str]:
     """Return a deny_kind label for the second-level `git stash` subcommand
     `second` (the token immediately following `stash`), or `None` (allow).
@@ -238,6 +254,7 @@ def _classify_stash_subcommand(second: Optional[str]) -> Optional[str]:
     """
     if second is None:
         return None
+    second = second.rstrip(")")
     if second in _DENY_SUBCOMMANDS:
         return "git stash %s" % second
     return None
@@ -275,7 +292,7 @@ def _evaluate(cmd: str, classify=_classify_stash_subcommand) -> Optional[str]:
         if not seg_tokens:
             continue
 
-        working = _strip_leading_subshell_and_env(seg_tokens)
+        working = _strip_leading_subshell_and_env(_skip_shell_leads(seg_tokens))
         working = _skip_leading_env_assignments(working)
         if not working:
             continue
@@ -448,6 +465,18 @@ def _record(verdict_kind: str, summary: str, em_text: str, *members: Any) -> Any
     )
 
 
+def _remote_stash(cmd: str) -> Optional[str]:
+    from coordinator_core.bash_guards._remote_git import remote_git_commands
+
+    for verb, args in remote_git_commands(cmd):
+        if verb == "stash":
+            remaining = _strip_leading_redirection_tokens(args)
+            kind = _classify_stash_subcommand(remaining[0] if remaining else None)
+            if kind:
+                return kind
+    return None
+
+
 def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     tool_name = payload.get("tool_name") or ""
     dialect = dialect_from_tool_name(tool_name)
@@ -458,18 +487,17 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     cmd = (tool_input.get("command") if isinstance(tool_input, dict) else None) or ""
     if not cmd:
         return None
-    cmd = cmd.replace("\r", "")
+    cmd = joined_lines(cmd.replace("\r", ""), tool_name)
 
-    # Heredoc bodies are stdin DATA, not shell command text. The deny-reason
-    # display below still uses the ORIGINAL `cmd` so the operator sees what
-    # they actually ran. `_strip_heredoc_bodies` matches bash `<<`-shaped
-    # syntax only -- a no-op on PowerShell text carrying no such marker.
-    cmd_for_classification = _strip_heredoc_bodies(cmd)
+    # Check stdin for ssh running a shell before stripping heredoc data for the local check.
+    remote = _remote_stash(cmd) if "ssh" in cmd.lower() and _STASH_WORD_RE.search(cmd) else None
+    cmd_for_classification = _strip_heredoc_bodies(cmd) if dialect is Dialect.POWERSHELL else without_heredoc_text(cmd)
 
-    if not _STASH_WORD_RE.search(cmd_for_classification):
+    if remote:
+        deny_kind = remote
+    elif not _STASH_WORD_RE.search(cmd_for_classification):
         return None
-
-    if dialect is Dialect.POWERSHELL:
+    elif dialect is Dialect.POWERSHELL:
         deny_kind = _evaluate_powershell(cmd_for_classification)
     else:
         deny_kind = _evaluate(cmd_for_classification)
@@ -478,7 +506,9 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     from coordinator_core.guard_messages.alternative_record import AdaptableOffer
 
-    legacy = _deny_reason(deny_kind)
+    legacy = (
+        f"Use git stash show -p on the remote box to inspect changes that {remote} could discard."
+    ) if remote else _deny_reason(deny_kind)
     return _record(
         "deny",
         legacy,

@@ -1432,11 +1432,11 @@ def _grok_registered_from(grok_dir: Path, folder: Path) -> bool:
 
 def _uninstall_remove_receipt_surfaces(claude_home: str, sh: str, errors: List[str]) -> None:
     """Full-remove reversal of the receipt surfaces the dry run lists: settings-home
-    ``engine-site/`` (and its staging/retired siblings) and ``unimatrix/``, the coordinator-managed
+    ``engine-site/`` (and its staging/retired siblings), ``native/`` and ``unimatrix/``, the coordinator-managed
     block in ``<vibe home>/config.toml``, and a report for the shared host trust files. Each target
     prints one ``removed`` / ``absent`` / ``cannot-reverse-safely`` line."""
     sh_path = Path(sh)
-    for name in ("engine-site", "unimatrix"):
+    for name in ("engine-site", "native", "unimatrix"):
         targets = [sh_path / name]
         if name == "engine-site":
             targets += sorted(sh_path.glob("engine-site.*")) if sh_path.is_dir() else []
@@ -1530,6 +1530,9 @@ def uninstall_remove_substrate(
 
     if os.path.isdir(ml_dir) or _which("machine-local"):
         for key in (
+            "plugin.mirrors.agent-coordinator.source_path",
+            "plugin.mirrors.agent-coordinator.live_path",
+            "plugin.mirrors.agent-coordinator.propagation_mode",
             "plugin.mirrors.coordinator-claude.source_path",
             "plugin.mirrors.coordinator-claude.live_path",
             "plugin.mirrors.coordinator-claude.propagation_mode",
@@ -1974,6 +1977,8 @@ def uninstall_set_plugin_endstate(
 
     if mode == "revert-to-marketplace" and (os.path.isdir(ml_dir) or _which("machine-local")):
         for key in (
+            "plugin.mirrors.agent-coordinator.live_path",
+            "plugin.mirrors.agent-coordinator.propagation_mode",
             "plugin.mirrors.coordinator-claude.live_path",
             "plugin.mirrors.coordinator-claude.propagation_mode",
         ):
@@ -2125,6 +2130,14 @@ FULL_REMOVE_LEGS: tuple[LegSpec, ...] = (
         "coordinator_core.install.pruner_scheduler:unregister_pruner_task",
         modes=("full-remove",),
         surface="pruner scheduler registration",
+        remediation="Check stderr above for the launchctl bootout command to run by hand, then re-run (idempotent).",
+    ),
+    LegSpec(
+        "unregister-allowance-job",
+        "remove the periodic subscription-allowance job (launchd bootout + plist / schtasks / systemd units)",
+        "coordinator_core.install.allowance_scheduler:unregister_allowance_job",
+        modes=("full-remove",),
+        surface="subscription-allowance scheduler registration",
         remediation="Check stderr above for the launchctl bootout command to run by hand, then re-run (idempotent).",
     ),
     LegSpec(

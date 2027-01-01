@@ -63,7 +63,16 @@ def test_a_note_naming_a_row_reaches_its_brief_with_its_inherited_id(tmp_path):
     brief = (tmp_path / rows["C1"]["brief_path"]).read_text(encoding="utf-8")
     assert "## Revise notes (binding EM context)" in brief
     assert f"- {PRIOR}:N1: {NOTE}" in brief
-    assert f"- {PRIOR}:N1: {NOTE}" in (tmp_path / rows["C2"]["brief_path"]).read_text(encoding="utf-8")
+    # A note naming only C1 is no work for C2: such a note once blocked the row that could not act on it. C2 can still read it.
+    assert NOTE not in (tmp_path / rows["C2"]["brief_path"]).read_text(encoding="utf-8")
+    assert NOTE in (record_dir(tmp_path, RUN) / "requirements.md").read_text(encoding="utf-8")
+
+
+def test_a_note_naming_no_row_reaches_every_brief(tmp_path):
+    _halted_prior(tmp_path)
+    _note(tmp_path, "keep every heading in sentence case")
+    for row in _refire(tmp_path)["rows"]:
+        assert f"- {PRIOR}:N1: keep every heading" in (tmp_path / row["brief_path"]).read_text(encoding="utf-8"), row["id"]
 
 
 def test_a_retracted_note_leaves_the_refire_unchanged_and_refused(tmp_path):

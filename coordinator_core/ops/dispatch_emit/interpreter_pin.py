@@ -284,13 +284,13 @@ _DIST_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 _DIST_PROBE_SCRIPT = (
     "import ast, importlib.metadata as m, json, os, platform as p, sys\n"
-    "env = {'os_name': os.name, 'sys_platform': sys.platform, 'platform_machine': p.machine(), "
-    "'platform_python_implementation': p.python_implementation(), 'platform_release': p.release(), "
-    "'platform_system': p.system(), 'platform_version': p.version(), "
+    "env = {'os_name': os.name, 'sys_platform': sys.platform, "
+    "'platform_python_implementation': p.python_implementation(), "
     "'python_version': f'{sys.version_info[0]}.{sys.version_info[1]}', "
     "'python_full_version': p.python_version(), 'implementation_name': sys.implementation.name, "
     "'implementation_version': f'{sys.implementation.version[0]}.{sys.implementation.version[1]}.{sys.implementation.version[2]}', "
     "'extra': ''}\n"
+    "env.update(json.loads(sys.argv[1]))\n"
     "ver = {'python_version', 'python_full_version', 'implementation_version'}\n"
     "tv = lambda s: tuple(int(x) for x in str(s).split('.') if x.isdigit())\n"
     "def val(n):\n"
@@ -317,7 +317,7 @@ _DIST_PROBE_SCRIPT = (
     "        if isinstance(o, ast.Gt): return a > b\n"
     "        if isinstance(o, ast.GtE): return a >= b\n"
     "    raise ValueError\n"
-    "for d, mk in json.loads(sys.argv[1]):\n"
+    "for d, mk in json.loads(sys.argv[2]):\n"
     "    if mk:\n"
     "        try:\n"
     "            if not ev(ast.parse(mk, mode='eval')): continue\n"
@@ -329,15 +329,17 @@ _DIST_PROBE_SCRIPT = (
 def _host_marker_env() -> dict[str, str]:
     import platform
 
+    from coordinator_core import host_facts
+
     iv = sys.implementation.version
     return {
         "os_name": os.name,
         "sys_platform": sys.platform,
-        "platform_machine": platform.machine(),
+        "platform_machine": host_facts.machine(),
         "platform_python_implementation": platform.python_implementation(),
-        "platform_release": platform.release(),
-        "platform_system": platform.system(),
-        "platform_version": platform.version(),
+        "platform_release": host_facts.release(),
+        "platform_system": host_facts.system(),
+        "platform_version": host_facts.version(),
         "python_version": f"{sys.version_info[0]}.{sys.version_info[1]}",
         "python_full_version": platform.python_version(),
         "implementation_name": sys.implementation.name,
@@ -514,7 +516,9 @@ def _probe_pytest(command: str, extra_args: tuple[str, ...] = ()) -> bool:
 def _probe_distributions(command: str, deps: tuple[tuple[str, str], ...]) -> bool:
     import json
 
-    return _probe_pytest(command, (_DIST_PROBE_SCRIPT, json.dumps(deps)))
+    env = _host_marker_env()
+    host = {k: env[k] for k in ("platform_machine", "platform_release", "platform_system", "platform_version")}
+    return _probe_pytest(command, (_DIST_PROBE_SCRIPT, json.dumps(host), json.dumps(deps)))
 
 
 def _cache_bool(key: str, compute) -> bool:

@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import json
+import urllib.parse
 import os
 import re
 import shutil
@@ -119,6 +120,14 @@ def _dead_pid():
     return p.pid
 
 
+def _summaries(home, rows) -> None:
+    """The summary.json grok writes per root session, which enrollment requires."""
+    for row in rows:
+        path = home / "sessions" / urllib.parse.quote(row["cwd"], safe="") / row["session_id"] / "summary.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"info": {"id": row["session_id"]}}), encoding="utf-8")
+
+
 def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box):
     async def go():
         home = box / "grok"
@@ -128,12 +137,13 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box):
         sid = "0123abcd-1111-2222-3333-444455556666"
         rows = [{"session_id": sid, "cwd": str(repo), "pid": os.getpid()},
                 {"session_id": "dead0000-1111", "cwd": str(repo), "pid": _dead_pid()}]
+        _summaries(home, rows)
         (home / "active_sessions.json").write_text(json.dumps(rows), encoding="utf-8")
         r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
                       endpoint_dir=box / "eps", adapters=echo_adapters(), grok_home=home)
         await r.start()
         try:
-            want = "grok-myrepo"
+            want = f"grok-myrepo.{pr._contract().local_box()}"
             assert list(r.peers) == [want]
             assert r.peers[want]["vendor"] == "grok" and r.peers[want]["target"] == sid
             assert r.peers[want]["cwd"] == str(repo) and want in r.faces
@@ -151,6 +161,7 @@ def test_live_discovered_scans_grok_registry(tmp_path):
     sid = "feedbeef-1111-2222-3333-444455556666"
     rows = [{"session_id": sid, "cwd": str(tmp_path / "proj"), "pid": os.getpid()},
             {"session_id": "dead0000-1111", "cwd": str(tmp_path / "proj"), "pid": _dead_pid()}]
+    _summaries(home, rows)
     (home / "active_sessions.json").write_text(json.dumps(rows), encoding="utf-8")
 
     async def go():
@@ -158,7 +169,7 @@ def test_live_discovered_scans_grok_registry(tmp_path):
                          endpoint_dir=tmp_path / "e", grok_home=home)._live_discovered()
 
     live = run(go())
-    assert list(live) == ["grok-proj"]
+    assert list(live) == [f"grok-proj.{pr._contract().local_box()}"]
     peer = next(iter(live.values()))
     assert peer["vendor"] == "grok" and peer["target"] == sid and peer["cwd"] == str(tmp_path / "proj")
 

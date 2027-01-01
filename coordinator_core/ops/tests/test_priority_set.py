@@ -57,6 +57,7 @@ pytestmark = [
 ]
 
 from coordinator_core.locked_write import MutateAbort  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import priority_set  # noqa: E402
 from coordinator_core.ops.priority_set import set_priority  # noqa: E402
 
@@ -75,7 +76,7 @@ def _isolated_central_root(tmp_path, monkeypatch):
     """
     fake_root = tmp_path / "central-state"
     fake_root.mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "--quiet"],
         cwd=str(fake_root),
         check=True,

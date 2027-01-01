@@ -98,13 +98,14 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet._common import Move, archive_and_commit, rm_and_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args: list[str], cwd: Path, *, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

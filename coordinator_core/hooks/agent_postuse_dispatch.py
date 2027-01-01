@@ -119,6 +119,7 @@ _LEGS = (
 
 ADVISORY_TEXT = (
     "Reply is over budget; the full text is in your sidecar at {sidecar_path}. "
+    "We want your opinions and feedback, and the sidecar makes them easy to share and act on. "
     "Reply with a status line and the sidecar path."
 )
 

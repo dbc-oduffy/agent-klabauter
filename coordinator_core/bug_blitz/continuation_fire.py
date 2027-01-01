@@ -6,6 +6,8 @@
 
 invariant: `continuation.fire.json` beside the record is created O_EXCL once and holds the child
 stamp before anything is emitted, so every retry reuses one child and nothing mints a second.
+
+invariant: while the asking Claude Code session may still be there, it is told once to start the child; nothing is started.
 """
 
 from __future__ import annotations
@@ -227,6 +229,21 @@ def _start(root: Path, child: str, emitted: Mapping[str, Any], rec: Mapping[str,
     return handle
 
 
+def _tell_owner(root: Path, owner: str, child: str, emitted: Mapping[str, Any]) -> bool:
+    from coordinator_core.ops.dispatch_emit import handoff_start
+
+    text = (f"Run {child} takes the rows your bug blitz had no room for, and it is yours to start. Start it with the "
+            f"Workflow tool: scriptPath {emitted['script_path']}, args {json.dumps(emitted['fire_args'], sort_keys=True)}")
+    return handoff_start.notify(root, child, owner, "continuation-start", text)
+
+
+def _was_taken(root: Path, child: str) -> bool:
+    """True when the child's token shows that somebody got to work on it."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    return any(run_token._present(root, child, **{kind: True}) for kind in ("claimed", "spent", "halted", "retired"))
+
+
 def mint_and_fire(
     repo_root: Any,
     rec: Mapping[str, Any],
@@ -238,6 +255,7 @@ def mint_and_fire(
     """Emit and fire the child run for continuation record `rec`; `{status, child_stamp, ...}`.
 
     status `fired` (this call started it), `already` (a marker says it was started or is being),
+    `theirs` (the asking session may still be there: it is told, and the record stays owed),
     `held` (a start failed or its backoff deadline has not passed; `fire_failed` names the cause and
     `retry_at` the deadline). No attempt count stops a run: a later call past `retry_at` starts the same
     child, because the marker keeps the child stamp and the emitted script."""
@@ -257,14 +275,30 @@ def mint_and_fire(
     if state.get("fire_failed") and clock < retry_at:
         return {"status": "held", "child_stamp": state["child_stamp"], "fire_failed": state["fire_failed"], "retry_at": retry_at}
     child = str(state["child_stamp"])
-    state = {**state, "attempts": attempts + 1}
-    _write_marker(run_dir, state)
+    from coordinator_core.ask_spool.handoff_watch import _may_be_there
+
+    owner = str(rec.get("session_id") or "")
+    if state.get("told") and _was_taken(root, child):
+        state = {k: v for k, v in state.items() if k != "fire_args"}
+        _write_marker(run_dir, {**state, "fired": True})
+        return {"status": "already", "child_stamp": child, "fired": True}
+    theirs = bool(owner) and _may_be_there(root, owner)
+    if theirs and state.get("told"):
+        return {"status": "theirs", "child_stamp": child}
+    if not theirs:
+        state = {**state, "attempts": attempts + 1}
+        _write_marker(run_dir, state)
     try:
         emitted = {k: state[k] for k in ("script_path", "sha256", "fire_args")} if state.get("fire_args") else None
         if emitted is None:
             emitted = _emit_child(root, rec, child, evaluate)
             state = {**state, **emitted}
             _write_marker(run_dir, state)
+        if theirs:
+            if _tell_owner(root, owner, child, emitted):
+                state = {k: v for k, v in state.items() if k not in ("fire_failed", "retry_at")}
+                _write_marker(run_dir, {**state, "told": clock})
+            return {"status": "theirs", "child_stamp": child}
         handle = _start(root, child, emitted, rec, start)
     except Exception as exc:  # noqa: BLE001 - typed onto the marker; a later call past the deadline retries
         retry_at = clock + _backoff_s(state["attempts"])

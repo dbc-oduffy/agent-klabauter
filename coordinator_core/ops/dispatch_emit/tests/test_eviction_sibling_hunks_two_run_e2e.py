@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import (
     clean_overlay_verify as cov,
@@ -36,7 +37,7 @@ B_HUNK = "line 18 B hunk"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, **no_console_creationflags(),
     ).stdout.decode("utf-8")

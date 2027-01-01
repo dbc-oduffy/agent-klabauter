@@ -4,7 +4,7 @@
 The P1/P3 old->new coerce shim, briefly retired at C7 (``5372260e``) on the
 premise that every live/archived record was already migrated, is RESTORED-
 AS-TRANSITIONAL (2026-07-23): that premise held only for agent-klabauter's own corpus,
-not for the consumer repos (example-retrieval-repo, example-cockpit-repo, ...) this section
+not for the consumer repos (project-rag, example-cockpit-repo, ...) this section
 also ingests from. Old-vocabulary input (``status: active``/``consumed``,
 ``deployment_state: abandoned``, ``consumed_at``/``consumed_by``) is coerced
 UP to the new wire vocabulary at ingest (see ``sections/handoffs.py``'s
@@ -29,6 +29,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ops.emit.context import EmitContext
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.emit.sections import handoffs as handoffs_section
 from coordinator_core.ops.emit.sections import handoff_columns
 from coordinator_core.win_portability import no_console_creationflags
@@ -360,7 +361,7 @@ def test_unrecognized_value_quarantines_only_the_bad_record(mock_qr, tmp_path: P
 
 
 def _run_git_or_raise(repo_root: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo_root), *args],
         capture_output=True,
         text=True,

@@ -38,7 +38,7 @@ a ``logging.warning`` names the drop. Only cycles that survive that
 resolution raise: a genuinely circular ``depends_on`` set is still an
 authoring bug worth refusing on.
 
-The reproducing case (example-retrieval-repo-em cross-repo memo, 2026-08-20) is a spike
+The reproducing case (project-rag-em cross-repo memo, 2026-08-20) is a spike
 row that reads a file AT HEAD to reach a verdict, and a later row that
 implements the verdict into that same file and gates ``epistemic-premise``
 on the spike. Both legs are correct authoring; unioning them refused a

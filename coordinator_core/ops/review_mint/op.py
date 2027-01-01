@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.content_root import read_content_root
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 
 #: Relative to the content root, which is `<doe>/coordinator` in a private
 #: clone and the checkout root itself in the flat mirror.

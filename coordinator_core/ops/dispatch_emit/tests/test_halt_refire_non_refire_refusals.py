@@ -94,7 +94,8 @@ def test_halted_json_records_exit_object_and_refuses_junk(tmp_path: Path) -> Non
     assert json.loads(path.read_text())["next_action"] == exit_obj
     bad = {**exit_obj, "call": _REFIRE_CALL}
     path = halted_run.write_halt_marker(tmp_path, halted="no-op", sizing_rel="s.yaml", next_action=bad)
-    assert "next_action" not in json.loads(path.read_text())
+    recorded = json.loads(path.read_text())["next_action"]
+    assert recorded != bad and hr.is_refire_next_action(recorded), recorded  # junk dropped, engine envelope stands
 
 
 def _no_change_halt(commit: dict, chunks_decl: str) -> dict:

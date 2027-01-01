@@ -76,6 +76,18 @@ def test_warm_daemon_em_is_not_independent_child_or_parent(monkeypatch):
     assert all(key not in out for key in OWN+LABELS)
 
 
+@pytest.mark.parametrize('builder,own,other',[(review._build_env,'CODEX_HOME','GROK_HOME'),
+    (grok._build_env,'GROK_HOME','CODEX_HOME')])
+def test_a_child_of_the_warm_engine_starts_under_the_login_its_caller_chose(builder,own,other):
+    homes={own:'/caller/own',other:'/caller/other'}
+    with per_request_state(session_id=SID,warm_served=True,isolated=False,env=homes):
+        out=builder({'PATH':'/bin'})
+        assert out[own]=='/caller/own' and other not in out
+        assert builder({'PATH':'/bin',own:'/engine/own'})[own]=='/caller/own'
+    with per_request_state(session_id=SID,warm_served=True,isolated=False,env={}):
+        assert own not in builder({'PATH':'/bin',own:'/engine/own'})
+
+
 def test_final_helper_preserves_existing_scoped_delegation_without_minting():
     out=independent_child_env({'COORDINATOR_ALLOW_FIRE_TOKEN':'assigned-existing-token',
                               'COORDINATOR_AGENT_ROLE':'em'},provider='codex',role='worker',parent=SID)

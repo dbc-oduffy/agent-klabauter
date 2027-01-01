@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.ops.plan_tasks_render import load_rows
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo, _seed_plan
@@ -65,7 +66,7 @@ schema_version: '1.2.0'
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _fixture(tmp_path, committed=("alpha", "beta")) -> tuple[Path, Path]:

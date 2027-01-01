@@ -47,7 +47,7 @@ def _no_headless(monkeypatch):
 
 
 def _spec_claude(**extra):
-    return _spec(backend=None, **extra)
+    return _spec(backend="claude", **extra)
 
 
 def test_a_claude_em_entry_is_handed_off_not_fired_and_its_grant_revoked(tmp_path, gate, monkeypatch, notices):
@@ -76,7 +76,12 @@ def test_the_handoff_notice_the_drain_sends_leads_with_the_start_command_for_the
     _no_headless(monkeypatch)
     sent: list = []
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(bridge, "route", lambda msg: sent.append(msg) or bridge.Delivery("delivered", None, msg))
+    def route(msg, *, workflow_only):
+        assert workflow_only
+        sent.append(msg)
+        return bridge.Delivery("delivered", None, msg)
+
+    monkeypatch.setattr(bridge, "route", route)
     _bind(monkeypatch, {"peer": {"kind": "claude", "id": "s", "token": None, "argv": None}})
     sid = _hold(tmp_path, fire=_spec_claude())
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))

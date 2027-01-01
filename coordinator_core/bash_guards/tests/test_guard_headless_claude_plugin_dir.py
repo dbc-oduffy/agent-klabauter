@@ -35,6 +35,17 @@ def test_bare_print_rewritten() -> None:
     assert _rewritten('claude -p "x"') == 'claude --plugin-dir /native/coordinator -p "x"'
 
 
+def test_the_hooks_module_beside_the_plugin_is_loaded_ahead_of_it(tmp_path, monkeypatch) -> None:
+    for name in ("watch", "module"):
+        manifest = tmp_path / "hooks-module" / name / ".claude-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(g, "_plugin_root", lambda: str(tmp_path / "coordinator"))
+    base = tmp_path.as_posix()
+    assert _rewritten("claude -p x") == (
+        f"claude --plugin-dir {base}/hooks-module/watch --plugin-dir {base}/hooks-module/module --plugin-dir {base}/coordinator -p x")
+
+
 def test_exe_long_flag_rewritten() -> None:
     assert _rewritten("claude.exe --print hi") == "claude.exe --plugin-dir /native/coordinator --print hi"
 

@@ -31,6 +31,7 @@ from textwrap import dedent
 import pytest
 
 import coordinator_core.ops  # noqa: F401 — populates _REGISTRY
+from coordinator_core.testing import git_setup
 
 from coordinator_core.frontmatter.schema_validate import (
     load_schemas,
@@ -66,15 +67,15 @@ def _run(coro):
 
 def _make_git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init", "-b", "main"], cwd=str(root), capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "user.email", "roadmap-schema-glob-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Roadmap Schema Glob Test"],
         cwd=str(root),
         capture_output=True,

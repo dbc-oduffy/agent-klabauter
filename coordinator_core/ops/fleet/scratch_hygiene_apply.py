@@ -9,13 +9,20 @@ from __future__ import annotations
 
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from coordinator_core.install.junction import is_junction, remove_junction
 from coordinator_core.ops.deletion_journal import DeletionJournal
 from coordinator_core.owner_safe_rmtree import make_removable
-from coordinator_core.ops.fleet.scratch_hygiene_plan import _is_link
+from coordinator_core.ops.fleet.scratch_hygiene_plan import (
+    _is_link,
+    _root_refusal,
+    is_mirror_entry,
+    mirror_lock,
+    throwaway_roots,
+)
 from coordinator_core.ops.fleet.scratch_hygiene_records import purge_record
 from coordinator_core.temp_layout import FLEET_DIRNAME, coordinator_temp_root
 
@@ -75,8 +82,12 @@ def remove_tree_no_follow(path: Path) -> None:
                 _unlink_file(child_path)
 
 
-def _contained_roots(repo_root: Path) -> tuple[Path, Path, Path]:
-    return repo_root / "scratch", repo_root / "state" / "scratch", coordinator_temp_root(repo_root)
+def _contained_roots(repo_root: Path) -> tuple[Path, ...]:
+    throwaway = (
+        r for r in throwaway_roots(repo_root)
+        if _root_refusal(r, repo_root if r.is_relative_to(repo_root) else r.parents[1]) is None
+    )
+    return (repo_root / "scratch", repo_root / "state" / "scratch", coordinator_temp_root(repo_root), *throwaway)
 
 
 def _is_under(child: Path, root: Path) -> bool:
@@ -158,11 +169,17 @@ def apply_purge(
         if action != "would-delete":
             out.append(emit(action or "skipped-live", str(now.get("reason", ""))))
             continue
-        if journal is not None:
-            journal.before([(entry, sizes["bytes"])])
+        # A mirror folder is removed holding its lock; the lock file itself cannot be held while unlinked on Windows.
+        holds = is_mirror_entry(entry) and entry.suffix != ".lock"
         try:
-            (log or _log_stderr)(f"scratch-hygiene: deleting {entry} bytes={sizes['bytes']}")
-            remove_tree_no_follow(entry)
+            with mirror_lock(entry) if holds else nullcontext(True) as free:
+                if not free:
+                    out.append(emit("skipped-live", "mirror-lock-held"))
+                    continue
+                if journal is not None:
+                    journal.before([(entry, sizes["bytes"])])
+                (log or _log_stderr)(f"scratch-hygiene: deleting {entry} bytes={sizes['bytes']}")
+                remove_tree_no_follow(entry)
         except OSError as exc:
             if journal is not None:
                 journal.after(entry, error=exc)

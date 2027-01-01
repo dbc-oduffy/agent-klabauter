@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import claims
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -18,7 +19,7 @@ _PLAN = "---\nstatus: reviewed\ndeliverable_id: dlv-dated-plan-abc123\n---\n# pl
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True,
         **no_console_creationflags(),
     )

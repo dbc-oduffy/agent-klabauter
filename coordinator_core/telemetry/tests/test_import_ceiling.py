@@ -12,9 +12,8 @@ future edit re-adding psutil, or something equally heavy, to session.core's
 module scope) — not to chase a tight bound.
 
 Mechanism: spawns `python -X importtime -m coordinator_core.invoke ping
-'{}'` in a subprocess (never in-process — see
-coordinator_core.benchmarks._import_probe's docstring for why an in-process
-measurement silently undercounts) and sums every line's SELF-time column
+'{}'` in a subprocess (never in-process: an in-process
+measurement silently undercounts, the modules being loaded already) and sums every line's SELF-time column
 (microseconds), converted to milliseconds. This is the same total the C1
 chunk body's "66.6ms across 203 modules" baseline was measured against.
 

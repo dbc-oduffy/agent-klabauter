@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Mapping, Optional
 
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
 from coordinator_core.ops._path_guard import contained_path
-from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work, requirements_ledger, resume_snapshot, row_returns
+from coordinator_core.ops.dispatch_emit import row_returns
 from coordinator_core.ops.dispatch_emit.ask_contract import SPINE_SUFFIX, record_dir
 from coordinator_core.ops.dispatch_emit.ask_stage_blocks import AskStageError, _rel, _write
 from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import (
@@ -23,7 +24,6 @@ from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import (
     provisioned_sibling_roots,
 )
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import review_inputs, review_specs
-from coordinator_core.ops.dispatch_emit.land_run import _DELIVERED_REPORT_RE, _UNDELIVERED_REPORT_RE
 from coordinator_core.ops.dispatch_emit.self_dr_discharge import discharge_clauses
 from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused, load_sizing
 from coordinator_core.ops.dispatch_emit.spine_read import read_spine, with_leg_slot
@@ -60,38 +60,6 @@ def stranded_after_restore(root: Path, run_dir: Path) -> list:
         return []
     landing = [p for p, e in rec.items() if e["run"] != e["base"] and heads.get(p) == e["run"]]
     return stranded_sibling.stranded(root, run_dir, landing, heads)
-
-
-def _kept_row_holds(
-    root: Path,
-    snap: Optional[resume_snapshot.Snapshot],
-    row_id: str,
-    report_rel: str,
-    stranded_out: Optional[list] = None,
-) -> bool:
-    """True when the gate's snapshot names `row_id` kept, the kept run's `kept.json` fingerprints
-    still match the tree, no live note names the row, and the row's report reads DONE.
-    Never raises: any unreadable fact is False and the row stages as a fresh execute.
-    `stranded_out`, when given, is extended with the stranded siblings found after the restore."""
-    if snap is None or not snap.kept_run or row_id not in snap.kept:
-        return False
-    try:
-        run_dir = record_dir(root, snap.kept_run)
-        # evicted bytes back first: kept.json fingerprints read them
-        restored = halt_tree_evict.restore_own_delta(root, run_dir, snap.kept_run)
-        if any(item["status"] == "skipped" for item in restored.values()):
-            return False  # a fenced path stays evicted: the row stages as a fresh execute
-        if stranded_out is not None:
-            stranded_out.extend(stranded_after_restore(root, run_dir))
-        entry = kept_work.read(run_dir)["chunks"].get(row_id)
-        if not kept_work.still_kept(root, entry, requirements_ledger.read_notes(run_dir), row_id, record_dir=run_dir):
-            return False
-        if not entry.get("paths"):
-            return True  # writes-empty: DONE-ness was read from the persisted return
-        text = (root / report_rel).read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return False
-    return bool(_DELIVERED_REPORT_RE.search(text)) and not _UNDELIVERED_REPORT_RE.search(text)
 
 
 def _persisted_return_line(root: Path, kept_run: str, dep: str) -> str:
@@ -231,7 +199,8 @@ class _PlanParse:
     exclusions: tuple
 
 
-_SELECTS_TEST_RE = re.compile(r"\bpytest\b[^\n]*?([\w./\\-]*test[\w./\\-]*\.py)")
+_PYTEST_LINE_RE = re.compile(r"\bpytest\b[^\n]*")
+_TEST_PATH_RE = re.compile(r"[\w./\\-]*test[\w./\\-]*\.py")
 _CODE_WRITING_KINDS = frozenset({"code-edit", "script-edit"})
 
 
@@ -257,16 +226,17 @@ def zero_path_selected_test_refusal(raw_by_id: Mapping[str, dict]) -> Optional[s
         if raw.get("writes") or raw.get("writes_under"):
             continue
         acceptance = raw.get("acceptance")
-        match = _SELECTS_TEST_RE.search(acceptance) if isinstance(acceptance, str) else None
-        if match is None:
+        if not isinstance(acceptance, str):
             continue
-        test_path = match.group(1).replace("\\", "/")
-        if _written_by(raw_by_id, test_path):
-            continue
-        return (
-            f"row {rid} declares zero paths (writes: []) but its acceptance selects {test_path}, which no row "
-            f"writes: declare the paths it writes (the selected test is an undeclared run write)."
-        )
+        for line in _PYTEST_LINE_RE.findall(acceptance):
+            for named in _TEST_PATH_RE.findall(line):
+                test_path = posixpath.normpath(named.replace("\\", "/"))
+                if _written_by(raw_by_id, test_path):
+                    continue
+                return (
+                    f"row {rid} declares zero paths (writes: []) but its acceptance selects a test no row writes: "
+                    f"undeclared run write: {test_path}. Declare the paths the row writes."
+                )
     return None
 
 

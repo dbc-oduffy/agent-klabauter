@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_evict
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -20,7 +21,7 @@ OWN = "ask-own"
 
 
 def _git(root: Path, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

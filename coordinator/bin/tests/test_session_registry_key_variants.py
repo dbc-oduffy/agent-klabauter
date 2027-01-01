@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,28 @@ def test_live_router_pids_resolves_through_singleton_holder_record(tmp_path, mon
     assert session_registry.live_router_pids() == set()
     holder.write_text(json.dumps({**rec, "pid": 2**22 + 7}), encoding="utf-8")
     assert session_registry.live_router_pids() == set()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset() is POSIX-only; the rule applies to macOS alone")
+def test_live_router_pids_accepts_a_utc_or_local_stamp_on_darwin(tmp_path, monkeypatch):
+    from _unimatrix import proc
+
+    monkeypatch.setenv("TZ", "EST+5")
+    time.tzset()
+    try:
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(session_registry, "pid_alive", lambda pid: True)
+        monkeypatch.setattr(proc, "proc_start", lambda pid, platform=None: "Tue Dec 22 21:30:00 2026")
+        pid_file = tmp_path / "unimatrix" / "router" / "router.pid.json"
+        pid_file.parent.mkdir(parents=True)
+        for stamp, expected in (("Wed Dec 23 02:30:00 2026", {4242}), ("Tue Dec 22 21:30:00 2026", {4242}),
+                                ("Wed Dec 23 03:30:00 2026", set())):
+            pid_file.write_text(json.dumps({"pid": 4242, "procStart": stamp}), encoding="utf-8")
+            assert session_registry.live_router_pids() == expected, stamp
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_unparseable_file_is_rejected(tmp_path):

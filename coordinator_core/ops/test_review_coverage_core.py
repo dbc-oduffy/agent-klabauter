@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_coverage_core
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.review_coverage_core import main
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -15,7 +16,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(*args, cwd):
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )
@@ -35,7 +36,7 @@ def _make_fixture(base: Path) -> Path:
     _git("config", "user.email", "test@test.local", cwd=seed_dir)
     _git("config", "user.name", "Test", cwd=seed_dir)
     _git("config", "commit.gpgsign", "false", cwd=seed_dir)
-    subprocess.run(["git", "-C", str(seed_dir), "checkout", "-q", "-b", "main"],
+    git_setup.run(["git", "-C", str(seed_dir), "checkout", "-q", "-b", "main"],
                     capture_output=True, text=True, **no_console_creationflags())
     (seed_dir / ".gitkeep").write_text("")
     _git("add", "--", ".gitkeep", cwd=seed_dir)
@@ -51,7 +52,7 @@ def _make_fixture(base: Path) -> Path:
     _git("config", "user.email", "test@test.local", cwd=repo_dir)
     _git("config", "user.name", "Test", cwd=repo_dir)
     _git("config", "commit.gpgsign", "false", cwd=repo_dir)
-    subprocess.run(["git", "-C", str(repo_dir), "checkout", "-q", "main"],
+    git_setup.run(["git", "-C", str(repo_dir), "checkout", "-q", "main"],
                     capture_output=True, text=True, **no_console_creationflags())
 
     (repo_dir / "state" / "review-trail").mkdir(parents=True)

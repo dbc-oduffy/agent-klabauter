@@ -1,8 +1,7 @@
 """Drop a sizing's `research:` block under the file lock, schema-validated.
 
-A sizing that still carries a non-empty research block reads as a research sizing to the ask gate and
-the engine-ask router; removing the block (rather than stamping it closed) satisfies every reader
-unchanged and needs no change to the DoE-vendored sizing schema.
+A sizing carrying a non-empty research block reads as research to the ask gate and engine-ask
+router. Close removes the block and restores the build route in the same mutation when build work remains.
 
 Negative-spec: spawns no process; never adds a key to the sizing; never rewrites a sizing that has no
 research block.
@@ -11,7 +10,7 @@ research block.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 _SIZING_SCHEMA = Path(__file__).resolve().parents[1] / "frontmatter" / "schemas" / "sizing-object.schema.json"
 
@@ -57,8 +56,9 @@ def drop_research_block(root: Path, sizing_rel: str) -> Optional[bytes]:
     """Remove the sizing's `research:` key. Returns the pre-drop bytes when a block was removed, None
     when there was none (nothing written). Refuses with ResearchSizingRefused on a path outside the
     sizings home and archive, a missing file, a lock timeout, or a schema error the removal introduces
-    (an error already present before the removal does not refuse). CRLF line endings are preserved."""
-    from coordinator_core.frontmatter.primitives import remove_fm_nested_field
+    (an error already present before the removal does not refuse). Restores the build route for a
+    research-routed sizing with outstanding work. CRLF line endings are preserved."""
+    from coordinator_core.frontmatter.primitives import remove_fm_nested_field, replace_fm_field
     from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 
     root = Path(root)
@@ -69,6 +69,9 @@ def drop_research_block(root: Path, sizing_rel: str) -> Optional[bytes]:
         new = remove_fm_nested_field(old, "research")
         if new == old:
             return old
+        route = _outstanding_build_route(old)
+        if route is not None:
+            new = replace_fm_field(new, "route", route)
         introduced = _error_keys(new) - _error_keys(old)
         if introduced:
             raise MutateAbort(
@@ -88,3 +91,120 @@ def drop_research_block(root: Path, sizing_rel: str) -> Optional[bytes]:
     except OSError as exc:
         raise ResearchSizingRefused(f"cannot edit {sizing_rel}: {exc}") from exc
     return out.get("before")
+
+
+def _outstanding_build_route(text: str) -> Optional[str]:
+    import yaml
+
+    from coordinator_core.ops.dispatch_emit.ask_gate import RUN_TIME_FOOTPRINT_PLACEHOLDER
+    from coordinator_core.ops.dispatch_emit.read_only_ask import (
+        requests_build, sizing_requests_build,
+    )
+    from coordinator_core.ops.requirement_register import read_register, unreconciled_rows
+    from coordinator_core.sizing_route_table import _BASE_ROUTE_BY_TSHIRT
+
+    doc = yaml.safe_load(text) or {}
+    if not isinstance(doc, Mapping) or doc.get("route") != "research":
+        return None
+    register = read_register(text)
+    if register is None:
+        return None
+    outstanding = unreconciled_rows(register)
+    if not outstanding:
+        return None
+    outstanding_ids = {row["id"] for row in outstanding}
+    outstanding_doc = {**doc, "requirement_register": {"rows": [
+        row for row in register.rows if row["id"] in outstanding_ids
+    ]}}
+    writes = doc.get("writes")
+    build_writes = isinstance(writes, list) and any(
+        isinstance(write, str) and write.strip() and write != RUN_TIME_FOOTPRINT_PLACEHOLDER
+        for write in writes
+    )
+    if _rules_out_builds(doc):
+        return None
+    estimate = doc.get("estimate")
+    size = estimate.get("tshirt") if isinstance(estimate, Mapping) else None
+    if not isinstance(size, str):
+        return None
+    base = _BASE_ROUTE_BY_TSHIRT.get(size)
+    if base is None:
+        return None
+    criterion = doc.get("exit_criterion")
+    # A recorded roadmap exit survives research. An unresolved programme whose criterion
+    # requires landed changes returns to its PM-gated room without selecting an XL exit.
+    recorded_roadmap = size in ("XL", "XXL") and doc.get("xl_exit") == "roadmap"
+    detents = doc.get("detents")
+    gated_programme = (
+        base == "goal-setting"
+        and isinstance(detents, list)
+        and "goal_setting_pm_gated" in detents
+        and isinstance(criterion, Mapping)
+        and requests_build(criterion.get("statement"))
+    )
+    if not (sizing_requests_build(outstanding_doc) or build_writes or recorded_roadmap or gated_programme):
+        return None
+    accepted = criterion.get("accepted") if isinstance(criterion, Mapping) else None
+    if (isinstance(accepted, Mapping) and accepted.get("source") == "engine-size-rule"
+            and accepted.get("tshirt") == size):
+        recorded = accepted.get("route")
+        # resolve_arm admits L's recorded spec-dispatch as the sole size-route override.
+        if size == "L" and recorded == "spec-dispatch":
+            return recorded
+    return base
+
+
+def _rules_out_builds(doc: Mapping) -> bool:
+    """Respect both the shared non-build directives and explicit research-only intent."""
+    import re
+
+    from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_rules_out_builds
+
+    register = doc.get("requirement_register")
+    rows = register.get("rows", []) if isinstance(register, Mapping) else []
+    texts = [doc.get("intent")]
+    if isinstance(rows, (list, tuple)):
+        texts.extend(row.get("source_text") for row in rows if isinstance(row, Mapping))
+    return sizing_rules_out_builds(doc) or any(
+        isinstance(text, str) and re.search(r"\b(?:research[- ]only|only research)\b", text, re.I)
+        for text in texts
+    )
+
+
+def close_refire_action(root: Path, sizing_rel: str) -> tuple[str, dict]:
+    """Describe the next action against the committed route, including any route decision."""
+    import yaml
+
+    from coordinator_core.ops.dispatch_emit.sizing_fire import effective_route
+    from coordinator_core.sizing_route_table import _BASE_ROUTE_BY_TSHIRT
+    from coordinator_core.warp_fire import fire_command
+
+    doc = yaml.safe_load(_resolve(root, sizing_rel).read_text(encoding="utf-8")) or {}
+    route = effective_route(doc)
+    refire = {"op": "engine-ask refire", "fire": fire_command(sizing_rel)}
+    estimate = doc.get("estimate")
+    size = estimate.get("tshirt") if isinstance(estimate, Mapping) else None
+    detents = doc.get("detents")
+    programme_hold = (
+        route == "research" and not doc.get("research")
+        and isinstance(size, str) and _BASE_ROUTE_BY_TSHIRT.get(size) == "goal-setting"
+        and isinstance(detents, list) and "goal_setting_pm_gated" in detents
+    )
+    no_build = _rules_out_builds(doc)
+    if (route == "goal-setting" or programme_hold) and doc.get("xl_exit") is None and not no_build:
+        return (
+            "goal-setting remains PM-gated; after an explicit roadmap route decision, amend the route and refire",
+            {"op": "sizing-assemble amend-route",
+             "requires": "explicit roadmap route decision",
+             "argv": ["--amend-route", sizing_rel, "--route", "roadmap"],
+             "then": refire},
+        )
+    if (route == "research" and not doc.get("research")) or no_build:
+        return (
+            "reconcile the outstanding rows with research.close and met_by naming the landed commits",
+            {"op": "research.close", "requires": "evidence for the outstanding rows"},
+        )
+    return (
+        "the fire starts the build, not research; or re-run research.close with met_by naming the landed commit per open row",
+        refire,
+    )

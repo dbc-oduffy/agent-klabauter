@@ -1,18 +1,15 @@
-"""setup.py --check verifies each install fact against live state and fails on any miss."""
+"""setup_check verifies each install fact against live state and fails on any miss."""
 
 from __future__ import annotations
 
+import hashlib
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.install import setup_check
 from coordinator_core.install.setup_check import CheckItem
-from coordinator_core.win_portability import no_console_creationflags
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_exit_code_nonzero_on_any_fail():
@@ -242,25 +239,60 @@ def test_run_checks_carries_the_launch_item(tmp_path, monkeypatch):
     assert setup_check.exit_code(items) == 1
 
 
-@pytest.mark.spawns_process
-@pytest.mark.cadence
-def test_setup_check_cli_fails_on_a_bare_settings_home(tmp_path):
-    engine_root = tmp_path / "engine"
-    (engine_root / "coordinator_core").mkdir(parents=True)
-    (engine_root / "coordinator_core" / "_engine_stamp").write_text("sha:deadbeef\n", encoding="utf-8")
-    env = {
-        "PATH": __import__("os").environ["PATH"],
-        "HOME": str(tmp_path),
-        "CLAUDE_HOME": str(tmp_path / "home"),
-        "MACHINE_LOCAL_REGISTRY_DIR": str(tmp_path / "reg"),
-    }
-    proc = subprocess.run(
-        ["python3", str(REPO_ROOT / "scripts" / "setup.py"), "--check", "--agent-klabauter-live-root", str(engine_root)],
-        capture_output=True, text=True, env=env, timeout=120, check=False, **no_console_creationflags(),
-    )
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "FAIL [door]" in proc.stdout
-    assert "FAIL [statusline]" in proc.stdout
+@pytest.fixture
+def native_release(tmp_path, monkeypatch):
+    """An engine root whose routes.txt names a program, and the settings home that may hold it."""
+    from coordinator_core.install import native_engine
+
+    monkeypatch.delenv("COORDINATOR_NATIVE", raising=False)
+    monkeypatch.setattr(native_engine, "target", lambda: "linux-x64")
+    sha = hashlib.sha256(b"program").hexdigest()
+    carried = tmp_path / "root" / "coordinator_core" / "native" / "linux-x64"
+    carried.mkdir(parents=True)
+    (carried / "routes.txt").write_text(f"sha256 {sha}\nsource abc\nserve\n", encoding="utf-8")
+    home = tmp_path / "settings"
+    kept = home / "native" / sha
+    kept.mkdir(parents=True)
+    return tmp_path / "root", home, kept / "engine"
+
+
+def test_native_engine_fails_when_the_program_is_missing_or_damaged(native_release):
+    root, home, program = native_release
+    missing = setup_check.check_native_engine(root, home)
+    assert not missing.ok and "not installed" in missing.detail and "agent-klabauter install" in missing.detail
+    program.write_bytes(b"damaged")
+    assert not setup_check.check_native_engine(root, home).ok
+    program.write_bytes(b"program")
+    assert setup_check.check_native_engine(root, home).line() == "PASS [native-engine] installed, on"
+
+
+def test_native_engine_switched_off_warns(native_release):
+    root, home, program = native_release
+    program.write_bytes(b"program")
+    (home / "native" / "DISABLED").touch()
+    item = setup_check.check_native_engine(root, home)
+    assert item.ok and item.warn
+
+
+def test_native_engine_passes_where_the_release_has_none(native_release, monkeypatch, tmp_path):
+    from coordinator_core.install import native_engine
+
+    root, home, _ = native_release
+    assert setup_check.check_native_engine(tmp_path, home).ok
+    monkeypatch.setattr(native_engine, "target", lambda: None)
+    assert setup_check.check_native_engine(root, home).ok
+
+
+def test_native_engine_fails_on_unreadable_routes(native_release):
+    root, home, _ = native_release
+    (root / "coordinator_core" / "native" / "linux-x64" / "routes.txt").write_text("source abc\n", encoding="utf-8")
+    assert not setup_check.check_native_engine(root, home).ok
+
+
+def test_run_checks_carries_the_native_engine_item(native_release):
+    root, home, _ = native_release
+    items = setup_check.run_checks(root, home, home, [], lambda k: None, launch_probe=lambda image: (True, ""))
+    assert [i.ok for i in items if i.name == "native-engine"] == [False]
 
 
 def test_statusline_resolves_an_extensionless_head_through_pathext_on_windows(tmp_path, monkeypatch):

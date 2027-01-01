@@ -1,28 +1,43 @@
 {
   "agent_install_contract_version": 3,
   "repo_id": "agent-klabauter",
-  "standalone_setup_script": {
-    "posix": "scripts/setup.py",
-    "windows": "scripts/setup.py",
+  "standalone_setup_command": {
+    "_comment": "The program is its own installer. At a terminal it asks one question; --handbrake yes or no answers it beforehand. Status 0: all is as it should be; 1: something is in the way, broken or left out, and is named.",
+    "posix": [
+      "coordinator_core/native/<linux-x64 | macos-arm64>/engine",
+      "install",
+      "--content",
+      "<coordinator_root>"
+    ],
+    "windows": [
+      "coordinator_core/native/windows-x64/engine.exe",
+      "install",
+      "--content",
+      "<coordinator_root>"
+    ],
     "entry_point_contract": {
-      "non_interactive_flag": "--i-am-agent",
+      "non_interactive_flag": null,
       "check_only_flag": "--check",
+      "json_flag": "--json",
       "deterministic_exit": true
     }
   },
   "configurable_locations": [
     {
-      "name": "engine_warm_enabled",
+      "name": "coordinator_root",
+      "dependency_id": "coordinator-claude",
       "discovery": {
         "candidates": [
-          "$COORDINATOR_WARM (rung-1 env override — coordinator_core.warm.settings.is_warm_enabled; a falsy token, e.g. '0', ALWAYS wins over the registry key below)",
-          "engine.warm.enabled in the machine-local TOML registry (rung-2 — same DR-132 registry engine.working_repos.* and repos.* live in; written at install time by scripts/setup.py::offer_warm_opt_in)",
-          "off (rung-3 default — no signal set on either rung)"
+          "--content <folder>",
+          "$COORDINATOR_CLAUDE_ROOT",
+          "where Claude Code has installed the plugin",
+          "the setting repos.content_root"
         ]
       },
-      "default": "true — install-time prompt defaults ON (PM ruling 2026-08-15); --i-am-agent and every other non-interactive install path take ON without prompting",
+      "default": "where Claude Code has installed the plugin",
       "override": {
-        "env": "COORDINATOR_WARM"
+        "flag": "--content",
+        "env": "COORDINATOR_CLAUDE_ROOT"
       }
     }
   ],
@@ -39,9 +54,5 @@
       "consumer_install_args": []
     }
   ],
-  "required_env_vars": [],
-  "override_flags": {
-    "skip_dep_check": "--skip-dep-check",
-    "accept_hallucination_risk": "--accept-missing-deps-risk"
-  }
+  "required_env_vars": []
 }

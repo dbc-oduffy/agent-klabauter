@@ -11,7 +11,7 @@ import pytest
 
 from coordinator_core.hooks.support.code_intel_push import code_intel_push
 
-_PLUGIN_MODULES = ("_example_retrieval_repo_guard", "_example_retrieval_repo_nudge", "_ue_repo_kind")
+_PLUGIN_MODULES = ("_project_rag_guard", "_project_rag_nudge", "_ue_repo_kind")
 
 
 def _installed_plugin() -> Path | None:
@@ -22,7 +22,7 @@ def _installed_plugin() -> Path | None:
         )
 
         for root in map(Path, installed_plugin_roots()):
-            if _plugin_name(root) == "coordinator" and (root / "hooks" / "scripts" / "_example_retrieval_repo_guard.py").is_file():
+            if _plugin_name(root) == "coordinator" and (root / "hooks" / "scripts" / "_project_rag_guard.py").is_file():
                 return root
     except Exception:
         return None
@@ -71,7 +71,7 @@ def _push(repo, plugin, agent_type="coordinator:code-reviewer", effective=None):
 
 def test_code_agent_on_a_rag_repo_gets_lead_and_duty(tmp_path, plugin):
     text = _push(_repo(tmp_path), plugin)
-    assert text.startswith("CODE INTELLIGENCE FIRST: YOU MUST CALL EXAMPLE-RETRIEVAL-REPO")
+    assert text.startswith("CODE INTELLIGENCE FIRST: YOU MUST CALL PROJECT-RAG")
     assert text.endswith("REPORT IT AS A GAP AND CONTINUE.")
 
 
@@ -132,7 +132,7 @@ def plugin_guard(monkeypatch):
     monkeypatch.syspath_prepend(str(_INSTALLED / "hooks" / "scripts"))
     for name in _PLUGIN_MODULES:
         monkeypatch.delitem(sys.modules, name, raising=False)
-    yield importlib.import_module("_example_retrieval_repo_guard")
+    yield importlib.import_module("_project_rag_guard")
     for name in _PLUGIN_MODULES:
         sys.modules.pop(name, None)
 

@@ -87,7 +87,10 @@ def env(tmp_path, monkeypatch):
                       ignore_backoff=True)
 
     e.kill, e.sleep, e.link = kill, sleep, link
-    (home / "bin" / "_machine_local.py").write_text("print('example-operator@machine-b')\n")
+    (home / "bin" / "_machine_local.py").write_text(
+        "EXIT_OK, EXIT_NOT_FOUND = 0, 1\n\n\ndef _dead_repo_path(key, val):\n    return False\n\n\n"
+        "def resolve_one(key, layers=None):\n"
+        "    return (0, 'example-operator@machine-b') if key == 'unimatrix.far_boxes' else (1, None)\n")
     return e
 
 

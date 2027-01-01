@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_BLOCKING_FIELD,
     HALT_PLAN_FIELD,
@@ -28,9 +29,12 @@ PLAN = "docs/plans/2026-10-16-x.md"
 
 def test_marker_omits_plan_and_blocking_unless_given(tmp_path):
     path = write_halt_marker(tmp_path / "rec", halted="refusal", sizing_rel=SIZING)
-    assert json.loads(path.read_text(encoding="utf-8")) == {
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert {k: data[k] for k in ("status", "halted", "sizing_rel")} == {
         "status": "halted", "halted": "refusal", "sizing_rel": SIZING,
     }
+    assert HALT_PLAN_FIELD not in data and HALT_BLOCKING_FIELD not in data
+    assert "blocking_items" not in data and "held_rows" not in data and "refused_paths" not in data
 
 
 def test_marker_writes_plan_and_blocking_when_given(tmp_path):
@@ -43,7 +47,7 @@ def test_marker_writes_plan_and_blocking_when_given(tmp_path):
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

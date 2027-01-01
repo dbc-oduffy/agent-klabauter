@@ -11,6 +11,7 @@ Spec backlink: coordinator-content-repo:pln-gate-resolution-widen-the-engi-690ee
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import subprocess
 from pathlib import Path
@@ -30,7 +31,7 @@ pytestmark = [
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags()
     )
 

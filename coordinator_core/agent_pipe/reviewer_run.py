@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional, Sequence
 from coordinator_core import tenant_priority
 from coordinator_core.agent_pipe.agy import AgyAdapter
 from coordinator_core.agent_pipe.mistral import MistralAdapter
+from coordinator_core.agent_pipe.model_tiers import served_mistral_model
 from coordinator_core.agent_pipe.muse import MuseAdapter, muse_exec_argv
 from coordinator_core.agent_pipe.codex import CodexAdapter
 from coordinator_core.agent_pipe.reviewer_provider import ProviderChoice
@@ -209,6 +210,8 @@ def run_reviewer(
     if not body:
         return _failed(choice, f"agent definition for {agent_type!r} not found")
     build_argv, make_adapter = spec
+    if choice.provider == "mistral":
+        choice = choice._replace(model=served_mistral_model(choice.model))
     try:
         argv = build_argv(f"{body}\n\n---\n{brief}{RETURN_INSTRUCTION}", choice.model)
         child_env = _provider_env(choice.provider)

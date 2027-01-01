@@ -29,7 +29,7 @@ Port notes (why this is not a transliteration):
       around each `os.walk` directory read — same observable behavior (skip
       and continue), zero subprocess, zero shell stderr redirection.
     - Vendor/build/VCS directories are pruned from the walk (see
-      `_SKIP_DIR_NAMES`, shared convention with `cartography_stack.py`) so a
+      `_SKIP_DIR_NAMES`, from `cartography/_skip_dirs.py`) so a
       single `.venv` or `node_modules` tree cannot dominate the extension
       tally on a large repo — the fence's `find` had no such pruning and
       would have been skewed the same way on a real repo; this closes that

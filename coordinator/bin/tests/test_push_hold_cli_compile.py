@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -23,7 +24,7 @@ def _main():
 
 @pytest.fixture
 def repo(tmp_path):
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", "-b", "work/x"], cwd=str(tmp_path), check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # popup-intentional-last-resort
     )

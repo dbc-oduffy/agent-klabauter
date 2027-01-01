@@ -500,7 +500,7 @@ _SYNTHETIC_TYPES: frozenset[str] = frozenset({'handoff-ledger', 'research-claim'
 # archive location. Fleet-verified 2026-08-11 by example-cockpit-repo-em, who ran
 # `handoff.columns` across all six coordinator repos on this disk and compared
 # served rows against on-disk handoff files: coordinator-content-repo 550/550, agent-klabauter
-# 431/431, example-retrieval-repo 371/371, example-market-data-repo 194/194, example-cockpit-repo
+# 431/431, project-rag 371/371, example-market-data-repo 194/194, example-cockpit-repo
 # 169/169 — five of six exact on the globs above. The sixth, example-store-repo, served
 # 18 of 25 because seven handoffs sit in a FLAT `state/handoffs/archive/`
 # alongside the canonical month-bucketed `archive/handoffs/<YYYY-MM>/` (verified
@@ -636,7 +636,7 @@ _LEGACY_PROSE_MIGRATOR: dict[str, str] = {
 # Precision over recall (operator-facing "N invisible entries" signal): a
 # handful of exotic real IDs are known misses rather than risking a false
 # positive — e.g. ``BS-2026-06-14-3+8`` (a ``+``-joined dual-ID cell,
-# `example-retrieval-repo-ue-addon/state/bug-backlog.md`) does not match any branch
+# `project-rag-ue-addon/state/bug-backlog.md`) does not match any branch
 # above, since none tolerate a bare ``+`` inside the identifier token.
 _LEGACY_PROSE_ENTRY_LINE_RE = re.compile(
     r'^(?:'
@@ -965,7 +965,7 @@ def _resolve_field(fm: dict, field: str):
     /workweek-complete Step 11's LoE high-water check — specified entirely in
     dotted fields (``chain_loe.tshirt``, ``loe.tshirt``) and marked MANDATORY —
     report a clean, plausible "zero entries" on every run in every repo. Found
-    by example-retrieval-repo-ue-addon-em against a 27-entry corpus whose true answer was
+    by project-rag-ue-addon-em against a 27-entry corpus whose true answer was
     2. Note the asymmetry this repairs: ``field in (...)`` on a dotted field was
     already a LOUD failure (SystemExit(1), the field-name regexes above), so the
     grammar rejected the shape it could not evaluate in one place while

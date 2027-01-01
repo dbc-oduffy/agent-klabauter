@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run, kept_work, peer_hunk_gate, terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.session import core as session_core, touch_record
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -29,7 +31,7 @@ PEER_TEXT = "x = 2\npeer = 1\n"
 
 
 def _git(args, cwd: Path, stdin: str | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args], capture_output=True, check=True,
         input=None if stdin is None else stdin.encode(), **no_console_creationflags(),
     ).stdout.decode().strip()
@@ -129,7 +131,7 @@ def test_a_recorded_blob_missing_from_the_object_store_refuses(repo):
     out = _fire(repo)
 
     assert out["committed"] is False, out
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert head_before_record_commits(repo) == head.strip()
     assert (repo / PATH).read_text(encoding="utf-8") == PEER_TEXT
 
 
@@ -169,7 +171,7 @@ def test_a_kept_blob_older_than_the_runs_newer_own_write_refuses_and_commits_not
     assert out["committed"] is False, out
     assert out["refused"] == terminal_commit.KEPT_BLOB_STALE
     assert out["stale_paths"] == [PATH]
-    assert _git(["rev-parse", "HEAD"], repo) == head
+    assert head_before_record_commits(repo) == head.strip()
     assert (repo / PATH).read_text(encoding="utf-8") == PEER_TEXT
 
 

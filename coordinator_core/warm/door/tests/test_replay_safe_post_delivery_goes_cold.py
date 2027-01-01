@@ -91,6 +91,9 @@ def _stub_engine_root(tmp_path: Path) -> Path:
     (root / "coordinator_core" / "_engine_stamp").write_text(
         f"replay-safe-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
     )
+    (root / "coordinator_core" / "_engine_source_head").write_text(
+        f"replay-safe-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
+    )
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     cold = f"print({_MARKER!r})\nraise SystemExit({_COLD_EXIT})\n"
@@ -114,6 +117,7 @@ def _run(door: Path, root: Path, runtime_base: Path, *args: str, reply: bytes | 
     from coordinator_core.warm import breadcrumb, election, skew
 
     env = dict(os.environ)
+    env.pop("COORDINATOR_WARM", None)  # a caller's opt-out sends every door call cold
     env["COORDINATOR_DOOR_ENGINE_ROOT"] = str(root)
     env["COORDINATOR_WARM_RUNTIME_BASE"] = str(runtime_base)
     prior = os.environ.get(breadcrumb.RUNTIME_BASE_ENV)

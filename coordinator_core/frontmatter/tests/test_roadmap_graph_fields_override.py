@@ -135,11 +135,12 @@ def test_override_does_not_widen_beyond_this_rule(monkeypatch: pytest.MonkeyPatc
     assert _cf_spinoff_roadmap_requires_graph({'kind': 'handoff'}) is None
 
 
-def test_registered_in_the_guard_override_keys_table() -> None:
-    """SC-DR-016 requires the table row IN THE SAME CHANGE as the deny.
+def test_registered_on_the_guard_override_keys_page() -> None:
+    """SC-DR-016 requires the page entry IN THE SAME CHANGE as the deny; this key stands below the generated
+    table, which lists guard routes only.
 
     Reads the reference doc rather than trusting that whoever added the key
-    also remembered the row — that pairing is the condition, so it is the thing
+    also remembered the entry — that pairing is the condition, so it is the thing
     worth asserting.
     """
     from pathlib import Path
@@ -150,7 +151,8 @@ def test_registered_in_the_guard_override_keys_table() -> None:
         / 'reference'
         / 'guard-override-keys.md'
     )
-    text = doc.read_text(encoding='utf-8')
-
-    assert f'| `{_ROADMAP_GRAPH_OVERRIDE_ENV_VAR}` |' in text
-    assert '_cf_spinoff_roadmap_requires_graph' in text
+    (entry,) = [
+        line for line in doc.read_text(encoding='utf-8').splitlines()
+        if line.startswith((f'- `{_ROADMAP_GRAPH_OVERRIDE_ENV_VAR}` ', f'| `{_ROADMAP_GRAPH_OVERRIDE_ENV_VAR}` |'))
+    ]
+    assert 'required graph fields in `frontmatter/schema_validate.py`' in entry

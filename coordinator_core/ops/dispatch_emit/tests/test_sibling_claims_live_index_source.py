@@ -43,12 +43,12 @@ def _watch_warp_listings(monkeypatch, repo: Path) -> list:
     real_scandir, real_listdir = os.scandir, os.listdir
 
     def scandir(path=".", *a, **k):
-        if os.fspath(path) == warp:
+        if not isinstance(path, int) and os.fspath(path) == warp:
             seen.append(("scandir", warp))
         return real_scandir(path, *a, **k)
 
     def listdir(path=".", *a, **k):
-        if os.fspath(path) == warp:
+        if not isinstance(path, int) and os.fspath(path) == warp:
             seen.append(("listdir", warp))
         return real_listdir(path, *a, **k)
 

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import terminal_commit_full_path as driver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import completion_gate, run_close, terminal_commit
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.win_portability import no_console_creationflags
@@ -26,7 +27,7 @@ LIVE = {"ran", "discharged", "not-applicable", "failed", "queued"}
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True, **no_console_creationflags()
     )
 

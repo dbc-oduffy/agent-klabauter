@@ -23,7 +23,7 @@ _MODULE_NAME = "_setup_coordinator_install"
 
 
 def _install_module() -> ModuleType:
-    """``coordinator_install.py`` loaded by path, the way ``scripts/setup.py`` loads it, so the predicate has one definition."""
+    """``coordinator_install.py`` loaded by path, so the predicate has one definition."""
     if _MODULE_NAME in sys.modules:
         return sys.modules[_MODULE_NAME]
     script = Path(__file__).resolve().parents[2] / "coordinator" / "lib" / "install" / "coordinator_install.py"

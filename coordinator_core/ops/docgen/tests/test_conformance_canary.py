@@ -28,9 +28,8 @@ canary file for a new lane; append to ``LANES`` here instead — the escalation
 logic must exist exactly once in the repo.
 
 Registered lanes:
-  - ``docgen-byte-identity``: ``test_c6_conformance.py`` and
-    ``test_type_enum.py``'s ``TestAC4LiveConformance`` (~29 tests) — DoE-HEAD
-    template byte-identity.
+  - ``docgen-byte-identity``: ``test_c6_conformance.py`` — DoE-HEAD template
+    byte-identity.
   - ``contract-blocks-header-style``:
     ``subagent_sandbox/tests/test_provision_report_contract_blocks_byte_identity.py``
     — proves the ``contract_blocks`` assembler's ``header_style``-aware
@@ -82,8 +81,7 @@ def _resolve_contract_blocks_content_root() -> None:
 LANES: list[tuple[str, str, Callable[[], None]]] = [
     (
         "docgen-byte-identity",
-        "byte-identity conformance lane (test_c6_conformance.py, "
-        "test_type_enum.py::TestAC4LiveConformance — ~29 tests)",
+        "byte-identity conformance lane (test_c6_conformance.py)",
         _resolve_docgen_doe_clone,
     ),
     (

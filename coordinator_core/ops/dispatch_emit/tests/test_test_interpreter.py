@@ -158,8 +158,8 @@ def test_absolute_interpreter_plus_script_is_not_a_pin_but_flags_then_module_is(
 def test_machine_local_pin_resolves_the_registry_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import machine_resolver
 
-    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: sys.executable if key == "example_retrieval_repo.python" else None)
-    repo = _repo(tmp_path, targeted_test_python="machine-local:example_retrieval_repo.python")
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: sys.executable if key == "project_rag.python" else None)
+    repo = _repo(tmp_path, targeted_test_python="machine-local:project_rag.python")
     assert ti.resolve_targeted_test_python(repo) == ti.TargetedPython(sys.executable, "targeted_test_python", None)
     assert sys.executable in ti.interpreter_clause(repo)
 
@@ -167,30 +167,30 @@ def test_machine_local_pin_resolves_the_registry_value(tmp_path: Path, monkeypat
 def test_machine_local_pin_absent_key_or_unexecutable_value_is_a_defect_naming_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import machine_resolver
 
-    repo = _repo(tmp_path, targeted_test_python="machine-local:example_retrieval_repo.python")
+    repo = _repo(tmp_path, targeted_test_python="machine-local:project_rag.python")
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
     got = ti.resolve_targeted_test_python(repo)
-    assert got.command == "machine-local:example_retrieval_repo.python" and "example_retrieval_repo.python" in got.defect
+    assert got.command == "machine-local:project_rag.python" and "project_rag.python" in got.defect
     assert "interpreter-resolution-defect:" in ti.interpreter_clause(repo)
 
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: str(tmp_path / "nope" / "python3.99"))
     got = ti.resolve_targeted_test_python(repo)
-    assert got.defect and "example_retrieval_repo.python" in got.defect
+    assert got.defect and "project_rag.python" in got.defect
 
 
 def _concern_registry(tmp_path, monkeypatch, *, local_body, registry_local_body="") -> None:
     reg = tmp_path / "machine-local"
     reg.mkdir()
-    (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
+    (reg / "registry.toml").write_text('concerns = ["project_rag"]\n', encoding="utf-8")
     (reg / "registry.local.toml").write_text(registry_local_body, encoding="utf-8")
-    (reg / "example_retrieval_repo.local.toml").write_text(local_body, encoding="utf-8")
+    (reg / "project_rag.local.toml").write_text(local_body, encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
-    monkeypatch.delenv("MACHINE_LOCAL_EXAMPLE_RETRIEVAL_REPO_PYTHON", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_PROJECT_RAG_PYTHON", raising=False)
 
 
 def test_machine_local_pin_reads_a_concern_namespace_file_without_a_registry_stub(tmp_path, monkeypatch) -> None:
     _concern_registry(tmp_path, monkeypatch, local_body=f"python = '{sys.executable}'\n")
-    repo = _repo(tmp_path, targeted_test_python="machine-local:example_retrieval_repo.python")
+    repo = _repo(tmp_path, targeted_test_python="machine-local:project_rag.python")
     got = ti.resolve_targeted_test_python(repo)
     assert got == ti.TargetedPython(sys.executable, "targeted_test_python", None)
     assert "not set" not in (got.defect or "")
@@ -198,10 +198,10 @@ def test_machine_local_pin_reads_a_concern_namespace_file_without_a_registry_stu
 
 def test_machine_local_pin_ignores_a_concern_key_declared_only_in_the_top_level_registry(tmp_path, monkeypatch) -> None:
     _concern_registry(
-        tmp_path, monkeypatch, local_body="other = 'x'\n", registry_local_body=f'"example_retrieval_repo.python" = "{sys.executable}"\n',
+        tmp_path, monkeypatch, local_body="other = 'x'\n", registry_local_body=f'"project_rag.python" = "{sys.executable}"\n',
     )
-    got = ti.resolve_targeted_test_python(_repo(tmp_path, targeted_test_python="machine-local:example_retrieval_repo.python"))
-    assert got.defect and "example_retrieval_repo.python" in got.defect and "not set" in got.defect
+    got = ti.resolve_targeted_test_python(_repo(tmp_path, targeted_test_python="machine-local:project_rag.python"))
+    assert got.defect and "project_rag.python" in got.defect and "not set" in got.defect
 
 
 def test_remedy_names_the_machine_local_form_and_no_absolute_path() -> None:

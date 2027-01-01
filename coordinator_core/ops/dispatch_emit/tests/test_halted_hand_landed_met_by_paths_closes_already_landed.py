@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import pre_halt_ancestry as pha
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit.ask_contract import UNCHANGED_SINCE_HALT_REASON
@@ -102,7 +103,7 @@ def test_a_refusal_with_another_reason_is_not_futile(halted):  # noqa: F811
 @pytest.fixture
 def small(tmp_path):
     def git(*a):
-        return subprocess.run(
+        return git_setup.run(
             ["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True, **no_console_creationflags()
         ).stdout.strip()
 

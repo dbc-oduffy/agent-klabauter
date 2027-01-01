@@ -11,6 +11,7 @@ import time
 import pytest
 
 from coordinator_core.ops import _anchor_check
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import ask_compose, land_deadline, op
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_seed import REL, _put, repo  # noqa: F401
@@ -40,9 +41,9 @@ def planned(repo, monkeypatch):  # noqa: F811
     shutil.rmtree(repo / ".git")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-C", str(repo)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
-    subprocess.run([*git, "add", "fixture.txt"], check=True, creationflags=flags)
-    subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "fixture.txt"], check=True, creationflags=flags)
+    git_setup.run([*git, "commit", "-q", "-m", "fixture"], check=True, creationflags=flags)
     monkeypatch.setattr(ask_compose, "_static_plan_rel", lambda root, sizing: PLAN_REL)
     return repo
 

@@ -1031,7 +1031,7 @@ def read_trailer_value(
     `_validate_explicit_deliverable_id` guards only the caller-supplied
     `deliverable_id` PARAMETER, so the message-authored route was the one
     unvalidated door into the same trailer (cross-repo/inbox/2026-08-20-
-    example-retrieval-repo-em-wave-commit-deliverable-id-is-per-session.md: a wave
+    project-rag-em-wave-commit-deliverable-id-is-per-session.md: a wave
     commit agent wrote a BRANCH NAME, `work/machine-a/2026-08-16to18`, into
     this trailer and the commit exited 0).
 

@@ -108,13 +108,13 @@ def _refusal(repo, out):
     return str(err.value)
 
 
-def test_1_sibling_held_rows_take_the_row_resume_and_the_stage_refuses_them(repo):  # noqa: F811
+def test_1_sibling_held_rows_halt_at_the_gate_as_nothing_executable(repo):  # noqa: F811
     _cockpit_57c72c(repo, sibling_rows=True)
     out = ask_gate._handler({"sizing_path": REL, "run_id": REFIRE_RUN}, repo)
-    assert out.get("halt") is None and out["arm"] == "m_plus", out
-    assert not out.get("resume_ledger"), out
-    assert out["resume_plan"] == PLAN_REL and out["resume_rows"] == ["C16", "C21"], out
-    assert _refusal(repo, out).startswith(ZERO_ROWS)
+    assert out["halt"]["kind"] == "nothing-executable", out
+    assert ZERO_ROWS.split("the spine ")[1] in out["halt"]["reason"], out
+    assert [r["id"] for r in out["halt"]["rows"]] == ["C16", "C21"], out
+    assert not out.get("resume_ledger") and not out.get("resume_rows"), out
 
 
 def test_2_refusal_names_each_held_row_and_the_sibling_row_it_waits_on(repo):  # noqa: F811

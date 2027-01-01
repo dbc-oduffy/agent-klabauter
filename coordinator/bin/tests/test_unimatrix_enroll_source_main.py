@@ -24,6 +24,7 @@ def _touch(path, text):
 def _flat_source(base):
     """Flat published layout: skills, the peer template and standing doctrine all under `base`."""
     _touch(base / "skills" / "live-peers" / "SKILL.md", "---\nname: live-peers\n---\n# live peers\n")
+    _touch(base / "skills" / "codex-core-skills.txt", "live-peers\n")
     _touch(base / "templates" / "unimatrix" / "peer-doctrine.md", "peer {SEND} {INVOKE} {SKILLS_ROOT}\n")
     _touch(base / "templates" / "global-doctrine" / "CLAUDE.md", "# doctrine\n")
     _touch(base / "templates" / "global-doctrine" / "rules" / "rules.md", "- a rule\n")

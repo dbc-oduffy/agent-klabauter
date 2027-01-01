@@ -100,6 +100,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from coordinator_core.ops import kept_runs
 from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
 from coordinator_core.ops.ceremony.housekeeping_liveness import (
     ROADMAP_CALLOUT as _HL_ROADMAP_CALLOUT,
@@ -429,6 +430,8 @@ def cs_archive(common_dir: Path, session_id: str) -> TailResult:
             "acted": [], "skipped": [], "failed": [],
             "unknown": [f"{OP_CS_ARCHIVE}:already-archived-or-absent"],
         }
+    if kept_runs.open_pass(str(sdir), "tail_ops.cs_archive").holds_session(session_id):
+        return {"acted": [], "skipped": [f"{OP_CS_ARCHIVE}:kept-run"], "failed": [], "unknown": []}
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     archive_dir = sessions_dir / ".archive" / f"{session_id}-{today}"

@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards.dispatch_checks import check_destructive_rm
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -21,7 +22,7 @@ _SENTINEL = ".coordinator-doctrine-edit-approved"
 def repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(root),
         check=True,

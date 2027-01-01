@@ -1,11 +1,12 @@
-"""Codex writer: a managed example-retrieval-repo MCP block in config.toml.
+"""Codex writer: a managed MCP block in config.toml for the this-repo and reference-library servers.
 
 apply() reads and writes one config file: the delimited managed block in $CODEX_HOME/config.toml.
 It never writes hooks.json (wiring is DoE's, and an edit would break
-Codex's hook-hash trust) and never touches a live foreign [mcp_servers.project-rag] entry: one that
-exists is reported present (same url) or drift (different), and config.toml is left byte-identical.
-A url-less entry whose absolute launcher path is missing is dead: it is replaced by the managed
-block after the prior file is saved beside config.toml as config.toml.bak-<stamp>.
+Codex's hook-hash trust) and never touches a live foreign entry of either name: when one exists the
+pair is reported present (both, same urls) or drift, and config.toml is left byte-identical.
+A block that still holds the retired project-rag entry is rewritten in place; a live foreign project-rag entry
+stays, with a note. A url-less entry of any of the three names whose absolute launcher path is missing is dead: it is
+replaced by the managed block after the prior file is saved beside config.toml as config.toml.bak-<stamp>.
 Everything outside the managed block is preserved byte for byte.
 """
 from __future__ import annotations
@@ -19,10 +20,12 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
-from coordinator_core.install.host_targets import HOST_CODEX, MCP_SERVER_NAME, HostPlan, plan
+from coordinator_core.install.host_targets import (HOST_CODEX, RETIRED_MCP_SERVER_NAME, HostPlan, foreign_differences,
+                                                   plan, retired_entry_note, server_urls)
 
-BLOCK_BEGIN = f"# >>> coordinator-managed mcp_servers.{MCP_SERVER_NAME} >>>"
-BLOCK_END = f"# <<< coordinator-managed mcp_servers.{MCP_SERVER_NAME} <<<"
+# invariant: installed configs carry these markers, so their text never follows the server names.
+BLOCK_BEGIN = f"# >>> coordinator-managed mcp_servers.{RETIRED_MCP_SERVER_NAME} >>>"
+BLOCK_END = f"# <<< coordinator-managed mcp_servers.{RETIRED_MCP_SERVER_NAME} <<<"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = "8767"
@@ -48,20 +51,16 @@ class CodexApply:
 
 
 def expected_url(env: Mapping[str, str]) -> str:
-    """The example-retrieval-repo HTTP MCP address: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
+    """The daemon's base MCP url: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
     host = env.get("PROJECT_RAG_HTTP_HOST") or DEFAULT_HOST
     port = env.get("PROJECT_RAG_HTTP_PORT") or DEFAULT_PORT
     return f"http://{host}:{port}/mcp"
 
 
 def render_block(url: str) -> str:
-    """The managed block text, newline-terminated, with a TOML-escaped url."""
-    return (
-        f"{BLOCK_BEGIN}\n"
-        f"[mcp_servers.{MCP_SERVER_NAME}]\n"
-        f"url = {json.dumps(url)}\n"
-        f"{BLOCK_END}\n"
-    )
+    """The managed block text for the daemon at base ``url``, newline-terminated, with TOML-escaped urls."""
+    tables = "".join(f"[mcp_servers.{name}]\nurl = {json.dumps(at)}\n" for name, at in server_urls(url).items())
+    return f"{BLOCK_BEGIN}\n{tables}{BLOCK_END}\n"
 
 
 def _split_block(text: str) -> tuple[str, Optional[str], str]:
@@ -108,32 +107,32 @@ def _is_dead_launcher(entry: object) -> bool:
     return path.is_absolute() and not path.exists()
 
 
-def _is_entry_header(line: str) -> bool:
+def _is_entry_header(line: str, names: list[str]) -> bool:
     s = line.strip().replace(" ", "")
-    return any(s.startswith(f"[mcp_servers.{n}{c}") for n in (MCP_SERVER_NAME, f'"{MCP_SERVER_NAME}"') for c in ("]", "."))
+    return any(s.startswith(f"[mcp_servers.{n}{c}") for name in names for n in (name, f'"{name}"') for c in ("]", "."))
 
 
-def _drop_entry_tables(text: str) -> str:
-    """Remove every [mcp_servers.project-rag] table (and subtable) section from `text`."""
+def _drop_entry_tables(text: str, names: list[str]) -> str:
+    """Remove every [mcp_servers.<name>] table (and subtable) section of `names` from `text`."""
     out: list[str] = []
     skipping = False
     for line in text.splitlines(keepends=True):
         if line.lstrip().startswith("["):
-            skipping = _is_entry_header(line)
+            skipping = _is_entry_header(line, names)
         if not skipping:
             out.append(line)
     return "".join(out)
 
 
-def _strip_foreign_entry(before: str, after: str, data: dict) -> Optional[tuple[str, str]]:
-    """(before, after) without the foreign entry tables, or None when the entry is not a plain table we can cut."""
-    new_before, new_after = _drop_entry_tables(before), _drop_entry_tables(after)
+def _strip_foreign_entries(before: str, after: str, data: dict, names: list[str]) -> Optional[tuple[str, str]]:
+    """(before, after) without the foreign tables of `names`, or None when one is not a plain table we can cut."""
+    new_before, new_after = _drop_entry_tables(before, names), _drop_entry_tables(after, names)
     try:
         rest = tomllib.loads(new_before + new_after)
     except tomllib.TOMLDecodeError:
         return None
     expected = {k: v for k, v in data.items() if k != "mcp_servers"}
-    servers = {k: v for k, v in (data.get("mcp_servers") or {}).items() if k != MCP_SERVER_NAME}
+    servers = {k: v for k, v in (data.get("mcp_servers") or {}).items() if k not in names}
     if servers:
         expected["mcp_servers"] = servers
     return (new_before, new_after) if rest == expected else None
@@ -159,11 +158,10 @@ def _prune_backups(config_path: Path) -> None:
             pass
 
 
-def _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry) -> str:
+def _replace_dead_entries(hp, url, check, notes, text, block, stripped, dead: dict) -> str:
     new_before, new_after = stripped
-    command = entry.get("command")
     if check:
-        notes.append(f"{hp.config_path}: foreign {MCP_SERVER_NAME} entry points at a missing launcher ({command}); would be replaced by the managed block")
+        notes.extend(f"{hp.config_path}: foreign {name} entry points at a missing launcher ({entry['command']}); would be replaced by the managed block" for name, entry in dead.items())
         return MCP_WOULD_REPLACE
     stamp = time.strftime("%Y%m%dT%H%M%S")
     backup = hp.config_path.with_name(f"{hp.config_path.name}.bak-{stamp}")
@@ -176,7 +174,7 @@ def _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry) -> 
         body = new_before + new_after
         sep = "" if not body else ("\n" if body.endswith("\n") else "\n\n")
         _atomic_write(hp.config_path, body + sep + wanted)
-    notes.append(f"{hp.config_path}: foreign {MCP_SERVER_NAME} entry pointed at a missing launcher ({command}); replaced by the managed block, prior file saved as {backup.name}")
+    notes.extend(f"{hp.config_path}: foreign {name} entry pointed at a missing launcher ({entry['command']}); replaced by the managed block, prior file saved as {backup.name}" for name, entry in dead.items())
     return MCP_REPLACED
 
 
@@ -196,22 +194,23 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
     except tomllib.TOMLDecodeError as exc:
         notes.append(f"{hp.config_path}: not valid TOML ({exc}); left untouched")
         return MCP_MALFORMED
-    entry = (data.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
-    if entry is not None:
-        got = entry.get("url") if isinstance(entry, dict) else None
-        if got != url and _is_dead_launcher(entry):
-            stripped = _strip_foreign_entry(before, after, data)
-            if stripped is not None:
-                return _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry)
+    urls = server_urls(url)
+    servers = data.get("mcp_servers") or {}
+    dead = {name: servers[name] for name in (*urls, RETIRED_MCP_SERVER_NAME) if _is_dead_launcher(servers.get(name))}
+    stripped = _strip_foreign_entries(before, after, data, list(dead)) if dead else None
+    if stripped is None:
+        dead = {}
+    if any(name in servers and name not in dead for name in urls):
         if block is not None:
-            notes.append(f"{hp.config_path}: managed block coexists with a foreign {MCP_SERVER_NAME} entry; left untouched")
-        if got == url:
-            return MCP_PRESENT
-        notes.append(
-            f"{hp.config_path}: foreign {MCP_SERVER_NAME} entry differs from {url} "
-            f"(found {got if got else 'a non-url transport'}); not overwritten"
-        )
-        return MCP_DRIFT
+            notes.append(f"{hp.config_path}: managed block coexists with a foreign entry of the same name; left untouched")
+        found = {name: e.get("url") if isinstance(e := servers[name], dict) else None for name in urls if name in servers}
+        differences = foreign_differences(hp.config_path, found, urls)
+        notes.extend(differences)
+        return MCP_DRIFT if differences else MCP_PRESENT
+    if RETIRED_MCP_SERVER_NAME in servers and RETIRED_MCP_SERVER_NAME not in dead:
+        notes.append(retired_entry_note(hp.config_path))
+    if stripped is not None:
+        return _replace_dead_entries(hp, url, check, notes, text, block, stripped, dead)
     wanted = render_block(url)
     if block == wanted:
         return MCP_CURRENT
@@ -245,7 +244,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
     clauses=(
         StaticClause(
             entries=(
-                WriteSurfaceEntry(kind="file-path", path="<home>/.codex/config.toml (or $CODEX_HOME/config.toml)", reason="_apply_mcp: merges the managed example-retrieval-repo MCP block into the Codex config"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.codex/config.toml (or $CODEX_HOME/config.toml)", reason="_apply_mcp: merges the managed project-rag MCP servers block into the Codex config"),
             ),
         ),
     ),

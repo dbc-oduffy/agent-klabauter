@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ask_spool import record
+from coordinator_core.atomic_append import append_line
 
 NOTICES_DIRNAME = "notices"
 NOTICE_SUFFIX = ".jsonl"
@@ -59,22 +60,17 @@ def notice_path(repo_root: str, session_id: str) -> str:
 
 
 def append_notice(repo_root: str, session_id: str, spool_id: str, run_id: str) -> None:
-    """Append one minted notice (O_APPEND, one write). Test seam only: the production writer is drain._notify."""
+    """Append one minted notice as one whole line. Test seam only: the production writer is drain._notify."""
     os.makedirs(notices_dir(repo_root), mode=record.DIR_MODE, exist_ok=True)
     line = json.dumps({"spool_id": spool_id, "run_id": run_id}, separators=(",", ":")) + "\n"
-    fd = os.open(
-        notice_path(repo_root, session_id),
-        os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-        record.FILE_MODE,
+    append_line(
+        notice_path(repo_root, session_id), line.encode("utf-8"), wait_secs=None, mode=record.FILE_MODE,
+        share_delete=False,
     )
-    try:
-        os.write(fd, line.encode("utf-8"))
-    finally:
-        os.close(fd)
 
 
 def append_halt_notice(repo_root: str, session_id: str, run_id: str, halted: str, reason: str) -> bool:
-    """Append one run-halted notice for the submitting session (O_APPEND, one write); False on an unsafe or empty session id."""
+    """Append one run-halted notice line for the submitting session; False on an unsafe or empty session id."""
     if not session_id or _UNSAFE.search(session_id) is not None:
         return False
     os.makedirs(notices_dir(repo_root), mode=record.DIR_MODE, exist_ok=True)
@@ -82,15 +78,10 @@ def append_halt_notice(repo_root: str, session_id: str, run_id: str, halted: str
         {"run_id": run_id, "status": "halted", "halted": halted, "reason": reason, "at": time.time()},
         separators=(",", ":"),
     ) + "\n"
-    fd = os.open(
-        notice_path(repo_root, session_id),
-        os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-        record.FILE_MODE,
+    append_line(
+        notice_path(repo_root, session_id), line.encode("utf-8"), wait_secs=None, mode=record.FILE_MODE,
+        share_delete=False,
     )
-    try:
-        os.write(fd, line.encode("utf-8"))
-    finally:
-        os.close(fd)
     return True
 
 
@@ -109,25 +100,20 @@ def session_home_repo(session_id: str) -> Optional[str]:
 
 
 def append_unstarted_notice(repo_root: str, session_id: str, run_id: str) -> bool:
-    """Append one minted-not-started notice for a run no spool entry minted (O_APPEND, one write); False on an unsafe or empty session id."""
+    """Append one minted-not-started notice line for a run no spool entry minted; False on an unsafe or empty session id."""
     if not session_id or _UNSAFE.search(session_id) is not None:
         return False
     os.makedirs(notices_dir(repo_root), mode=record.DIR_MODE, exist_ok=True)
     line = json.dumps({"run_id": run_id, "status": "unstarted", "at": time.time()}, separators=(",", ":")) + "\n"
-    fd = os.open(
-        notice_path(repo_root, session_id),
-        os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-        record.FILE_MODE,
+    append_line(
+        notice_path(repo_root, session_id), line.encode("utf-8"), wait_secs=None, mode=record.FILE_MODE,
+        share_delete=False,
     )
-    try:
-        os.write(fd, line.encode("utf-8"))
-    finally:
-        os.close(fd)
     return True
 
 
 def append_never_launched_notice(repo_root: str, session_id: str, run_id: str, age_s: float, action: str) -> bool:
-    """Append one minted-never-launched notice (O_APPEND, one write); `action` is "refired" or "closed". False on an unsafe or empty session id."""
+    """Append one minted-never-launched notice line; `action` is "refired" or "closed". False on an unsafe or empty session id."""
     if not session_id or _UNSAFE.search(session_id) is not None:
         return False
     os.makedirs(notices_dir(repo_root), mode=record.DIR_MODE, exist_ok=True)
@@ -135,15 +121,10 @@ def append_never_launched_notice(repo_root: str, session_id: str, run_id: str, a
         {"run_id": run_id, "status": "never_launched", "age_s": age_s, "action": action, "at": time.time()},
         separators=(",", ":"),
     ) + "\n"
-    fd = os.open(
-        notice_path(repo_root, session_id),
-        os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-        record.FILE_MODE,
+    append_line(
+        notice_path(repo_root, session_id), line.encode("utf-8"), wait_secs=None, mode=record.FILE_MODE,
+        share_delete=False,
     )
-    try:
-        os.write(fd, line.encode("utf-8"))
-    finally:
-        os.close(fd)
     return True
 
 
@@ -413,7 +394,10 @@ def _startable_lines(repo_root: str, session_id: str, notices: list[dict], turn_
                 os.unlink(mark_path)
             except OSError:
                 pass
-    lines = ["Your run %s is minted, not started. Start it: %s" % (r, _start_route(repo_root, r)) for r in shown[:STARTABLE_SURFACE_MAX]]
+    lines = [
+        "Your run %s is minted, not started. %s" % (r, _start_clause(repo_root, r, _start_route(repo_root, r)))
+        for r in shown[:STARTABLE_SURFACE_MAX]
+    ]
     if len(shown) > STARTABLE_SURFACE_MAX:
         lines.append("+%d more minted run(s) not started; see minted_shells --startable-for." % (len(shown) - STARTABLE_SURFACE_MAX))
     return lines
@@ -531,6 +515,34 @@ def _start_route(repo_root: Optional[str], run_id: str) -> str:
     return _start_call(repo_root, run_id) or "coordinator-invoke dispatch.minted_run '%s'" % start
 
 
+def _start_clause(repo_root: Optional[str], run_id: str, call: str) -> str:
+    """`Start it: <call>`, or `held by <refs>, not startable yet` when the run has a wait record a live run still holds.
+
+    A run with no wait record does no overlap read. An unreadable record or a failed hold read says the
+    overlap is unread and offers no start."""
+    unread_clause = "overlap with live runs unread, not startable yet"
+    if repo_root and run_id and _UNSAFE.search(run_id) is None:
+        try:
+            from coordinator_core.ops.dispatch_emit import parked_overlap, stage_wait
+
+            root = Path(repo_root)
+            wait = stage_wait.read(root, run_id)
+            if wait is None:
+                path = stage_wait._path(root, run_id)
+                if path is not None and path.exists():
+                    return unread_clause
+            else:
+                unread: list = []
+                holders = parked_overlap.held_by(root, run_id, wait, unread=unread)
+                if holders:
+                    return "held by %s, not startable yet" % ", ".join(row["ref"] for row in holders)
+                if unread:
+                    return unread_clause
+        except Exception:  # noqa: BLE001 - a notice never fails on the hold read
+            return unread_clause
+    return "Start it: %s" % call
+
+
 def _line(n: dict, repo_root: Optional[str] = None) -> str:
     status = n.get("status")
     if status == "confirmed" and n.get("fire_id"):
@@ -561,7 +573,9 @@ def _line(n: dict, repo_root: Optional[str] = None) -> str:
         mins = "%d min" % round(age / 60) if isinstance(age, (int, float)) else "over 15 min"
         return "Your ask %s was minted %s ago and never launched; it was %s." % (n["run_id"], mins, n.get("action"))
     if status == "unstarted" and n.get("start_unproven"):
-        return "Your run %s is queued and no driver has started it. Start it: %s" % (n["run_id"], _entry_start_call(n))
+        return "Your run %s is queued and no driver has started it. %s" % (
+            n["run_id"], _start_clause(repo_root, n["run_id"], _entry_start_call(n)),
+        )
     if status == "unstarted":
         stage = run_disposition(repo_root, n["run_id"]) if repo_root else None
         if stage and stage != "minted":
@@ -570,14 +584,17 @@ def _line(n: dict, repo_root: Optional[str] = None) -> str:
                 return "Your run %s is halted, not running. Resume it: %s" % (n["run_id"], resume)
             return "Your run %s was minted and not started; it is now %s, nothing to start." % (n["run_id"], stage)
         call = _start_call(repo_root, n["run_id"])
-        return "Your run %s is minted, not started.%s" % (n["run_id"], f" Start it: {call}" if call else "")
+        clause = " " + _start_clause(repo_root, n["run_id"], call) if call else ""
+        return "Your run %s is minted, not started.%s" % (n["run_id"], clause)
     if status == "failed":
         return "Your spooled ask %s could not be minted yet (attempt %s): %s" % (n["spool_id"], n.get("attempts"), n.get("error"))
     if status == "withdrawn":
         text = "Your spooled ask %s was withdrawn: %s" % (n["spool_id"], n.get("reason"))
         run_id = n.get("run_id")
         if n.get("unstarted") and run_id and repo_root and run_disposition(repo_root, run_id) == "minted":
-            text += ". Run %s is minted, not started. Start it: %s" % (run_id, _start_route(repo_root, run_id))
+            text += ". Run %s is minted, not started. %s" % (
+                run_id, _start_clause(repo_root, run_id, _start_route(repo_root, run_id)),
+            )
         return text
     if status == "coalesced":
         return "Your spooled ask %s coalesced into run %s." % (n["spool_id"], n["run_id"])
@@ -592,5 +609,7 @@ def _line(n: dict, repo_root: Optional[str] = None) -> str:
     # A drain-minted run has no launcher: left unstarted, it is halted abandoned_at_minted in 30 minutes.
     call = _start_call(repo_root, n["run_id"]) if n.get("unstarted") and stage == "minted" else None
     if call:
-        return "Your spooled ask %s minted run %s, not started. Start it: %s" % (n["spool_id"], n["run_id"], call)
+        return "Your spooled ask %s minted run %s, not started. %s" % (
+            n["spool_id"], n["run_id"], _start_clause(repo_root, n["run_id"], call),
+        )
     return "Your spooled ask %s minted run %s." % (n["spool_id"], n["run_id"])

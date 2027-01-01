@@ -13,9 +13,11 @@ from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused, co
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.ue_compose_gate import (
     gate_blitz_text,
+    gate_roadmap_text,
     gate_signal_selects,
     installed_plugin_names,
 )
+from coordinator_core.warm.caller_context import resolve_caller_context
 
 _SELECTS = {"backend": "coordinator:staff-eng", "unreal": UE_STAFF_REVIEWER, "ux": "coordinator:staff-ux"}
 
@@ -55,13 +57,74 @@ def test_non_ue_signal_map_drops_a_ue_reviewer_filed_under_another_signal_id() -
     assert out == {}
 
 
-def test_non_ue_text_has_no_game_dev_and_bakes_is_ue_repo_false() -> None:
+def test_non_ue_text_has_no_game_dev_and_no_ue_helpers() -> None:
     out, flags = gate_blitz_text(_BLITZ, ue_repo=False, installed=frozenset({"game-dev"}))
     assert "game-dev:" not in out
-    assert "function isUeRepo(args) {\n  return false\n}" in out
-    assert "const UE_FALLBACK_AGENT = null" in out
+    assert "isUeRepo" not in out and "UE_FALLBACK" not in out
     assert "'coordinator:docs-checker'" in out and "case 'coordinator:docs-checker'" in out
     assert flags == []
+
+
+def test_non_ue_text_that_still_asks_for_the_ue_reviewer_gets_null() -> None:
+    asks = "function ueAgentFor(role, args) {\n  return isUeRepo(args) ? UE_FALLBACK_AGENT : null\n}\n"
+    text = _BLITZ + asks + "const ue = ueAgentFor('reviewer', {})\n"
+    out, _ = gate_blitz_text(text, ue_repo=False, installed=frozenset())
+    assert out.count("const ueAgentFor = () => null\n") == 1 and "function ueAgentFor" not in out
+    assert out.index("const ueAgentFor") < out.index("ueAgentFor('reviewer', {})")
+    named = _BLITZ + "log(UE_FALLBACK_PLUGIN)\n"
+    assert "function isUeRepo(args) {\n  return false\n}" in gate_blitz_text(named, ue_repo=False, installed=frozenset())[0]
+
+
+@pytest.fixture(scope="module")
+def roadmap_text() -> str:
+    """trap: module scope, so it loads before the per-test fixtures switch off the plugin root."""
+    from coordinator_core.ops.dispatch_emit.ask_roadmap import load_roadmap_blitz_text
+
+    if not resolve_caller_context().plugin_root:
+        pytest.skip("plugin root does not resolve; the installed roadmap text is unreachable")
+    return load_roadmap_blitz_text()
+
+
+_ROADMAP = """const UE_FALLBACK_PLUGIN = 'game-dev'
+const UE_FALLBACK_AGENT = 'game-dev:staff-game-dev'
+function isUeRepo(args) {
+  return args.ue === true
+}
+function ueAgentFor(role, args) {
+  if (!isUeRepo(args)) return null
+  return UE_FALLBACK_PLUGIN ? UE_FALLBACK_AGENT : null
+}
+async function reviewed(parsedArgs, flavor, roles) {
+  const ueReview = ueAgentFor('reviewer', { ...parsedArgs, flavor }) === 'game-dev:staff-game-dev'
+  const missingReviews = []
+  const review = await agent('review', { label: 'review' })
+  if (!review) missingReviews.push(...roles)
+  if (ueReview) {
+    const ue = await agent('review as a game developer', { agentType: 'game-dev:staff-game-dev' })
+    if (!ue) {
+      missingReviews.push('staff-game-dev')
+    }
+  }
+  return missingReviews
+}
+"""
+
+
+def test_the_installed_roadmap_text_names_no_ue_reviewer_outside_a_ue_repo(roadmap_text) -> None:
+    out = gate_roadmap_text(roadmap_text, ue_repo=False)
+    assert [g for g in ("staff-game-dev", "ueReview", "ueAgentFor", "isUeRepo", "UE_FALLBACK") if g in out] == []
+    assert "missingReviews.push(...roles)" in out and out.count("{") - out.count("}") == roadmap_text.count("{") - roadmap_text.count("}")
+
+
+def test_roadmap_text_loses_its_ue_leg_only_outside_a_ue_repo() -> None:
+    """trap: an installed plugin can be older than the leg (coordinator-content-repo 2acb54c7c5c), so its text proves nothing here."""
+    text = _ROADMAP
+    assert gate_roadmap_text(text, ue_repo=True) == text
+    out = gate_roadmap_text(text, ue_repo=False)
+    for gone in ("staff-game-dev", "ueReview", "ueAgentFor", "isUeRepo", "UE_FALLBACK"):
+        assert gone in text and gone not in out
+    assert "missingReviews.push(...roles)" in out and out.count("{") - out.count("}") == text.count("{") - text.count("}")
+    assert gate_roadmap_text("const x = 1\n", ue_repo=False) == "const x = 1\n"
 
 
 def test_ue_repo_without_the_plugin_drops_the_reviewer_and_flags_it() -> None:

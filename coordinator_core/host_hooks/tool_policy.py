@@ -18,7 +18,7 @@ _BRIEF_KEYS = ("message", "prompt", "Prompt", "task", "brief")
 
 
 def _engine_steer(payload: dict[str, Any], args: Any) -> list[str]:
-    """Advisory lines steering an EM's native spawn to the engine and a worker-tier model; none for a worker payload or a PM-directed spawn."""
+    """Advisory lines for an EM's native spawn: the engine route when the nudge door speaks, and a worker-tier model on every spawn that sets none. Empty for a worker payload or an unsteered host."""
     host = payload.get("host")
     if host not in _STEERED_HOSTS:
         return []
@@ -30,17 +30,16 @@ def _engine_steer(payload: dict[str, Any], args: Any) -> list[str]:
     door = nudge_em_agent_dispatch.evaluate(payload)
     hso = door.get("hookSpecificOutput") if isinstance(door, dict) else None
     text = hso.get("additionalContext") if isinstance(hso, dict) else None
-    if not isinstance(text, str) or not text:
-        return []
-    from coordinator_core.agent_pipe import model_tiers
+    lines = [text] if isinstance(text, str) and text else []
 
-    has_model = isinstance(args, dict) and bool(args.get("model"))
-    if not has_model:
+    if not (isinstance(args, dict) and args.get("model")):
+        from coordinator_core.agent_pipe import model_tiers
+
         try:
-            text += f" This spawn sets no model; pass model `{model_tiers.model_for_agent(host, 'coordinator:executor')}` (worker tier) so the child does not inherit the EM's."
+            lines.append(f"This spawn sets no model; pass model `{model_tiers.model_for_agent(host, 'coordinator:executor')}` (worker tier) so the child does not inherit the EM's.")
         except model_tiers.ModelSlotBlocked:
             pass
-    return [text]
+    return [" ".join(lines)] if lines else []
 
 
 def _merge(outputs: list[Any], warnings: list[str]) -> dict[str, Any]:

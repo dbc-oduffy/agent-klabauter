@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import _anchor_premise as ap
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import _own_run_premise
 from coordinator_core.ops.tests.test_readiness_own_run_withheld_premise import SIZING, _repo, _reply, _row
 
@@ -58,7 +59,7 @@ def test_a_premise_on_a_path_the_run_never_wrote_still_contradicts(tmp_path):
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True)
+    done = git_setup.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return done.stdout.strip()
 
 

@@ -215,3 +215,45 @@ def test_governor_loop_fires_retention_on_first_tick(monkeypatch):
     gov.run(args, emit=lambda _l: None, sample=lambda: False, procs_fn=lambda: [],
             sleep=lambda _s: None, max_ticks=3, group_em_live_fn=lambda: True, retention_fn=lambda: fired.append(1))
     assert fired == [1]
+
+
+@pytest.fixture
+def _kept_box(tmp_path, monkeypatch):
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path / "kept-home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+    repo = tmp_path / "kept-repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".coordinator-local").mkdir()
+    return repo
+
+
+def _kept_list(repo, body):
+    (repo / ".coordinator-local" / "kept-runs.json").write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(("body", "other_goes"), [("listed", True), ("[1", False)])
+def test_forced_run_keeps_a_listed_runs_transcript(_kept_box, tmp_path, body, other_goes):
+    import json
+
+    from coordinator_core.ops.discover_working_repos import encode_projects_dir_name
+
+    repo = _kept_box
+    listed, other = str(uuid.uuid4()), str(uuid.uuid4())
+    record = repo / "state" / "warp" / "ask-listed-aaaa"
+    record.mkdir(parents=True)
+    (record / "run.json").write_text(json.dumps({"session_id": listed}), encoding="utf-8")
+    _kept_list(repo, '{"runs": ["aaaa"]}' if body == "listed" else body)
+    home = tmp_path / "home"
+    folder = home / "projects" / encode_projects_dir_name(os.path.realpath(repo))
+    kept = _file(folder / f"{listed}.jsonl", 10, 49)
+    gone = _file(folder / f"{other}.jsonl", 10, 49)
+    out = retention_run.run_retention(
+        claude_home=home, temp_root=tmp_path / "t", live_session_ids=frozenset(), force=True, repo_root=repo,
+    )
+    assert out["ran"] is True and kept.stat().st_size == 10
+    assert gone.exists() is not other_goes

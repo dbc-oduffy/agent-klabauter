@@ -100,7 +100,7 @@ def test_a_worker_past_its_deadline_is_terminated_and_the_pool_serves_the_next_o
 
     def _build() -> ProcessPoolExecutor:
         return concurrent.futures.ProcessPoolExecutor(
-            max_workers=2,
+            max_workers=1,  # a pool with a free peer parks the overdue worker instead of killing it
             mp_context=multiprocessing.get_context("spawn"),
             initializer=server._worker_process_init,
             initargs=(str(stderr_dir),),
@@ -132,14 +132,15 @@ def test_a_worker_past_its_deadline_is_terminated_and_the_pool_serves_the_next_o
         key = error["data"]["dispatch_key"]
         assert error["data"]["reconcile"] == "warm.request_status"
 
-        pids = [int(p.read_text()) for p in claim_dir.iterdir() if p.name == key]
-        assert pids and _gone(pids[0])
+        status = store.status(key)
+        pid = status["worker_pid"]
+        assert pid and pid != os.getpid() and _gone(pid)
         status = store.status(key)
         assert status == {
             "state": dispatch_ack.STATE_UNKNOWABLE,
             "reason": dispatch_ack.OUTCOME_KILLED,
             "worker_alive": False,
-            "worker_pid": pids[0],
+            "worker_pid": pid,
         }
         assert (claim_dir / f"{key}.killed").exists()
         assert ctx._dispatch_pool is None

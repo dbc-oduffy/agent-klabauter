@@ -18,6 +18,7 @@ _SPAWN = "hooks.plugin_leg_guard_runaway_spawn"
 _FAMILY = "hooks.plugin_leg_guard_family_stage_prompt_preamble"
 _WRITE = "hooks.plugin_leg_preuse_write_dispatch"
 _CONFIG = "hooks.plugin_leg_pretooluse_config_abs_path_guard"
+_SYNTAX = "hooks.plugin_leg_guard_python_syntax_on_write"
 _ROUTE = "hooks.plugin_leg_postuse_sendmessage_unimatrix_route"
 _README = "hooks.plugin_leg_postuse_split_readme_autosync"
 
@@ -26,7 +27,11 @@ def _stub_ops(monkeypatch, table):
     """Route `get_op_handler` to in-test handlers keyed by op name; an op not named answers nothing."""
     from coordinator_core import ipc
 
-    monkeypatch.setattr(ipc, "get_op_handler", lambda name, msg=None: table.get(name, lambda e: {}))
+    def handler_for(name, msg=None):
+        stub = table.get(name, lambda e: {})
+        return lambda event, repo_root=None: stub(event)
+
+    monkeypatch.setattr(ipc, "get_op_handler", handler_for)
 
 
 def test_dispatch_event_unmatched_event_answers_no_advisory():
@@ -188,8 +193,11 @@ def test_post_shell_and_read_rows():
             "hooks.postuse_subagent_compaction_warning",
             "hooks.postuse_stop_family_dispatch",
             "hooks.taskstop_launch_recorder",
+            "agent_pipe.mailbox_advisory",
         )
-    assert ed.ops_for("PostToolUse", "Read") == ("hooks.postuse_subagent_compaction_warning",)
+    assert ed.ops_for("PostToolUse", "Read") == (
+        "hooks.postuse_subagent_compaction_warning", "agent_pipe.mailbox_advisory",
+    )
 
 
 def test_no_op_is_listed_twice_for_one_frame():
@@ -208,7 +216,6 @@ def test_stop_composed_and_script_only_legs_have_no_row():
     assert not [op for op in stop if op.startswith("hooks.plugin_leg_")]
     rowed = {op for row in ed.EVENT_TABLE for op in row.ops}
     assert not rowed & {
-        "hooks.guard_manufactured_blocker",
         "hooks.claude_external_registry",
         "hooks.sessionstart_async_dispatch",
         "hooks.session_start_codex_windowsapps_heal",
@@ -220,7 +227,12 @@ def test_table_shape_and_ops_are_registered():
     for row in ed.EVENT_TABLE:
         assert row.event in _REGISTERED_EVENTS
         re.compile(row.matcher)
-        assert row.ops and all(op in OP_MODULE_MAP for op in row.ops)
+        if row.ops == ("agent_pipe.mailbox_advisory",):
+            assert row.event == "PostToolUse" and row.advisory and not row.matcher
+            assert ed._EVENT_LEGS[(row.event, row.ops[0])] is ed._mailbox
+            assert row.ops[0] not in OP_MODULE_MAP
+        else:
+            assert row.ops and all(op in OP_MODULE_MAP for op in row.ops)
         assert row.leg_class in {ed.BLOCKING, ed.RECONSTRUCTABLE}
         # An advisory row can never deny, so it cannot carry a blocking leg.
         assert not (row.advisory and row.leg_class == ed.BLOCKING)
@@ -238,6 +250,7 @@ def test_every_per_family_aggregator_is_seeded():
 def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
     assert ed.ops_for("PreToolUse", "Bash") == (
         "hooks.preuse_bash_dispatch",
+        "hooks.guard_engine_corpus_only",
         "hooks.guard_git_merge_dirty_tree",
         "hooks.guard_editor_python_direct",
         "hooks.em_presubmit_advisory",
@@ -248,6 +261,7 @@ def test_matcher_resolution_is_a_full_match_and_empty_matches_all():
     )
     assert ed.ops_for("PreToolUse", "PowerShell") == (
         "hooks.preuse_bash_dispatch",
+        "hooks.guard_engine_corpus_only",
         "hooks.guard_git_merge_dirty_tree",
         "hooks.em_presubmit_advisory",
         "hooks.preuse_python_thread_caps",
@@ -267,7 +281,7 @@ def test_write_tools_count_the_probe_before_the_write_guards_run():
             "hooks.em_presubmit_advisory",
             "hooks.preuse_write_dispatch",
             _WRITE,
-            *(() if tool == "NotebookEdit" else (_CONFIG,)),
+            *(() if tool == "NotebookEdit" else (_CONFIG, _SYNTAX)),
         )
 
 
@@ -278,6 +292,7 @@ def test_post_agent_runs_ordered_legs_once():
         "hooks.runtime_tripwire_em_check",
         "hooks.postuse_advisory_dispatch",
         "hooks.watchdog_undischarged_next_move",
+        "agent_pipe.mailbox_advisory",
     )
 
 
@@ -368,6 +383,7 @@ def test_new_rows_resolve_in_manifest_order():
         "hooks.postuse_stop_family_dispatch",
         "hooks.postuse_declaration_gate",
         "hooks.postuse_advisory_dispatch",
+        "agent_pipe.mailbox_advisory",
         _README,
     )
     for tool in ("Bash", "PowerShell"):
@@ -479,6 +495,7 @@ def test_exit_plan_mode_writes_the_plan_and_readme_row(tmp_path):
     assert plan.name in (repo / "docs" / "README.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.deliberate_wall_clock(reason="the write is slower than the deadline; the call must not wait for it")
 def test_slow_persist_past_the_deadline_still_writes_the_plan_in_a_live_process(tmp_path, monkeypatch):
     from coordinator_core.hooks import _preuse_phases as pp
     from coordinator_core.hooks import plan_persistence_check as ppc
@@ -562,9 +579,9 @@ def test_each_script_leg_is_named_on_each_registered_tool():
     registered = {
         ("PreToolUse", "Bash"): [_SPAWN, _FAMILY],
         ("PreToolUse", "PowerShell"): [_SPAWN, _FAMILY],
-        ("PreToolUse", "Write"): [_WRITE, _CONFIG],
-        ("PreToolUse", "Edit"): [_WRITE, _CONFIG],
-        ("PreToolUse", "MultiEdit"): [_WRITE, _CONFIG],
+        ("PreToolUse", "Write"): [_WRITE, _CONFIG, _SYNTAX],
+        ("PreToolUse", "Edit"): [_WRITE, _CONFIG, _SYNTAX],
+        ("PreToolUse", "MultiEdit"): [_WRITE, _CONFIG, _SYNTAX],
         ("PreToolUse", "NotebookEdit"): [_WRITE],
         ("PostToolUse", "Write"): [_README],
         ("PostToolUse", "Edit"): [_README],

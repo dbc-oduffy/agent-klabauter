@@ -77,11 +77,16 @@ def stubs(monkeypatch: pytest.MonkeyPatch):
         envelopes.append(env)
         return env
 
-    monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
+    for name in ("COORDINATOR_SESSION_ID", "COORDINATOR_PARENT_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    for name in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.setenv(name, SESSION)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {"CLAUDECODE": "1"}))
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
     monkeypatch.setattr(hook, "_default_emit", mint)
+    monkeypatch.setattr(hook, "_EMIT_HAND_OFF", lambda root, params, run_id: True)
     monkeypatch.setattr(hook, "evaluate", spy)
     monkeypatch.setattr(fire_op, "_workflow_fire", lambda params, cwd: fired.append(params) or {"fire_id": "f1", "run_id": params.get("run_id")})
     return fired, minted, envelopes
@@ -111,6 +116,17 @@ def _submit_sizing(root: Path, **extra) -> dict:
         "executor": "headless", **extra,
     }
     return op._engine_ask_submit(params, root)
+
+
+def _record_mint(monkeypatch: pytest.MonkeyPatch, minted: list) -> None:
+    """A successor mint is recorded and answers `MINTED_ID`; the hand-off is already stubbed."""
+
+    def mint_only(params, root):
+        minted.append(params)
+        (Path(root) / RECORD_DIR_ROOT / MINTED_ID).mkdir(parents=True, exist_ok=True)
+        return {"ok": True, "run_id": MINTED_ID}
+
+    monkeypatch.setattr(hook, "_mint_run", mint_only)
 
 
 def _record_dirs(root: Path) -> set[str]:
@@ -156,6 +172,7 @@ def test_engine_swap_after_revise_mints_a_successor_and_names_the_halted_run(roo
     marker[halted_run.HALT_ENGINE_FIELD] = "c" * 40
     (rd / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
     monkeypatch.setattr(hrr, "engine_sha", lambda: "d" * 40)
+    _record_mint(monkeypatch, minted)
     _revise(root, order_rows=["C2"])
     reply = _submit_sizing(root)
     assert "refused" not in reply, reply
@@ -165,8 +182,9 @@ def test_engine_swap_after_revise_mints_a_successor_and_names_the_halted_run(roo
     assert predecessor_run(hso) == HALTED_ID
 
 
-def test_fresh_sizing_refire_mints_a_successor_and_names_the_halted_run(root: Path, stubs) -> None:
+def test_fresh_sizing_refire_mints_a_successor_and_names_the_halted_run(root: Path, stubs, monkeypatch) -> None:
     _, minted, envelopes = stubs
+    _record_mint(monkeypatch, minted)
     _revise(root, order_rows=["C2"])
     reply = _submit_sizing(root, fresh=True)
     assert "refused" not in reply, reply

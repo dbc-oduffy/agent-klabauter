@@ -83,7 +83,7 @@ def test_the_real_drain_never_launches_a_held_predecessor_or_successor(settings_
 
     assert fx.fire.calls == fires
     _, after = replay.entry(fx)
-    assert unlanded_ask.HELD in str(after.get("recovery_retired"))
+    assert not after.get("recovery_retired"), "a held run waits: a retired entry would never start after the hold is lifted"
 
 
 def test_a_hold_set_between_the_two_drain_gates_stops_the_launch_at_the_second(settings_home, tmp_path, monkeypatch) -> None:

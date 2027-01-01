@@ -10,7 +10,7 @@ def _review(**crit):
         "status": "met",
         "authored_by": cg.JUDGE_AGENT,
         "observation": "wired end to end",
-        "falsifier": {"output": "3 passed"},
+        "falsifier": {"output": "3 passed", "engine_run": {"status": "pass"}},
         "withheld_clauses": [],
     }
     criterion.update(crit)
@@ -19,6 +19,14 @@ def _review(**crit):
 
 def test_backed_run_has_no_blockers():
     assert cg.completion_blockers(inline_review=_review(), halt_marker=None) == []
+
+
+def test_engine_run_summary_shows_pending_commit_and_elapsed_when_present():
+    from coordinator_core.ops.dispatch_emit.completion_gate import engine_run_summary
+
+    extra = {"pending": True, "commit": "c", "elapsed_secs": 21.0}
+    assert extra.items() <= engine_run_summary({"status": "pass", **extra}).items()
+    assert not set(extra) & set(engine_run_summary({"status": "pass"}))
 
 
 def test_constants():
@@ -48,9 +56,18 @@ def test_not_judge_authored():
 
 
 def test_no_falsifier_output():
-    for fals in ({"output": "  "}, {}, None):
+    ran = {"status": "pass"}
+    for fals in ({"output": "  ", "engine_run": ran}, {"engine_run": ran}):
         out = cg.completion_blockers(inline_review=_review(falsifier=fals), halt_marker=None)
         assert out == ["no captured falsifier output"]
+    out = cg.completion_blockers(inline_review=_review(falsifier=None), halt_marker=None)
+    assert out == ["no captured falsifier output", "falsifier not run by the engine"]
+
+
+def test_a_falsifier_the_engine_never_ran_blocks():
+    for fals in ({"output": "3 passed"}, {"output": "3 passed", "engine_run": {}}, {"output": "3 passed", "engine_run": "pass"}):
+        out = cg.completion_blockers(inline_review=_review(falsifier=fals), halt_marker=None)
+        assert out == ["falsifier not run by the engine"]
 
 
 def test_not_backed_blank_observation_or_tests():
@@ -133,5 +150,6 @@ def test_missing_review_reports_every_review_blocker():
         "criterion not met",
         "verdict not judge-authored",
         "no captured falsifier output",
+        "falsifier not run by the engine",
         "not backed",
     ]

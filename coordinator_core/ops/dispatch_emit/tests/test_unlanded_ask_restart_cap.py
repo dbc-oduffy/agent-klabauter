@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.ask_spool import record as spool
-from coordinator_core.ops.dispatch_emit import halt_pauses, unlanded_ask
+from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.ops.dispatch_emit import halt_pauses, halt_resume_record, unlanded_ask
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = pytest.mark.complete
@@ -140,3 +142,25 @@ def test_the_first_sweep_stamps_the_restart_cut_off_once(repo, mail) -> None:
     unlanded_ask.reset()
     unlanded_ask.tick(repo, NOW + STEP)
     assert json.loads((repo / pause_resume.RETEST_SINCE_FILE).read_text(encoding="utf-8")) == {"since": NOW}
+
+
+def test_halts_that_differ_only_in_the_run_they_name_are_capped(repo, mail) -> None:
+    refires = [_round(repo, n, f"minted ask-20261225T00000{n}-ab{n}cde without dispatch", NOW + n * STEP) for n in (1, 2, 3)]
+    assert refires == [1, 1, 0]
+
+
+def test_a_run_that_halts_again_after_its_automatic_resume_is_not_resumed_twice_and_its_owner_is_told_once(repo, mail) -> None:
+    run = _halted_run(repo, 1, "died in chunk 3")
+    marker = repo / "state" / "warp" / run / "halted.json"
+    os.utime(marker, (NOW, NOW))
+    unlanded_ask.tick(repo, NOW + STEP)
+    assert _drain_spool(repo) == 1
+    assert not any("does not resume it a second time" in text for text in mail)
+    halt_resume_record.write_refire_record(marker.parent, "resume.workflow.mjs", "launcher", None, NOW + STEP + 60)
+    atomic_write_bytes(marker, marker.read_bytes())  # a halt replaces the file, which is what the sweep watches the directory for
+    os.utime(marker, (NOW + 2 * STEP, NOW + 2 * STEP))
+    os.utime(marker.parent, (NOW + 2 * STEP, NOW + 2 * STEP))
+    for n in (3, 4, 9):
+        unlanded_ask.tick(repo, NOW + n * STEP)
+        assert _drain_spool(repo) == 0
+    assert sum("does not resume it a second time" in text for text in mail) == 1

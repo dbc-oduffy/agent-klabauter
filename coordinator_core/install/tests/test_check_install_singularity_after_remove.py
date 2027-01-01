@@ -1,13 +1,11 @@
-"""After a full remove, the singularity check is clean and setup.py --check names no retired engine.
+"""After a full remove, the singularity check is clean.
 
 Builds the post-remove sandbox with coordinator/tests/uninstall/harness.py, runs the real
-full-remove orchestration, then drives check_install_singularity.main and scripts/setup.py --check.
+full-remove orchestration, then drives check_install_singularity.main.
 """
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -64,22 +62,3 @@ def test_singularity_exits_zero_with_no_tree_resolved_after_remove(
     captured = capsys.readouterr()
     assert rc == 0, captured.err
     assert "coordinator install singularity OK — no coordinator tree resolved" in captured.out
-
-
-def test_setup_check_names_no_retired_engine_or_clone_instruction_after_remove(removed_home: Path) -> None:
-    env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV}
-    proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "setup.py"), "--check", "--skip-fleet-test-env"],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    combined = (proc.stdout + proc.stderr).lower()
-    assert "claude-klabauter" not in combined and "claude_klabauter" not in combined
-    assert "agent-klabauter" not in combined
-    assert "git clone" not in combined
-    assert "no engine install" in combined
-    assert proc.returncode != 0

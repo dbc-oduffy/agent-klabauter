@@ -36,6 +36,7 @@ from coordinator_core.win_portability import (
     no_console_passthrough_kwargs,
 )
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -43,10 +44,10 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def _make_repo(tmp_path, name: str = "repo"):
     repo = tmp_path / name
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "test@test.local"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True, **no_console_passthrough_kwargs())
     return repo
 
 
@@ -66,8 +67,8 @@ def test_classify_main_pass_spawns_exactly_two_git_calls_for_several_dirty_paths
     repo = _make_repo(tmp_path)
     (repo / "a.txt").write_text("v1\n", encoding="utf-8")
     (repo / "b.txt").write_text("v1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "seed"], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
     (repo / "a.txt").write_text("v2\n", encoding="utf-8")
     (repo / "b.txt").write_text("v1\n", encoding="utf-8")

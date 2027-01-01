@@ -8,8 +8,7 @@ Purpose: the discoverable install entry an agent finds when it greps
 returned five diagnostics and ``coordinator-uninstall`` — the destructive
 inverse of what was asked for, under a name that reads correct. See the
 module docstring in coordinator_core.install.coordinator_install_entry for
-the full why, what it dispatches, and why it reads the manifest instead of
-naming a path.
+what it hands over to.
 
 This file is a thin trampoline: resolve the engine root, import, forward argv,
 forward exit code — matching coordinator-uninstall.py's shape, its closest
@@ -19,12 +18,6 @@ Fail-loud-on-ambiguity: if the engine root cannot be resolved or the agent-klaba
 module is not importable, exit 1 rather than 0 — a silent no-op here would
 leave an operator believing the chain was installed when nothing ran, which
 is the same wrong-answer failure the entry exists to prevent.
-
-NEGATIVE SPEC: exit 96 from the dispatched installer is a DESIGNED REFUSAL
-(an interpreter this installer will not override, e.g. PEP 668
-externally-managed), not a failure. It is forwarded verbatim like any other
-code. Never remap it onto 1, and never wrap it in text implying breakage —
-text that reads as a break trains operators to route around the guard.
 
 Entry placement: no edit to coordinator/lib/bin-templates-manifest.py is
 needed or wanted. That manifest classifies DoE-owned templates/bin/

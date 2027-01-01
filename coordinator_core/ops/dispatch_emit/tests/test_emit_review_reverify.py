@@ -6,6 +6,7 @@ test drives), so a drift in either surface fails here with a named reason.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 _FIXTURES = Path(__file__).resolve().parents[3] / "benchmarks" / "fixtures"
@@ -30,7 +31,8 @@ def test_reverify_phase_names_runner_and_engine_op():
     body = text[text.index("phase('Review re-verify')") : text.index("phase('Verify')")]
     assert "coordinator:test-runner" in body
     assert "review.reverify" in body
-    assert "_reviewReverify" in body
+    # The script is the delivered one, whose names are shortened: the leg's reply is kept, not dropped.
+    assert re.search(r"(?<![\w$])_\w+ = (?:_\w+ \? null : )?await _\w+\(\);", body)
 
 
 def test_emit_turns_reverify_on():

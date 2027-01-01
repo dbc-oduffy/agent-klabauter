@@ -158,7 +158,7 @@ def _sample_dep(**overrides):
         "id": "project-rag",
         "severity": "hard",
         "sibling_dir_name": "project-rag",
-        "upstream_url": "git@example.com:org/example-retrieval-repo.git",
+        "upstream_url": "git@example.com:org/project-rag.git",
         "functional_probe": {
             "kind": "path_exists",
             "path": "some/path",
@@ -179,7 +179,7 @@ def test_manifest_read_ndjson_accepts_all_known_versions(tmp_path, version):
         "id": "project-rag",
         "severity": "hard",
         "sibling_dir_name": "project-rag",
-        "upstream_url": "git@example.com:org/example-retrieval-repo.git",
+        "upstream_url": "git@example.com:org/project-rag.git",
         "functional_probe_kind": "path_exists",
         "functional_probe_args": {"path": "some/path"},
     }

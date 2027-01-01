@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ipc as _ipc
+from coordinator_core.testing import git_setup
 import coordinator_core.ops.draft_plan_aging as _draft_plan_aging
 from coordinator_core.ipc import get_op_handler
 from coordinator_core.lifecycle_constants import PLAN_ORPHAN_TERMINAL_STATUS
@@ -44,7 +45,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _run_git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=repo,
         check=True,

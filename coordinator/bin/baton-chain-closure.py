@@ -89,6 +89,8 @@ from typing import NamedTuple, Optional
 _TERMINAL_DEPLOYMENT = {"shipped", "continued", "closed"}
 _RESOLVED_DISPOSITIONS = {"coded", "wont_do", "backlogged", "spun_off", "delivered_elsewhere"}
 _COMMENT_PREFIX = re.compile(r"\A\s*<!--.*?-->", re.DOTALL)
+#: trap: a quoted value may hold `---` (a halt reason quoting pytest output); only a line of its own closes.
+_FENCE_CLOSE = re.compile(r"^---[ \t]*\r?$", re.MULTILINE)
 _SPINE_FENCE = re.compile(r"```ya?ml\s+plan-tasks\s*\n(.*?)\n```", re.DOTALL)
 
 
@@ -136,10 +138,10 @@ def _fence_parts(text: str):
     text = _COMMENT_PREFIX.sub("", text, count=1).lstrip()
     if not text.startswith("---"):
         return None
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    close = _FENCE_CLOSE.search(text, 3)
+    if close is None:
         return None
-    return parts[1], parts[2]
+    return text[3:close.start()], text[close.end():]
 
 
 def _split_frontmatter(text: str):

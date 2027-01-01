@@ -645,7 +645,7 @@ def _load_plugin_gating_contract() -> dict:
     Deliberately does NOT cover every key in `enabledPlugins` -- only the
     ones the contract names. `project-rag@project-rag` (currently `true`)
     is a known open PM question (state/improvement-queue/2026-08-14-
-    example-retrieval-repo-s-11-3kb-agent-skill-payload-9795e0c6bfd3.yaml) and is
+    project-rag-s-11-3kb-agent-skill-payload-9795e0c6bfd3.yaml) and is
     deliberately absent from the contract: asserting a value the PM has not
     ruled on would make this detector wrong the moment they rule.
     `clangd-lsp`, `context7`, `pyright-lsp`, `typescript-lsp` are unrelated
@@ -903,8 +903,8 @@ class HookDeliveryReport:
 
 
 def _is_cloud_only_probe(command: str) -> bool:
-    """True for the settings-only `cloud_path_probe.py` entry that
-    `scripts/cloud_setup.py` declares by design; it has no plugin-side twin."""
+    """True for the settings-only `cloud_path_probe.py` entry that a Python
+    cloud setup declared by design; it has no plugin-side twin."""
     token = _extract_script_token(command)
     return token is not None and token.replace("\\", "/").endswith("/cloud_path_probe.py")
 

@@ -58,6 +58,9 @@ Usage:
     --no-close   sweep only; skip the close pass. For a caller that has just
                  closed records itself.
     --dry-run    plan and report, mutate nothing.
+
+A gate that a note or hold keeps shut is printed as `gate held:`. Old scratch and
+emitted scripts are deleted only where the machine setting `native.tidy` is `yes`.
 """
 
 from __future__ import annotations
@@ -105,6 +108,11 @@ def _stamp_archive_sweeps_liveness(repo_root: str) -> None:
         stamp_liveness(repo_root, ARCHIVE_SWEEPS)
     except Exception:  # noqa: BLE001 -- never raise out of a best-effort liveness stamp
         pass
+
+
+def _report_held_gates(held: "list | None") -> None:
+    for gate in held or []:
+        print(f"gate held: {gate['id']} (by {', '.join(gate['held_by'])})")
 
 
 def _report_heal_inbox(result: dict) -> None:
@@ -251,6 +259,7 @@ def main(argv: "list[str] | None" = None) -> int:
             print(f"would release {len(releases)} gated handoff(s)")
             for rel in releases:
                 print(f"  {rel}")
+            _report_held_gates(plan.get("gates_held"))
             print(
                 f"{len(plan['dead_blockers'])} gated handoff(s) can never clear; "
                 f"{len(plan['unresolvable_blockers'])} name a blocker that resolves "
@@ -273,6 +282,9 @@ def main(argv: "list[str] | None" = None) -> int:
     failed = result.get("failed") or []
     conflicts = result.get("conflicts") or []
     print(f"closed {closed}, archived {len(archived)}")
+    _report_held_gates(result.get("gates_held"))
+    for why in result.get("not_swept") or []:
+        print(f"old files were left: {why}")
     redrive = result.get("cascade_redrive") or {}
     parked = result.get("landed_parked") or []
     from coordinator_core.ops.cascade_backstop_sweep import DEFAULT_LANDED_DAYS

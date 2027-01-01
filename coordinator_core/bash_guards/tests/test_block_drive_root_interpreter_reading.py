@@ -16,10 +16,10 @@ def _enveloped(check):
     return lambda *args, **kwargs: envelope_of(check(*args, **kwargs))
 
 INCIDENT = (
-    "cd /f/dev/research/example-retrieval-repo/scip-clang && python3 - <<'EOF'\n"
+    "cd /f/dev/research/project-rag/scip-clang && python3 - <<'EOF'\n"
     "import os\n"
-    "os.makedirs('/e/example-retrieval-repo/scratch/warp/x')\n"
-    "open('/e/example-retrieval-repo/scratch/warp/x/repomap.md','w')\n"
+    "os.makedirs('/e/project-rag/scratch/warp/x')\n"
+    "open('/e/project-rag/scratch/warp/x/repomap.md','w')\n"
     "EOF"
 )
 
@@ -27,7 +27,7 @@ INCIDENT = (
 @pytest.fixture
 def fake_fs(monkeypatch):
     """Windows host with an in-memory set of existing drive-root entries."""
-    existing = {"e:\\", "f:\\", "e:\\example-retrieval-repo", "e:\\agent-klabauter", "f:\\dev"}  # abs-path-ok: in-memory fake drive table
+    existing = {"e:\\", "f:\\", "e:\\project-rag", "e:\\agent-klabauter", "f:\\dev"}  # abs-path-ok: in-memory fake drive table
     real = os.path.lexists
 
     def fake_lexists(p):
@@ -67,7 +67,7 @@ def test_incident_denied_when_cd_is_the_only_drive_change(fake_fs):
 
 
 def test_same_command_from_target_drive_is_allowed(fake_fs):
-    cmd = INCIDENT.replace("cd /f/dev/research/example-retrieval-repo/scip-clang", "cd /e/agent-klabauter")
+    cmd = INCIDENT.replace("cd /f/dev/research/project-rag/scip-clang", "cd /e/agent-klabauter")
     assert _enveloped(guard.check)(_payload(cmd, "E:\\agent-klabauter")) is None
 
 
@@ -112,5 +112,5 @@ def test_quoted_msys_path_with_space_naming_a_new_folder_still_denied(fake_fs):
 
 
 def test_bash_only_mkdir_uses_msys_reading(fake_fs):
-    assert _enveloped(guard.check)(_payload("mkdir -p /e/example-retrieval-repo/x", "F:\\dev")) is None
+    assert _enveloped(guard.check)(_payload("mkdir -p /e/project-rag/x", "F:\\dev")) is None
     assert _enveloped(guard.check)(_payload("mkdir -p /e/brand-new/x", "F:\\dev")) is not None

@@ -192,7 +192,7 @@
         "model": {
           "type": "string",
           "minLength": 1,
-          "description": "A tier name (haiku, sonnet, opus, fable, mythos) or an explicit family-resolvable model id (e.g. zai-glm-5-3, mistral-large-4-0); the launcher resolves ids per family (PM ruling 2026-12-02: every mistral slot routes to the current zai-glm). Absent: the agent definition's pinned model (repo-scout is pinned haiku and never takes an override)."
+          "description": "A tier name (haiku, sonnet, opus, fable, mythos) or an explicit family-resolvable model id (e.g. zai-glm-5-3, mistral-large-4-0); the launcher resolves ids per family (for mistral the v5 models, DR-663). Absent: the agent definition's pinned model (repo-scout is pinned haiku and never takes an override)."
         },
         "effort": {
           "x-status": "proposed",

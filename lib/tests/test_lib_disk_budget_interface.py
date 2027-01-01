@@ -232,24 +232,26 @@ class _FakePopen:
         self.pid = 4242
 
 
-def test_spawn_detached_posix_starts_new_session(monkeypatch):
+@pytest.mark.parametrize("nice", ["/usr/bin/nice", None])
+def test_spawn_detached_posix_starts_new_session_at_low_priority(monkeypatch, nice):
     _FakePopen.calls = []
+    monkeypatch.setattr(disk_budget.shutil, "which", lambda name: nice if name == "nice" else None)
     monkeypatch.setattr(disk_budget.subprocess, "Popen", _FakePopen)
     monkeypatch.setattr(disk_budget.sys, "platform", "linux")
     assert disk_budget.spawn_detached(["x", "--apply"]) == 4242
     argv, kw = _FakePopen.calls[0]
-    assert argv == ["x", "--apply"]
+    assert argv == ([nice, "-n", "10"] if nice else []) + ["x", "--apply"]
     assert kw["start_new_session"] is True and "creationflags" not in kw
     assert kw["stdin"] == kw["stdout"] == kw["stderr"] == subprocess.DEVNULL
 
 
-def test_spawn_detached_windows_uses_detached_windowless_flags(monkeypatch):
+def test_spawn_detached_windows_uses_detached_windowless_low_priority_flags(monkeypatch):
     _FakePopen.calls = []
     monkeypatch.setattr(disk_budget.subprocess, "Popen", _FakePopen)
     monkeypatch.setattr(disk_budget.sys, "platform", "win32")
     disk_budget.spawn_detached(["x"])
     _, kw = _FakePopen.calls[0]
-    assert kw["creationflags"] == 0x00000200 | 0x08000000
+    assert kw["creationflags"] == 0x00000200 | 0x08000000 | 0x00004000
     assert "start_new_session" not in kw
 
 

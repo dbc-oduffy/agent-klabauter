@@ -6,7 +6,7 @@ settings home (``~/.agent-coordinator-settings``) is populated *emergently*
 registry each land via their own install step, with
 no single verified statement that the settings home is complete. This module
 is that statement: it enumerates what a correct settings home contains and
-checks presence, not intent, so ``scripts/setup.py``'s report line and the
+checks presence, not intent, so the installer's report line and the
 ``agent-klabauter.settings_home.complete`` doctor probe (bin/agent-klabauter-doctor-probe.py)
 share one oracle instead of two that can drift apart.
 
@@ -39,7 +39,7 @@ Input, not invention -- state precedence explicitly. Coordinator-content-repo
 DoE's declaration is authoritative for those six members' PURPOSE; this
 module only checks their PRESENCE. It is additive-only -- it appends the one
 member agent-klabauter itself is responsible for installing
-(``.percolate-identity``, `scripts/setup.py :: install_percolate_identity`)
+(``.percolate-identity``)
 and never redefines what DoE already named. If DoE's declaration and this
 list ever disagree about a shared path, DoE's wins -- this module asserts no
 competing definition of its own.
@@ -75,6 +75,7 @@ from coordinator_core.install.door_install import (
     is_door_installed,
     is_native_image,
     launcher_is_installable,
+    renamed_script,
     name_gets_door_image,
 )
 from coordinator_core.warm.door import build as door_build
@@ -140,9 +141,8 @@ _FIXED_MEMBERS: tuple[tuple[str, str, str, str, bool], ...] = (
     ),
     (
         # NOT REQUIRED: the package is RETIRED and nothing in the install chain
-        # creates it. `scripts/setup.py`'s own module docstring states there is
-        # no `coordinator_whoami` provisioning step and that its absence is
-        # "deliberately absent, not lost". Requiring it made every clean install
+        # creates it: there is no `coordinator_whoami` provisioning step and its
+        # absence is deliberate. Requiring it made every clean install
         # end on a FAIL for a directory we removed on purpose, printed directly
         # above "setup: complete" — a mixed signal that left a first-time
         # installer unable to tell whether the install had worked
@@ -157,7 +157,7 @@ _FIXED_MEMBERS: tuple[tuple[str, str, str, str, bool], ...] = (
         "coordinator-whoami",
         "dir",
         "DoE machine-local-registry.md §4e settings-home inventory "
-        "(retired agent-klabauter-side; see scripts/setup.py module docstring)",
+        "(retired agent-klabauter-side)",
         False,
     ),
     (
@@ -179,7 +179,7 @@ _FIXED_MEMBERS: tuple[tuple[str, str, str, str, bool], ...] = (
         ".percolate-identity (publish-audit settings; only needed to publish, a consumer box skips it)",
         ".percolate-identity",
         "file",
-        "agent-klabauter scripts/setup.py :: install_percolate_identity (additive, not a DoE member)",
+        "agent-klabauter publish settings (additive, not a DoE member)",
         True,
     ),
 )
@@ -213,11 +213,9 @@ class SettingsHomeReport:
     forwarder_door_owned: list[str] = field(default_factory=list)
     forwarder_byte_copied: list[str] = field(default_factory=list)
     forwarder_derivation_error: str | None = None
-    #: Names `expected_forwarders` derived but `launcher_is_installable`
-    #: (checked against the resolved engine root) says the installer
-    #: correctly never installs -- the publish chain and PM-ruled
-    #: publish-excluded/renamed set (door_install.launcher_is_installable
-    #: docstring, PM ruling 2026-08-29). Excluded from `forwarder_expected`
+    #: Names `expected_forwarders` derived but the installer correctly never
+    #: installs against the resolved engine root -- publish-excluded names,
+    #: and on Windows publish-renamed ones. Excluded from `forwarder_expected`
     #: and never counted `forwarder_missing`; kept here so a genuinely
     #: missing name is never silently folded into this bucket by mistake.
     forwarder_excluded: list[str] = field(default_factory=list)
@@ -617,10 +615,9 @@ def check_settings_home(
         return report
 
     # A name `_derive_agent_helper_target_map` reports is not necessarily a
-    # name the installer ever gives a launcher -- `launcher_is_installable`
-    # is `_write_native_door_forwarder`'s own second refusal predicate (the
-    # publish chain and the publish-excluded/renamed set, PM-ruled
-    # 2026-08-29). Filtering the EXPECTED set by the writer's own predicate,
+    # name the installer ever gives a launcher -- `renamed_script` and
+    # `launcher_is_installable` are `_write_native_door_forwarder`'s own
+    # predicates. Filtering the EXPECTED set by the writer's own predicates,
     # not a hand-list, keeps this in lockstep with the writer the same way
     # `_names_the_installer_gives_an_image` already does for the currency
     # audit below -- see that function's docstring for why a hand-kept list
@@ -630,14 +627,26 @@ def check_settings_home(
     # root means the question is unanswerable here, not that nothing
     # qualifies.
     if resolved_engine_root.root is not None:
+        windows = os.name == "nt" if is_windows is None else is_windows
+        renamed = {
+            name: published
+            for name in expected
+            if (published := renamed_script(resolved_engine_root.root, name))
+        }
         excluded = sorted(
             name
             for name in expected
-            if not launcher_is_installable(resolved_engine_root.root, name)
+            if (
+                windows
+                if name in renamed
+                else not launcher_is_installable(resolved_engine_root.root, name)
+            )
         )
         if excluded:
             report.forwarder_excluded = excluded
-            expected = {n: t for n, t in expected.items() if n not in excluded}
+        expected = {
+            n: renamed.get(n, t) for n, t in expected.items() if n not in excluded
+        }
 
     report.forwarder_expected = len(expected)
     bin_dir = settings_home_path / "bin"
@@ -719,7 +728,7 @@ def check_settings_home(
 
 
 def format_report_lines(report: SettingsHomeReport) -> list[str]:
-    """Human-readable PASS/FAIL lines for the `scripts/setup.py` report step.
+    """Human-readable PASS/FAIL lines for the settings-home report step.
 
     An absent OPTIONAL member renders SKIP, not FAIL -- it is enumerated
     because DoE named the namespace, not demanded because agent-klabauter installs it.
@@ -730,7 +739,7 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
             if m.present:
                 lines.append(
                     f"  RESIDUE [settings-home] {m.label} -> {m.path}: retired directory "
-                    "still present; re-run `python3 scripts/setup.py` to remove it"
+                    "still present; run `agent-klabauter install` to remove it"
                 )
             else:
                 lines.append(f"  PASS [settings-home] {m.label} -> absent")
@@ -775,10 +784,10 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
         stale_byte_copies = [n for n in report.forwarder_unverified if n in BYTE_COPIED_BIN_SOURCES]
         if stale_byte_copies:
             lines.append(
-                f"    remediation ({', '.join(stale_byte_copies)}): re-run "
-                "`python3 scripts/setup.py` -- the claude-author step (Step 3.5b) rewrites "
+                f"    remediation ({', '.join(stale_byte_copies)}): run "
+                "`agent-klabauter install` to rewrite "
                 + ", ".join(f"<settings-home>/bin/{n}" for n in stale_byte_copies)
-                + " to the registered engine's wrapper source "
+                + " "
                 "(`install-claude-author-wrapper` writes ~/.local/bin/claude-author, not that file)"
             )
 
@@ -805,8 +814,7 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
             f"of {report.forwarder_expected} -- {preview}{more}"
         )
         lines.append(
-            "    remediation: run `python scripts/setup.py` from a box with a "
-            "registered published engine root"
+            "    remediation: run `agent-klabauter install`"
         )
     return lines
 
@@ -925,3 +933,11 @@ def ensure_settings_home_on_fresh_box(base: Optional[Path] = None) -> Optional[P
         return None
     target.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def journal_fresh_box(created: Optional[Path]) -> None:
+    """Journal `ensure_settings_home_on_fresh_box`'s result for the install receipt."""
+    from coordinator_core.install import resolution_journal
+
+    entries = [] if created is None else [WriteSurfaceEntry(kind="file-path", path=str(created))]
+    resolution_journal.record_resolution(WRITE_SURFACE.writer_id, 0, entries)

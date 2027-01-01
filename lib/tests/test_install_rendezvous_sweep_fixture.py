@@ -128,12 +128,12 @@ def fixtures(sandbox):
     legacy = sandbox["legacy_handoffs"]
 
     _write(
-        new / "install-example-retrieval-repo.md",
-        "---\nkind: spinoff\nrepo: example-retrieval-repo\ninstall_chain_order: 2\n---\n",
+        new / "install-project-rag.md",
+        "---\nkind: spinoff\nrepo: project-rag\ninstall_chain_order: 2\n---\n",
     )
     _write(
-        new / "orient-example-retrieval-repo.md",
-        '---\nkind: spinoff\ntitle: "Orient example-retrieval-repo"\n---\n',
+        new / "orient-project-rag.md",
+        '---\nkind: spinoff\ntitle: "Orient project-rag"\n---\n',
     )
     _write(
         legacy / "install-cockpit.md",
@@ -202,12 +202,12 @@ def blocks(template_text):
 
 def test_t1_install_leg_baton_at_settings_home_discovered(fixtures, blocks):
     out = _run_block(blocks["install_leg"], fixtures)
-    assert "install-example-retrieval-repo.md" in out, out
+    assert "install-project-rag.md" in out, out
 
 
 def test_t2_orient_leg_baton_at_settings_home_discovered(fixtures, blocks):
     out = _run_block(blocks["orient_leg"], fixtures)
-    assert "orient-example-retrieval-repo.md" in out, out
+    assert "orient-project-rag.md" in out, out
 
 
 def test_t3_legacy_only_baton_discovered_via_fallback(fixtures, blocks):

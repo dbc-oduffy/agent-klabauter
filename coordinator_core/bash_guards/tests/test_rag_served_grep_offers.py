@@ -1,10 +1,10 @@
-"""On a example-retrieval-repo-served repo the grep-steering guards offer example-retrieval-repo, never a grep rewrite."""
+"""On a project-rag-served repo the grep-steering guards offer project-rag, never a grep rewrite."""
 
 import pytest
 
 from coordinator_core.bash_guards import _rag_serving
 from coordinator_core.bash_guards._dc_rewrites import check_grep_via_bash_rewrite
-from coordinator_core.bash_guards._rewrite_support import _EXAMPLE_RETRIEVAL_REPO_HINT
+from coordinator_core.bash_guards._rewrite_support import _PROJECT_RAG_HINT
 from coordinator_core.bash_guards.rewrite_repo_root_search import check as repo_root_check
 from pathlib import Path
 
@@ -27,8 +27,8 @@ def _payload(cmd, cwd):
 def _assert_rag_advisory(out) -> None:
     assert out is not None and out.verdict_kind == "advisory"
     assert out.updated_input is None
-    assert _EXAMPLE_RETRIEVAL_REPO_HINT in out.em_text
-    assert out.members[0].template.startswith("project-rag project_semantic_search")
+    assert _PROJECT_RAG_HINT in out.em_text
+    assert out.members[0].template.startswith("project-rag semantic search")
 
 
 @pytest.mark.parametrize("cmd", ["grep -rn foo .", "rg foo", "grep -rn foo -- ."])

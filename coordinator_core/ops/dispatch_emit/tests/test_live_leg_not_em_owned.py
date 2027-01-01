@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from coordinator_core.ops.dispatch_emit.requirements_ledger import AfterPublishCommand, owed_rows
 from coordinator_core.ops.dispatch_emit.spine_read import EM_OWNED_REASONS, em_owned_rows, read_spine
 
-LIVE_BODY = "Restart the example-retrieval-repo serve on this tree. Then measure recall with `python bin/measure.py --live`."
+LIVE_BODY = "Restart the project-rag serve on this tree. Then measure recall with `python bin/measure.py --live`."
 PLAIN_BODY = "Perform the verification by hand and record it."
 
 

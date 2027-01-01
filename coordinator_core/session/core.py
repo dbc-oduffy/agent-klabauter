@@ -690,8 +690,8 @@ def _win_create_time_epoch(pid_int: int) -> Optional[int]:
             "fallback without it — collapsing this into 'dead' would "
             "risk wrongful claim takeover across every session on this "
             "host. Install it (`pip install psutil` / `pip install -e .` "
-            "from the coordinator_core project root) or re-run agent-klabauter's "
-            "setup (scripts/setup.py) to provision the engine venv."
+            "from the coordinator_core project root) or run `agent-klabauter install` "
+            "to provision the engine venv."
         )
     try:
         return int(_ps.Process(pid_int).create_time())

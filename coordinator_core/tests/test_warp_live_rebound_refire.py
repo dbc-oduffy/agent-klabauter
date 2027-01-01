@@ -167,7 +167,7 @@ def test_another_runs_notice_that_quotes_this_run_does_not_end_it():
 
 @pytest.mark.parametrize("age, live", [(-60, True), (5, False)], ids=["before-the-submit", "after-the-submit"])
 def test_a_finish_notice_after_the_mint_but_before_the_submit_is_the_earlier_attempts(repo, tmp_path, managed, age, live):
-    """example-retrieval-repo 437832: the halting attempt minted the next token 4 s before its own finish notice."""
+    """project-rag 437832: the halting attempt minted the next token 4 s before its own finish notice."""
     run_token.mint(repo, "r1", SCRIPT, session_id="s1", sizing_rel=SIZING)
     submitted = time.time() + 120
     transcript = tmp_path / "t.jsonl"

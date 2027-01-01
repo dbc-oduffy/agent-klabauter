@@ -118,9 +118,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse(f"{OP_NAME} requires repo_root")
     from coordinator_core.lifecycle import main_worktree_root
 
-    # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`.
+    # Trap: a `show_top` request may arrive as a subdirectory of the worktree, or as its `.git`.
     try:
-        repo_root = main_worktree_root(Path(repo_root))
+        origin = Path(repo_root)
+        repo_root = next((d for d in (origin, *origin.parents) if (d / ".git").exists()), None) or main_worktree_root(origin)
     except ValueError as exc:
         return _refuse(f"{OP_NAME}: {exc}")
     params = params if isinstance(params, dict) else {}

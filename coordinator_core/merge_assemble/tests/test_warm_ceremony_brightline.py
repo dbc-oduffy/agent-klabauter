@@ -126,6 +126,7 @@ from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     batched_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -152,12 +153,14 @@ _OP_PATH_SWEEP_EXEMPT_FILES = (
     (_REPO_ROOT / "coordinator_core" / "session" / "grant_directive.py").resolve(),
     (_REPO_ROOT / "coordinator_core" / "workweek_complete" / "brief.py").resolve(),
     (_REPO_ROOT / "coordinator_core" / "op_budget_suspension.py").resolve(),
+    (_REPO_ROOT / "coordinator_core" / "contract" / "op_params" / "core_a.py").resolve(),
 )
 """Files that legitimately NAME the two op ids without DISPATCHING them,
 verified individually at pin time (each occurrence read at its cited line
 before exemption — no blanket "docstrings are fine" rule):
 
     - `ops.py` — defines the two handlers (`register_op` decorator).
+    - `contract/op_params/core_a.py` — the accepted param names of `merge_assemble.apply`, a table row.
     - `op_budget_suspension.py` — the K-114 tombstone entry for
       `merge_assemble.brief` (a bare dict key, refusal-table bookkeeping,
       never a call site) plus `merge_assemble.apply`'s own budget row —
@@ -199,7 +202,7 @@ def _require_windows_or_darwin() -> None:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args],
         cwd=str(root),
         check=True,
@@ -246,6 +249,21 @@ def _spawn_env() -> dict:
     env = dict(os.environ)
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(_REPO_ROOT) + (os.pathsep + existing if existing else "")
+    return env
+
+
+def _stub_ceremony_gate_env(tmp_path: Path) -> dict:
+    """`_spawn_env()` with `d0`'s plugin root pointed at a stub runner. The real
+    plugin-ecosystem suite spawns enough short-lived processes that the process
+    instrument refuses the count (`attach_failed`), and it costs both legs the
+    same."""
+    plugin_root = tmp_path / "stub-plugin-root"
+    (plugin_root / "snippets").mkdir(parents=True)
+    runner = plugin_root / "tests" / "plugin-ecosystem" / "run.js"
+    runner.parent.mkdir(parents=True)
+    runner.write_text("", encoding="utf-8")
+    env = _spawn_env()
+    env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
     return env
 
 
@@ -792,7 +810,7 @@ class TestLikeForLikeWarmVsColdComparison:
         condition this test forces (verified by hand: the quarantined run
         fails with "AGENT_KLABAUTER_ROOT resolution failed", not a path=cold line)."""
         _require_windows_or_darwin()
-        env = _spawn_env()
+        env = _stub_ceremony_gate_env(tmp_path)
         repo = tmp_path / "correctness-forced-cold"
         repo.mkdir()
         _init_throwaway_repo(repo)
@@ -825,7 +843,7 @@ class TestLikeForLikeWarmVsColdComparison:
         root resolution to succeed at all, regardless of which branch
         `route()` itself takes."""
         _require_windows_or_darwin()
-        env = _spawn_env()
+        env = _stub_ceremony_gate_env(tmp_path)
         lib_dir = str(_ENTRY_POINT_SHIM.parent)
 
         precheck_repo = tmp_path / "correctness-current"

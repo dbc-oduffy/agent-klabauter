@@ -9,6 +9,7 @@ import time
 import pytest
 
 from coordinator_core.install.runtime_ignore_apply import apply_runtime_ignore
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import abandoned_minted_close as amc
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -21,7 +22,7 @@ RUN = "ask-20261101T000000-aaaaaa"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

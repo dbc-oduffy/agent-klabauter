@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, terminal_commit
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RUN_DIR_ROOT, OwedRow, StageManifest
@@ -29,7 +30,7 @@ _SID = "11111111-2222-3333-4444-555555555555"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -46,7 +47,7 @@ def _ledger():
 
 def _verdict():
     return {"items": [
-        {"id": "R1", "status": "met", "wired": True},
+        {"id": "R1", "status": "met", "wired": True, "evidence": "verified"},
         {"id": "R2", "status": "not_met", "withheld_by": "C2"},
     ]}
 
@@ -137,7 +138,7 @@ def test_em_performed_owed_row_lands_the_code_and_stays_open_owed_after_publish(
 
 def test_a_row_withheld_by_an_unowed_id_still_refuses_ledger_unmet(repo):
     verdict = {"items": [
-        {"id": "R1", "status": "met", "wired": True},
+        {"id": "R1", "status": "met", "wired": True, "evidence": "verified"},
         {"id": "R2", "status": "not_met", "withheld_by": "C9"},
     ]}
     out = land_run._handler(_params(verdict), repo_root=repo / ".git")

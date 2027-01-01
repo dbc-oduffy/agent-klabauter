@@ -2,7 +2,7 @@
 
 Inducts an existing-code repo into the fleet: registers repos.<key> and its receiver inbox,
 fills AGENTS.md and coordinator.local.md with the declared project_type, then registers the
-Example-retrieval-repo index (detached build when absent). Returns {ok, steps}; ok is false when any step failed.
+project-rag index (detached build when absent). Returns {ok, steps}; ok is false when any step failed.
 """
 
 from __future__ import annotations

@@ -3,6 +3,7 @@
 import subprocess
 
 from coordinator_core.ops import _brief_premise as bp
+from coordinator_core.testing import git_setup
 from pathlib import Path
 import pytest
 
@@ -47,7 +48,7 @@ def test_hex_ref_uncheckable_and_plain_words_ignored(tmp_path: Path) -> None:
 def test_bare_sha_row_says_how_to_qualify_and_qualified_sha_does_not(tmp_path: Path) -> None:
     bare = _by(bp.check_brief_claims("see 3749abc in the log", tmp_path), "3749abc")
     assert bare["verdict"] == "UNCHECKABLE" and "repo@sha" in bare["evidence"]
-    qualified = _by(bp.check_brief_claims("see example-retrieval-repo@3749abc in the log", tmp_path), "3749abc")
+    qualified = _by(bp.check_brief_claims("see project-rag@3749abc in the log", tmp_path), "3749abc")
     assert qualified["verdict"] == "UNCHECKABLE" and "named repo" in qualified["evidence"]
     assert "cite repo@sha" not in qualified["evidence"]
 
@@ -76,7 +77,7 @@ def test_still_returns_rows_when_subprocess_spawn_fails(tmp_path: Path, monkeypa
 def _base_world(tmp_path: Path):
     """A repo whose commit holds a.py (with `needle`); the worktree has since lost both the file and the symbol."""
     def git(*args: str) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", *args],
             check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout.strip()
@@ -129,7 +130,7 @@ def test_base_ref_costs_one_spawn_and_none_without_a_path_or_symbol_claim(tmp_pa
 def _dirt_world(tmp_path: Path) -> str:
     """HEAD holds pkg/a.py without `WEIGHT_PINS`; the worktree adds it, plus an untracked pkg/new.py."""
     def git(*args: str) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", *args],
             check=True, capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout.strip()

@@ -280,7 +280,7 @@ def _case_a(repo_root, machine, today, *, env, stderr) -> DayBranchAssertResult:
     )
 
 
-#: `auto_push.branch_gate`'s own doctrine splits non-`work/*` branches into two
+#: `push_policy.branch_gate`'s own doctrine splits non-`work/*` branches into two
 #: populations. Warning identically for both is nag-shaped and habituates away
 #: from the genuinely loud cases, so the message is differentiated: these are
 #: deliberate, legitimate, long-lived shapes for which auto-push is off BY
@@ -360,6 +360,6 @@ def _humanize(secs: float) -> str:
 
 
 def _current_branch(repo_root: str) -> str:
-    from coordinator_core.hooks.auto_push import resolve_branch
+    from coordinator_core.git.push_policy import resolve_branch
 
     return resolve_branch(repo_root) or ""

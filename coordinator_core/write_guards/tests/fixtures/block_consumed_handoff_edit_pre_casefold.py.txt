@@ -18,7 +18,7 @@ them in the deny message — it writes nothing to disk (design-as-offers — the
 deny leads with the alternative, but the alternative is a named command, not
 a pre-built artifact). A close-intent edit is routed to the ship op instead
 of the continuation route (``_is_close_intent``; 2026-07-28 orphan-baton
-fix, example-retrieval-repo-em memo). The deny text also offers a distinct terminal-close route
+fix, project-rag-em memo). The deny text also offers a distinct terminal-close route
 (``archive-stamp-cli ship-handoff`` — DoE's ergonomic veneer over
 ``handoff.archive_transition`` / ``mode: stamp_only``) alongside the
 continuation route, so an operator CLOSING/shipping the workstream is not
@@ -70,8 +70,8 @@ abandoning) want no successor at all. The written artifact was itself
 pickup-eligible (``status: open`` / ``deployment_state: ready_to_fire``)
 next to a predecessor that could still have a live claim holder, and it
 copied the predecessor's (possibly stale) ``title`` verbatim into the new
-file. Removed 2026-07-28 (example-retrieval-repo-em memo,
-``cross-repo/inbox/2026-07-28-example-retrieval-repo-em-claimed-handoff-guard-should-not-prescaffold-successor.md``)
+file. Removed 2026-07-28 (project-rag-em memo,
+``cross-repo/inbox/2026-07-28-project-rag-em-claimed-handoff-guard-should-not-prescaffold-successor.md``)
 — the deny message names the ``/handoff`` continuation route instead of
 pre-building it.
 
@@ -306,7 +306,7 @@ def _is_close_intent(payload: Dict[str, Any]) -> bool:
     Close-intent edits are routed by the deny text onto ``archive-stamp-cli
     ship-handoff``, a path that needs no successor — scaffolding one there
     leaves an empty, pickup-index-visible baton on a workstream that already
-    shipped (example-retrieval-repo-em memo, 2026-07-28).
+    shipped (project-rag-em memo, 2026-07-28).
 
     The signal is the replacement text, not the file's current state: an
     operator stamping a terminal disposition writes frontmatter keys and
@@ -390,7 +390,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
         # A close-intent edit is routed below onto `archive-stamp-cli
         # ship-handoff`, which needs no successor. Any other edit is routed
-        # onto the `/handoff` continuation route (example-retrieval-repo-em memo,
+        # onto the `/handoff` continuation route (project-rag-em memo,
         # 2026-07-28: the guard names the route, it does not pre-build it).
         close_intent = _is_close_intent(payload)
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import request_cwd
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import server
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -19,7 +20,7 @@ _WAIT_SECS = 60.0
 
 def _git(repo: Path, *args: str) -> None:
     identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
 
 
 def _repo(root: Path, *, dirty: bool) -> Path:

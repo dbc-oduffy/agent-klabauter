@@ -119,7 +119,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional
 
 from coordinator_core import _settings_home
 from coordinator_core._repo_root_probe import (
@@ -345,6 +345,22 @@ def _registry_get_expanded(key: str, chain: tuple, environ: Optional[Mapping[str
     if not tail:
         return base
     return base.rstrip("/\\") + "/" + tail.lstrip("/\\")
+
+
+def expand_keyref(value: str, lookup: Callable[[str], Optional[object]]) -> str:
+    """`value` with a leading ``${other.key}`` replaced by `lookup(other.key)`, for a reader that holds the registry
+    file itself. "" when the reference is unset, a cycle or too deep; never the raw reference."""
+    tail = ""
+    for _ in range(_KEYREF_MAX_DEPTH):
+        m = _KEYREF_RE.match(value)
+        if m is None:
+            return value.rstrip("/\\") + tail if tail else value
+        if m.group(2):
+            tail = "/" + m.group(2).lstrip("/\\") + tail
+        value = str(lookup(m.group(1)) or "").strip()
+        if not value:
+            return ""
+    return ""
 
 
 class SettingsKeyMissing(LookupError):
@@ -614,26 +630,8 @@ def _same_path(a: str, b: str) -> bool:
 
 
 def registry_set(key: str, value: str) -> None:
-    """Write one flat, root-namespace registry key into
-    ``registry.local.toml`` — in-process, no ``machine-local`` CLI
-    subprocess.
-
-    Restoration note (2026-08-19): ``coordinator_core.install.first_run.
-    _seed_machine_local_registry`` used to shell out to the ``machine-local``
-    CLI binary (``coordinator/bin/machine-local`` and its ``.cmd``/``.ps1``
-    Windows twins) to perform this write. That binary was deleted in
-    ``3bd2738f4`` (2026-08-14, "C5: delete the three dead bareword
-    forwarders and their Windows twins") as unreachable dead code — correct
-    on its own terms (nothing on PATH ever resolved those files), but it
-    silently broke Step 3's registry seed, which guarded on the binary's
-    existence and had nothing left to spawn from that date forward. This
-    function restores the capability as a genuine in-process write rather
-    than resurrecting a forwarder with nothing left to forward to — do NOT
-    "fix" this by re-adding a `_run([machine_local_bin, "set", ...])` spawn.
-    The real, full-featured ``machine-local`` CLI still lives at
-    ``<settings-home>/bin/machine-local`` for interactive/operator use; this
-    function is a narrower, purpose-built writer for this module's own
-    single-writer ``repos.*`` namespace, not a reimplementation of it.
+    """Write one flat, root-namespace registry key into ``registry.local.toml``, through the
+    ``machine-local replace`` verb: the one durable, locked writer that refuses to lose a key.
 
     Scope: ONLY the flat, root-namespace ``"<key>" = '<value>'`` shape — the
     same shape ``repos.*`` and ``publish.mirrors.*`` path keys always use
@@ -641,13 +639,6 @@ def registry_set(key: str, value: str) -> None:
     ``merged_flat_registry``'s docstring). Does not handle table-form
     definitions, concern-namespaced keys, or array values; a caller needing
     those must go through the real ``machine-local`` CLI.
-
-    Shape sanctioned for exactly this single-writer-namespaced-table case by
-    coordinator-content-repo's ``coordinator-content-repo coordinator/docs/wiki/hook-best-practices/machine-local-registry.md``: "Append-only
-    writers that structurally preserve sibling tables (read ->
-    tomllib-parse-absent-check -> append -> atomic os.replace) satisfy the
-    preserve-unrelated-tables property by construction and need no
-    provenance."
 
     Idempotent: a key already present with the same value is a no-op (no
     file write at all — the journal contract this feeds needs to tell a
@@ -659,31 +650,52 @@ def registry_set(key: str, value: str) -> None:
     Raises ``ValueError`` if ``value`` cannot be represented as a TOML
     literal string (contains ``'`` or a newline) — TOML literal strings have
     no escape mechanism, matching the real CLI's own refusal policy. Raises
-    ``OSError`` on a genuine filesystem failure. Callers seeding multiple
-    keys should catch both and warn-and-continue per key.
+    ``OSError`` on a genuine filesystem failure. A write starts a process, so
+    several keys go through `registry_set_many`.
     """
-    if "'" in value or "\n" in value:
+    if not _is_toml_literal(value):
         raise ValueError(
             f"registry_set({key!r}, ...): value cannot be written as a TOML "
             "literal string (contains a single quote or a newline)"
         )
+    registry_set_many({key: value})
 
+
+def _is_toml_literal(value: str) -> bool:
+    return "'" not in value and "\n" not in value
+
+
+def registry_set_many(values: Mapping[str, str]) -> list[str]:
+    """`registry_set` for several keys in one rewrite, so one process however many keys there are. Returns the keys
+    whose value no TOML literal string can carry; those are left out. ``OSError`` when the file was not written."""
+    refused = [key for key, value in values.items() if not _is_toml_literal(value)]
+    wanted = {key: value for key, value in values.items() if key not in refused}
     reg_dir = registry_dir()
     target_path = reg_dir / _REGISTRY_TARGET_FILE
 
+    def _text_fn(old_text: str) -> "str | None":
+        """The new text, or None when every key already holds its value."""
+        text, changed = old_text.replace("\r\n", "\n"), False
+        for key, value in wanted.items():
+            new_content = _registry_set_text(text, key, value)
+            if new_content is not None:
+                text, changed = new_content, True
+        return text if changed else None
+
     # Computed here once so a ValueError and the already-correct no-op surface before any spawn;
     # the replace verb re-derives the text from whatever it finds when a retry is needed.
-    current = _read_text_shared(target_path) if target_path.is_file() else ""
-    if _registry_set_text(current, key, value) is None:
-        return  # already correct -- no-op, no write, no journal-worthy mutation
+    if _text_fn(_read_text_shared(target_path) if target_path.is_file() else "") is None:
+        return refused
 
-    def _text_fn(old_text: str) -> str:
-        new_content = _registry_set_text(old_text.replace("\r\n", "\n"), key, value)
-        return old_text if new_content is None else new_content
+    def _replaced(old_text: str) -> str:
+        new_text = _text_fn(old_text)
+        return old_text if new_text is None else new_text
 
     _replace_registry_or_raise(
-        reg_dir, _text_fn, lambda old_text: _trapped_key_copies(old_text, key), f"registry_set({key!r}, ...)",
+        reg_dir, _replaced, lambda old_text: [k for key in wanted for k in _trapped_key_copies(old_text, key)],
+        f"registry_set({', '.join(map(repr, wanted))}, ...)",
     )
+    return refused
 
 
 def _trapped_key_copies(old_text: str, key: str) -> list:
@@ -769,25 +781,38 @@ def _replace_registry_or_raise(reg_dir: Path, text_fn, removes_fn, what: str) ->
 
 
 def registry_unset(key: str) -> bool:
-    """Remove one flat root-namespace key line from ``registry.local.toml``
-    in-process. Returns True when a line was removed, False when the key was
+    """Remove one flat root-namespace key line from ``registry.local.toml``.
+    Returns True when a line was removed, False when the key was
     absent there (a key held only in ``registry.toml`` is left alone).
     Raises ``OSError`` on a genuine filesystem failure.
     """
+    return bool(registry_unset_many([key]))
+
+
+def registry_unset_many(keys: Iterable[str]) -> list[str]:
+    """`registry_unset` for several keys in one rewrite; returns the keys that had a line."""
     target_path = registry_dir() / _REGISTRY_TARGET_FILE
     try:
         content = _read_text_shared(target_path)
     except FileNotFoundError:
-        return False
-    pattern = re.compile(r'^"' + re.escape(key) + r'"\s*=.*\n?', re.MULTILINE)
-    if not pattern.search(content):
-        return False
+        return []
+    patterns = {key: re.compile(r'^"' + re.escape(key) + r'"\s*=.*\n?', re.MULTILINE) for key in keys}
+    held = [key for key, pattern in patterns.items() if pattern.search(content)]
+    if not held:
+        return []
 
     def _text_fn(old_text: str) -> str:
-        return pattern.sub("", old_text.replace("\r\n", "\n"))
+        text = old_text.replace("\r\n", "\n")
+        for key in held:
+            text = patterns[key].sub("", text)
+        return text
 
-    _replace_registry_or_raise(target_path.parent, _text_fn, lambda old_text: [key, *_trapped_key_copies(old_text, key)], f"registry_unset({key!r})")
-    return True
+    _replace_registry_or_raise(
+        target_path.parent, _text_fn,
+        lambda old_text: [k for key in held for k in (key, *_trapped_key_copies(old_text, key))],
+        f"registry_unset({', '.join(map(repr, held))})",
+    )
+    return held
 
 
 def merged_flat_registry() -> dict:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landed_trailer_record as rec
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_TRAILER
 from coordinator_core.ops.dispatch_emit.checkpoint_stamp import STOP_RULE_TRAILER
 from coordinator_core.win_portability import no_console_creationflags
@@ -39,7 +40,7 @@ class Repo:
         env = dict(os.environ)
         if date is not None:
             env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"{date} +0000"
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(self.root), capture_output=True, text=True, check=True,
             env=env, **no_console_creationflags(),
         ).stdout

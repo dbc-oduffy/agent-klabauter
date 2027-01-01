@@ -16,7 +16,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -78,7 +77,10 @@ def main(argv=None) -> int:
 
     if args.attempt_budget is not None:
         os.environ["COORDINATOR_PUSH_ATTEMPT_BUDGET_SECS"] = str(args.attempt_budget)
-    sys.path.insert(0, str(ENGINE_ROOT))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
+    ensure_engine_on_path(__file__)
     from coordinator_core.ops.ceremony import push as push_mod
     from coordinator_core.ops.dispatch_emit import halt_split_tree as hst
     from coordinator_core.warm import push_cadence
@@ -90,7 +92,9 @@ def main(argv=None) -> int:
         push_mod.PUSH_JOB_MAX_ATTEMPTS * (budget + KILL_GRACE_SECS) + sum(push_mod.PUSH_JOB_BACKOFF_SECS)
     )
 
-    base = Path(tempfile.mkdtemp(prefix="push-cadence-probe-"))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone  # noqa: PLC0415
+
+    base = mkdtemp_for_clone(ENGINE_ROOT, prefix="push-cadence-probe-")
     outcome = "unconfirmed"
     matches = False
     try:

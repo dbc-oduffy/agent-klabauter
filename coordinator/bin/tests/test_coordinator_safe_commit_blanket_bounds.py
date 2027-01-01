@@ -10,6 +10,7 @@ import subprocess
 import pytest
 from pathlib import Path
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -31,7 +32,7 @@ def _load_cli_module() -> ModuleType:
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 

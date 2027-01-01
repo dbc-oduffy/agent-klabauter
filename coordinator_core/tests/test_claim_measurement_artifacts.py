@@ -18,7 +18,7 @@ ARTIFACT_PATH = (
     Path(__file__).resolve().parents[2]
     / "docs"
     / "plans"
-    / "2026-09-07-a-claim-is-written-twice-and-nothing-compares-them.measurement.md"
+    / "2026-09/2026-09-07-a-claim-is-written-twice-and-nothing-compares-them.measurement.md"
 )
 
 # AC12 shape clause: keys that may legitimately be null, each with a sibling

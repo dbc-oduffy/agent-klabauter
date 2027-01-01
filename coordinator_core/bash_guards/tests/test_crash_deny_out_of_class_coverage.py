@@ -26,6 +26,7 @@ import pytest
 
 from coordinator_core.bash_guards import (
     block_approval_sentinel_creation,
+    block_doctrine_guard_lowering,
     block_stash_destruction,
     block_held_push,
     block_perforce_submit,
@@ -38,12 +39,12 @@ from coordinator_core.bash_guards import (
     block_kill_by_port_or_tree,
     block_whole_filesystem_scan,
     block_worktree_creation,
-    block_worktree_sentinel_creation,
     dispatch,
     dispatch_checks as dc,
-    guard_repo_setup_claude_home_refusal,
     p4_verb_fence,
+    refuse_unrecordable_detached_spawn,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards.roster import guard_roster
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.session import touch_record
@@ -167,7 +168,7 @@ def _dirty_repo(ctx: _Ctx) -> str:
     root.mkdir(exist_ok=True)
 
     def git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=root, check=True, capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -232,12 +233,21 @@ def _p4(cmd: str, ctx: _Ctx) -> Optional[Dict[str, Any]]:
     return p4_verb_fence.check(_bash(cmd, cwd=str(ctx.tmp_path)))
 
 
-def _repo_setup(cmd: str, ctx: _Ctx) -> Optional[Dict[str, Any]]:
-    claude_home = ctx.tmp_path / ".claude"
-    claude_home.mkdir(exist_ok=True)
-    return guard_repo_setup_claude_home_refusal.check(
-        _bash(cmd, cwd=str(claude_home), env={"HOME": str(ctx.tmp_path)})
-    )
+def _stale_temp_index(cmd: str, ctx: _Ctx) -> Optional[Dict[str, Any]]:
+    root = _dirty_repo(ctx)
+
+    def git(*args: str, **env: str) -> None:
+        git_setup.run(
+            ["git", *args], cwd=root, check=True, capture_output=True,
+            env=dict(os.environ, **env),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    git("read-tree", "HEAD", GIT_INDEX_FILE=os.path.join(root, "scratch-index"))
+    with open(os.path.join(root, "f0.txt"), "w", encoding="utf-8") as fh:
+        fh.write("peer")
+    git("commit", "-qm", "peer", "--", "f0.txt")
+    return dispatch._check_stale_temp_index_base(cmd, _bash(cmd, cwd=root))
 
 
 def _sentinel(module: Any, entry: str = "check") -> Callable[[str, _Ctx], Optional[Dict[str, Any]]]:
@@ -249,7 +259,6 @@ def _split(basename: str) -> str:
 
 
 _APPROVAL = ".coordinator-doctrine-edit-approved"
-_WORKTREE_SENTINEL = ".coordinator-override-worktree-guard"
 
 Runner = Callable[[str, _Ctx], Optional[Dict[str, Any]]]
 
@@ -278,6 +287,11 @@ _DENIED: List[Tuple[str, str, Runner]] = [
     ("block-held-push", "git push", _held_branch_push),
     ("block-held-push", "git push origin HEAD", _held_branch_push),
     ("block-perforce-submit", "p4 submit -d x", _perforce_armed),
+    (
+        "stale-temp-index-base",
+        "GIT_INDEX_FILE=scratch-index git commit -m mine",
+        _stale_temp_index,
+    ),
     ("block-external-workspace-vcs-write", "git commit -m x", _external_workspace_unreadable),
     (
         "block-push-pr-non-owned-remote",
@@ -314,13 +328,30 @@ _DENIED: List[Tuple[str, str, Runner]] = [
         "find / -name x",
         _check_module(block_whole_filesystem_scan, _bash),
     ),
-    ("guard-repo-setup-claude-home-refusal", "python3 -m coordinator_core.install.scaffold_structure", _repo_setup),
-    ("guard-repo-setup-claude-home-refusal", "repo-setup-args-and-register --name demo", _repo_setup),
+    (
+        "block-doctrine-guard-lowering",
+        "machine-local set coordinator.guard_level.guard-doctrine-surface-edits off",
+        _check_module(block_doctrine_guard_lowering, _bash),
+    ),
+    *(
+        ("refuse-unrecordable-detached-spawn", cmd, _check_module(refuse_unrecordable_detached_spawn, _bash))
+        for cmd in ("nohup $CMD", "setsid $CMD", "$CMD &")
+    ),
+    ("block-doctrine-guard-lowering", "doctrine-guard-break-glass", _check_module(block_doctrine_guard_lowering, _bash)),
+    (
+        "block-doctrine-guard-lowering",
+        "machine-local set coordinator.guard_level.guard_doctrine_surface_edits off",
+        _check_module(block_doctrine_guard_lowering, _bash),
+    ),
+    (
+        "refuse-unrecordable-detached-spawn",
+        "nohup $CMD &",
+        _check_module(refuse_unrecordable_detached_spawn, _bash),
+    ),
 ]
 
 for _guard, _target, _module, _entry in (
     ("block-approval-sentinel-creation", _APPROVAL, block_approval_sentinel_creation, "check_ungated"),
-    ("block-worktree-sentinel-creation", _WORKTREE_SENTINEL, block_worktree_sentinel_creation, "check"),
 ):
     _DENIED.extend(
         [
@@ -365,6 +396,13 @@ def test_every_mapped_guard_has_a_denial_case() -> None:
 def test_every_denial_case_names_a_mapped_guard() -> None:
     stray = sorted({g for g, _c, _r in _DENIED} - set(dispatch._CRASH_TRIGGER_SUBSTRINGS))
     assert not stray, f"denial cases for guards that are not mapped: {stray}"
+
+
+def test_detached_spawn_trigger_is_the_guards_own_prefilter() -> None:
+    assert (
+        dispatch._CRASH_TRIGGER_SUBSTRINGS["refuse-unrecordable-detached-spawn"]
+        == refuse_unrecordable_detached_spawn.COMMAND_WORDS
+    )
 
 
 def test_stash_guard_trigger_survives_a_cr_that_manufactures_the_keyword() -> None:

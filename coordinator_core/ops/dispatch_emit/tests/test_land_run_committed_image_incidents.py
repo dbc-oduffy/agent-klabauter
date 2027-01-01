@@ -85,6 +85,7 @@ def _declare(root, landing: list, baseline: dict) -> str:
     manifest = StageManifest(
         run_dir=f"{RUN_DIR_ROOT}/{RUN}", rows=(), review_declared_paths=(),
         marker_path=f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt", write_baseline=baseline,
+        foreign_at_baseline=wb.foreign_at_baseline(root, baseline),
     )
     _write(root, f"{RUN_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest.to_json()))
     _write(root, f"{RUN}.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN}/manifest.json\n")

@@ -22,6 +22,7 @@ git_common_dir`) — no fixture stands in for that. Follows the
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import asyncio
 import os
@@ -45,7 +46,7 @@ _GIT_ENV = {"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "t@t",
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env={**os.environ, **_GIT_ENV},
         timeout=15, stdin=subprocess.DEVNULL,

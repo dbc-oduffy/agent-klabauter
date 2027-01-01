@@ -18,14 +18,14 @@ Coordinator-content-repo coordinator/ tree, NOT agent-klabauter) — a stable, v
 (draft-2020-12) carrying:
   (a) One JSON Schema per registered schema type (under `$defs`).
   (b) The cross-type liveness mapping as first-class contract data (tc-0 D2 forward
-      seam) — so tc-5 (example-retrieval-repo store) can derive LIVE/BLOCKED/DONE without
+      seam) — so tc-5 (project-rag store) can derive LIVE/BLOCKED/DONE without
       re-reading or re-implementing bin/query-records.js in another language.
 
 DESIGN DECISIONS (tc-4 § Ratified design decisions, unchanged by this port)
   D1 — JSON Schema format (cockpit-contract parity); target: draft-2020-12.
   D2 — ONE registry-wide `version` ("1.0.0" originally); NOT per-type versions.
   D3 — Artifact named by CAPABILITY: `artifact-shape-contract`. Consumers
-       (example-retrieval-repo, cockpit) are NOT part of the producer surface.
+       (project-rag, cockpit) are NOT part of the producer surface.
 
 PATTERN REUSE (not coupling)
 Reuses cockpit-contract emit patterns (cockpit-contract/scripts/emit-schema.ts:
@@ -106,7 +106,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     previously produced an `Unresolvable` **error**, not an acceptance. The change
     converts an unresolvable ref into a resolvable intra-bundle one — no `$defs`
     removed, no enum narrowed, no field/required removed. Reported by
-    example-retrieval-repo-ue-addon-em (consumer-side containment, per-file demotion to a
+    project-rag-ue-addon-em (consumer-side containment, per-file demotion to a
     violation row), relayed and verified by coordinator-content-repo-em; contract-owner ruled `tasks`
     stays in-contract, no DoE-side schema edit needed (the source `$id` convention at
     `coordinator/schemas/plan.schema.json:120` is correct as authored — only the
@@ -151,7 +151,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     fleet-wide, all legitimate `dlv-<stub_id>` mints, because mint_deliverable_id's
     mint-from-stub path passes stub_id through verbatim with no case-folding — 23 uppercase in
     coordinator-content-repo (`computed-skills-B*`, `agent-fleet-G*` families) and 1 dot-bearing in
-    example-retrieval-repo-ue-addon. Hence case-permissive, `.`-admitting, and NOT anchored on
+    project-rag-ue-addon. Hence case-permissive, `.`-admitting, and NOT anchored on
     `-[0-9a-f]{6}` (the stub-origin shape carries no hex suffix; the corpus holds
     trailing-dash-before-hex slug-truncation artifacts). Verified twice independently: agent-klabauter
     swept 7 repos / 2200 non-null values, zero rejections; DoE re-derived on their own corpus,
@@ -166,7 +166,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     regenerates the bundle in-memory through THIS module against THEIR live schemas and diffs
     it against their committed bundle, so with the constant still at 5.0.0 their only options
     were to commit a red freshness gate or to commit a changed body stamped 5.0.0 — handing
-    example-retrieval-repo/cockpit a narrowed domain under an unchanged version. Both doors shut until
+    project-rag/cockpit a narrowed domain under an unchanged version. Both doors shut until
     this moves. No consumer is exposed by the ordering: the stamped artifact lives in DoE's
     tree, so until they regenerate, no committed bundle anywhere carries 6.0.0. Their landing
     commit (pattern + regen + pin refresh + handoff.schema.json 5.0.0 -> 6.0.0 +
@@ -333,6 +333,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     `x-coordinator-applies_to` globs match flat-or-sharded layouts (research run dirs:
     claims.json, *.md, coverage-audit, gap-report; C8 month shards: state/sizings,
     state/handoffs, docs/plans, docs/plans/*.seam.yaml). Constant-moves-first.
+  12.2.1 (2026-12-31) PATCH: wording of two descriptions only. Constant-moves-first.
 Bump rule (unchanged from JS): additive $defs/enum-widen changes stay minor; any
 non-additive change (enum-narrow, field/required removal) bumps MAJOR regardless of
 whether a vendored consumer version-asserts yet — two different bundle bodies must
@@ -394,7 +395,7 @@ from coordinator_core.ops.records_query import liveness as _records_liveness
 from coordinator_core.session.declared_writes import declare_write
 
 
-CONTRACT_VERSION = "12.2.0"
+CONTRACT_VERSION = "12.2.1"
 
 GENERATES = []
 
@@ -542,7 +543,7 @@ def schema_to_json_schema(schema_name: str, schema: dict, src_file: str) -> dict
 # ---------------------------------------------------------------------------
 # Transcribed verbatim from schema.js LIVENESS_MAPPING (lines 241-408), itself
 # transcribed from bin/query-records.js liveness() + canonical-artifact-shapes.md
-# § The Cross-Type Liveness Predicate. This is the forward seam for tc-5: example-retrieval-repo
+# § The Cross-Type Liveness Predicate. This is the forward seam for tc-5: project-rag
 # derives its LIVE/BLOCKED/DONE derivation FROM this published mapping — it does NOT
 # re-read query-records.js.
 #
@@ -774,7 +775,7 @@ SUB_SHAPES: dict = {
     "ProvenanceEnvelope": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ProvenanceEnvelope",
-        "description": "Cross-cutting provenance sub-shape embedded by emitted fleet work-state records (emission embeds provenance embeds artifact-shape-conformant record). Owned by coordinator-claude per the ratified tri-plane boundary; agent-klabauter emits conformant instances, example-retrieval-repo/cockpit vendor it. NOT a coordinator-local artifact type (no applies_to; coordinator writes no files of this shape).",
+        "description": "Cross-cutting provenance sub-shape embedded by emitted fleet work-state records (emission embeds provenance embeds artifact-shape-conformant record). Owned by coordinator-claude per the ratified tri-plane boundary; agent-klabauter emits conformant instances, project-rag/cockpit vendor it. NOT a coordinator-local artifact type (no applies_to; coordinator writes no files of this shape).",
         "type": "object",
         "properties": {
             "source_kind": {
@@ -1083,7 +1084,7 @@ def _emit(coordinator_root: str) -> int:
         "$id": "https://coordinator.local/artifact-shape-contract.schema.json",
         "$comment": 'handoff-archived.status includes "superseded" (retired as a write status 2026-06-26) intentionally — retained for archived/legacy/sibling read-tolerance. RETRACTED 2026-07-22: this comment previously asserted that the cockpit emitter validates archived records against handoff-archived.yaml before coerce-at-ingest, and therefore that narrowing the enum breaks emit. Verified false on both sides (claude-central-em retracted their mirrored copy the same day): the emit path reads via ops/ceremony/records_query, which performs no schema validation, then coerces in Python in ops/emit/sections/handoffs.py. No pre-coerce schema validation exists on the emit path at all, so narrowing this enum does NOT break emit. The read-tolerance rationale stands on its own; the emit-breakage claim did not, and had been read as a load-bearing constraint by at least two EMs. See DECISIONS.md for full rationale and version history.',
         "title": "Coordinator artifact shape contract",
-        "description": f"Versioned JSON Schema contract for all coordinator tracked artifact types (tc-4 B1). Single registry-wide version {CONTRACT_VERSION}. Consumers vendor this file for a pinned shape; example-retrieval-repo/cockpit are consumers, not part of the producer surface.",
+        "description": f"Versioned JSON Schema contract for all coordinator tracked artifact types (tc-4 B1). Single registry-wide version {CONTRACT_VERSION}. Consumers vendor this file for a pinned shape; project-rag/cockpit are consumers, not part of the producer surface.",
         "version": CONTRACT_VERSION,
         "schema_count": count,
         "routing_strategy": "most-specific-glob-wins",

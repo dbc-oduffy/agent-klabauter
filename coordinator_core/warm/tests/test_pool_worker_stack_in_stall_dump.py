@@ -163,6 +163,7 @@ def test_worker_without_a_stack_file_is_named_not_armed(tmp_path: Path) -> None:
     assert "never armed" in block
 
 
+@pytest.mark.deliberate_wall_clock(reason="the worker never answers; the wait must end")
 def test_worker_that_never_answers_is_named_within_the_wait(tmp_path: Path, monkeypatch) -> None:
     pool = _FakePool([515151])
     server._register_stack_pool(pool)

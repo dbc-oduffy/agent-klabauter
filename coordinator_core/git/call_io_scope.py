@@ -28,6 +28,7 @@ __all__ = [
     "call_io_scope",
     "scope_open",
     "read_bytes",
+    "record_text",
     "memo",
     "invalidate",
 ]
@@ -41,9 +42,10 @@ _NOT_FOUND = (FileNotFoundError, NotADirectoryError)
 
 
 class _Scope:
-    __slots__ = ("files", "memos")
+    __slots__ = ("files", "memos", "records")
 
-    def __init__(self) -> None:
+    def __init__(self, records: bool = False) -> None:
+        self.records = records
         self.files: Dict[str, Optional[bytes]] = {}
         self.memos: Dict[Tuple[str, str], object] = {}
 
@@ -54,12 +56,17 @@ _SCOPE: "contextvars.ContextVar[Optional[_Scope]]" = contextvars.ContextVar(
 
 
 class call_io_scope:
-    """Open an empty per-call cache for this block; a nested scope shadows the outer one."""
+    """Open an empty per-call cache for this block; a nested scope shadows the outer one.
 
-    __slots__ = ("_token",)
+    ``records=True`` also caches ``record_text``. Trap: only for a call that reads no run record it wrote itself."""
+
+    __slots__ = ("_records", "_token")
+
+    def __init__(self, records: bool = False) -> None:
+        self._records = records
 
     def __enter__(self) -> None:
-        self._token = _SCOPE.set(_Scope())
+        self._token = _SCOPE.set(_Scope(self._records))
 
     def __exit__(self, *exc_info: object) -> None:
         _SCOPE.reset(self._token)
@@ -154,6 +161,18 @@ def read_bytes(path, *, bounded: bool = False) -> Optional[bytes]:
     data = _read(key, bounded)
     files[key] = data
     return data
+
+
+def record_text(path, errors: str = "strict") -> str:
+    """UTF-8 text of the run record ``path``; ``FileNotFoundError`` when absent.
+
+    Read once per path inside ``call_io_scope(records=True)``, on every call anywhere else: a landing rewrites
+    the records it reads."""
+    scope = _SCOPE.get()
+    data = read_bytes(path) if scope is not None and scope.records else _read(os.fspath(path))
+    if data is None:
+        raise FileNotFoundError(os.fspath(path))
+    return data.decode("utf-8", errors)
 
 
 def memo(namespace: str, key: str, compute: Callable[[], T]) -> T:

@@ -153,16 +153,6 @@ EXCLUDED_PATHS: dict[str, str] = {
         "went dark at C14 -- the tool for diagnosing a misresolved root was "
         "itself misresolving it."
     ),
-    "scripts/setup.py": (
-        "C23 second-rung carve-out, plus two deliberate dual-EXPORT sites. "
-        "resolve_agent_klabauter_root() reads COORDINATOR_ENGINE_ROOT first and keeps "
-        "the retired name as a labelled second rung because an INSTALLER runs "
-        "against un-migrated boxes -- precisely the population still "
-        "exporting the old spelling. install_bin_forwarders and "
-        "install_claude_author_launcher_chain additionally EXPORT both names to "
-        "child environments (requested by coordinator-content-repo-em so their own fallback "
-        "removal could land safely) -- write sites, not read sites."
-    ),
 }
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

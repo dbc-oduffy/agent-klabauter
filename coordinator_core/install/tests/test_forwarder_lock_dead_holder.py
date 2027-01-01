@@ -190,6 +190,7 @@ def test_metadata_names_the_exited_child(dead_holder):
     assert record["holder"] == "forwarder-self-heal"
 
 
+@pytest.mark.deliberate_wall_clock(reason="the holder is dead; the lock must be taken without a wait")
 def test_forwarder_step_acquires_a_dead_pid_holder_without_waiting(dead_holder):
     inode_before = dead_holder.lock_path.stat().st_ino
 
@@ -201,6 +202,7 @@ def test_forwarder_step_acquires_a_dead_pid_holder_without_waiting(dead_holder):
         assert dead_holder.lock_path.stat().st_ino != inode_before
 
 
+@pytest.mark.deliberate_wall_clock(reason="the holder is dead; the lock must be taken without a wait")
 def test_forwarder_step_acquires_a_reused_pid_holder_without_waiting(dead_holder):
     _write_metadata(
         dead_holder.lock_path,

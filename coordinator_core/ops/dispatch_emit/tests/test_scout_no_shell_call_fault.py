@@ -9,7 +9,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_EXEC_REFUSED, HALT_SCOUT_NO_SHELL_CALL
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_engine_assemble import _DENY, _FULL, _drive
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _NO_SHELL_CALL = {**_FULL, "exec_status": "not_run"}
 

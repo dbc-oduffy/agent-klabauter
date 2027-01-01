@@ -22,6 +22,7 @@ from typing import List, Optional
 import pytest
 
 from coordinator_core.locked_write import CONTENDED_LOCK_WAIT_ENV
+from coordinator_core.testing import git_setup
 
 # Declares a real external-process spawn (spawn ratchet Rule 2). Tiering onto the
 # cadence suite is the separate threshold ruling, not this declaration.
@@ -176,7 +177,7 @@ class _SubprocessSpy:
             if (Path(self._dest) / ".git").exists():
                 return _REAL_RUN(cmd, **kwargs)
             return _completed(self._log_returncode, self._log_stdout, "")
-        if cmd[:1] == ["git"] and "show" in cmd and (Path(self._dest) / ".git").exists():
+        if cmd[:1] == ["git"] and "cat-file" in cmd and (Path(self._dest) / ".git").exists():
             return _REAL_RUN(cmd, **kwargs)
         if cmd[:1] == ["git"] and "rev-parse" in cmd:
             return _completed(0, self._rev_parse_stdout, "")
@@ -325,7 +326,7 @@ def test_reconcile_refusal_blocks_push_rather_than_racing_a_peer(tmp_path, monke
 
 
 def _git(repo: Path, *args: str) -> None:
-    done = _REAL_RUN(
+    done = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -388,6 +389,75 @@ def test_private_name_added_then_removed_inside_the_range_still_refuses(tmp_path
     assert rc == _mod._EXIT_FAIL
     assert "notes.txt" in capsys.readouterr().err
     assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
+
+
+def _scan_outgoing(repo: Path, monkeypatch, run=_REAL_RUN):
+    """`_outgoing_commit_hits` over `repo` with every subprocess start recorded."""
+    from coordinator_core.percolate import private_name_scan
+
+    started: List[List[str]] = []
+
+    def _counting(cmd, **kwargs):
+        started.append(list(cmd))
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(_mod.subprocess, "run", _counting)
+    result = _mod._outgoing_commit_hits(str(repo), "main", private_name_scan)
+    monkeypatch.undo()
+    return result, started
+
+
+def _commit_all(repo: Path, message: str) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+
+
+@pytest.mark.parametrize("files", [1, 5])
+def test_outgoing_commit_hits_starts_two_processes_whatever_the_file_count(tmp_path, monkeypatch, files):
+    repo = _dest_ahead_of_origin_main(tmp_path)
+    for i in range(files):
+        (repo / f"f{i}.txt").write_text(f"{_PRIVATE} {i}\r\n", encoding="utf-8", newline="")
+    _commit_all(repo, "ahead")
+
+    (hits, reason), started = _scan_outgoing(repo, monkeypatch)
+
+    assert (hits, reason) == ({f"f{i}.txt": 1 for i in range(files)}, "")
+    assert len(started) == 2
+
+
+def test_outgoing_commit_hits_reads_removed_renamed_and_spaced_paths(tmp_path, monkeypatch):
+    repo = _dest_ahead_of_origin_main(tmp_path)
+    (repo / "gone.txt").write_text(f"{_PRIVATE}\n", encoding="utf-8")
+    (repo / "old.txt").write_text(f"{_PRIVATE}\nsecond\n", encoding="utf-8")
+    (repo / "a b.txt").write_text(f"{_PRIVATE}\n", encoding="utf-8")
+    _commit_all(repo, "leaky")
+    (repo / "gone.txt").write_text("clean\n", encoding="utf-8")
+    _git(repo, "mv", "old.txt", "new.txt")
+    _commit_all(repo, "scrub and rename")
+
+    (hits, reason), _ = _scan_outgoing(repo, monkeypatch)
+
+    assert (hits, reason) == ({"gone.txt": 1, "old.txt": 1, "new.txt": 1, "a b.txt": 1}, "")
+
+
+@pytest.mark.parametrize(
+    "returncode,stdout",
+    [(128, b""), (0, b""), (0, b"0000 missing\n"), (0, b"0000 blob 99\nshort\n")],
+)
+def test_outgoing_commit_hits_refuses_a_failing_cat_file(tmp_path, monkeypatch, returncode, stdout):
+    repo = _dest_ahead_of_origin_main(tmp_path)
+    (repo / "a.txt").write_text("clean\n", encoding="utf-8")
+    _commit_all(repo, "ahead")
+
+    def _broken(cmd, **kwargs):
+        if "cat-file" in cmd:
+            return subprocess.CompletedProcess(cmd, returncode, stdout, b"boom")
+        return _REAL_RUN(cmd, **kwargs)
+
+    (hits, reason), _ = _scan_outgoing(repo, monkeypatch, run=_broken)
+
+    assert hits is None
+    assert reason
 
 
 def test_private_name_already_behind_the_remote_ref_does_not_refuse(tmp_path, monkeypatch):

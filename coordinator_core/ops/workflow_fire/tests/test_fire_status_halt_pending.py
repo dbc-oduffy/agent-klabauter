@@ -36,9 +36,9 @@ def child():
         proc.wait()
 
 
-def _fire(tmp_path, registry, pid, state="running") -> None:
+def _fire(tmp_path, registry, pid, state="running", **extra) -> None:
     record = {"fire_id": FIRE, "pid": pid, "pid_birth": fire._pid_birth(pid), "state": state, "run_id": RUN,
-              "repo_root": str(tmp_path), "started_at": 1_000_000.0, "status_checked_at": 1_000_000.0}
+              "repo_root": str(tmp_path), "started_at": 1_000_000.0, "status_checked_at": 1_000_000.0, **extra}
     fire._write_record(fire._record_path(registry, FIRE), record)
 
 
@@ -84,10 +84,36 @@ def test_halted_marker_after_the_driver_exits_is_not_pending(tmp_path, registry,
 
 
 def test_exited_fire_with_a_halted_marker_is_not_pending(tmp_path, registry, child) -> None:
+    _fire(tmp_path, registry, child.pid, state="exited", exit_code=0)
+    _halt(tmp_path)
+    child.kill()
+    child.wait()
+
+    status = fire.fire_status(FIRE, str(tmp_path))
+
+    assert status["state"] == "exited"
+    assert "halt_pending" not in status
+
+
+def test_exited_record_with_a_live_driver_is_revived_and_pending(tmp_path, registry, child) -> None:
     _fire(tmp_path, registry, child.pid, state="exited")
     _halt(tmp_path)
 
-    assert "halt_pending" not in fire.fire_status(FIRE, str(tmp_path))
+    status = fire.fire_status(FIRE, str(tmp_path))
+
+    assert status["state"] == "running"
+    assert status["stage"] == "halting"
+    assert status["halt_pending"]["halted"] == "no_ready_plan"
+
+
+def test_an_exited_stamp_without_exit_code_over_a_live_driver_is_revived_and_pending(tmp_path, registry, child) -> None:
+    _fire(tmp_path, registry, child.pid, state="exited")
+    _halt(tmp_path)
+
+    status = fire.fire_status(FIRE, str(tmp_path))
+
+    assert status["state"] == "running"
+    assert status["stage"] == "halting"
 
 
 def test_a_non_halted_marker_is_not_pending(tmp_path, registry, child) -> None:

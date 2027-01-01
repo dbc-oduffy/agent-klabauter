@@ -51,7 +51,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 from coordinator_core.content_root import read_content_root
 from coordinator_core.git.repo_root import show_toplevel as _show_toplevel
 from coordinator_core.trusted_root_guard import is_trusted as _is_trusted_root

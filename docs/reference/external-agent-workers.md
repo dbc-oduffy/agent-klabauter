@@ -52,15 +52,27 @@ uses the documented Flash/Pro API IDs; this registry does not provide a DeepSeek
 See [engine ask route](codex-engine-ask-route.md) for the complete ask-to-workflow path and
 [non-Claude session identity](non-claude-session-identity.md) for caller identity propagation.
 
-Mistral routing selects `mistral-small-2603` for the fast role and `mistral-large-4` for
-workhorse/frontier roles. The official [Small 4](https://docs.mistral.ai/models/mistral-small-4-0-26-03)
-and [Large 4](https://docs.mistral.ai/models/mistral-large-4-0) pages publish those API IDs.
+Mistral routing selects the v5 models ([DR-663](../decisions/DR-663-mistral-slots-run-the-v5-models-on-an.md),
+an educated guess and not a measurement):
+
+| Who | Model | Thinking |
+|---|---|---|
+| opus, planner, reviewer | `mistral-5-0-flash` | max |
+| EM, sonnet, executor | `mistral-5-0-flash` | high |
+| haiku, scout | `mistral-5-0-nano` | low |
+
+A subscription that serves Flash is presumed. Each start by the `agent-klabauter` program reads Vibe's own list
+(`model_catalog_cache.json` under `VIBE_HOME`, else `~/.vibe`) and takes the newest Flash or Nano in it that the plan
+serves. Where the list says the plan does not serve Flash, the start is Nano with one warning line. `vibe-coordinator`
+then starts the model `VIBE_COORDINATOR_MODEL` names instead, if it is set. The engine's Python workflow stages, named
+reviews and `MistralAdapter` take the table's model, or Nano with the same warning where the list says the plan does not
+serve that Flash; the launch scripts `headless-em-launch.py` and `agent-worker-launch.py` take the table's model without
+reading the list. `mistral-large-4`
+and `zai-glm-5-3` run only when named: in a worker's order, or to `vibe-coordinator` with `--model`.
 [Medium 3.5](https://docs.mistral.ai/models/mistral-medium-3-5-26-04), ID `mistral-medium-3-5`,
-was deprecated on 2026-10-31; its documented replacement is Large 4. These are operational role
-choices, and no Mistral execution adapter is implied by the registry. `vibe-coordinator`
-(and alias `coordinator-vibe`) launch the Mistral CLI `vibe` with coordinator EM defaults
-(frontier model `mistral-large-4`, thinking high) via `os.execvp` on POSIX, leaving bare
-`vibe` unchanged.
+was deprecated on 2026-10-31; its documented replacement is
+[Large 4](https://docs.mistral.ai/models/mistral-large-4-0). `vibe-coordinator` (and alias `coordinator-vibe`) launch
+the Mistral CLI `vibe` with coordinator EM defaults, leaving bare `vibe` unchanged.
 
 ## Unimatrix send states
 

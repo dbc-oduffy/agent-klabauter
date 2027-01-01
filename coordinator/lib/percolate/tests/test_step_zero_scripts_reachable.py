@@ -27,13 +27,10 @@ own field-indexed copy):
      entry from an unrelated `source_subdir` via `source_map`; scanning every
      row's allowlist, not just rows rooted at `coordinator/scripts`, closes
      that gap too).
-  4. Pin the one row that DOES publish `scripts/setup.py`'s own directory
-     (`agent-klabauter-scripts`, source_subdir `scripts` -- this repo's
-     TOP-LEVEL `scripts/`, a different directory from `coordinator/scripts/`)
-     to its known-correct, three-entry allowlist (`setup.py,setup.cmd,test_setup.py`)
-     -- catching the exact half-named-path bug this ledger item describes if
-     anyone ever widens that allowlist to include the three coordinator/scripts
-     entries by mistake.
+  4. Pin the one row that publishes this repo's TOP-LEVEL `scripts/`
+     (`agent-klabauter-scripts`, a different directory from
+     `coordinator/scripts/`) as never naming a Step Zero script -- catching the
+     exact half-named-path bug this ledger item describes.
 
 Negative-spec: does NOT reach into coordinator-content-repo's mirror or source tree (that
 half of item 1 -- confirming DoE's C6 strip actually landed in the published
@@ -116,12 +113,10 @@ def test_no_row_allowlists_a_step_zero_script_by_basename():
 
 def test_top_level_scripts_row_allowlist_never_names_a_step_zero_script():
     """`agent-klabauter-scripts` (source_subdir `scripts` -- this repo's
-    TOP-LEVEL scripts/, scripts/setup.py's own directory, a different tree
-    from coordinator/scripts/) keeps the setup entrypoints and never names a
-    Step Zero script: that widening is the exact half-named-path bug this
-    ledger item describes -- catch it here rather than downstream in a mirror
-    diff. Other installer entrypoints may join the row; an exact-set pin
-    turned every one of them into a false red."""
+    TOP-LEVEL scripts/, a different tree from coordinator/scripts/) never
+    names a Step Zero script: that widening is the exact half-named-path bug
+    this ledger item describes -- catch it here rather than downstream in a
+    mirror diff. An exact-set pin turned every new entry into a false red."""
     rows = _parse_portable_rows(_PORTABLE_TARGETS_PATH)
     scripts_rows = [row for row in rows if row["name"] == "agent-klabauter-scripts"]
     assert len(scripts_rows) == 1, (
@@ -131,6 +126,6 @@ def test_top_level_scripts_row_allowlist_never_names_a_step_zero_script():
     row = scripts_rows[0]
     assert row["source_subdir"] == "scripts"
     allowlist_entries = {entry.strip() for entry in row["allowlist"].split(",") if entry.strip()}
-    assert {"setup.py", "setup.cmd", "test_setup.py"} <= allowlist_entries
+    assert "unstick_claude.py" in allowlist_entries
     for script in _STEP_ZERO_SCRIPTS:
         assert script not in allowlist_entries

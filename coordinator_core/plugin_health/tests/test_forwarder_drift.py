@@ -672,7 +672,7 @@ def test_shape_w_citation_trailing_period_is_stripped(tmp_path: Path, two_bin_di
 
 def test_remedy_no_longer_names_install_substrate():
     assert "install.substrate" not in fd._REMEDY
-    assert "setup.py --i-am-agent" in fd._REMEDY
+    assert "agent-klabauter install" in fd._REMEDY
 
 
 def test_retire_pending_is_named_info_not_orphaned(tmp_path: Path, two_bin_dirs):

@@ -186,6 +186,8 @@ class ProbeCheck:
 class PipelineInputs:
     """Caller inputs: the brief file path (POSIX; `{{brief}}` substitutes the path, never the text), the subjects, a repo-relative POSIX scratch_dir, flag values, named lists.
 
+    `run_root` (POSIX), when given, also admits an absolute `scratch_dir` under it.
+
     A `strings` list holds scalar strings; a `roster` list holds `{slug, agent_type}` objects.
 
     A subject is a string key, or an object whose `subject` field is the key and whose other
@@ -209,6 +211,7 @@ class PipelineInputs:
     validator: str | None = None
     segment_key: str | None = None
     probe_checks: tuple[ProbeCheck, ...] = ()
+    run_root: str | None = None
 
 
 @dataclass(frozen=True)

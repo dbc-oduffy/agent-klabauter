@@ -1,6 +1,6 @@
 """The cold rung must evaluate guards as the CALLING session, not as its own host process.
 
-Reported cross-repo by example-retrieval-repo-em on 2026-09-02: a live Tier-U ceremony grant read as
+Reported cross-repo by project-rag-em on 2026-09-02: a live Tier-U ceremony grant read as
 absent through the hook while `check_tier_u_grant` returned True for the same session,
 same minute, same engine. The cause was not the grant and not the predicate. Guard
 evaluation had moved off a per-call child process (`hooks.json`'s

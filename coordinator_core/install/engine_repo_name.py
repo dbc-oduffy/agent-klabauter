@@ -22,4 +22,4 @@ def registry_key() -> str:
 
 def upstream_url() -> str:
     """HTTPS clone URL of the engine repo."""
-    return f"https://github.com/{_UPSTREAM_SLUG}"
+    return f"https://github.com/{_UPSTREAM_SLUG.partition('/')[0]}/{ENGINE_REPO_NAME}"

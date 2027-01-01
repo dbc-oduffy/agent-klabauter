@@ -45,6 +45,18 @@ STARTED: "float | None" = None
 OPTIONAL_STEP_DEADLINE_S = 5.0
 
 
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
+
+
 def past_deadline(now=None) -> bool:
     """True once this hook process has spent OPTIONAL_STEP_DEADLINE_S, half the installed 10s hook timeout; the status line and the drain skip then, and the pre_agent row drains next turn. STARTED is stamped by main(); before that nothing has elapsed."""
     if STARTED is None:
@@ -381,7 +393,7 @@ def start_companion(payload, owner_pid=None, directory=None, popen=None) -> "str
             kwargs["start_new_session"] = True
         try:
             proc = (popen or subprocess.Popen)(
-                [sys.executable, str(HERE / "vibe-status-companion.py"), "--owner-pid", str(owner), "--follow-tty"],
+                [_python(), str(HERE / "vibe-status-companion.py"), "--owner-pid", str(owner), "--follow-tty"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 close_fds=True, **kwargs)
         except BaseException:

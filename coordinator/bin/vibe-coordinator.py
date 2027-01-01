@@ -5,7 +5,8 @@ Bare `vibe` is unchanged. `vibe-coordinator` and `coordinator-vibe` are the
 parent: they drop a leading `--coordinator`, add the coordinator EM defaults
 (frontier model and thinking level from `coordinator_core.agent_pipe.model_tiers`),
 and `os.execvp` straight into `vibe` on POSIX so TTY/child-process invariants
-hold. Coordinator sessions default to auto-approval and the mistral EM effort
+hold. Coordinator sessions default to auto-approval, plus `--trust` when the handbrake is off
+(`_launch_defaults.handbrake_off`; Vibe has no level above auto-approve), and the mistral EM effort
 (high; PM ruling 2026-12-02 — zai-glm reasoning levels are low/high/max).
 Explicit caller settings take precedence.
 
@@ -29,6 +30,18 @@ from pathlib import Path
 from types import ModuleType
 
 BAR_OWNED_ENV = "COORDINATOR_STATUS_BAR_OWNED"
+
+
+def _python() -> str:
+    """A console python for a child process (lib/python_interp), never a forwarder exe."""
+    import os
+
+    lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+    if lib_dir not in sys.path:
+        sys.path.append(lib_dir)
+    from python_interp import resolve_console_python
+
+    return resolve_console_python() or sys.executable
 
 
 def vibe_binary() -> str:
@@ -167,10 +180,22 @@ def _explicit_policy(extra: list[str]) -> bool:
     )
 
 
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
 def _permission_flags(extra: list[str]) -> list[str]:
     if _explicit_policy(extra):
         return []
-    return [AUTO_APPROVE]
+    return [AUTO_APPROVE, *(["--trust"] if "--trust" not in extra and _handbrake_off() else [])]
 
 
 def _without_auto_approve(extra: list[str]) -> list[str]:
@@ -251,7 +276,7 @@ def start_status_follower() -> bool:
         if not admission.admitted:
             return False
         follower = subprocess.Popen(
-            [sys.executable, companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
+            [_python(), companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             close_fds=True, creationflags=follower_flags, **kwargs,
         )
@@ -336,7 +361,7 @@ def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
     try:
         if os.name != "nt":
             os.execvp(argv[0], argv)
-        return subprocess.run(argv, **_redirected_streams()).returncode
+        return subprocess.run(argv, creationflags=0, **_redirected_streams()).returncode  # popup-intentional-last-resort: vibe shares the invoking console
     finally:
         spawn_admission.release_spawn(admission, os.getpid())
         if follower_started:

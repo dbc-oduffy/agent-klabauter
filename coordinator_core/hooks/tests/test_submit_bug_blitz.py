@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks.budget import load_manifest
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+from coordinator_core.bug_blitz import targeted_run
 from coordinator_core.bug_blitz.contract import FailingTest, ParseResult, TargetSpec, run_tag
 from coordinator_core.hooks import submit_bug_blitz as mod
 from coordinator_core.session_hub_path import hub_for_common
@@ -27,8 +29,21 @@ TESTS = (
 )
 
 
+_OPEN_ROW = """id: OPEN-1
+title: an open row
+status: open
+severity: P2
+surface: a.py
+"""
+
+
 def _budget() -> int:
     return load_manifest()["overrides"]["hooks.submit_bug_blitz"]["spawn_count_budget"]["targets_submission"]
+
+
+@pytest.fixture(autouse=True)
+def _every_language_has_a_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(targeted_run, "head_for", lambda root, files: ("fake", ["fake"]))
 
 
 @pytest.fixture
@@ -119,6 +134,46 @@ def test_targets_submission_emits_the_grind_and_rewrites_the_call(repo, monkeypa
     _no_grant_records(repo)
 
 
+@pytest.mark.parametrize("targets", ["red-set", "backlog"])
+def test_a_submission_verifies_through_the_targeted_runner_its_decisions_name(repo, targets: str) -> None:
+    (repo / "state" / "bug-backlog" / "OPEN-1.yaml").write_text(_OPEN_ROW, encoding="utf-8")
+    env = _call(repo, {"targets": targets})
+    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
+    text = script.read_text(encoding="utf-8")
+    decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    assert decisions["verify"] == "targeted-tests" and decisions["suite"] == "not-run (targeted-runner)"
+    for step in ("run its tests only through", "Run the row\\'s tests only through", "run the row\\'s tests only through"):
+        assert step in text
+    assert text.count("targeted-test-run") == 3
+    assert '["failed", "refused", "no-runner", "passed-on-foreign-uncommitted"].includes(' in text
+
+
+@pytest.mark.parametrize("targets", ["red-set", "backlog"])
+def test_a_repo_without_a_runner_is_refused_once_and_nothing_is_minted(repo, monkeypatch, targets: str) -> None:
+    (repo / "state" / "bug-backlog" / "OPEN-1.yaml").write_text(_OPEN_ROW, encoding="utf-8")
+    monkeypatch.setattr(targeted_run, "head_for", lambda root, files: None)
+    minted: list = []
+
+    env = _call(repo, {"targets": targets}, mint=lambda *a, **k: minted.append(a) or [])
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    first = "pkg/a.test.ts and 1 more" if targets == "red-set" else "a.py"
+    assert f"No test runner in {repo.as_posix()} for {first}: every row" in _reason(env)
+    assert minted == [] and not (repo / "state" / "scratch" / "bug-blitz" / RUN_ID).exists()
+
+
+@pytest.mark.parametrize("surface", ["surface: Source/a.cpp", "surface:", "title: no surface"])
+@pytest.mark.parametrize("beside_python", [False, True])
+def test_a_row_that_needs_no_runner_keeps_the_backlog_open(repo, monkeypatch, surface: str, beside_python: bool) -> None:
+    backlog = repo / "state" / "bug-backlog"
+    assert "surface: a.py" in _OPEN_ROW
+    (backlog / "OPEN-2.yaml").write_text(_OPEN_ROW.replace("surface: a.py", surface), encoding="utf-8")
+    if beside_python:
+        (backlog / "OPEN-1.yaml").write_text(_OPEN_ROW, encoding="utf-8")
+    monkeypatch.setattr(targeted_run, "head_for", lambda root, files: None)
+    assert _call(repo, {"targets": "backlog"})["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
 def test_fire_args_and_decisions_carry_no_work_root(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = _call(repo, {"targets": "red-set"})
@@ -135,10 +190,20 @@ def test_fire_args_and_decisions_carry_no_work_root(repo, monkeypatch: pytest.Mo
 def _git(root: Path, *args: str) -> str:
     import subprocess
 
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
+
+
+def _write_red_tests(root: Path) -> None:
+    """The test files the default-mint submissions below name: admission declines a row whose file is absent."""
+    named = [t.file for t in (*TESTS, *_SIX)]
+    named += ["alpha/tests/test_a.py", "alpha/tests/test_a2.py", "beta/sub/test_b.py", "test_root.py", "warm/test_w.py"]
+    named += [f"{_SHARED_DIR}/test_new{i}.py" for i in range(5)]
+    for rel in dict.fromkeys(named):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("# red\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -157,6 +222,7 @@ def real_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "seed.txt").write_text("seed\n", encoding="utf-8")
     _git(root, "add", "seed.txt")
     _git(root, "commit", "-q", "-m", "seed")
+    _write_red_tests(root)
     profiles = tmp_path / "queue-profiles"
     profiles.mkdir()
     (profiles / "bug.yaml").write_text(_FIXTURE_PROFILE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -402,7 +468,7 @@ def _cpu_ms() -> float:
 def test_default_submission_of_a_failing_tests_file_spawns_no_pytest_and_stays_inside_the_brightline(
     real_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (real_repo / "pkg").mkdir()
+    (real_repo / "pkg").mkdir(exist_ok=True)
     (real_repo / "pkg" / "test_red.py").write_text(
         "def test_one():\n    assert False\n\n\ndef test_two():\n    assert False\n", encoding="utf-8"
     )
@@ -496,6 +562,42 @@ def test_declined_target_is_accounted_named_in_the_reason_and_token_is_grind_kin
     assert [t["row_id"] for t in decisions["targets"]] == [f"TF-{i}" for i in range(5)]
     assert "2 of 5 targets not run: TF-3 (route to plan); TF-4 (route to plan)" in hso["permissionDecisionReason"]
     assert [r["kind"] for r in run_token.live_records(repo) if r["run_id"] == RUN_ID] == ["grind"]
+
+
+def test_a_submission_with_every_target_declined_is_denied_with_no_live_token(real_repo) -> None:
+    """Real mint and emit: the named test file does not exist, so admission declines its row."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import parent_record_rel
+
+    env = _call(
+        real_repo,
+        {"targets": "red-set"},
+        mint=None,
+        parse=lambda spec: ParseResult(tests=(FailingTest(file="gone/test_gone.py", name="test_a", message="boom"),)),
+    )
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert "updatedInput" not in env["hookSpecificOutput"]
+    assert "No target was run" in _reason(env)
+    assert not [r for r in run_token.live_records(real_repo) if r["run_id"] == RUN_ID]
+    assert not (real_repo / parent_record_rel(f"run-parent-{RUN_ID}")).exists()
+    decisions = json.loads(
+        (real_repo / "state" / "scratch" / "bug-blitz" / RUN_ID / mod.DECISIONS_FILE).read_text(encoding="utf-8")
+    )
+    [target] = decisions["targets"]
+    assert target["disposition"] == "declined"
+    assert target["row_id"] in _reason(env) and target["reason"] in _reason(env)
+    assert len(list((real_repo / "state" / "bug-backlog").glob("*.yaml"))) == 1
+
+
+def test_the_all_declined_outcome_reaches_the_caller_through_the_op(real_repo) -> None:
+    """The op resolves the deny at the guard-level point; the outcome text must survive it."""
+    env = mod._handler(_payload(real_repo, {"targets": "failing-tests: gone/test_gone.py::test_a"}))
+
+    hso = env["hookSpecificOutput"]
+    told = hso.get("permissionDecisionReason") or hso.get("additionalContext") or ""
+    assert "No target was run" in told and mod.DECISIONS_FILE in told, env
+    assert "updatedInput" not in hso
 
 
 _MANY = tuple(FailingTest(file=f"pkg/t{i}.test.ts", name=f"n{i}", package="pkg") for i in range(210))

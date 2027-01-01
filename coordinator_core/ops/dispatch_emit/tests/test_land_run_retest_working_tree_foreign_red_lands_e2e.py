@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import head_before_record_commits
 from coordinator_core.ops.dispatch_emit import invariant_measured_paths as imp
 from coordinator_core.ops.dispatch_emit import (
     land_run,
@@ -115,7 +116,7 @@ def test_a_co_tenants_red_is_attributed_and_the_run_lands_its_own_paths_only(run
     out = _land(run)
 
     assert out["committed"] is True and not out.get("refused"), out
-    landed = _git(["show", "--name-only", "--format=", "HEAD"], run).split()
+    landed = _git(["show", "--name-only", "--format=", head_before_record_commits(run)], run).split()
     assert "a.py" in landed and PEER_TEST not in landed, landed
     assert all(p == "a.py" or p.startswith(f"{RECORD_DIR_ROOT}/{RUN}/") for p in landed), landed
     assert len(children) == 1 and not _export_dirs(run)

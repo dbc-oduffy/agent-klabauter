@@ -1,14 +1,24 @@
-"""A non-Claude EM's native child spawn draws an engine-route advisory and a worker-tier model, never a deny."""
+"""An EM's first code-writing native spawn draws an engine-route advisory; every model-less one draws a worker-tier model; never a deny."""
+import uuid
+
 import pytest
 
 from coordinator_core.agent_pipe import model_tiers
+from coordinator_core.hooks import _engine_first_once
 from coordinator_core.host_hooks import tool_policy
 
 FAMILIES = [("codex", "spawn_agent"), ("mistral", "agents.spawn"), ("muse", "spawn_agent")]
 
 
+@pytest.fixture(autouse=True)
+def _isolated_claims(tmp_path, monkeypatch):
+    monkeypatch.setattr(_engine_first_once, "_sentinel_root", lambda: str(tmp_path / "claims"))
+
+
 def _call(host, tool, **tool_input):
-    return {"tool_name": tool, "host": host, "tool_input": {"message": "do the thing", **tool_input}}
+    """A code-writing spawn in a session of its own, so it is that session's first."""
+    return {"tool_name": tool, "host": host, "session_id": f"steer-{uuid.uuid4().hex}",
+            "tool_input": {"message": "implement the fix in foo.py", **tool_input}}
 
 
 @pytest.mark.parametrize("host,tool", FAMILIES)
@@ -30,7 +40,9 @@ def test_explicit_model_keeps_the_engine_steer_but_names_no_model(host, tool):
 @pytest.mark.parametrize("host", ["codex", "mistral", "muse"])
 def test_worker_model_comes_from_the_tier_table(host, monkeypatch):
     monkeypatch.setitem(model_tiers._TABLE["tiers"]["2"], host, "tier-table-sentinel")
-    assert "tier-table-sentinel" in tool_policy.evaluate(_call(host, "spawn_agent"))["additionalContext"]
+    door_silent = {"tool_name": "spawn_agent", "host": host, "tool_input": {"message": "do the thing"}}
+    text = tool_policy.evaluate(door_silent)["additionalContext"]
+    assert "tier-table-sentinel" in text and "engine_ask.submit" not in text
 
 
 def test_unfilled_worker_slot_still_steers_without_inventing_a_model(monkeypatch):
@@ -65,7 +77,44 @@ def test_native_spawn_still_gets_the_method_lint(tmp_path):
 
 
 def test_hostless_spawn_is_not_steered():
-    assert "engine_ask.submit" not in tool_policy.evaluate({"tool_name": "spawn_agent", "tool_input": {"message": "x"}}).get("additionalContext", "")
+    payload = _call("codex", "spawn_agent")
+    del payload["host"]
+    text = tool_policy.evaluate(payload).get("additionalContext", "")
+    assert "engine_ask.submit" not in text and "worker tier" not in text
+
+
+@pytest.mark.parametrize("host,tool", FAMILIES)
+def test_a_pm_directed_spawn_draws_only_the_model(host, tool, monkeypatch):
+    from coordinator_core.hooks import nudge_em_agent_dispatch
+
+    monkeypatch.setattr(nudge_em_agent_dispatch, "_pm_requested_direct_agents", lambda params, repo_root: True)
+    text = tool_policy.evaluate(_call(host, tool))["additionalContext"]
+    assert "worker tier" in text and "engine_ask.submit" not in text
+
+
+@pytest.mark.parametrize("host,tool", FAMILIES)
+def test_a_read_only_spawn_draws_only_the_model_and_does_not_spend_the_session_steer(host, tool):
+    payload = _call(host, tool)
+    read_only = {**payload, "tool_input": {"message": "read only: list the callers of foo"}}
+    text = tool_policy.evaluate(read_only)["additionalContext"]
+    assert "worker tier" in text and "engine_ask.submit" not in text
+    assert "engine_ask.submit" in tool_policy.evaluate(payload)["additionalContext"]
+
+
+@pytest.mark.parametrize("host,tool", FAMILIES)
+def test_the_engine_route_speaks_once_per_session_and_the_model_line_every_time(host, tool):
+    payload = _call(host, tool)
+    assert "engine_ask.submit" in tool_policy.evaluate(payload)["additionalContext"]
+    second = tool_policy.evaluate(payload)["additionalContext"]
+    assert "worker tier" in second and "engine_ask.submit" not in second
+    with_model = {**payload, "tool_input": {**payload["tool_input"], "model": "chosen-model-x"}}
+    assert tool_policy.evaluate(with_model) == {}
+
+
+@pytest.mark.parametrize("host,tool", FAMILIES)
+def test_a_spawn_with_no_write_intent_is_not_steered(host, tool):
+    out = tool_policy.evaluate(_call(host, tool, message="summarise the logs"))
+    assert "engine_ask.submit" not in out.get("additionalContext", "")
 
 
 @pytest.mark.parametrize("host,tool", [("agy", "invoke_subagent"), ("grok", "spawn_subagent"), ("claude", "Agent"),
@@ -80,12 +129,14 @@ def test_every_host_native_spawn_name_draws_the_engine_steer(host, tool):
 def test_an_inside_engine_worker_spawn_is_never_steered(host, tool, worker_env):
     out = tool_policy.evaluate({**_call(host, tool), "env": worker_env})
     assert "engine_ask.submit" not in out.get("additionalContext", "")
+    assert "worker tier" not in out.get("additionalContext", "")
 
 
 @pytest.mark.parametrize("host,tool", FAMILIES)
 def test_a_native_subagent_spawn_is_never_steered(host, tool):
     out = tool_policy.evaluate({**_call(host, tool), "agent_id": "child-1"})
     assert "engine_ask.submit" not in out.get("additionalContext", "")
+    assert "worker tier" not in out.get("additionalContext", "")
 
 
 @pytest.mark.parametrize("key", ["message", "prompt", "Prompt", "task", "brief"])

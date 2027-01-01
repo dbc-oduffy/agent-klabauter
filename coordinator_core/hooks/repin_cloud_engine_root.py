@@ -1,12 +1,13 @@
 """coordinator_core.hooks.repin_cloud_engine_root — SessionStart(*) op:
-re-points `/root/engine-current` (the symlink `scripts/cloud_setup.py` pins
-`COORDINATOR_ENGINE_ROOT` at, and every engine CLI shim execs through) from
-the frozen `/root/klabauter` clone onto a fresher per-session checkout, when
-one is mounted.
+re-points `/root/engine-current` (the symlink a container with a frozen
+`/root/klabauter` clone pins `COORDINATOR_ENGINE_ROOT` at, and every engine
+CLI shim execs through) from that clone onto a fresher per-session checkout,
+when one is mounted. `agent-klabauter cloud-setup` makes neither the clone nor the
+link.
 
 Design agreed on agent-klabauter#67 (comments 5785027514, 5785078234) between
-the agent-klabauter and DoE EMs. `scripts/cloud_setup.py` runs ONCE, before
-`/home/user` is mounted, and pins the symlink at the frozen clone — this hook
+the agent-klabauter and DoE EMs. The cloud pre-boot runs ONCE, before
+`/home/user` is mounted, so it can only pin the frozen clone — this hook
 is the only surface that runs AFTER the platform mounts a fresh
 `agent-klabauter` checkout and can safely re-point onto it.
 
@@ -56,15 +57,11 @@ from coordinator_core.hooks._envelope import no_advisory
 from coordinator_core.ipc import register_op
 from coordinator_core.warm.skew import read_engine_published_at
 
-#: The stable symlink `scripts/cloud_setup.py` creates and pins
-#: `COORDINATOR_ENGINE_ROOT` at. Every engine CLI shim execs through this
+#: The stable symlink `COORDINATOR_ENGINE_ROOT` is pinned at. Every engine CLI shim execs through this
 #: path, never through the frozen clone or a per-session checkout directly.
 DEFAULT_LINK_PATH = Path("/root/engine-current")
 
-#: This script's own frozen clone (`scripts/cloud_setup.py :: CLONES["klabauter"]["dest"]`),
-#: restated as a literal for the reason `cloud_setup.py`'s own
-#: `FRESH_ENGINE_CHECKOUT_PATH` gives: a hook body is a standalone process,
-#: it cannot import `scripts.cloud_setup`.
+#: This script's own frozen clone.
 DEFAULT_FROZEN_ROOT = Path("/root/klabauter")
 
 DEFAULT_SEARCH_PARENT = Path("/home/user")

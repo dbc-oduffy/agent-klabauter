@@ -15,6 +15,7 @@ import pytest
 
 from coordinator_core.ops import cruft_sweep
 from coordinator_core.win_portability import no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 
 # _init_git_repo below spawns real `git` via an aliased subprocess import
 # (`import subprocess as _subprocess`) -- SPAWN-RATCHET Rule 2 declaration,
@@ -280,14 +281,12 @@ def test_sweep_scratch_apply_batches_multiple_auto_prune_dirs(tmp_path):
 
 
 def _init_git_repo(repo_root: Path) -> None:
-    import subprocess as _subprocess
-
-    _subprocess.run(["git", "init", "-q", str(repo_root)], check=True, **no_console_passthrough_kwargs())
-    _subprocess.run(
+    git_setup.run(["git", "init", "-q", str(repo_root)], check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(repo_root), "config", "user.email", "test@example.com"],
         check=True, **no_console_passthrough_kwargs(),
     )
-    _subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo_root), "config", "user.name", "Test"], check=True, **no_console_passthrough_kwargs(),
     )
 
@@ -1429,9 +1428,7 @@ def test_size_cap_dry_run_matches_apply_when_whole_dir_pass_has_candidates(tmp_p
 
 
 def _git(cwd: Path, *args: str) -> None:
-    import subprocess as _subprocess
-
-    _subprocess.run(
+    git_setup.run(
         ["git", "-C", str(cwd), "-c", "user.email=t@example.com", "-c", "user.name=T", *args],
         check=True, **no_console_passthrough_kwargs(),
     )
@@ -1511,6 +1508,29 @@ def test_sweep_scratch_prunes_pushed_clean_clone_and_spares_unrecoverable(tmp_pa
     assert not clones["pushed"].exists()
     for name in ("unpushed", "stashed", "untracked", "modified"):
         assert clones[name].exists()
+
+
+@pytest.mark.parametrize("name", ["nested", "export", "damaged"])
+def test_sweep_scratch_spares_work_the_direct_clone_read_cannot_see(tmp_path, name):
+    where = {"nested": "fake/deep/clone", "export": "export/scratch/clone", "damaged": "damaged"}[name]
+    repo_root, clones = _scratch_clone_fixture(tmp_path, ["clone"])
+    clone = repo_root / "scratch" / where
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    clones["clone"].rename(clone)
+    _write(clone / "new.txt", "only here\n")
+    if name == "export":
+        _write(repo_root / "scratch" / "export" / "pyproject.toml", "")
+        _write(repo_root / "scratch" / "export" / "coordinator_core" / "x.py", "")
+    if name == "damaged":
+        (clone / ".git" / "objects").rename(tmp_path / "gone")
+        _write(repo_root / ".gitignore", "scratch/\n")
+        _git(repo_root, "add", ".gitignore")
+        _git(repo_root, "commit", "-q", "-m", "ignore")
+        _git(repo_root, "update-ref", "refs/remotes/origin/x", "HEAD")
+    for path in [*(repo_root / "scratch").rglob("*")]:
+        _age_path(path, 40 * 86400)
+    cruft_sweep.sweep_scratch(repo_root, 0, apply=True, json_mode=False, quiet=True)
+    assert (clone / "new.txt").exists()
 
 
 def test_sweep_scratch_reads_clones_through_scratch_run_git(tmp_path, monkeypatch):
@@ -1803,3 +1823,60 @@ def test_cli_trigger_reaches_the_rows(tmp_path, monkeypatch):
 
     log = tmp_path / "settings" / "logs" / "deletions.jsonl"
     assert '"trigger":"workday-complete"' in log.read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def _kept_box(tmp_path, monkeypatch):
+    from coordinator_core.ops import kept_runs
+
+    home = tmp_path / "kept-home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE", "CLAUDE_HOME", "COORDINATOR_SETTINGS_HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(kept_runs, "_registry_repo_roots", lambda: [])
+    repo = tmp_path / "kept-repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".coordinator-local").mkdir()
+    return repo
+
+
+def _kept_list(repo, body):
+    (repo / ".coordinator-local" / "kept-runs.json").write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize(("body", "other_goes"), [('{"runs": ["aaaa"]}', True), ("[1", False)])
+def test_keep_listed_paths_survive_every_delete_helper(_kept_box, body, other_goes):
+    from coordinator_core.ops import cruft_sweep as cs
+
+    repo = _kept_box
+    _kept_list(repo, body)
+    made = {}
+    for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+        for n in ("one", "two", "three"):
+            folder = repo / "scratch" / n / rid
+            folder.mkdir(parents=True)
+            (folder / "f.txt").write_bytes(b"x")
+            made[n, rid] = folder
+    with cs.kept_scope(repo) as scope:
+        for rid in ("ask-listed-aaaa", "ask-other-bbbb"):
+            cs._delete_path(made["one", rid])
+            cs._delete_paths_batch([made["two", rid]])
+            cs._delete_file(made["three", rid] / "f.txt")
+    for n in ("one", "two", "three"):
+        assert (made[n, "ask-listed-aaaa"] / "f.txt").read_bytes() == b"x"
+        assert (made[n, "ask-other-bbbb"] / "f.txt").exists() is not other_goes
+    assert scope.rows
+
+
+def test_keep_listed_sandbox_file_survives_its_phase(_kept_box):
+    from coordinator_core.ops import cruft_sweep as cs
+
+    repo = _kept_box
+    _kept_list(repo, '{"runs": ["aaaa"]}')
+    sandbox = repo / "scratch" / "subagent-sandbox"
+    sandbox.mkdir(parents=True)
+    for name in ("ask-listed-aaaa.md", "ask-other-bbbb.md"):
+        (sandbox / name).write_bytes(b"x")
+        os.utime(sandbox / name, (1, 1))
+    assert cs.sweep_subagent_sandbox_files(repo, apply=True, json_mode=False, quiet=True) == (1, 1)
+    assert [p.name for p in sandbox.iterdir()] == ["ask-listed-aaaa.md"]

@@ -38,6 +38,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core._settings_home import default_settings_home
+from coordinator_core.testing import git_setup
 from coordinator_core.benchmarks.engine_op_overhead import (
     OverheadSample,
     WarmEngine,
@@ -108,7 +109,7 @@ def _driver(template: str) -> str:
 
 
 def _git(repo: Path, *args: str) -> None:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(repo), *args],
         capture_output=True, text=True, **no_console_creationflags(),
     )

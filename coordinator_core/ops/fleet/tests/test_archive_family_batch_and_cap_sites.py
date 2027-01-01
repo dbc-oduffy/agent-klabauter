@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.fleet import archive_paper_trail as paper_trail
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet import archive_plans as plans
 from coordinator_core.ops.fleet import archive_queue_entry as queue_entry
 from coordinator_core.win_portability import no_console_creationflags
@@ -27,7 +28,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def _git(repo: Path, *args: str) -> None:
     # popup-intentional-last-resort — test-only real-git spawn: the tracked/untracked
     # distinction these sites depend on cannot be mocked honestly.
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags()
     )
 

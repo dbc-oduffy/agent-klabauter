@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -15,12 +16,12 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 BATON_REL = "state/handoffs/baton-own.md"
 BATON_ID = "own123"
-PLAN_REL = f"docs/plans/2026-10/2026-10-01-hnd-gate-{BATON_ID}.md"
+PLAN_REL = f"docs/plans/2026-10/2026-10-01-{BATON_ID}.md"
 DELIVERABLE = "dlv-fixture-abc123"
 
 
 def _stage(repo, *, baton_key="id", sizing_object=REL, deliverable=DELIVERABLE, status="draft") -> None:
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, tshirt="M", route="plan", accepted=ACCEPTED, baton=BATON_REL)
     baton = repo / BATON_REL
     baton.parent.mkdir(parents=True, exist_ok=True)

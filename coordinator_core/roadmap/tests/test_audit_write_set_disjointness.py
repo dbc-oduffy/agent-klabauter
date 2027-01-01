@@ -453,7 +453,7 @@ def test_a_landed_plan_is_not_reported_as_declaring_nothing(tmp_path: Path) -> N
     conflates them — and the conflation is exactly what the third report line
     exists to prevent, reappearing in the REPORTING rather than in the check.
     Found by running the shipped audit against a live roadmap
-    (`fifa-substrate-coverage-2026-09-12`, example-retrieval-repo-ue-addon-em,
+    (`fifa-substrate-coverage-2026-09-12`, project-rag-ue-addon-em,
     2026-09-12): a `status: landed` plan carrying five rows and nine paths was
     announced as declaring no writes at all. Excluding its rows is right;
     calling it silent sends a reader to look for a missing declaration that

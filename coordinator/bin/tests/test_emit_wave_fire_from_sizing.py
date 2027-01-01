@@ -10,6 +10,7 @@ from _roster_fixture import write_roster_fragment
 
 import pytest
 import yaml
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -408,7 +409,7 @@ def test_deliverable_mismatch_refuses_naming_both_ids(tmp_path, monkeypatch, cap
 def _git(repo, *args):
     import subprocess
 
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

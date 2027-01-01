@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 from coordinator_core.session.output_tree_layout import flat_rel, locate
+from coordinator_core.session.record_homes import home_rel
 
 OPEN = "open"
 CLOSED = "closed"
@@ -57,7 +58,7 @@ def _read_located(repo_root: Path, rel: str) -> Optional[str]:
 def run_plan_state(repo_root: Path, run_id: str, *, stop_at_landed: bool = True) -> PlanState:
     """The state of ``run_id``'s plan. With ``stop_at_landed`` a landed run answers ``LANDED`` without
     looking for a plan."""
-    record = repo_root / "state" / "warp" / run_id
+    record = repo_root / home_rel("warp") / run_id
     plan_rel: Optional[str] = None
     try:
         if not record.is_dir():

@@ -619,7 +619,7 @@ def _classify_sync(common_dir: Path, param_sid: Optional[str], environ: dict) ->
             #     this session's own reproduction carried and the prior guard
             #     ignored because `consumer` was falsy.
             # Ownership must be POSITIVELY evidenced (tightened 2026-08-10 —
-            # example-retrieval-repo memo `2026-08-10-example-retrieval-repo-em-wsc-archive-leg-
+            # project-rag memo `2026-08-10-project-rag-em-wsc-archive-leg-
             # infers-consumption-from-a-touch.md`): at least one read must
             # NAME this session. Both coming back empty now REJECTS rather
             # than falling through to acceptance — "no one is on record as

@@ -13,7 +13,7 @@ ever spawned.
 
 Negative-spec: does NOT assert anything about the installed `post-commit`
 git hook shim (`ensure_post_commit_hook`) -- that is a SEPARATE route to
-the same `hooks/auto_push.py` module, out of this chunk's scope (C6 touches
+a push, out of this chunk's scope (C6 touches
 only the engine's own in-process replay call, not the on-disk hook script).
 A real `git commit` in this test would still fire that hook if one were
 installed; the fixtures below never install one, so the only spawn path
@@ -32,6 +32,7 @@ from typing import List
 import pytest
 
 from coordinator_core.ops.ceremony import git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 from .fixtures.real_git import real_git_repo
@@ -40,7 +41,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     )

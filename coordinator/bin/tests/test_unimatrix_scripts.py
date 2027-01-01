@@ -289,7 +289,7 @@ def test_relay_inbox_default_invocation_mints_the_socket_after_a_reboot(monkeypa
     monkeypatch.setattr(relay, "entries", lambda: iter([(7, corpse, "7.k.key")]))
     monkeypatch.setattr(relay, "proc_start", lambda pid: "new")
     seen = {}
-    monkeypatch.setattr(relay, "serve", lambda srv, fd, out, name=None, mirror=None: seen.update(sock=(socks / "unimatrix-far-1.sock").exists()))
+    monkeypatch.setattr(relay, "serve", lambda srv, fd, out, **_kw: seen.update(sock=(socks / "unimatrix-far-1.sock").exists()))
     stdin = tmp_path / "stdin"
     stdin.write_text(json.dumps({"cwd": "/w"}) + "\nkeybody\n", encoding="utf-8")
     monkeypatch.setattr(relay.sys, "stdin", stdin.open("r", encoding="utf-8"))
@@ -387,7 +387,7 @@ def test_relay_release_unlinks_only_its_own_socket_inode(tmp_path):
     assert not sock.exists() and not entry.exists()
     sock.write_text("successor")
     entry.write_text("e")
-    relay.release(str(sock), ino + 1, [str(entry)])
+    relay.release(str(sock), sock.stat().st_ino + 1, [str(entry)])
     assert sock.exists() and not entry.exists()
 
 

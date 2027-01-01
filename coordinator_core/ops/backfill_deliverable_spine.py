@@ -57,7 +57,7 @@ Idempotency:
 Port of: backfill-deliverable-spine.sh (DoE ca30f76c, 2026-07-17).
 BIG_PORT wave, direct-import trampoline variant #1 — no
 ``register_op``, no IPC; the DoE-side polyglot trampoline imports and calls
-``main()`` in-process, exactly like coordinator_core.hooks.auto_push /
+``main()`` in-process, exactly like
 coordinator_core.ops.handoff_gate_aging / coordinator_core.ops.backfill_initiative_fk.
 
 Spec backlink: pln-fleet-deliverable-spine-identity-and-facets-2b331c § C5, AC7

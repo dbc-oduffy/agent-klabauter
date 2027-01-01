@@ -117,5 +117,21 @@ def test_a_long_next_step_on_a_landed_halt_leaves_room_for_the_fact_and_the_sha(
     assert size(out) <= CEILING_BYTES
 
 
+def test_next_dict_with_call_or_fire_is_projected_from_a_run_result():
+    for action in ({"kind": "refire", "call": "dispatch.x {}"}, {"fire": "dispatch.x {}"}):
+        assert brief({"halted_by": {"halted": "parked", "next": action}})["next"] == "dispatch.x {}"
+        assert brief({"refused": "x", "next": action})["next"] == "dispatch.x {}"
+
+
+def test_typed_none_is_projected_only_when_no_place_names_an_action():
+    reply = {"refused": "x", "next": {"none": "nothing"}, "halted_by": {"next_action": "Refire it."}}
+    assert brief(reply)["next"] == "Refire it."
+    assert brief({"refused": "x", "next": {"none": "nothing"}, "halted_by": {}})["next"] == "none: nothing"
+
+
+def test_reply_next_action_precedes_the_halt_record_next():
+    assert brief({"refused": "x", "next_action": "mine", "halted_by": {"next": "theirs"}})["next"] == "mine"
+
+
 def test_a_halt_that_landed_nothing_names_no_commit():
     assert set(brief({"halted": "parked", "committed": False, "sha": None})) == _KEYS

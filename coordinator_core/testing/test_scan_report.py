@@ -23,7 +23,7 @@ def test_render_caps_long_lists_at_twenty():
 
 
 def test_read_priority_reads_the_live_child():
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         got = scan_report.read_priority(child.pid)
     finally:
@@ -35,6 +35,6 @@ def test_read_priority_reads_the_live_child():
 
 
 def test_read_priority_of_an_exited_child_is_unknown():
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     child.wait()
     assert scan_report.read_priority(child.pid) == "unknown"

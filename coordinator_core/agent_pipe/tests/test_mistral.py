@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from coordinator_core.agent_pipe import contract, live, peer
+from coordinator_core.agent_pipe import contract, live, peer, reviewer_run
 from coordinator_core.agent_pipe.mistral import MistralAdapter
+from coordinator_core.agent_pipe.reviewer_provider import ProviderChoice
 from coordinator_core.agent_pipe.start_context import reduction
 
 SID = "47dbd426-ab35-aa8f-3bb0-68d541d53487"
@@ -36,10 +38,32 @@ def empty_vibe_catalog(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBE_HOME", str(tmp_path))
 
 
+def _listing(tmp_path, *gated):
+    models = [{"id": m, "requires": {"kind": "higher_plan"} if m in gated else None}
+              for m in ("mistral-5-0-flash", "mistral-5-0-nano")]
+    cache = {"a": {"stored_at_timestamp": 1, "payload": {"models": models}}}
+    (tmp_path / "model_catalog_cache.json").write_text(json.dumps(cache), encoding="utf-8")
+
+
+@pytest.mark.parametrize("gated,asked,started,warnings", [
+    ((), None, "mistral-5-0-flash", 0),
+    (("mistral-5-0-flash",), None, "mistral-5-0-nano", 1),
+    (("mistral-5-0-flash",), "mistral-5-0-flash", "mistral-5-0-nano", 1),
+    (("mistral-5-0-flash",), "mistral-large-4", "mistral-large-4", 0),
+])
+def test_spawn_takes_nano_only_where_the_list_refuses_flash(
+    tmp_path, empty_vibe_catalog, capsys, gated, asked, started, warnings,
+) -> None:
+    _listing(tmp_path, *gated)
+    argv = MistralAdapter(model=asked).spawn_argv("hi")
+    assert argv[argv.index("--model") + 1] == started
+    assert len(capsys.readouterr().err.splitlines()) == warnings
+
+
 def test_spawn_argv_is_headless_streaming(empty_vibe_catalog) -> None:
     assert MistralAdapter().spawn_argv("hi") == [
         "vibe", "-p", "hi", "--output", "streaming", "--auto-approve", *reduction("mistral", "code"),
-        "--model", "zai-glm-5-3", "--thinking", "high",
+        "--model", "mistral-5-0-flash", "--thinking", "high",
     ]
 
 
@@ -51,7 +75,7 @@ def test_fresh_spawn_profile_selects_the_table_entry_and_resume_stays_unreduced(
     monkeypatch.setattr("coordinator_core.agent_pipe.mistral.reduction", lambda family, profile: ())
     assert MistralAdapter().spawn_argv("hi") == [
         "vibe", "-p", "hi", "--output", "streaming", "--auto-approve",
-        "--model", "zai-glm-5-3", "--thinking", "high",
+        "--model", "mistral-5-0-flash", "--thinking", "high",
     ]
 
 
@@ -91,7 +115,7 @@ def test_resume_argv_carries_session_id() -> None:
 def test_spawn_pins_role_thinking(role, effort, empty_vibe_catalog) -> None:
     assert MistralAdapter(role=role).spawn_argv("hi") == [
         "vibe", "-p", "hi", "--output", "streaming", "--auto-approve", *reduction("mistral", "code"),
-        "--model", "zai-glm-5-3", "--thinking", effort,
+        "--model", "mistral-5-0-flash", "--thinking", effort,
     ]
 
 
@@ -210,6 +234,24 @@ def _vibe_runner(lsof_text: str):
         returncode=0, stdout=ps if argv[0] == "ps" else lsof_text, stderr="")
 
 
+def _files_of(lsof_text: str):
+    table: dict[int, dict] = {}
+    pid, kind = None, None
+    for line in lsof_text.splitlines():
+        tag, val = line[0], line[1:]
+        if tag == "p":
+            pid = int(val)
+            table[pid] = {"cwd": None, "names": []}
+        elif tag == "f":
+            kind = val
+        elif tag == "n" and pid is not None:
+            if kind == "cwd":
+                table[pid]["cwd"] = val
+            else:
+                table[pid]["names"].append(val)
+    return lambda pids: {p: table[p] for p in pids if p in table}
+
+
 @pytest.fixture(autouse=True)
 def _posix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(live.sys, "platform", "darwin")
@@ -222,19 +264,20 @@ def test_classifies_vibe_processes() -> None:
 
 
 def test_vibe_tui_via_app_server_lock(tmp_path: Path) -> None:
-    out = live.find_live(pid=700, run=_vibe_runner(_vibe_lsof(tmp_path)), home=tmp_path)
+    text = _vibe_lsof(tmp_path)
+    out = live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path, files_of=_files_of(text))
     assert out == {"sessions": [{"agent": "mistral", "pid": 700, "cwd": "/work/proj", "conversation": VIBE_CONV}]}
 
 
 def test_vibe_lock_held_by_tui_itself(tmp_path: Path) -> None:
     text = f"p700\nfcwd\nn/work/proj\nf9\nn{tmp_path}/.vibe/logs/session/active/{VIBE_CONV}.lock\n"
-    out = live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path)
+    out = live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path, files_of=_files_of(text))
     assert out["sessions"][0]["conversation"] == VIBE_CONV and "ambiguous" not in out["sessions"][0]
 
 
 def test_vibe_no_lock_observed_fails_safe(tmp_path: Path) -> None:
     text = "p700\nfcwd\nn/work/proj\nf4\nn%s/.vibe/logs/vibe-rs.log\np710\n" % tmp_path
-    assert live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path) == {"sessions": []}
+    assert live.find_live(pid=700, run=_vibe_runner(text), home=tmp_path, files_of=_files_of(text)) == {"sessions": []}
 
 
 def test_vibe_two_servers_no_tty_pairing_is_ambiguous(tmp_path: Path) -> None:
@@ -246,6 +289,30 @@ def test_vibe_two_servers_no_tty_pairing_is_ambiguous(tmp_path: Path) -> None:
     def run(argv, **kw):
         return SimpleNamespace(returncode=0, stdout=ps if argv[0] == "ps" else text, stderr="")
 
-    out = live.find_live(pid=700, run=run, home=tmp_path)
+    out = live.find_live(pid=700, run=run, home=tmp_path, files_of=_files_of(text))
     assert len(out["sessions"]) == 2 and all(s["ambiguous"] for s in out["sessions"])
     assert {s["conversation"] for s in out["sessions"]} == {VIBE_CONV, other}
+
+
+@pytest.mark.parametrize("gated,started", [((), "mistral-5-0-flash"), (("mistral-5-0-flash",), "mistral-5-0-nano")])
+def test_named_review_runs_and_reports_the_model_the_plan_serves(
+    tmp_path, empty_vibe_catalog, monkeypatch, gated, started,
+) -> None:
+    _listing(tmp_path, *gated)
+    agents = tmp_path / ".claude" / "plugins" / "coord" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "rev.md").write_text("---\nname: rev\nmodel: opus\n---\nReview.\n", encoding="utf-8")
+    reply = json.dumps({"type": "message", "role": "assistant", "sessionId": "s",
+                        "content": [{"type": "text", "text": '{"verdict": "READY", "findings": []}'}]})
+    spawned = []
+
+    def argv(prompt, model):
+        spawned.append(model)
+        return [sys.executable, "-c", f"print({reply!r})"]
+
+    monkeypatch.setitem(reviewer_run._PROVIDERS, "mistral", (argv, MistralAdapter))
+    out = reviewer_run.run_reviewer(
+        "coord:rev", "b", ProviderChoice("mistral", "mistral-5-0-flash"), home=tmp_path,
+    )
+    assert out["verdict"] == "READY"
+    assert spawned == [started] and out["model"] == started

@@ -425,3 +425,27 @@ def test_earlier_lines_over_a_large_head_holds_no_full_window(tmp_path, monkeypa
 def test_the_reader_names_no_system_tempdir():
     text = Path(warp_live.__file__).read_text(encoding="utf-8")
     assert "gettempdir" not in text and "sizing_mtime" not in text
+
+
+def test_a_long_transcript_hands_the_terminal_check_only_the_lines_that_name_the_task(monkeypatch):
+    from coordinator_core.workflow_watch import terminal
+
+    note = "<task-notification><task-id>{}</task-id><status>completed</status></task-notification>"
+    other = "\n".join(note.format(f"other{i}") for i in range(500))
+    seen = []
+    real = terminal._find_terminal_record
+    monkeypatch.setattr(terminal, "_find_terminal_record", lambda text, task: seen.append(text) or real(text, task))
+
+    assert warp_live._task_ended(f"{other}\nlaunched wq9\n{other}", "wq9") is False
+    assert seen == ["launched wq9"]
+    assert warp_live._task_ended(f"{other}\nlaunched wq9\n{note.format('wq9')}", "wq9") is True
+
+
+def test_the_transcript_tail_is_read_once_per_question(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_bytes(b"one\n")
+    with warp_live.listing_scope():
+        assert warp_live._tail(str(path)) == "one\n"
+        path.write_bytes(b"two\n")
+        assert warp_live._tail(str(path)) == "one\n"
+    assert warp_live._tail(str(path)) == "two\n"

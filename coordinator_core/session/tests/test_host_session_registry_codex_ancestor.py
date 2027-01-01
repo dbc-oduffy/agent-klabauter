@@ -64,7 +64,7 @@ def test_darwin_launcher_ancestor_gets_an_engine_address(tmp_path: Path, monkeyp
     parents = [proc("zsh"), proc("node", ["node", "/x/@openai/codex/bin/codex.js", "exec", "-"], pid=77)]
     record = _start(tmp_path, monkeypatch, parents)
     assert record["pid"] == 77
-    assert re.fullmatch(r"repo-codex-[a-z0-9-]+-[1-9][0-9]*", record["name"])
+    assert re.fullmatch(r"repo-codex-[a-z0-9-]+-[a-z0-9]{3}", record["name"])
 
 
 def test_no_codex_ancestor_still_raises_with_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from coordinator_core.ipc import _REGISTRY
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.goal_append import (
     _goal_append,
     _goal_id,
@@ -51,7 +52,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git"] + list(args),
             cwd=str(repo),
             capture_output=True,
@@ -684,7 +685,7 @@ class TestGoalAppendHandlerPassthrough:
 # resolves the same logical repo to a phantom second repo_fk in rag's
 # (owner, repo, coordinator_root_path) keying, causing duplicate/inflated goals.
 #
-# Spec backlink: cross-repo/inbox/2026-07-21-example-retrieval-repo-em-goals-repo-fk-coordinator-root-split-latent.md
+# Spec backlink: cross-repo/inbox/2026-07-21-project-rag-em-goals-repo-fk-coordinator-root-split-latent.md
 # ---------------------------------------------------------------------------
 
 class TestNormalizeCoordinatorRootPath:

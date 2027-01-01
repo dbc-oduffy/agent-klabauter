@@ -106,9 +106,9 @@ _AGENT_KLABAUTER_ROOT_REMEDIATION = (
     "checkout (no enclosing coordinator_core/ + pyproject.toml found).\n"
     "  Remediate (choose one):\n"
     "    machine-local set repos.agent_klabauter /path/to/engine-checkout\n"
-    "    python3 <engine-checkout>/scripts/setup.py   (installs and registers the engine)\n"
+    "    agent-klabauter install   (installs and registers the engine)\n"
     "    On a cloud/container box with no prior install: "
-    "python3 <engine-checkout>/scripts/cloud_setup.py\n"
+    "agent-klabauter cloud-setup\n"
     "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c"
 )
 

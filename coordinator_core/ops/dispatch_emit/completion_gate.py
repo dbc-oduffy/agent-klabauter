@@ -14,6 +14,8 @@ from coordinator_core.ops.dispatch_emit.requirements_ledger import ORIGIN_PM_VER
 from coordinator_core.verify_coverage.contract import RED_VERDICTS, VERDICTS
 
 JUDGE_AGENT = "coordinator:exit-criterion-judge"
+#: Sizes whose roadmap run closes on its fan-out record, with no verify leg in the run.
+_ROADMAP_JUDGED_TSHIRTS = ("XL", "XXL")
 PM_VERBATIM_ORIGIN = ORIGIN_PM_VERBATIMS
 
 _STANDING = (STATUS_HALTED, STATUS_RESUMED)
@@ -76,6 +78,46 @@ def _observation_blockers(observations: Sequence) -> list:
     return out
 
 
+def engine_run_summary(engine: Optional[dict]) -> Optional[dict]:
+    """The landing reply's view of an `apply_engine_verdict` result: status, reason, exit code and
+    output tail; None when no falsifier applied (no criterion, or `not_applicable`)."""
+    if not isinstance(engine, dict) or engine.get("status") == "not_applicable":
+        return None
+    out = {k: engine.get(k) for k in ("status", "reason", "exit_code")}
+    out["output_tail"] = str(engine.get("output") or "")[-800:]
+    out.update({k: engine[k] for k in ("pending", "commit", "elapsed_secs") if k in engine})
+    if engine.get("next"):
+        out["next"] = engine["next"]
+    return out
+
+
+def engine_run_blocker(engine: object) -> Optional[str]:
+    """The blocker text when *engine* is not an `apply_engine_verdict` result, else None."""
+    if isinstance(engine, dict) and _text(engine.get("status")):
+        return None
+    return "falsifier not run by the engine"
+
+
+def recorded_engine_run(record: object) -> Optional[dict]:
+    """A close-job record's engine result: its criterion's `falsifier.engine_run`, else `inputs.engine_run`."""
+    record = record if isinstance(record, dict) else {}
+    criterion, inputs = record.get("criterion"), record.get("inputs")
+    falsifier = criterion.get("falsifier") if isinstance(criterion, dict) else None
+    for found in (
+        falsifier.get("engine_run") if isinstance(falsifier, dict) else None,
+        inputs.get("engine_run") if isinstance(inputs, dict) else None,
+    ):
+        if engine_run_blocker(found) is None:
+            return found
+    return None
+
+
+def engine_run_owed(record: object) -> bool:
+    """True when a close-job record has no engine result, or one a later run may change (`fail`, `indeterminate`)."""
+    engine = recorded_engine_run(record)
+    return engine is None or engine["status"] in ("fail", "indeterminate")
+
+
 def completion_blockers(
     *, inline_review: Optional[dict], halt_marker: Optional[dict], observations: Sequence = ()
 ) -> list:
@@ -106,6 +148,9 @@ def completion_blockers(
     falsifier = falsifier if isinstance(falsifier, dict) else {}
     if not _text(falsifier.get("output")):
         blockers.append("no captured falsifier output")
+    unrun = engine_run_blocker(falsifier.get("engine_run"))
+    if unrun:
+        blockers.append(unrun)
 
     blockers.extend(_coverage_blockers(criterion))
     blockers.extend(_ruling_blockers(review, halt_marker))
@@ -118,3 +163,16 @@ def completion_blockers(
     if not _text(criterion.get("observation")) or not tests_ok:
         blockers.append("not backed")
     return blockers
+
+
+def roadmap_gate(parent_sizing: object, inline_review: object) -> dict:
+    """``{"completion_gate": {"blockers": [...]}}`` for a landed fan-out record whose parent sizing document is XL or
+    XXL and whose prime criterion no judge has ruled met; ``{}`` otherwise. The fan-out itself stands: the plans it
+    fires are what the judge will rule on."""
+    estimate = parent_sizing.get("estimate") if isinstance(parent_sizing, dict) else None
+    if not isinstance(estimate, dict) or estimate.get("tshirt") not in _ROADMAP_JUDGED_TSHIRTS:
+        return {}
+    blockers = completion_blockers(
+        inline_review=inline_review if isinstance(inline_review, dict) else None, halt_marker=None
+    )
+    return {"completion_gate": {"blockers": blockers}} if blockers else {}

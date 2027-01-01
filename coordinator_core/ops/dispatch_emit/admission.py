@@ -249,7 +249,7 @@ def _record(
 def _freshness_advisory(
     start_dir: Optional[Path], freshness_fn: Optional[Callable[[str], dict]]
 ) -> Optional[dict]:
-    """One example-retrieval-repo freshness precondition for the admission's repo, or None
+    """One project-rag freshness precondition for the admission's repo, or None
     when no repo is found. Advisory: never raises, never changes the verdict.
     Called once per admission, outside `decide` and the poll loop."""
     repo_root = _find_repo_root(start_dir)

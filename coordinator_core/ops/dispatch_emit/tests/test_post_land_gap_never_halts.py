@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import land_run as lr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import owed_leg_queue
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import terminal_commit_ledger
@@ -26,7 +27,7 @@ OTHER = "verify-stage prompts do not carry the corpus-probe clause"
 
 
 def _git(root, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *a], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 

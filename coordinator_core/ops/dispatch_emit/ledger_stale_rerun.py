@@ -460,7 +460,8 @@ def _spawn_detached(root: Path, run_dir: Path, run_id: str, py: Sequence[str]) -
         admission = admit_before_spawn("ledger-stale-rerun-pytest", 0.9)
         if not admission.admitted:
             return False
-        kwargs: dict = {"start_new_session": True} if hasattr(os, "fork") else {"creationflags": ds._windows_detached_flags()}
+        posix = hasattr(os, "fork")
+        kwargs: dict = {"creationflags": 0 if posix else ds._windows_detached_flags(), "start_new_session": posix}
         argv = [exe, "-P", "-m", __name__, "--root", str(root), "--run-dir", str(run_dir), "--run-id", run_id, "--writes", *py]
         child = subprocess.Popen(
             argv, cwd=str(root), env=ds._child_env(str(root), None),

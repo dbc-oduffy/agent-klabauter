@@ -80,6 +80,12 @@ def test_underscore_and_hyphen_still_separate():
     assert "persona" in _labels("role-" + _PERSONA + "-id")
 
 
+def test_project_rag_is_no_finding_and_example_game_repo_still_is_one():
+    for name in ("project-rag", "project_rag", "Project-RAG", "PROJECT_RAG", "project rag"):
+        assert _labels("Use " + name) == []
+    assert "fleet codename" in _labels("Use holo" + "deck")
+
+
 def test_permitted_span_behaviour_unchanged_by_the_new_boundary():
     module = _load_module()
     text = "See dbc-oduffy/project-" + "agent-klabauter for details."

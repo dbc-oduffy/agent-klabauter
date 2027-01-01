@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,6 +63,28 @@ def test_a_live_receipt_replies_running_and_spawns_nothing(world, monkeypatch):
     monkeypatch.setattr(test_leg_remote, "_alive", lambda pid: True)
     out = _call(root, manifest)
     assert out["status"] == "test-leg-running" and spawned == []
+
+
+def test_two_calls_at_once_start_one_job(world, monkeypatch):
+    root, manifest, spawned = world
+    both_in = threading.Barrier(2)
+    monkeypatch.setattr(test_leg_remote, "_alive", lambda pid: True)
+
+    def slow_spawn(argv, jdir):
+        spawned.append((argv, jdir))
+        time.sleep(0.2)
+        return 4242
+
+    monkeypatch.setattr(test_leg_remote, "_spawn_detached", slow_spawn)
+
+    def call(_):
+        both_in.wait(timeout=10)
+        return leg._detached_reply(manifest, root, PLAN_ID, SHA, [TARGET])
+
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(call, range(2)))
+    assert sorted(r["status"] for r in replies) == ["test-leg-running", "test-leg-started"]
+    assert len(spawned) == 1 and len({r["job_id"] for r in replies}) == 1
 
 
 def test_a_dead_or_ended_receipt_respawns(world, monkeypatch):
@@ -174,8 +199,7 @@ def test_a_non_manifest_plan_on_an_empty_scratch_root_marks_the_test_leg_folder_
     monkeypatch.setenv(run_scratch.env_name("paths.durable_root"), str(scratch.parent / "durable-root"))
     if wait:
         monkeypatch.setattr(leg, "_RUN_LEG", lambda r, p, t: dict(GREEN))
-        # The synchronous path claims no receipt first, so its record write is what creates the folder.
-        monkeypatch.setattr(job, "claim_receipt", lambda *a, **k: True)
+        # The synchronous path writes no receipt, so its record write is what creates the folder.
         monkeypatch.setattr(job, "write_receipt", lambda *a, **k: [])
 
     leg._test_leg({"plan_path": str(plan), "run_base_sha": SHA, "repo_root": str(root), "wait": wait})

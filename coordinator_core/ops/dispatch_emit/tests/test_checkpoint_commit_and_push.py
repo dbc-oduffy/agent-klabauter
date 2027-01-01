@@ -10,6 +10,7 @@ from coordinator_core.ops.dispatch_emit.emit import (
     _SHARED_PATH_ARRAY_THRESHOLD,
     compose_script,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, execute_section
 from coordinator_core.ops.dispatch_emit.tests.test_emit_dag import _write_row
 from coordinator_core.testing.git_write import write_seen_by_git
@@ -144,7 +145,7 @@ def test_skip_missing_commits_existing_declared_paths_and_reports_the_missing(tm
 
 
     def git(*args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         ).stdout
 
@@ -180,7 +181,7 @@ def test_skip_missing_keeps_a_tracked_path_gone_from_disk_for_the_engine_to_refu
 
 
     def git(*args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         ).stdout
 
@@ -207,7 +208,7 @@ def test_gone_tracked_as_deleted_lands_a_row_deletion_beside_a_modification(tmp_
     from coordinator_core.ops.ceremony import commit_v2
 
     def git(*args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         ).stdout
 
@@ -260,7 +261,7 @@ def test_checkpoint_route_commits_modified_and_untracked_declared_paths_only(tmp
 
 
     def git(*args) -> str:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(tmp_path), capture_output=True, text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         ).stdout
 

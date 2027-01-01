@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+from coordinator_core.testing import git_setup
+from coordinator_core.benchmarks import record_corpus
+from coordinator_core.benchmarks.tests.test_land_run_halt_landing_20_files import _shared_under
 
 
 pytestmark = [pytest.mark.complete]
+
+
+@pytest.fixture(scope="module")
+def _live_index_home(tmp_path_factory: pytest.TempPathFactory):
+    """One shared-index folder for the module's live replays, so the live index is copied once."""
+    with pytest.MonkeyPatch.context() as patch:
+        _shared_under(patch, tmp_path_factory.mktemp("live-index"))
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +138,69 @@ def test_seed_real_record_copies_halt_withheld_index_and_sentinel(tmp_path: Path
     prof.seed_real_record(src, dst, "ask-20260101T000000-abcdef")
     assert (dst / hwi.INDEX_DIR / "other-run.json").is_file()
     assert (dst / hwi.INDEX_DIR / hwi.SENTINEL).is_file()
+
+
+def _index_source(tmp_path: Path) -> Path:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index as hwi
+
+    index = tmp_path / "src" / hwi.INDEX_DIR
+    index.mkdir(parents=True)
+    (index / "other-run.json").write_text("{}")
+    return tmp_path / "src"
+
+
+def _replay_seed(source: Path, root: Path, stack: ExitStack) -> None:
+    root.mkdir()
+    prof.seed_real_record(source, root, "ask-20260101T000000-abcdef", stack)
+
+
+def test_a_second_replay_copies_no_index_file_and_drops_what_the_first_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index as hwi
+
+    _shared_under(monkeypatch, tmp_path / "shared")
+    source = _index_source(tmp_path)
+    first, second = tmp_path / "one", tmp_path / "two"
+    with ExitStack() as stack:
+        _replay_seed(source, first, stack)
+        (first / hwi.INDEX_DIR / "added.json").write_text("{}")
+    assert not (first / hwi.INDEX_DIR).exists()
+    before = record_corpus.copy_count()
+    with ExitStack() as stack:
+        _replay_seed(source, second, stack)
+        assert sorted(p.name for p in (second / hwi.INDEX_DIR).iterdir()) == ["other-run.json"]
+    assert record_corpus.copy_count() == before
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_vanishing_index_file_is_retried_once_then_copied_per_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, failures: int
+) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index as hwi
+
+    _shared_under(monkeypatch, tmp_path / "shared")
+    source = _index_source(tmp_path)
+    real_copy = record_corpus._copy_file
+    attempts: list = []
+
+    def vanishing(src: Path, dst: Path) -> None:
+        attempts.append(src)
+        if len(attempts) <= failures:
+            raise FileNotFoundError(src)
+        real_copy(src, dst)
+
+    monkeypatch.setattr(record_corpus, "_copy_file", vanishing)
+    root = tmp_path / "case"
+    with ExitStack() as stack:
+        _replay_seed(source, root, stack)
+        assert (root / hwi.INDEX_DIR / "other-run.json").is_file()
+    err = capsys.readouterr().err
+    assert len(attempts) == 2
+    if failures == 1:
+        assert "index fallback" not in err and not (root / hwi.INDEX_DIR).exists()
+    else:
+        assert "index fallback" in err and (root / hwi.INDEX_DIR / "other-run.json").is_file()
 
 
 def _halted_record(clone: Path, run_id: str, status: str = "halted") -> None:
@@ -274,7 +349,7 @@ def test_seed_measured_blobs_writes_the_blobs_the_run_measured(tmp_path: Path) -
     src.mkdir()
     dst.mkdir()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
+    git_setup.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
     sha = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=src, input=b"measured\n", capture_output=True, check=True, creationflags=flags).stdout.decode().strip()
     run_id = "ask-20260101T000000-abcdef"
     record = src / "state" / "warp" / run_id
@@ -283,6 +358,47 @@ def test_seed_measured_blobs_writes_the_blobs_the_run_measured(tmp_path: Path) -
     assert prof.seed_measured_blobs(src, dst, run_id) == 1
     assert (dst / "pkg" / "m.py").read_bytes() == b"measured\n"
     assert not (dst / "pkg" / "gone.py").exists() and not (tmp_path / "escape.py").exists()
+
+
+def test_seed_measured_blobs_reads_every_blob_with_one_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(["git", "init", "-q"], cwd=src, check=True, creationflags=flags)
+    bodies = {"pkg/a.txt": b"one\n", "pkg/b.bin": b"\x00\n\ntwo\n\xff\n"}
+    shas = {
+        rel: subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=src, input=body, capture_output=True,
+                            check=True, creationflags=flags).stdout.decode().strip()
+        for rel, body in bodies.items()
+    }
+    tree = subprocess.run(["git", "write-tree"], cwd=src, capture_output=True, check=True,
+                          creationflags=flags).stdout.decode().strip()
+    run_id = "ask-20260101T000000-abcdef"
+    record = src / "state" / "warp" / run_id
+    record.mkdir(parents=True)
+    measured = {"pkg/gone.py": "0" * 40, "pkg/tree": tree, "pkg/blank": "", **shas}
+    (record / "measured-rev.json").write_text(json.dumps({"blobs": measured}))
+
+    calls: list = []
+    real_run = subprocess.run
+
+    def counting_run(argv, **kwargs):
+        calls.append(argv)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(prof.subprocess, "run", counting_run)
+    assert prof.seed_measured_blobs(src, dst, run_id) == 2
+    assert calls == [["git", "cat-file", "--batch"]]
+    assert {rel: (dst / rel).read_bytes() for rel in bodies} == bodies
+    assert sorted(p.name for p in (dst / "pkg").iterdir()) == ["a.txt", "b.bin"]
+
+    calls.clear()
+    (record / "measured-rev.json").write_text(json.dumps({"blobs": {"../escape.py": "0" * 40}}))
+    assert prof.seed_measured_blobs(src, dst, run_id) == 0
+    assert calls == []
 
 
 def test_seed_bound_sizing_copies_the_run_sizing_from_the_pin_when_the_tree_lacks_it(tmp_path: Path) -> None:
@@ -305,7 +421,7 @@ _RECORDED = all((prof._REPO / "scratch" / "warp" / run / "terminal-commit-params
 
 
 @pytest.mark.skipif(not _RECORDED, reason="the recorded 81dbb7 and fedd7d runs are not in this tree")
-def test_the_real_records_replay_down_the_halted_and_the_clean_land_paths() -> None:
+def test_the_real_records_replay_down_the_halted_and_the_clean_land_paths(_live_index_home) -> None:
     halted = {r.attribution["leg"]: r for r in prof.run_real_record(HALTED_RUN, prof._REPO, False) if r.axis.startswith("leg:")}
     assert halted["land_run_halt._land.integrity"].attribution["measured"] is True
     detect = halted[prof.LEG_DETECT]
@@ -347,7 +463,7 @@ def test_every_leg_row_is_gated_at_500ms_the_excepted_retest_included() -> None:
 
 
 @pytest.mark.skipif(not _RECORDED, reason="the recorded 81dbb7 and fedd7d runs are not in this tree")
-def test_the_clean_replay_gate_leg_own_time_is_under_the_bar_and_its_child_run_is_beside_it() -> None:
+def test_the_clean_replay_gate_leg_own_time_is_under_the_bar_and_its_child_run_is_beside_it(_live_index_home) -> None:
     rows = prof.run_real_record(CLEAN_RUN, prof._REPO, False)
     gate = {r.attribution["leg"]: r for r in rows if r.axis.startswith("leg:")}["land_run._integrity.landing_test_gate"]
     assert gate.attribution["measured"] is True
@@ -404,7 +520,7 @@ def test_real_record_and_live_siblings_combine_and_the_exit_gates_the_500ms_bar(
 
 
 @pytest.mark.skipif(not _RECORDED, reason="the recorded 81dbb7 and fedd7d runs are not in this tree")
-def test_the_real_record_replays_under_live_siblings_and_lists_every_leg() -> None:
+def test_the_real_record_replays_under_live_siblings_and_lists_every_leg(_live_index_home) -> None:
     rows = prof.run_real_record(HALTED_RUN, prof._REPO, False, live_siblings=2)
     legs = {r.attribution["leg"]: r for r in rows if r.axis.startswith("leg:")}
     assert legs["land_run_halt._land.claims"].attribution["measured"] is True

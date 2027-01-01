@@ -24,6 +24,7 @@ from coordinator_core.git.commit_trailers import (
     format_trailers_in_process,
     trailer_values_from_argv,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # compute_missing_trailer_args resolves the git-dir via a real `git
@@ -43,7 +44,7 @@ def claude_caller(monkeypatch):
 def repo(tmp_path) -> Path:
     r = tmp_path / "repo"
     r.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(r),
         check=True,

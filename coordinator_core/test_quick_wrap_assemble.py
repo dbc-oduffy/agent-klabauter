@@ -1314,7 +1314,7 @@ def test_a_degraded_fold_scan_still_surfaces_its_own_judgment_point(repo: Path, 
 
 
 # ---------------------------------------------------------------------------
-# terminal_write_owed -- cross-repo/archive/2026-08-21-example-retrieval-repo-em-quick-wrap-
+# terminal_write_owed -- cross-repo/archive/2026-08-21-project-rag-em-quick-wrap-
 # landed-plan-stalls-silently.md, the sender's own option (3) and first
 # preference. Baton item 4, state/handoffs/2026-08-30-workstream-complete-and-
 # close-out-cannot.md.

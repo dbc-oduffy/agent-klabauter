@@ -1,4 +1,4 @@
-"""publish._main runs from a commit clone, never refusing, when publisher code differs from the published sha."""
+"""publish.py carries no refusal for publisher code that differs from the published sha."""
 from __future__ import annotations
 
 from pathlib import Path

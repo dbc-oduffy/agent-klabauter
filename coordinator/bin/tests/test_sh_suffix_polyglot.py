@@ -40,6 +40,7 @@ import sys
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -71,7 +72,7 @@ def write(path, content) -> None:
 
 
 def _git(args, cwd) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git"] + args, cwd=cwd, capture_output=True, text=True,
         **no_console_creationflags(), check=True,
     )

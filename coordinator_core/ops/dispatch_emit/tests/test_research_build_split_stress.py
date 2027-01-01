@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import sibling_hold
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
@@ -26,7 +27,7 @@ RESEARCH = {"value_class": "scouts", "appetite": "small", "sources": ["web"], "q
 
 
 def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(
+    r = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True, creationflags=_NOWIN,
     )

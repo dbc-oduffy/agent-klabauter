@@ -14,7 +14,7 @@ def _ok(stdout: str = "") -> SimpleNamespace:
 
 def _wire(monkeypatch):
     gn = push.git_native
-    monkeypatch.setattr(push, "head_sha_local", lambda _r: "a" * 40)
+    monkeypatch.setattr(push, "head_sha_local", lambda _r, **_k: "a" * 40)
     # The machine-local-path refusal reads the object database; tmp_path is no repo.
     monkeypatch.setattr(push, "git_common_dir", lambda _r: None)
     monkeypatch.setattr(push, "tree_machine_local_additions", lambda *a, **k: [])

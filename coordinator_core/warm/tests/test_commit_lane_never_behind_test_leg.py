@@ -137,6 +137,7 @@ def _serve_async(ctx, io) -> threading.Thread:
     return thread
 
 
+@pytest.mark.deliberate_wall_clock(reason="the lane is full; the commit must be answered busy, not kept")
 def test_a_commit_behind_test_legs_that_fill_the_dispatch_lane_answers_lane_busy_naming_the_occupant(fallback_ctx) -> None:
     ctx, heavy, release, threads, seen = fallback_ctx
     threads.extend(_serve_async(ctx, _FakeIO(_TEST_LEG, i)) for i in range(heavy))

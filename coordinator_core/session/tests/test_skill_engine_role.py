@@ -238,7 +238,7 @@ def test_a_grok_or_agy_prompt_that_names_the_skill_is_in_force_until_the_next_pr
         "[A long session title] [from A long session title on machine-a] hello",
         "[unimatrix-transport-3a39-on-box] [peer-126 via Unimatrix transport] hello",
         "[coordinator-content-repo-da] From coordinator-content-repo EM: agreed",
-        "[agy-example-retrieval-repo-f325-on-mac-mini] PM invoked /handoff",
+        "[agy-project-rag-f325-on-mac-mini] PM invoked /handoff",
         "[2 messages arrived while you were mid-turn; oldest first; late]\nhello",
         "[agent-klabauter] ping\n\nFrom agent agent-klabauter, not the PM. Never answer them in plain text",
     ],

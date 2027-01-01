@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from coordinator_core.ops import review_prep as rp
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -39,7 +40,7 @@ def test_pre_stage_view_drops_foreign_hunks_of_a_coarse_file() -> None:
 
 def _repo(tmp_path: Path, tracked: bool) -> Path:
     def git(*a: str) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, **no_console_creationflags())
 
     git("init", "-q")
     git("config", "user.email", "t@t")

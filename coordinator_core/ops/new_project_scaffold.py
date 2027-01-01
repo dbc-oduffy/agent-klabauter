@@ -83,7 +83,7 @@ from typing import List, Optional, Tuple
 
 from coordinator_core import machine_local_spawn
 from coordinator_core._settings_home import resolve_machine_local_cli
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 from coordinator_core.temp_layout import managed_temp_dir
 from coordinator_core.content_root import read_content_root
 from coordinator_core.launchable import resolve_launchable

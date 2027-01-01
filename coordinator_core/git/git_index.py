@@ -124,74 +124,30 @@ def parse_index_identity(
     unmerged_out: Optional[set] = None,
     _uncached: bool = False,
 ) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
-    """ONE walk of `.git/index` yielding the UNION of what the two
-    clean/modified axes need per path -- `(mode, sha, size, mtime,
-    mtime_nsec)`.
+    """ONE walk of `.git/index` yielding per path what both clean/modified axes need: `(mode, sha, size, mtime,
+    mtime_nsec)` -- the stat fields for "does the worktree match the index", the sha for "does the index match HEAD".
 
-    Neither existing reader returns the union this function needs:
-    `git_state.IndexEntry` is `(mode, sha, stage)` and discards the stat
-    fields it just read past, while this module's `IndexStatusEntry`
-    carries the stat fields and no sha. A caller needing both axes -- "does
-    the worktree match the index" (stat, then a content hash on a mismatch)
-    and "does the index match HEAD" (sha identity) -- gets both from one
-    walk here instead of two.
+    `wanted`, when given, is a containment-tested set of repo-relative paths: other entries are stepped over
+    unpacking only their two `flags` bytes, and the walk returns once every wanted path was found or a name sorts
+    past the last-sorting one. `wanted=None` materialises every entry.
 
-    `wanted`, when given, is a containment-tested set of repo-relative
-    paths: entries outside it are stepped over unpacking ONLY the two bytes
-    of `flags` needed to find the next one, and the walk RETURNS EARLY once
-    every wanted path has been found. `wanted=None` materialises every
-    entry, which is what `parse_index_stat` needs.
+    trap: the early exit is governed by SORT ORDER, not by how few paths are asked for. One late-sorting path
+    forfeits it for the whole call, so a scoped call stays O(index) in the worst case. No binary search is
+    available: entries are variable-length, so entry `k` cannot be addressed without walking the `k-1` before it.
 
-    THE EARLY EXIT IS GOVERNED BY SORT ORDER, NOT BY HOW FEW PATHS YOU ASK
-    FOR. The index is sorted by path bytes, so the walk can only return once
-    the LAST-SORTING wanted path has been passed: one late-sorting path
-    forfeits the exit for every other path in the same call, so a scoped
-    call is cheaper only in proportion to where the caller's paths happen to
-    sort, and it remains O(index) in the worst case. Do NOT quote a scoped
-    figure as if `wanted`'s SIZE alone produced it -- the sort position is
-    the axis that governs.
+    Same refusals as `parse_index_stat`: `IndexV4Unsupported` for a v4 index, `IndexParseError` for a bad
+    signature/version/truncation, and `{}` (not a raise) for a genuinely absent index file. An early exit does not
+    see a truncation later in the file; a caller that needs the whole file validated passes `wanted=None`.
 
-    NO BINARY SEARCH IS AVAILABLE, and it is worth recording why so it is
-    not re-proposed: entries are variable-length (the name is NUL-terminated
-    and padded), so there is no way to address entry `k` without having
-    walked the `k-1` before it. Exploiting the sortedness beyond this linear
-    exit would need an offset table the wire format does not carry.
+    RAISES `IndexParseError` on any RETURNED entry with `stage != 0` (unmerged): `commit.py::commit_paths` treats
+    every returned entry as an ordinary staged identity, so passing a conflicted path would let a commit land
+    mid-conflict. A skipped entry is not checked.
 
-    The walk also stops at the first name sorting past the last-sorting
-    wanted path, so an untracked (absent) wanted path never forces a full walk.
-
-    Early exit is a saving, never a semantic difference: a path in `wanted`
-    but absent from the index is absent from the result either way, and the
-    caller reads that as untracked exactly as it would from a full walk.
-
-    Same refusals as `parse_index_stat`: `IndexV4Unsupported` for a v4
-    index, `IndexParseError` for a bad signature/version/truncation, and
-    `{}` (not a raise) for a genuinely absent index file. NOTE that a
-    truncation LATER in the file than an early exit reaches is not
-    detected -- an early-exiting caller trades whole-file structural
-    validation for the walk it skipped. A caller that needs the file
-    validated end to end passes `wanted=None`.
-
-    RAISES `IndexParseError` on any RETURNED entry with `stage != 0`
-    (unmerged), mirroring `git_state`'s "a conflicted path must never read
-    as staged" rule -- `commit.py::commit_paths` calls this function
-    directly with the commit's own pathspec and treats every returned
-    entry as an ordinary staged identity, so a conflicted path silently
-    passing through here as identical to stage 0 would let a commit land
-    mid-conflict. Only checked for entries that pass the `wanted` filter
-    (or every entry, when `wanted=None`): a skipped entry costs only the
-    two `flags` bytes already read, same trade-off as the truncation note
-    above.
-
-    `prefixes` adds every entry AT or UNDER each directory prefix (`p` or
-    `p/...`; `""` selects all) to what `wanted` selects, and the walk returns
-    once a name sorts past every range (`p + b"0"`) -- the same sort-order
-    caveat: a late-sorting prefix still steps over most of the index.
-    `with_flags=True` returns `IndexFlaggedIdentity` values; without it the
-    result is byte-identical to the unscoped call.
-    `unmerged_out`, when given, turns the stage != 0 raise into collection:
-    each returned unmerged name is added to the set and left out of the
-    result.
+    `prefixes` adds every entry AT or UNDER each directory prefix (`p` or `p/...`; `""` selects all) to what
+    `wanted` selects, and the walk returns once a name sorts past every range (`p + b"0"`), with the same trap.
+    `with_flags=True` returns `IndexFlaggedIdentity` values; without it the result is byte-identical to the unscoped
+    call. `unmerged_out`, when given, turns the stage != 0 raise into collection: each returned unmerged name is
+    added to the set and left out of the result.
     """
     if not _uncached:
         index_path = resolve_git_dir(repo) / "index"
@@ -741,43 +697,17 @@ def scoped_status(repo: Union[str, Path], paths: Sequence[str]) -> Dict[str, str
     """`{path: verdict}` for `paths` (repo-relative), verdict one of:
     `"clean"`, `"candidate"`, `"deleted"`, `"untracked"`.
 
-    Mirrors git's own `ce_match_stat` fast path: a stat-matching file
-    (same size, same mtime-second as the index entry) reads `"clean"`
-    WITHOUT its bytes ever being read. A stat MISMATCH (size or mtime
-    differs) reads `"candidate"` -- settling it needs a content hash,
-    which is the caller's job, not this function's.
+    Mirrors git's own `ce_match_stat` fast path: a stat-matching file reads `"clean"` without its bytes being read; a
+    size or mtime mismatch reads `"candidate"`, and settling it needs a content hash, which is the caller's job. In
+    the index but absent on disk is `"deleted"`; absent from the index is `"untracked"`, on disk or not.
 
-    THE MTIME COMPARISON IS TO THE NANOSECOND, not the second. A
-    second-granularity compare is the racily-clean hole git's own
-    `is_racy_timestamp` exists to plug: a same-size rewrite landing inside
-    the index entry's own mtime-second matches on `(size, mtime_sec)` and
-    reads a false `"clean"`. That is not hypothetical here -- the archival
-    path writes via `os.replace` and asks immediately after, squarely
-    inside that window. Git settles a racy entry by hashing the worktree
-    bytes; this module cannot (see the negative-spec), so it closes the
-    window at the source instead, on the sub-second half of the index's
-    8-byte mtime field that a second-granularity read was discarding.
+    trap: the mtime comparison is to the NANOSECOND. At second granularity a same-size rewrite inside the index
+    entry's own second reads a false `"clean"`, and the archival path (`os.replace`, then ask at once) hits that.
+    trap: a stored `mtime_nsec` of 0 means git recorded none, and falls back to the second. Comparing it would make
+    every clean path a `"candidate"`, which `git_native :: _v2_state_records_chunked` reads as worktree divergence
+    and fails the commit.
 
-    GUARDED ON A NONZERO STORED `mtime_nsec`. A git that recorded no
-    sub-second stat writes `0` there, and comparing that against a real
-    worktree nanosecond would read every clean path as `"candidate"` --
-    which is NOT the harmless conservative direction it looks like:
-    `git_native :: _v2_state_records_chunked` maps `"candidate"` to a
-    non-`.` `y`, so a blanket false-`candidate` reads as worktree
-    divergence on every freshly-staged path and fails the commit loud.
-    A zero therefore falls back to the second-granularity compare, keeping
-    the pre-existing (narrower) exposure rather than inventing a wider one.
-
-    A path present in the
-    index but absent on disk reads `"deleted"`. A path absent from the
-    index entirely reads `"untracked"`, regardless of whether it exists on
-    disk (an untracked file that happens to exist is still `"untracked"`;
-    this function does not distinguish "untracked, present" from
-    "untracked, absent" -- neither shape is staged, and a caller asking
-    about its own pathspec already knows which paths it expects to exist).
-
-    Raises `IndexV4Unsupported` / `IndexParseError` exactly as
-    `parse_index_stat` does -- this function does not swallow either.
+    Raises `IndexV4Unsupported` / `IndexParseError` exactly as `parse_index_stat` does.
     """
     entries = parse_index_identity(repo, wanted=paths)
     repo_path = Path(repo)

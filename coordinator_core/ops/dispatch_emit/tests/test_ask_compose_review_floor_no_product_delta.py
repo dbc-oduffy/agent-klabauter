@@ -11,7 +11,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.review_floor import HALT_REVIEW_FLOOR
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, needed_decls
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -25,7 +25,7 @@ _PREP = {"verdict": "single-reviewer-ok", "slices": [], "product_files": 0}
 _VERDICT = {"slice_id": "s1", "verdict": "PASS", "sidecar_path": "x.md"}
 
 
-def _floor_block() -> tuple[str, str]:
+def _floor_block() -> tuple[str, str, str]:
     mp = pytest.MonkeyPatch()
     try:
         mp.setattr(ask_compose, "_known_arm", lambda *_: "xs")
@@ -39,18 +39,18 @@ def _floor_block() -> tuple[str, str]:
     start = script.index(_FLOOR_OPEN)
     floor = script[start : script.index(_FLOOR_CLOSE, script.index("_halted = { halted:", start)) + len(_FLOOR_CLOSE)]
     settle_at = script.index(_SETTLE_OPEN, start)
-    return floor, script[settle_at : script.index("\n  }\n", script.index("_halted = { halted:", settle_at)) + len("\n  }")]
+    return script, floor, script[settle_at : script.index("\n  }\n", script.index("_halted = { halted:", settle_at)) + len("\n  }")]
 
 
 def _floor(*, prep, wave=None, ledger=False, changed=None, landed=None, delivered=False) -> dict | None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    floor, settle = _floor_block()
+    script, floor, settle = _floor_block()
     deferred = {"since": "a" * 40, "paths": _CODE} if ledger else None
     harness = (
         "let _halted = null; let _alreadyDelivered = null; const _metBySkipped = null; const _runId = 'run-1';\n"
-        "let _integrationNotRun = false;\n"
+        "let _integrationNotRun = false;\nconst _gate = {};\n"
         f"const _codeReviewOwed = true; const _manifest = {{ review_code_paths: {json.dumps(_CODE)} }};\n"
         f"const _resumeLedger = {json.dumps(ledger)}; const _fhDeferred = {json.dumps(deferred)}; "
         f"const _firstHaltChanged = {json.dumps(changed)}; const _firstHaltLanded = {json.dumps(landed)}; "
@@ -59,6 +59,7 @@ def _floor(*, prep, wave=None, ledger=False, changed=None, landed=None, delivere
         f"{floor}\n{settle}\n"
         "process.stdout.write(JSON.stringify(_halted ?? (_alreadyDelivered ? { delivered: true } : null)));\n"
     )
+    harness = needed_decls(script, floor + settle, harness) + "\n" + harness
     out = subprocess.run(
         [node, "-"], input=harness, capture_output=True, text=True, timeout=20, check=True, **no_console_creationflags()
     )

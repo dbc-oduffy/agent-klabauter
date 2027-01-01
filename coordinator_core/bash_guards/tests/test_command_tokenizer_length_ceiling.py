@@ -565,8 +565,7 @@ _GRAMMAR_PRESENT = all(
 #: The PowerShell parse cases below need the grammar package actually
 #: importable. C8 of this plan DECLARES it in ``[project].dependencies``
 #: (`tree-sitter` at 0.21 or above and below 1; `tree-sitter-pwsh` at 0.38
-#: or above and below 1) so
-#: ``scripts/setup.py`` derives it into the provisioning list -- but
+#: or above and below 1) -- but
 #: declaring a dep in pyproject.toml does NOT retroactively install it into
 #: the ~20 live peer sessions' existing environments on this shared branch.
 #: An ungated hard-require here would turn their whole run red for a
@@ -577,10 +576,10 @@ _GRAMMAR_PRESENT = all(
 #: RETARGETED 2026-08-07 (C8, PM ruling): this is no longer "waiting on C8"
 #: -- C8 has landed and the declaration above is the discharged contract.
 #: This marker now bridges the SEPARATE, later event of every live peer
-#: environment actually re-running `scripts/setup.py` (or an equivalent
-#: reinstall) to pick up the newly-declared dependency. Retire it once a
+#: environment actually being reinstalled
+#: to pick up the newly-declared dependency. Retire it once a
 #: full-suite run on a machine that has NOT been hand-patched confirms
-#: `_GRAMMAR_PRESENT` is true by default (i.e. once `scripts/setup.py`
+#: `_GRAMMAR_PRESENT` is true by default (i.e. once
 #: provisioning is verified to already cover it repo-wide, not merely
 #: declared) -- at that point an absent grammar is a real install defect
 #: that should fail loudly, and these cases should hard-require it. The

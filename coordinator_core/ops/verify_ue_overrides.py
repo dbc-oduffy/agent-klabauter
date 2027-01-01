@@ -17,7 +17,7 @@ ladder.
 
 machine-local keys consumed (must be set in registry.local.toml):
     repos.claude_unreal_holodeck  — root of the example-game-workbench-repo repo
-    repos.project_rag             — root of the example-retrieval-repo repo
+    repos.project_rag             — root of the project-rag repo
     repos.dronesim                — root of the example-sim-repo UE project (optional; skipped
                                      if unset on this machine)
 
@@ -52,6 +52,7 @@ import sys
 from typing import List, Optional, Tuple
 
 from coordinator_core import machine_resolver as _machine_resolver
+from coordinator_core.install.hook_plane_verdict import registered_coordinator_plugin_key
 from coordinator_core._settings_home import home_dir
 
 def _plugin_key(plugin: str, marketplace: str) -> str:
@@ -69,10 +70,19 @@ _EXPECTED_KEYS = (
     _plugin_key(_HOLO, _MARKETPLACE),
 )
 
+# invariant: the coordinator marketplace shipped game-dev only under its pre-rename name, so
+# index 1 is a key a settings file may still carry; index 0 is the live vendor's.
 _EITHER_VENDOR_GAME_DEV = (
     _plugin_key("game-dev", _MARKETPLACE),
     "game-dev@coordinator-claude",
 )
+
+
+def _game_dev_vendors(claude_home: str) -> Tuple[str, ...]:
+    """The `game-dev` keys that load a plugin on this box: the example-game-repo marketplace's, and the
+    registered coordinator marketplace's when it ships one."""
+    key = registered_coordinator_plugin_key(claude_home, "game-dev")
+    return (_EITHER_VENDOR_GAME_DEV[0], key) if key else (_EITHER_VENDOR_GAME_DEV[0],)
 
 _UE_CONTEXT_REPO_KEYS = (
     "repos.claude_unreal_holodeck",
@@ -103,9 +113,9 @@ def _read_enabled_plugin(settings_path: str, key: str) -> str:
     return "missing" if val is None else str(val)
 
 
-def _global_settings_is_ue_off(settings: str) -> bool:
+def _global_settings_is_ue_off(settings: str, vendors: Tuple[str, ...]) -> bool:
     ok = True
-    for key in _EXPECTED_KEYS + _EITHER_VENDOR_GAME_DEV:
+    for key in dict.fromkeys(_EXPECTED_KEYS + _EITHER_VENDOR_GAME_DEV + vendors):
         if _read_enabled_plugin(settings, key) == "true":
             print(
                 f"WRONG: {settings} [{key}] = true (expected off -- the global "
@@ -166,7 +176,8 @@ def main(argv: List[str], script_dir: Optional[str] = None) -> int:
     home = str(home_dir())
     # `$HOME/.claude` IS NOT A UE-CONTEXT DIR, and demanding `true` there was
     fail = False
-    if not _global_settings_is_ue_off(os.path.join(home, ".claude", "settings.json")):
+    vendors = _game_dev_vendors(os.path.join(home, ".claude"))
+    if not _global_settings_is_ue_off(os.path.join(home, ".claude", "settings.json"), vendors):
         fail = True
 
     for dir_path in named_dirs:
@@ -204,15 +215,14 @@ def main(argv: List[str], script_dir: Optional[str] = None) -> int:
                 fail = True
 
         game_dev_ok = False
-        for key in _EITHER_VENDOR_GAME_DEV:
+        for key in vendors:
             val = _read_enabled_plugin(settings, key)
             if val == "true":
                 game_dev_ok = True
         if not game_dev_ok:
-            vendors = ", ".join(_EITHER_VENDOR_GAME_DEV)
             print(
                 f"WRONG: {settings} — no game-dev vendor enabled "
-                f"(expected at least one of: {vendors})",
+                f"(expected at least one of: {', '.join(vendors)})",
                 file=sys.stderr,
             )
             fail = True

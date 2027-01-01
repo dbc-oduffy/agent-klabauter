@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import ask_contract as ac
 from coordinator_core.ops.dispatch_emit import emit
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_accept_partial
+from coordinator_core.ops.dispatch_emit.gate_owed import GATE_OWED_VAR, GUARD_DENIAL_OF_JS
 from coordinator_core.ops.dispatch_emit.tests.test_revise_reused_sizing import _bound, _rows, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 from coordinator_core.win_portability import no_console_creationflags
@@ -179,6 +180,7 @@ def test_the_shipped_held_halt_names_the_accept_partial_form_and_keeps_the_reaso
         "const _runId = 'ask-9', _sizingRel = 's.yaml', _needsDownstream = {};\n"
         "let _halted = 'dependents unstarted: Z (held by W)', _haltedByHold = true;\n"
         "const _heldBy = {}, _holderOwed = {}, _manifest = null, _owedMeasurements = {};\n"
+        f"const {GATE_OWED_VAR} = {{ X: 'gate-blocker: guard-denied: pytest a.py (guard-x): no' }};\n" + GUARD_DENIAL_OF_JS
         + emit._HOLDER_OWED_JS + "\n"
         + emit._held_halt_record_js() + "\n" + refire + "\n_refireNextAction();\n"
         "console.log(JSON.stringify({ h: _halted, text: String(_halted) }));"
@@ -191,6 +193,7 @@ def test_the_shipped_held_halt_names_the_accept_partial_form_and_keeps_the_reaso
     assert out["h"]["halted"] == ac.HALT_DEPENDENTS_UNSTARTED and out["h"]["reason"] == out["text"]
     assert out["h"]["next_action"]["detail"].startswith("dependents unstarted: Z (held by W)")
     assert ac.ACCEPT_PARTIAL_FORM.format(run_id="ask-9") in out["h"]["next_action"]["detail"]
+    assert out["h"]["guard_denials"]["X"]["command"] == "pytest a.py"
     # a non-hold string halt is left a bare string
     bare = subprocess.run(
         [node, "-e", "const _runId='r'; let _halted='stop rule', _haltedByHold=false;\n" + emit._held_halt_record_js()

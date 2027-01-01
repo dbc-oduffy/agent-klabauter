@@ -12,6 +12,7 @@ import textwrap
 import pytest
 
 from coordinator_core.ops import fold_execution_record as fer
+from coordinator_core.testing import git_setup
 from coordinator_core.testing import symlink_capability
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 from pathlib import Path
@@ -23,7 +24,7 @@ pytestmark = [
 
 
 def _git_init(repo_root) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=str(repo_root), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=str(repo_root), check=True, **no_console_passthrough_kwargs())
 
 
 def _write(path, content: str) -> None:

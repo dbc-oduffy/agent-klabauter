@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -35,7 +36,7 @@ publish = _load_publish_module()
 
 
 def _git(*args: str, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.email=t@agent-klabauter.test", "-c", "user.name=T", "-c", "commit.gpgsign=false", *args],
         cwd=str(cwd), capture_output=True, text=True, check=True, creationflags=_NO_WINDOW,
     ).stdout.strip()

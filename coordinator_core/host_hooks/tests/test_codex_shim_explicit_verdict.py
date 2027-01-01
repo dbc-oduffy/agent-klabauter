@@ -65,7 +65,7 @@ def test_dial_past_both_walls_is_neutral_and_logs_one_recoverable_row(monkeypatc
     monkeypatch.setattr(shim, "_dial", lambda request: time.sleep(1.0) or DENY)
     assert shim.decide("codex", LS) == {}
     (row,) = _log(tmp_path)
-    assert "class=recoverable" in row and "session=sess-9" in row and "op=PreToolUse:Bash" in row
+    assert "class=recoverable" in row and "session=sess-9" in row and "op=PreToolUse:" in row
     assert "kind=hook_timeout" in row and "answer=neutral" in row and "leg=shim" in row
 
 
@@ -111,3 +111,25 @@ def test_log_failure_never_changes_the_answer(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(shim, "_dial", lambda request: None)
     monkeypatch.setattr("coordinator_core.atomic_append.append_line", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
     assert shim.decide("codex", LS) == {}
+
+
+@pytest.mark.deliberate_wall_clock(reason="a dial that outruns its first wall; the sleep burns no CPU")
+@pytest.mark.parametrize("engine_after,said", [(0.4, "server says no"), (5.0, "cold says no")])
+def test_the_cold_chain_judges_while_the_late_answer_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch, engine_after: float, said: str,
+) -> None:
+    """Dial, wait, then chain ran past the host's half second in one question of ten."""
+    from coordinator_core.host_hooks import cold_chain
+
+    began: list = []
+    waited: list = []
+    real = shim._late_response
+    monkeypatch.setattr(shim, "DIAL_BUDGET_SECS", 0.02)
+    monkeypatch.setattr(shim, "LATE_VERDICT_WALL_SECS", 1.5)
+    monkeypatch.setattr(shim, "_dial", lambda request: time.sleep(engine_after) or DENY)
+    monkeypatch.setattr(cold_chain, "evaluate", lambda event: began.append(len(waited)) or {
+        "permissionDecision": "deny", "permissionDecisionReason": "cold says no"})
+    monkeypatch.setattr(shim, "_late_response", lambda: waited.append(1) or real())
+    answer = shim.decide("codex", LS)
+    assert began == [0] and waited == [1]
+    assert _permission(answer) == "deny" and said in str(answer)

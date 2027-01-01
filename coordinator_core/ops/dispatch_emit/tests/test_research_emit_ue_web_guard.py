@@ -10,7 +10,7 @@ from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops.dispatch_emit import research_emit as re_
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
 
-ROUTE = {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
+ROUTE = {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"}
 SHAPE_WEB: rc.ShapeResult = {"tier": "corpus", "reason": "t", "pipelines": ["web", "scouts"], "flags": {}}  # type: ignore[typeddict-item]
 SHAPE_DEEP: rc.ShapeResult = {"tier": "unblock", "reason": "t", "pipelines": ["unblock"], "flags": {}}  # type: ignore[typeddict-item]
 SHAPE_WEB_ONLY: rc.ShapeResult = {"tier": "corpus", "reason": "t", "pipelines": ["web"], "flags": {}}  # type: ignore[typeddict-item]

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RUN_DIR_ROOT,
@@ -28,13 +29,14 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 _REVIEWED = reviewed()
 _SIZING = "state/sizings/2026-10-06-x.yaml"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -112,6 +114,9 @@ def _ask_fire(repo: Path, plan_rel: str) -> dict:
         marker_path=f"{RUN_DIR_ROOT}/run1/commit-request.txt",
     )
     (run_dir / "manifest.json").write_text(json.dumps(manifest.to_json()), encoding="utf-8")
+    if (repo / "a.py").is_file():
+        (repo / "a.py").unlink()
+    journaled_write(repo, "run1", "a.py", "a\n")
     (repo / "run.mjs").write_text(
         f"{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/run1/manifest.json\n", encoding="utf-8"
     )

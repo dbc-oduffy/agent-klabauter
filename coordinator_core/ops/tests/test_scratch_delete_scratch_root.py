@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import machine_resolver
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import scratch_delete
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 
 @pytest.fixture
@@ -124,11 +126,8 @@ def test_guard_denial_names_scratch_delete_route(env, monkeypatch) -> None:
     outside = tmp / "outside2" / "clone"
     for repo in (clone, outside):
         repo.mkdir(parents=True)
-        subprocess.run(
-            ["git", "init", "-q", str(repo)], check=True, capture_output=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        subprocess.run(
+        init_repo_from_template(repo)
+        git_setup.run(
             ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c"],
             check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

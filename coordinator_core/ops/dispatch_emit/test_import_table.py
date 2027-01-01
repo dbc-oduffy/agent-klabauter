@@ -2,16 +2,16 @@
 
 Stands in for `git grep -E` over `test_caller_widen.TEST_PATHSPECS`: `grep` returns the same
 `path:text` lines a fresh table would get from git, or None when no table is built (the caller
-widens nothing). The table is per process, keyed by resolved repo root, and built off the hot
-path by `schedule_refresh`; the hot path never validates it. A stale table misses newly added
-importers until the rebuild lands, and a working-tree edit that moves neither HEAD nor the index
-stays invisible until it does.
+runs git). The table is per process, keyed by resolved repo root, and first built off the hot
+path by `schedule_refresh`. `grep` answers from the table as it stands; `grep_current` first
+re-reads the files whose index entry or stat moved, so uncommitted edits count as they do for git.
 """
 from __future__ import annotations
 
 import fnmatch
 import functools
 import logging
+import os
 import re
 import struct
 import threading
@@ -152,6 +152,7 @@ def grep(pattern: str, pathspecs: Sequence[str], repo_root) -> Optional[str]:
     corpus, starts, owners = table.corpus, table.starts, table.owners
     rx = compiled.rx
     hits = set()
+    verdicts: Dict[str, bool] = {}  # one import line recurs across thousands of files
     if compiled.needles is None:
         pos = 0
         while pos <= len(corpus) and (m := rx.search(corpus, pos)) is not None:
@@ -167,12 +168,29 @@ def grep(pattern: str, pathspecs: Sequence[str], repo_root) -> Optional[str]:
                 end = corpus.find("\n", p)
                 if end < 0:
                     end = len(corpus)
-                if (start, end) not in hits and rx.search(corpus[start:end]):
+                line = corpus[start:end]
+                verdict = verdicts.get(line)
+                if verdict is None:
+                    verdict = verdicts[line] = rx.search(line) is not None
+                if verdict:
                     hits.add((start, end))
                 p = corpus.find(needle, end)
     return "\n".join(
         f"{owners[bisect_right(starts, s) - 1]}:{corpus[s:e]}" for s, e in sorted(hits)
     )
+
+
+def grep_current(pattern: str, pathspecs: Sequence[str], repo_root) -> Optional[str]:
+    """`grep` over a table brought up to the working tree first; None when none is built or the refresh fails."""
+    root = _norm(repo_root)
+    if root not in _TABLES or tuple(pathspecs) != TEST_PATHSPECS:
+        return None
+    try:
+        rebuild(root)
+    except Exception as exc:  # the caller's git run answers instead
+        _log.warning("test import table refresh failed for %s: %s", root, exc)
+        return None
+    return grep(pattern, pathspecs, root)
 
 
 def _test_index_identities(root: str) -> Optional[Dict[str, tuple]]:
@@ -220,9 +238,10 @@ def _index_identities(root: str) -> Dict[str, tuple]:
 
 
 def _read_text(file: Path) -> Optional[str]:
+    """The kept lines; None for a deleted or binary file. Any other read failure raises: an omitted file would hide its importers."""
     try:
         raw = file.read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return None
     if b"\0" in raw:
         return None
@@ -233,23 +252,23 @@ def _read_text(file: Path) -> Optional[str]:
 
 def rebuild(repo_root) -> None:
     """Build the table for `repo_root`, re-reading only index entries whose index identity or
-    working-tree stat moved since the prior table. Runs on a background thread, never a request's."""
+    working-tree stat moved since the prior table. The first build runs on a background thread, never a request's."""
     root = _norm(repo_root)
     built_key = key(root)
     prior = _TABLES.get(root)
     prior_entries = prior.entries if prior is not None else {}
-    base = Path(root)
     entries: Dict[str, _Entry] = {}
+    reread = False
     identities = _test_index_identities(root)
     if identities is None:
         identities = _index_identities(root)
     for path, ident in identities.items():
         if ident[0] in (_SYMLINK_MODE, _GITLINK_MODE) or not _is_test_path(path):
             continue
-        file = base / path
+        file = f"{root}/{path}"  # a Path per file doubles the cost of the pass
         try:
-            st = file.stat()
-        except OSError:
+            st = os.stat(file)
+        except (FileNotFoundError, NotADirectoryError):
             continue
         ident_key = tuple(ident[1:])
         wt = (st.st_mtime_ns, st.st_size)
@@ -257,9 +276,13 @@ def rebuild(repo_root) -> None:
         if old is not None and old.ident == ident_key and old.wt == wt:
             entries[path] = old
             continue
-        text = _read_text(file)
+        reread = True
+        text = _read_text(Path(file))
         if text is not None:
             entries[path] = _Entry(ident_key, wt, text)
+    if prior is not None and not reread and entries.keys() == prior_entries.keys():
+        _TABLES[root] = prior._replace(key=built_key)
+        return
     starts, owners, parts, offset = [], [], [], 0
     for path in sorted(entries):
         text = entries[path].text

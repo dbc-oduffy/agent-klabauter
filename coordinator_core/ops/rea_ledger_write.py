@@ -16,7 +16,7 @@ Invariants:
     - Evidence files are create-once; unknown-revision lines are append-only and
       prior bytes are never rewritten.
     - ``unknown_id`` / ``id`` become filenames: only a single safe path component passes.
-    - The unknown-revision shape and digest rule are example-retrieval-repo's (DR-476), vendored
+    - The unknown-revision shape and digest rule are project-rag's (DR-476), vendored
       under ``contract/vendored/unknown-revision/v1``; this module redefines neither.
 
 Registered in ``ops/__init__.py``'s list, ``_registry_map.py``, ``op_scopes.py``
@@ -47,7 +47,7 @@ _EVIDENCE_SCHEMA = _CONTRACT_DIR / "evidence-record.schema.json"
 _UNKNOWN_SCHEMA = _CONTRACT_DIR / "vendored" / "unknown-revision" / "v1" / "schema.json"
 _CLAIM_SCHEMA = Path(__file__).resolve().parents[1] / "frontmatter" / "schemas" / "research-claim.schema.json"
 
-#: The nine UnknownRevision fields vectors.json digests; the digest equals example-retrieval-repo's only
+#: The nine UnknownRevision fields vectors.json digests; the digest equals project-rag's only
 #: when every one is present explicitly (nulls included).
 _UNKNOWN_FIELDS = (
     "unknown_id", "revision", "previous_revision_digest", "question", "coverage",

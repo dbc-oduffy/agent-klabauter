@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_refusal_kinds as kinds
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import landing_secrets as ls
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )
 
@@ -35,7 +36,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def test_kinds_are_in_the_closed_table() -> None:
-    assert {ls.SECRET_IN_DIFF, ls.DESTRUCTIVE_GIT} == kinds.LANDING_REFUSAL_KINDS
+    assert {ls.SECRET_IN_DIFF, ls.DESTRUCTIVE_GIT, "lost-definition"} == kinds.LANDING_REFUSAL_KINDS
 
 
 def test_added_pem_key_is_refused(repo) -> None:

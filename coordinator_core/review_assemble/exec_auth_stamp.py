@@ -288,7 +288,7 @@ def _current_note_text(fm: str, block: Optional[BlockScalar]) -> Optional[str]:
     `>` note it yields the bare header sigil. Comparing an appended note
     against `"|"` never converges, so the caller re-stamped on every
     invocation -- the non-convergence half of the same defect that made the
-    write itself refuse (cross-repo memo, example-retrieval-repo-em, 2026-08-20).
+    write itself refuse (cross-repo memo, project-rag-em, 2026-08-20).
 
     The block's authored lines are joined with the same
     `NOTE_APPEND_SEPARATOR` the single-line path writes, so one `endswith`
@@ -487,7 +487,7 @@ def stamp_execution_authorization(
         # truncate the PM's verbatim multi-line words -- and routing an
         # append through it made `authorize-invocation` (i.e. /execute-plan
         # Phase 1 step 2) unrunnable on every plan whose note is a `|` or `>`
-        # block, with no flag to get past it (cross-repo memo, example-retrieval-repo-em,
+        # block, with no flag to get past it (cross-repo memo, project-rag-em,
         # 2026-08-20). Appending is a different operation, so it takes the
         # different primitive rather than softening the guard.
         fields = list(EXEC_FIELDS)

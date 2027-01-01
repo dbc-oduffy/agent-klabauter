@@ -11,6 +11,8 @@ import pytest
 import yaml
 
 from coordinator_core.ops.session import safe_commit_offer
+from coordinator_core.testing import git_setup
+from coordinator_core.session import claim_index
 from coordinator_core.session import core as session_core
 from coordinator_core.subagent_sandbox.provision_report import _provision
 from coordinator_core.subagent_sandbox.provision_report import main as provision_main
@@ -28,12 +30,12 @@ BARE_HEX_AGENT_ID = "abc123def4567890"
 
 @pytest.fixture
 def git_repo(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, **no_console_passthrough_kwargs())
     return tmp_path
 
 
@@ -75,7 +77,7 @@ def _run(payload: dict, policy_path: Path, git_root: Path, monkeypatch: pytest.M
     return envelope["report_sidecar"]
 
 
-def test_nonce_path_sidecar_reaches_safe_paths(
+def test_nonce_path_sidecar_is_claimed_and_never_offered(
     git_repo: Path, policy_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     session_id = "sess-touch-claim-nonce"
@@ -85,13 +87,11 @@ def test_nonce_path_sidecar_reaches_safe_paths(
     assert (git_repo / rel_path).is_file()
 
     offer = safe_commit_offer.compute_offer(session_id, cwd=str(git_repo))
-    assert rel_path in offer["safe_paths"], (
-        f"safe_paths={offer['safe_paths']!r} orphans={offer['orphans']!r} "
-        f"excluded={offer['excluded']!r}"
-    )
+    assert rel_path in claim_index.commit_set(session_id, cwd=str(git_repo)).paths, f"excluded={offer['excluded']!r}"
+    assert rel_path not in offer["safe_paths"]  # machine-local, never tracked
 
 
-def test_provision_key_path_sidecar_reaches_safe_paths(
+def test_provision_key_path_sidecar_is_claimed_and_never_offered(
     git_repo: Path, policy_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     session_id = "sess-touch-claim-provkey"
@@ -104,10 +104,8 @@ def test_provision_key_path_sidecar_reaches_safe_paths(
     assert (git_repo / rel_path).is_file()
 
     offer = safe_commit_offer.compute_offer(session_id, cwd=str(git_repo))
-    assert rel_path in offer["safe_paths"], (
-        f"safe_paths={offer['safe_paths']!r} orphans={offer['orphans']!r} "
-        f"excluded={offer['excluded']!r}"
-    )
+    assert rel_path in claim_index.commit_set(session_id, cwd=str(git_repo)).paths, f"excluded={offer['excluded']!r}"
+    assert rel_path not in offer["safe_paths"]  # machine-local, never tracked
 
 
 def test_plan_derivable_path_sidecar_reaches_safe_paths(

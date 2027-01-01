@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from percolate import diff_commit  # noqa: E402
 from percolate.diff_commit import DestWrite, land_diff  # noqa: E402
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -33,7 +34,7 @@ _GEN = re.compile(rb"GEN = (\d+)")
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, **_NO_CONSOLE
     ).stdout
 

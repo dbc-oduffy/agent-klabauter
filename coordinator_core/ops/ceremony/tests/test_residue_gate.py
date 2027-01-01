@@ -5,6 +5,7 @@ from coordinator_core.ops.ceremony.commit_gates import (
     residue_gate,
     split_process_paths,
 )
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -20,7 +21,7 @@ def test_never_commit_refused(tmp_path: Path) -> None:
 def _repo(tmp_path, gitignore) -> None:
     import subprocess
 
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "init", "-q"], cwd=tmp_path, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (tmp_path / ".gitignore").write_text(gitignore)
 
 
@@ -45,7 +46,7 @@ def test_tracked_scratch_matching_gitignore_still_refused(tmp_path: Path) -> Non
     (tmp_path / "scratch").mkdir()
     (tmp_path / "scratch" / "a.py").write_text("x")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "add", "-f", "scratch/a.py"], cwd=tmp_path, check=True, creationflags=flags)
+    git_setup.run(["git", "add", "-f", "scratch/a.py"], cwd=tmp_path, check=True, creationflags=flags)
     (tmp_path / ".gitignore").write_text("scratch/\n")
     out = residue_gate(tmp_path, ["scratch/a.py"])
     assert not out.passed and "scratch/a.py" in out.diagnostics[0]

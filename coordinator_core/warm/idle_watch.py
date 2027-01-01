@@ -147,6 +147,18 @@ class WatchGate:
         if rec is not None:
             rec.unknown = True
 
+    def bound_unknown(self, paths: Any, due: float) -> None:
+        """Turn this run's `unknown` into a watch of `paths` and a recheck at `due`; for a run whose unwatchable state
+        (a clock, a process, a window) may be re-read at `due` instead of every pass. A no-op when the run recorded no
+        unknown; a path that cannot be statted keeps it unknown."""
+        rec = self._current()
+        if rec is None or not rec.unknown:
+            return
+        rec.unknown = False
+        for path in paths:
+            self.note_path(path)
+        self.note_due(due)
+
     def _unchanged(self, stored: _Stored, now: float) -> bool:
         rec = stored.recording
         if rec.unknown or rec.hot:
@@ -248,3 +260,7 @@ def note_busy() -> None:
 
 def note_unknown() -> None:
     GATE.note_unknown()
+
+
+def bound_unknown(paths: Any, due: float) -> None:
+    GATE.bound_unknown(paths, due)

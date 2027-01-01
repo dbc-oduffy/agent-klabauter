@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -10,6 +11,7 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_resume as lr
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.warm import breadcrumb
 from pathlib import Path
@@ -330,3 +332,24 @@ def test_an_empty_root_entry_whose_only_halt_record_sits_in_a_held_repo_is_reque
     server._ServerContext._land_resume_attempt(ctx, lr, lr.read_entry(claimed))
     queue = lr.queue_dir(None)
     assert (queue / "run-e.json").exists() and not (queue / "run-e.done").exists()
+
+
+@pytest.mark.parametrize("hold", ["repo", "run", "unreadable"])
+def test_a_landing_waits_under_a_hold_of_its_repo_or_its_run_and_lands_after_it(root, tmp_path, hold) -> None:
+    checkout = tmp_path / "R"
+    write_checkout_head(checkout)
+    run_id = "ask-20261225T010203-abcdef"
+    assert lr.enqueue(root, run_id, {"root": str(checkout), "mode": "product"}, "x")
+    if hold == "repo":
+        _hold(checkout)
+        placed = checkout / ".coordinator-local" / "automatic-recovery.hold"
+    else:
+        placed = record_dir(checkout, run_id) / "held.json"
+        placed.parent.mkdir(parents=True, exist_ok=True)
+        placed.write_text("{" if hold == "unreadable" else json.dumps({
+            "holder_session": "sess-9", "pm_turn_ref": "turn-4", "release_condition": "PM says go", "held_at": "2026-12-25T00:00:00Z",
+        }), encoding="utf-8")
+    assert lr.next_due(root, time.time()) is None
+    assert (lr.queue_dir(root) / f"{run_id}.json").exists()
+    placed.unlink()
+    assert lr.next_due(root, time.time()) is not None

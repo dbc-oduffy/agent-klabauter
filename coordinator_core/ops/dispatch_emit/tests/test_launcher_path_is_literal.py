@@ -85,7 +85,8 @@ def test_a_shell_runs_each_launcher_from_a_home_with_a_space(spaced_home: Path) 
         stub.write_text("#!/bin/sh\necho ran:$1\n", encoding="utf-8")
         stub.chmod(0o755)
         done = subprocess.run(
-            ["/bin/sh", "-c", f"{invoke_form.bind_settings_home(spelled)} go"], capture_output=True, text=True, timeout=10
+            ["/bin/sh", "-c", f"{invoke_form.bind_settings_home(spelled)} go"], capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert done.stdout.strip() == "ran:go"
 

@@ -26,13 +26,11 @@ _CASES = [
     ("no-verify", lambda: dc.check_no_verify("git commit --no-verify -m x", "s"), "deny", "COORDINATOR_OVERRIDE_NO_VERIFY"),
     ("destructive-git-orphan", lambda: dc.check_destructive_git_orphan("git push --force origin main", "s"), "deny", "COORDINATOR_ALLOW_ORPHAN"),
     ("destructive-git-revert", lambda: dc.check_destructive_git_revert("git reset --hard", "s"), "deny", "COORDINATOR_OVERRIDE_GIT_REVERT"),
-    ("cat-heredoc-write-advise", lambda: dc.check_cat_heredoc_write_advise("cat > out.txt <<'EOF'\nhello\nEOF", "s"), "advisory", "COORDINATOR_ALLOW_CAT_HEREDOC"),
 ]
 
 _NON_MATCHING = [
     lambda: dc.check_runaway_find("find . -maxdepth 2 -name x", "s"),
     lambda: dc.check_no_verify("git commit -m x", "s"),
-    lambda: dc.check_cat_heredoc_write_advise("echo hi", "s"),
 ]
 
 

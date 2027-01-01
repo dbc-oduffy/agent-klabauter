@@ -31,8 +31,8 @@ hooks.preuse_sendmessage_dispatch
 hooks.preuse_skill_dispatch
 hooks.preuse_workflow_dispatch
 hooks.preuse_write_dispatch
-hooks.example_retrieval_repo_abort_banner
-hooks.example_retrieval_repo_detect
+hooks.project_rag_abort_banner
+hooks.project_rag_detect
 hooks.runtime_tripwire_em_check
 hooks.session_start_group_em_autoenter
 hooks.session_start_thread_caps

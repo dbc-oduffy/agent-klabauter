@@ -8,6 +8,7 @@ import os
 import pytest
 
 from coordinator_core import warp_live
+from coordinator_core.git import call_io_scope
 from coordinator_core.ops.dispatch_emit import halted_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from pathlib import Path
@@ -119,3 +120,52 @@ def test_halted_agrees_with_revise_run_live(repo) -> None:
     revise_live = run_token.is_live(repo, RUN) and halted_run.revised_halt(d) is None
     assert revise_live is False
     assert _live(repo) == (None, None)
+
+
+def _halt(root, cause) -> None:
+    d = root / "state" / "warp" / RUN
+    d.mkdir(parents=True, exist_ok=True)
+    (d / halted_run.HALTED_FILE).write_text(json.dumps({"status": "halted", "halted": cause}), encoding="utf-8")
+
+
+def test_the_marker_is_read_once_within_a_call(repo, monkeypatch) -> None:
+    _halt(repo, "minted_without_dispatch")
+    real, reads = warp_live._read_json, []
+    monkeypatch.setattr(warp_live, "_read_json", lambda p: reads.append(p.name) or real(p))
+    with call_io_scope.call_io_scope():
+        assert [warp_live.run_has_no_runner(repo, RUN) for _ in range(5)] == [True] * 5
+        assert reads.count(halted_run.HALTED_FILE) == 1
+    with call_io_scope.call_io_scope():
+        warp_live.run_has_no_runner(repo, RUN)
+    assert reads.count(halted_run.HALTED_FILE) == 2
+
+
+def test_a_runner_gained_within_the_call_is_seen(repo, monkeypatch) -> None:
+    _halt(repo, "minted_without_dispatch")
+    with call_io_scope.call_io_scope():
+        assert warp_live.run_has_no_runner(repo, RUN) is True
+        monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda _r, _id: True)
+        assert warp_live.run_has_no_runner(repo, RUN) is False
+
+
+def test_a_submission_made_within_the_call_is_seen(repo) -> None:
+    _mark(repo, "resumed")
+    _age_marker(repo, 10)
+    with call_io_scope.call_io_scope():
+        assert warp_live.run_has_no_runner(repo, RUN) is True
+        marker = repo / "state" / "warp" / RUN / halted_run.HALTED_FILE
+        later = marker.stat().st_mtime + 5
+        os.utime(warp_live._submission_path(repo, RUN), (later, later))
+        assert warp_live.run_has_no_runner(repo, RUN) is False
+
+
+def test_a_marker_changed_within_the_call_is_read_again(repo) -> None:
+    _halt(repo, "minted_without_dispatch")
+    with call_io_scope.call_io_scope():
+        assert warp_live.run_has_no_runner(repo, RUN) is True
+        _halt(repo, "stalled")
+        assert warp_live.run_has_no_runner(repo, RUN) is False
+        (repo / "state" / "warp" / RUN / halted_run.HALTED_FILE).unlink()
+        assert warp_live.run_has_no_runner(repo, RUN) is False
+        _halt(repo, "minted_without_dispatch")
+        assert warp_live.run_has_no_runner(repo, RUN) is True

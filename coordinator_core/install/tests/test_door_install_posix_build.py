@@ -12,7 +12,7 @@ import pytest
 
 from coordinator_core.install import door_install_posix_build as posix_install
 from coordinator_core.warm.door import build_posix
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.win_portability import is_executable, no_console_creationflags
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -189,3 +189,22 @@ def test_build_or_advise_refuses_on_windows(tmp_path, monkeypatch):
 
     with pytest.raises(SystemExit):
         posix_install.build_or_advise(engine_root)
+
+
+def test_the_launcher_in_place_stays_whole_until_the_new_one_is_ready(tmp_path):
+    root, output, compiler = tmp_path / "engine", tmp_path / "bin" / "door", tmp_path / "cc"
+    _stamp_engine_root(root)
+    output.parent.mkdir()
+    output.write_text("old", encoding="utf-8")
+    output.chmod(0o755)
+    compiler.write_text(
+        f'#!/bin/sh\n[ -x "{output}" ] || exit 9\nwhile [ "$1" != -o ]; do shift; done\n'
+        'echo new > "$2"; chmod 755 "$2"\n', encoding="utf-8")
+    compiler.chmod(0o755)
+    build_posix.build(root, output=output, compiler=str(compiler))
+    assert output.read_text(encoding="utf-8") == "new\n" and is_executable(output)
+    compiler.write_text('#!/bin/sh\nexit 1\n', encoding="utf-8")
+    with pytest.raises(SystemExit, match="compile failed"):
+        build_posix.build(root, output=output, compiler=str(compiler))
+    assert output.read_text(encoding="utf-8") == "new\n"
+    assert not list(output.parent.glob(".door-build-*"))

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.baton_assemble as ba
+from coordinator_core.testing import git_setup
 from coordinator_core.baton_assemble import TransportFailure
 from coordinator_core.ops.session.record_pickup import _handler as record_pickup
 from coordinator_core.session import harness_registry as hr
@@ -26,7 +27,7 @@ PID = 9101
 def _git_init(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     # popup-intentional-last-resort: test-only real-git fixture
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"],
         cwd=str(repo),
         check=True,

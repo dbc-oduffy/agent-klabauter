@@ -111,9 +111,11 @@ def _clone_engine(source_root: Path, root: Path, entrypoints: Sequence[str]) -> 
         os.link(bin_src / f"{name}.py", bin_dst / f"{name}.py")
     if (bin_src / "lib").is_dir():
         _link_tree(bin_src / "lib", bin_dst / "lib")
-    (root / "coordinator_core" / "_engine_stamp").write_text(
-        f"sha:engine-op-overhead-{time.time_ns()}\n", encoding="utf-8"
-    )
+    identity = f"sha:engine-op-overhead-{time.time_ns()}\n"
+    (root / "coordinator_core" / "_engine_stamp").write_text(identity, encoding="utf-8")
+    head = root / "coordinator_core" / "_engine_source_head"
+    if not head.exists():  # trap: a linked record is the source tree's own inode; never rewrite it
+        head.write_text(identity, encoding="utf-8")
 
 
 def _boot_env(engine_root: Path) -> dict:

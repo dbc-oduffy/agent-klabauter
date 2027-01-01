@@ -1,43 +1,64 @@
 # Privacy Policy
 
 **agent-klabauter** — a control-plane engine by [Dónal
-Example-operator](https://github.com/dbc-oduffy)
+O'Duffy](https://github.com/dbc-oduffy)
 
-Last updated: 2026-08-02
+Last updated: 2027-01-01
 
 ## What this software does
 
-`coordinator_core` computes and mutates coordination state — handoffs, plans, reviews,
-session records, changelogs — as files inside your own repositories. It runs as a local
-subprocess on your machine, invoked by you, by a git hook, or by an agent session you
-started.
+The engine computes and mutates coordination state — handoffs, plans, reviews,
+session records, changelogs — as files inside your own repositories. It runs on your machine,
+invoked by you, by a git hook, or by an agent session you started. A resident server may stay
+during sessions; it listens on this machine only.
 
 ## Data collection
 
-This software does **not** collect, transmit, or store any user data. It has no analytics,
-no telemetry, no crash reporting, no update check, and no external reporting of any kind.
-It opens no network connections of its own.
+This software does **not** collect user data and sends none to its makers or to anybody else: no analytics, no
+telemetry, no crash reports. What it counts about its own work stays in files on your disk.
+
+## What it connects to by itself
+
+- **Its own updates.** While its resident server runs, the engine asks this repository on GitHub for its list of releases, at
+  most every ten minutes, with `git ls-remote`. If there is a newer one, it fetches the program for your system and installs it.
+  GitHub sees what it sees of any `git fetch`: your address and, if you use one, your login.
+  `agent-klabauter engine-roll --hold "<reason>"` stops this until `agent-klabauter engine-roll --release-hold`. With
+  `COORDINATOR_WARM=0` there is no resident server and so no such look.
+- **What is left of your subscriptions.** After you worked with an agent vendor's command-line tool, the resident server
+  asks that tool how much of your allowance is left, at most every 20 minutes. It asks its own service, with your own
+  login. No model runs for it. With `COORDINATOR_WARM=0` there is no resident server and nothing is asked.
+- **Pushes, on a machine set up to develop the engine or the plugin.** There, commits on your own working branches are
+  pushed to the remote of their repository without being asked. On every other machine they are not. `push-hold set`
+  stops all pushes of a repository.
+- **Your other machines, if you linked any.** To reach one that does not answer at its known address, the engine asks the local
+  network for it by name (mDNS). Without linked machines it does not.
+
+## What it sends because you asked
+
+Commands that push, send a memo to another repository, open a pull request or talk to another of your machines do so
+over your own `git`, `gh` and `ssh`, with your own logins.
 
 ## Where your data goes
 
-Everywhere the engine writes is a path under a repository or settings directory on your own
-disk:
+Everything the engine writes is on your own disk:
 
-- **Work-state artifacts** — written into your project's own working tree.
-- **Machine-local settings** — a settings directory in your home directory, holding the
-  per-machine paths the engine resolves against. This never leaves the machine.
-- **Nothing else.** There is no hosted component to send anything to.
+- **Work-state artifacts** — in your project's own working tree. If you commit and push them, they go where you push.
+- **Machine-local settings and logs** — in a settings directory in your home directory.
 
-The one place data leaves your machine is the one you drive: if you commit and push, the
-artifacts go wherever you pushed them. That is `git`, under your control, not this engine.
+**It writes private text into your repositories,** where a commit could publish it: what you type, in `.coordinator-local/`, and
+in a repository that the settings name as `repos.<name>`, Claude's memory files beyond the fifth, in `state/lessons/`. git ignores
+neither by itself.
+
+**It deletes none of your files by age unless you ask for it.** Automatic tidying is off until the setting `native.tidy` is `yes`,
+and even then it works only on a machine set up to develop the engine or the plugin, and in a repository only if the settings name it.
+Claude Code itself deletes old sessions, as its own setting `cleanupPeriodDays` says. [`INSTALL.md`](INSTALL.md) says more.
+
+There is no hosted component of ours to send anything to.
 
 ## Third-party services
 
-None. The engine introduces no third-party service relationship.
-
-If you invoke it from a Claude Code session, that session's relationship with Anthropic is
-one you already have and one this software neither extends nor alters — the engine is a
-local subprocess and is not an API client.
+The engine brings none of its own. It uses those that you already have: your `git` remotes, and the agent tools that you
+start with it. Your relationship with Anthropic, OpenAI or any other vendor stays as it is.
 
 ## Source code
 

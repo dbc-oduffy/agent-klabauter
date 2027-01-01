@@ -10,6 +10,7 @@ from pathlib import Path
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ops import wiring_contract as wc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.run_truth_contract import STATUS_UNWIRED
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -218,7 +219,7 @@ def test_one_good_entry_outweighs_a_stale_one(tmp_path: Path) -> None:
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout.strip()

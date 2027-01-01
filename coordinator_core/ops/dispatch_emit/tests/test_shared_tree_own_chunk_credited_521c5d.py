@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import credit_gate, land_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
@@ -48,7 +49,7 @@ BLOCKED_BY_SIDECARS = {
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -117,8 +118,8 @@ def _land(root: Path) -> dict:
     }, repo_root=root / ".git")
 
 
-def _landed(root: Path) -> set:
-    return set(_git(["show", "--name-only", "--format=", "HEAD"], root).split())
+def _landed(root: Path, sha: str) -> set:
+    return set(_git(["show", "--name-only", "--format=", sha], root).split())
 
 
 def _dirty(root: Path) -> set:
@@ -132,7 +133,7 @@ def test_a_remnant_blocked_only_by_its_own_sidecar_and_scratch_writes_credits_th
 
     assert out.get("refused") != credit_gate.REFUSED_NO_CREDITED_LANDING, out
     assert out["committed"] is True, out
-    assert set(FILES) <= _landed(repo)
+    assert set(FILES) <= _landed(repo, out["sha"])
 
 
 def test_a_peers_dirt_in_the_shared_tree_stays_out_of_the_credited_commit(repo):
@@ -141,7 +142,7 @@ def test_a_peers_dirt_in_the_shared_tree_stays_out_of_the_credited_commit(repo):
     out = _land(repo)
 
     assert out["committed"] is True, out
-    assert "peer.py" not in _landed(repo)
+    assert "peer.py" not in _landed(repo, out["sha"])
     assert "peer.py" in _dirty(repo)
 
 

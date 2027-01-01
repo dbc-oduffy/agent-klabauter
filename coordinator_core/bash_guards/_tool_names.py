@@ -1,6 +1,6 @@
 """coordinator_core.bash_guards._tool_names -- the command tool-name universe.
 
-Exports ONE constant, ``COMMAND_TOOL_NAMES``: the set of ``tool_name`` values
+Exports ``COMMAND_TOOL_NAMES``: the set of ``tool_name`` values
 a PreToolUse payload for a shell-command tool can carry, as observed by this
 package's own dispatcher (``dispatch.py::evaluate_payload_json``). This is
 the UNIVERSE the dispatcher may see -- it is NOT a value every guard adopts.
@@ -29,3 +29,6 @@ from typing import Tuple
 #: (``is``) holds for any guard that references this constant directly and
 #: no caller can mutate the shared object out from under another.
 COMMAND_TOOL_NAMES: Tuple[str, ...] = ("Bash", "PowerShell")
+
+#: The part of it whose command text is PowerShell's whatever the payload says of a shell.
+POWERSHELL_TOOL_NAMES: Tuple[str, ...] = ("PowerShell",)

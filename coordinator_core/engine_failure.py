@@ -85,8 +85,7 @@ _WHY = {
 _ACTION = {
     NOT_GIT_PROJECT: "Run it from inside a git repository.",
     NOT_FOUND: (
-        "Run `python3 <engine repo>/scripts/setup.py` (cloud: `python3 <engine repo>/scripts/cloud_setup.py`), "
-        "or set COORDINATOR_ENGINE_ROOT to the engine folder."
+        "Run `agent-klabauter install` (cloud: `agent-klabauter cloud-setup`), or set COORDINATOR_ENGINE_ROOT to the engine folder."
     ),
     BROKEN_OR_OLD: "Update the coordinator plugin and restart the session.",
     TIMED_OUT: "Retry once; check state first if the call writes.",

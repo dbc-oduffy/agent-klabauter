@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import os
@@ -11,10 +12,8 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import content_root
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import breadcrumb, engine_converge, engine_roll, handover, live_runs, pair_stop
-
-NO_FLOOR = "engine floor not decided: no content root"
-
 
 @pytest.fixture(autouse=True)
 def _no_real_content_root(monkeypatch):
@@ -128,7 +127,7 @@ def test_a_level_clone_gets_heads_stamp_back(env):
     import subprocess
 
     def git(*a):
-        subprocess.run(["git", "-C", str(env.clone), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        git_setup.run(["git", "-C", str(env.clone), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     stamp = env.clone / "coordinator_core" / "_engine_stamp"
     stamp.write_bytes(b"sha:new\n")
@@ -247,7 +246,6 @@ def test_refresh_installs_runs_the_unimatrix_refresh_and_rebuilds_a_drifted_laun
         "unimatrix": "refreshed 1 file(s), router kept",
         "vibe": "current",
         "launcher": "rebuilt",
-        "engine_floor": NO_FLOOR,
     }
 
 
@@ -287,33 +285,7 @@ def test_refresh_installs_leaves_a_current_launcher_alone_and_reports_a_failed_l
 
     out = engine_roll.refresh_installs(tmp_path / "clone")
 
-    assert out == {"unimatrix": "error: OSError: disk", "vibe": "current", "launcher": "current", "engine_floor": NO_FLOOR}
-
-
-@pytest.mark.spawns_process
-def test_refresh_installs_reports_the_deciders_line_and_a_failed_decider_leaves_the_other_legs(tmp_path, monkeypatch):
-    from coordinator_core import _settings_home
-    from coordinator_core.install import door_install, engine_floor_decide, klabauter_freshness_apply as kfa
-
-    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
-    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", lambda co, home: None)
-    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
-    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
-    script = tmp_path / "plugin" / "bin" / engine_floor_decide.SCRIPT_NAME
-    script.parent.mkdir(parents=True)
-    script.write_text("print('clean: engine e stamp s floor f')\n", encoding="utf-8")
-    monkeypatch.setattr(content_root, "read_content_root", lambda: str(tmp_path / "plugin"))
-    others = {"unimatrix": "current", "vibe": "current", "launcher": "current"}
-
-    out = engine_roll.refresh_installs(tmp_path / "clone")
-    assert out == {**others, "engine_floor": "clean: engine e stamp s floor f"}
-
-    def boom(*a, **k):
-        raise RuntimeError("floor")
-
-    monkeypatch.setattr(engine_floor_decide, "decide_engine_floor", boom)
-    out = engine_roll.refresh_installs(tmp_path / "clone")
-    assert out == {**others, "engine_floor": "error: RuntimeError: floor"}
+    assert out == {"unimatrix": "error: OSError: disk", "vibe": "current", "launcher": "current"}
 
 
 def test_refresh_unimatrix_if_stale_runs_only_for_a_stale_copy_or_router(tmp_path, monkeypatch):
@@ -400,6 +372,44 @@ def test_a_roll_is_ok_only_once_the_front_door_answers(tmp_path, monkeypatch, an
     payload = engine_roll._run_roll(tmp_path, True)
     assert payload["ok"] is ok
     assert payload["outcome"] == ("rolled" if ok else "front_door_unanswered")
+
+
+@pytest.mark.parametrize("router, ok", [
+    ("pid 5, unimatrix-peer-router.py", True),
+    (None, True),
+    ("error: routed by pid 7, the native engine's server, not by unimatrix-peer-router.py", False),
+])
+def test_a_roll_is_ok_only_while_the_installed_router_routes(tmp_path, monkeypatch, router, ok) -> None:
+    from coordinator_core.warm import engine_converge, front_door
+
+    installs = {"unimatrix": "current"} if router is None else {"unimatrix": "current", "router": router}
+    monkeypatch.setattr(front_door, "ensure_front_door", lambda _clone: "http://door")
+    monkeypatch.setattr(
+        engine_roll, "roll", lambda clone, now=False: {"outcome": "rolled", "ok": True, "reason": "", "installs": installs}
+    )
+    monkeypatch.setattr(engine_converge, "record_path", lambda: tmp_path / "engine-converge.json")
+    payload = engine_roll._run_roll(tmp_path, True)
+    assert payload["ok"] is ok and payload["outcome"] == ("rolled" if ok else "router_not_ours")
+    assert ok or router in payload["reason"]
+
+
+def test_refresh_installs_names_who_routes_and_reports_a_failure_to_ask(tmp_path, monkeypatch) -> None:
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
+    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", lambda co, home: None)
+    monkeypatch.setattr(kfa, "ensure_link_job", lambda co, home: None)
+    monkeypatch.setattr(kfa, "settle_router", lambda co, home: "pid 5, unimatrix-peer-router.py")
+    assert engine_roll.refresh_installs(tmp_path / "clone")["router"] == "pid 5, unimatrix-peer-router.py"
+
+    def boom(co, home):
+        raise OSError("disk")
+
+    monkeypatch.setattr(kfa, "settle_router", boom)
+    assert engine_roll.refresh_installs(tmp_path / "clone")["router"] == "error: OSError: disk"
 
 
 def test_refresh_installs_levels_stale_claude_author_copies_and_only_those(tmp_path, monkeypatch):

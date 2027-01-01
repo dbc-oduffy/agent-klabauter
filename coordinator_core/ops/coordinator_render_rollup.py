@@ -9,7 +9,7 @@ DoE trampoline exactly once per invocation and calls the ALREADY-REGISTERED
 "deliverable.rollup" op handler (coordinator_core.ops.deliverable_rollup._handler)
 directly, in-process — no subprocess re-spawn of coordinator_core.invoke, no
 JSON-RPC envelope round-trip. This is the same direct-import shape used by
-coordinator_core.hooks.auto_push / coordinator_core.ops.handoff_gate_aging: the
+coordinator_core.ops.handoff_gate_aging: the
 DoE caller is itself Python (the polyglot trampoline), so an in-process call is
 strictly cheaper than shelling back out through the command-type transport.
 

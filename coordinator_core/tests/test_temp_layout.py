@@ -22,6 +22,65 @@ def _no_inherited_root_pins(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
+_REAL_THROWAWAY_ROOT = temp_layout._registered_throwaway_root
+
+
+@pytest.fixture(autouse=True)
+def _no_registered_scratch_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pytest layout cases below describe the unset-key answers, whatever this box registers."""
+    monkeypatch.setattr(temp_layout, "_registered_throwaway_root", lambda: None)
+
+
+@pytest.fixture
+def registered_scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from coordinator_core import run_scratch
+
+    scratch = tmp_path / "registered"
+    monkeypatch.setattr(temp_layout, "_registered_throwaway_root", _REAL_THROWAWAY_ROOT)
+    monkeypatch.setenv(run_scratch.env_name("paths.scratch_root"), str(scratch))
+    monkeypatch.setattr(temp_layout, "_inside_worktree", lambda p: False)
+    monkeypatch.setattr(temp_layout, "_exclude_from_time_machine", lambda folder: None)
+    return scratch
+
+
+def test_pytest_root_is_in_the_throwaway_folder_and_ignores_the_session_pin(
+    tmp_path, registered_scratch, monkeypatch
+) -> None:
+    from coordinator_core import run_scratch
+
+    calls: list = []
+    monkeypatch.setattr(temp_layout, "_exclude_from_time_machine", calls.append)
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path / "claim"))
+    shared = registered_scratch / "throwaway.noindex"
+    assert temp_layout.pytest_basetemp_root("/work/r") == shared / "r" / "pytest"
+    assert temp_layout.pytest_basetemp_root("/work/other") == shared / "other" / "pytest"
+    assert calls == [shared]
+    assert not (shared / "r").exists()
+    assert not (tmp_path / "claim").exists()
+
+
+def test_sweep_roots_add_the_throwaway_folder_to_the_temp_roots(fake_temp, registered_scratch, monkeypatch) -> None:
+    roots = temp_layout.pytest_sweep_roots()
+    monkeypatch.setattr(temp_layout, "_registered_throwaway_root", lambda: None)
+    unset = temp_layout.pytest_sweep_roots()
+    assert roots == [*unset, registered_scratch / "throwaway.noindex"]
+    assert fake_temp / "coordinator" in unset
+
+
+def test_pytest_root_is_unchanged_for_a_scratch_root_inside_a_worktree(
+    fake_temp, registered_scratch, monkeypatch
+) -> None:
+    monkeypatch.setattr(temp_layout, "_inside_worktree", lambda p: Path(p) == registered_scratch)
+    assert temp_layout.pytest_basetemp_root("/work/r") == fake_temp / "coordinator" / "r" / "pytest"
+    assert registered_scratch / "throwaway.noindex" not in temp_layout.pytest_sweep_roots()
+    assert not registered_scratch.exists()
+
+
+def test_pytest_root_is_unchanged_when_the_folder_cannot_be_made(fake_temp, registered_scratch) -> None:
+    registered_scratch.write_text("a file, not a directory")
+    assert temp_layout.pytest_basetemp_root("/work/r") == fake_temp / "coordinator" / "r" / "pytest"
+
+
 @pytest.fixture
 def fake_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     base = tmp_path / "systemp"
@@ -917,6 +976,65 @@ def test_every_coordinator_temp_root_writer_has_a_root_writer_row() -> None:
     assert "publish-shadow-store" in seen, f"scan lost its known writers: {found}"
     missing = {f: sorted(names - covered) for f, names in found.items() if names - covered}
     assert not missing, f"coordinator_temp_root child dirs with no repo-scope RootWriter row: {missing}"
+
+
+_REAL_EXCLUDE = temp_layout._exclude_from_time_machine
+
+
+@pytest.fixture
+def scratch_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from coordinator_core import run_scratch
+
+    scratch = tmp_path / "box"
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(scratch))
+    return scratch
+
+
+def test_throwaway_dir_is_a_path_under_the_scratch_root_and_creates_nothing(tmp_path, scratch_pin) -> None:
+    assert temp_layout.throwaway_dir(tmp_path / "r") == scratch_pin / "throwaway.noindex" / "r"
+    assert not scratch_pin.exists()
+
+
+def test_throwaway_dir_does_not_nest_a_copy_of_a_copy(tmp_path, scratch_pin) -> None:
+    folder = tmp_path / "throwaway.noindex" / "r"
+    assert temp_layout.throwaway_dir(folder / "g-1-abcdef" / "clone") == folder
+    under_basetemp = folder / "pytest" / "1-abcdef" / "src"
+    assert temp_layout.throwaway_dir(under_basetemp) == scratch_pin / "throwaway.noindex" / "src"
+
+
+def test_ensure_throwaway_dir_excludes_only_the_folder_it_made(tmp_path, scratch_pin, monkeypatch) -> None:
+    from coordinator_core import run_scratch
+
+    calls: list = []
+    monkeypatch.setattr(temp_layout, "_exclude_from_time_machine", calls.append)
+    temp_layout.ensure_throwaway_dir(tmp_path / "r")
+    temp_layout.ensure_throwaway_dir(tmp_path / "other")
+    assert calls == [scratch_pin / "throwaway.noindex"]
+    mark = run_scratch.read_mark(scratch_pin / "throwaway.noindex")
+    assert mark["owner_kind"] == "engine" and mark["process_bound"] is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Time Machine is macOS only")
+def test_time_machine_exclusion_sets_the_attribute_tmutil_reads(tmp_path) -> None:
+    import subprocess
+
+    _REAL_EXCLUDE(tmp_path)
+    done = subprocess.run(["tmutil", "isexcluded", str(tmp_path)], capture_output=True, text=True, timeout=20)
+    assert "[Excluded]" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_time_machine_exclusion_starts_no_process_and_ignores_a_missing_folder(platform, tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    def _no_process(*_a, **_k):
+        raise AssertionError("the exclusion started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", _no_process)
+    if platform == "darwin" and sys.platform != "darwin":
+        pytest.skip("libc setxattr has another signature here")
+    monkeypatch.setattr(sys, "platform", platform)
+    _REAL_EXCLUDE(tmp_path / "absent")
 
 
 def test_shadow_store_dirname_is_a_repo_scope_root_writer_container() -> None:

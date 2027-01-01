@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core import warp_live
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.ops import engine_ask_submit as op
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
@@ -66,7 +67,7 @@ created: 2026-12-03
 
 
 def _git(repo: Path, *argv: str) -> None:
-    subprocess.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _repo(root: Path) -> Path:
@@ -117,6 +118,8 @@ def _repo(root: Path) -> Path:
 def repo(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
+    monkeypatch.setattr(op, "_with_bound_identity", lambda params, root: {
+        **params, "session_id": SESSION, "caller": "claude-em", "cwd": str(root)})
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: False)
     monkeypatch.setattr(warp_live, "MINTED_RUNNER_GRACE_SECONDS", -1)

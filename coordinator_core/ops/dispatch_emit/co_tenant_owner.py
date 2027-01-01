@@ -99,13 +99,15 @@ _HEARTBEAT_WINDOW_S = 600.0
 
 
 def _workflow_executing(root: Path, run_id: str) -> bool:
-    """Positive evidence the run's Workflow is executing: a pending or running headless fire with a live driver, or a launch record of this run's mint whose owner session has not exited. Never reads a halt marker or `last_activity_at`; False on any read failure."""
+    """Positive evidence the run's Workflow is executing: a pending or running headless fire with a live driver, or a launch record of this run's mint whose owner session has not exited. Never reads a halt marker or `last_activity_at`; False on any read failure, but True for a token record that could not be read: it names no launch to rule out."""
     try:
         from coordinator_core import warp_live
 
         if halted_run.fire_live(root, run_id):
             return True
         record = run_token._read_rec(root, run_id) or {}
+        if run_token.is_unreadable(record):
+            return True
         submission = warp_live._read_json(warp_live._submission_path(root, run_id)) or {}
         session = submission.get("session_id") or record.get("session_id")
         script = submission.get("script_path") or record.get("script_path")
@@ -172,7 +174,7 @@ def producers_dead(root: Path, run_id: str) -> bool:
         if _workflow_executing(root, run_id) or _recent_heartbeat(root, run_id):
             return False
         record = run_token._read_rec(root, run_id)
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or run_token.is_unreadable(record):
             return False
         pid = record.get("launcher_pid")
         if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
@@ -208,7 +210,7 @@ def _launcherless_halted(root: Path, run_id: str) -> bool:
     if marker is None or _workflow_executing(root, run_id):
         return False
     return (
-        run_token.escrowed(root, run_id) is None
+        (run_token.escrowed(root, run_id) is None and not run_token.escrow_unknown(root, run_id))
         or marker.get("status") == halted_run.STATUS_SUPERSEDED
         or marker.get("halted") == staged_stall.HALT_STAGED_STALL
     )
@@ -361,6 +363,7 @@ class _PeerState:
             rid: _PathSet(fp) for rid, fp in _resumed_footprints(root, exclude_run_id, footprints).items() if fp is not None
         }
         self._kept: dict = {}
+        self._withheld: dict = {}
         self._alive: dict = {}
         self._kin: dict = {}
         self._landed: dict = {}
@@ -384,7 +387,10 @@ class _PeerState:
         hi = len(keys) if path == "." else bisect.bisect_left(keys, path + "0")
         for key in keys[lo:hi]:
             hit |= self._by_member[key]
-        return [(rid, _PathSet(self._halted_entries[rid].paths)) for rid in sorted(hit)]
+        for rid in hit:
+            if rid not in self._withheld:
+                self._withheld[rid] = _PathSet(self._halted_entries[rid].paths)
+        return [(rid, self._withheld[rid]) for rid in sorted(hit)]
 
     def landed(self, rid: str) -> bool:
         if rid not in self._landed:

@@ -137,8 +137,13 @@ def test_a_failed_status_read_names_the_git_argv_and_stderr(repo: Path, monkeypa
     from coordinator_core.git.run import GitResult
 
     monkeypatch.setattr(abandoned_runs, "run_git", lambda args, **k: GitResult(128, "", "fatal: bad index file\n", False))
-    reply = abandoned_runs._handler({"run_ids": [RUN]}, repo)
+    named = abandoned_runs._handler({"run_ids": [RUN]}, repo)
+    assert named["ok"] is True and named["status_deferred"] is True and named["reaped"] == []
+    assert "git -C" in named["note"] and "status" in named["note"] and "exit 128" in named["note"]
+    assert "bad index file" in named["note"]
+    reply = abandoned_runs._handler({}, repo)
     assert reply["ok"] is False
     assert "git -C" in reply["error"] and "status" in reply["error"] and "exit 128" in reply["error"]
     assert "bad index file" in reply["error"]
+    json.dumps(named)
     json.dumps(reply)

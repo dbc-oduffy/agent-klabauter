@@ -352,8 +352,10 @@ def under_volume_pressure(policy: Policy, paths: Sequence[Path], free_probe: Opt
 def spawn_detached(
     argv: Sequence[str], env: "Mapping[str, str] | None" = None, cwd: "str | None" = None
 ) -> int:
-    """Start `argv` as a detached child that outlives the caller, with no console; returns its pid.
-    ``env`` and ``cwd`` replace the inherited environment and folder when given."""
+    """Start `argv` as a detached child that outlives the caller, with no console and below the caller's
+    priority; returns its pid. ``env`` and ``cwd`` replace the inherited environment and folder when given.
+    Where POSIX has no `nice` program the child runs at the caller's priority."""
+    argv = list(argv)
     kwargs: dict = {
         "env": None if env is None else dict(env),
         "cwd": cwd,
@@ -366,10 +368,14 @@ def spawn_detached(
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
         )
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen(list(argv), **kwargs).pid
+        nice = shutil.which("nice")
+        if nice:
+            argv = [nice, "-n", "10", *argv]
+    return subprocess.Popen(argv, **kwargs).pid
 
 
 def _pid_alive(pid: int) -> bool:

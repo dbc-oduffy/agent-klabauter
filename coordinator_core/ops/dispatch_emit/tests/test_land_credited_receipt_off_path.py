@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.completion_receipts import store
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import completion_receipt
 from coordinator_core.ops.dispatch_emit import land_credited as lane
 from coordinator_core.ops.dispatch_emit import land_credited_contract as contract
@@ -23,7 +24,7 @@ SCRIPT = "scratch/run.js"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout
 

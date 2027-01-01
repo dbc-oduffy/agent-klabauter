@@ -1247,7 +1247,7 @@ from coordinator_core.bash_guards._helpers import (
     _read_backpointer_subagent_type,
     emit_kind_resolution_failure_signal,
 )
-from coordinator_core.write_guards.block_subagent_plan_body_write import (
+from coordinator_core.write_guards._subagent_identity import (
     _resolve_subagent_identity,
 )
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
@@ -1716,6 +1716,7 @@ _GIT_COMMIT_ENTRY_POINTS = frozenset(
         "checkin_sizes",
         "checkin_form",
         "checkin_blob_sha",
+        "diagnose_checkin_blob",
         "hash_worktree_blobs_via_spawn",
     }
 )
@@ -6007,7 +6008,7 @@ def _repo_relativize_pathspec(
     form the ownership leg can actually test, leaving relative elements
     byte-identical. Returns ``(rewritten_paths, saw_out_of_repo_absolute)``.
 
-    Why this exists (cross-repo memo, example-retrieval-repo-ue-addon-em, 2026-08-20):
+    Why this exists (cross-repo memo, project-rag-ue-addon-em, 2026-08-20):
     `assert_paths_in_session_scope`'s `safe_paths` is built from ordinary
     REPO-RELATIVE dirty paths (`git diff --name-only` / `git ls-files
     --others`) and membership is literal string equality, so an ABSOLUTE

@@ -230,10 +230,9 @@ def _deny_record(offender: str) -> Any:
     else:
         summary = f"BLOCKED: `git push` with {offender} can delete a remote branch. {ANCHOR}."
         alternative = (
-            "Alternative: push an explicit 40-char sha or branch name; "
-            'or prove the variable nonempty in the same command: `SHA=<literal>; git push ... "$SHA:ref"`, '
-            '`[ -n "$SHA" ] && git push ... "$SHA:ref"`, or `"${SHA:?}:ref"`; '
-            "to delete a merged remote branch, run its consolidate-assemble delete-only directive."
+            "Instead: a 40-char sha or branch, or "
+            '`SHA=<literal>; git push ... "$SHA:ref"` / `[ -n "$SHA" ] && git push ... "$SHA:ref"` / `"${SHA:?}:ref"`. '
+            "Merged: `consolidate-assemble delete-only` directive."
         )
     return AlternativeRecord(
         verdict_kind="deny",

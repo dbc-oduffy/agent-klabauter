@@ -6,7 +6,7 @@ detection.
 WHY THIS EXISTS. `coordinator/tests/test_agent_mcp_tool_adoption.py` and
 `coordinator/tests/test_agent_tools_no_phantom_tools.py` both parsed the
 same agent-frontmatter shape independently — two hand-rolled copies of one
-parser, in one repo. Example-retrieval-repo has already landed a third hand-rolled
+parser, in one repo. project-rag has already landed a third hand-rolled
 copy as an interim measure for its own `plugin/agents/` gate, explicitly
 marked replaceable; example-game-repo would make a fourth independent copy the next
 time it needs the same gate coverage. This module is the shared
@@ -24,7 +24,7 @@ coordinator root the same way, then loads this module via
 `coordinator/tests/test_agent_tools_no_phantom_tools.py` for the pattern
 this repo's own tests use) — never vendors a copy of the parsing logic.
 
-Spec backlink: cross-repo/inbox/2026-07-28-example-retrieval-repo-em-agent-frontmatter-parse-gate-duplication.md
+Spec backlink: cross-repo/inbox/2026-07-28-project-rag-em-agent-frontmatter-parse-gate-duplication.md
 """
 from __future__ import annotations
 

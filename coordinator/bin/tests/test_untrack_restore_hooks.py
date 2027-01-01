@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit.untrack_rows import untrack_trailers
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -28,7 +29,7 @@ def _installer():
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()

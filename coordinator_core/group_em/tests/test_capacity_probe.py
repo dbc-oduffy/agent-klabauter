@@ -97,7 +97,7 @@ def test_linux_commit_uses_commitlimit_and_committed_as():
 
 def test_linux_commit_falls_back_to_ram_plus_swap_without_commit_keys():
     text = "".join(line + "\n" for line in LINUX_MEMINFO.splitlines() if not line.startswith("Commit"))
-    limit, used = capacity_probe.linux_commit(capacity_probe.parse_meminfo(text))
+    _total, _free, limit, used = capacity_probe.read_memory(system="Linux", meminfo_text=text, ram=(8000, 16000))
     assert limit == 16000 + 4000
     assert used == (16000 - 8000) + (4000 - 3000)
 
@@ -180,10 +180,8 @@ def test_real_host_sample_fills_maxima_commit_and_spawns_at_most_one_child(monke
     assert row["commit_limit_mb"] and row["commit_used_mb"] is not None
     assert row["sampled_at"] and row["top_ram"]
     # subprocess.run spawns through the patched Popen, so one counter sees every child.
-    # top_cpu and top_ram share one ps on POSIX; Windows spawns none.
-    assert len(spawns) <= 1, spawns
-    if os.name != "nt":
-        assert len(spawns) == 1, spawns
+    # top_cpu and top_ram share one ps on macOS; Linux reads /proc and Windows its own API.
+    assert len(spawns) == (1 if row["os"] == "Darwin" else 0), spawns
     assert cost < 0.5, cost
     json.dumps(row)
 
@@ -204,6 +202,26 @@ def test_posix_ps_parses_ppid_and_comm_with_spaces(monkeypatch):
     assert [r["pid"] for r in rows] == [10, 11, 12]
     assert "age_s" not in rows[2] and rows[2]["rss_mb"] == 1
     assert len(calls) == 1 and "etime=" in calls[0][-1] and calls[0][-1].endswith("comm=")
+
+
+@pytest.mark.skipif(capacity_probe.gpu_sample.host_system() != "Linux", reason="reads /proc, which only Linux has")
+def test_linux_rows_come_from_proc_with_the_fields_of_ps(monkeypatch):
+    table = {r["pid"]: r for r in capacity_probe._posix_ps()}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("started a process"))
+    rows = {r["pid"]: r for r in capacity_probe._posix_rows()}
+    mine, theirs = rows[os.getpid()], table[os.getpid()]
+    assert set(mine) == set(theirs) and mine["ppid"] == theirs["ppid"] == os.getppid()
+    assert mine["comm"] == theirs["comm"]
+    assert abs(mine["age_s"] - theirs["age_s"]) <= 2
+    assert abs(mine["rss_mb"] - theirs["rss_mb"]) <= 16
+
+
+def test_only_linux_reads_proc(monkeypatch):
+    monkeypatch.setattr(capacity_probe, "_posix_ps", lambda: ["ps"])
+    monkeypatch.setattr(capacity_probe, "_linux_proc_rows", lambda: ["proc"])
+    for system, expected in (("Darwin", ["ps"]), ("Linux", ["proc"])):
+        monkeypatch.setattr(capacity_probe.gpu_sample, "host_system", lambda system=system: system)
+        assert capacity_probe._posix_rows() == expected
 
 
 @pytest.mark.parametrize("text,seconds", [("00:18", 18), ("53:40", 3220), ("01:53:40", 6820),
@@ -347,7 +365,7 @@ def test_windows_top_cpu_cold_start_takes_a_second_sample_and_holds_state(monkey
 
 def test_top_cpu_never_raises(monkeypatch):
     monkeypatch.setattr(capacity_probe.gpu_sample, "host_system", lambda: "Linux")
-    monkeypatch.setattr(capacity_probe, "_posix_ps", lambda: 1 / 0)
+    monkeypatch.setattr(capacity_probe, "_linux_proc_rows", lambda: 1 / 0)
     assert capacity_probe._top_cpu() == []
 
 

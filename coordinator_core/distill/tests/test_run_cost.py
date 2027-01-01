@@ -7,6 +7,7 @@ from pathlib import Path
 from coordinator_core.benchmarks.distill_run_cost import build_fates, disposal_manifest_for
 from coordinator_core.distill import manifest_schema as schema
 from coordinator_core.distill.run_cost import project_run_cost, scoped_files_sha256
+from coordinator_core.ops.distill_scope import record_synthesis_cost
 import pytest
 
 _G1 = "docs" + "/wiki/g1.md"
@@ -133,13 +134,30 @@ def test_projection_is_the_shared_scope_projection_over_the_measured_shape(tmp_p
     _write(tmp_path, "a.md", 4_000)
     _write(tmp_path, "b.md", 8_000)
     _write(tmp_path, _G1, 2_000)
-    cost = project_run_cost(_payload([["a.md"], ["b.md"]], guides), tmp_path)
+    payload = {**_payload([["a.md"], ["b.md"]], guides), "argsInlined": True}
+    cost = project_run_cost(payload, tmp_path)
 
-    shared = projected_cost(
-        run_fixed_cost(guides), topics=projected_topics(2), batches=2, scan_bytes=12_000 + 2 * 2_000
-    )
+    shared = projected_cost(run_fixed_cost(), topics=projected_topics(2), batches=2, scan_bytes=12_000 + 2 * 2_000)
     assert cost["projected"] == {"agents": shared.agents, "tokens": shared.tokens, "minutes": shared.minutes}
-    assert cost["projected"]["agents"] >= sum(cost["dispatches_by_phase"].values())
+    assert cost["projected"]["agents"] == sum(cost["dispatches_by_phase"].values())
+
+
+def test_run_records_add_no_scan_agent_and_add_to_the_price_of_other_files(tmp_path: Path) -> None:
+    records = ["state/warp/r1/run.json", "state/warp/r2/halted.json"]
+    for rel in ["a.md", *records]:
+        _write(tmp_path, rel, 4_000)
+    plain = project_run_cost(_payload([["a.md"]], {}), tmp_path)
+    mixed = project_run_cost(_payload([["a.md", records[0]], [records[1]]], {}), tmp_path)
+    lifted = record_synthesis_cost(2)
+
+    assert mixed["dispatches_by_phase"]["scan"] == 1
+    assert mixed["input_bytes_by_phase"]["scan"] == 4_000
+    assert mixed["scan_prompt_tokens_by_batch"] == [1_000]
+    assert mixed["projected"] == {
+        "agents": plain["projected"]["agents"] + lifted.agents,
+        "tokens": plain["projected"]["tokens"] + lifted.tokens,
+        "minutes": plain["projected"]["minutes"] + lifted.minutes,
+    }
 
 
 def test_bench_bar_counts_synthesis_tokens_and_minutes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,6 +251,8 @@ def test_inlined_args_need_no_load_relay_and_shard_mode_still_counts_them(tmp_pa
     assert shard_mode["dispatches_by_phase"]["load"] == 1 + 2 + 1
     assert inlined["dispatches_by_phase"]["load"] <= 1
     assert inlined["input_bytes_by_phase"]["load"] == 0
+    assert inlined["projected"] == shard_mode["projected"]
+    assert inlined["projected"]["agents"] == sum(inlined["dispatches_by_phase"].values())
     assert inlined["dispatches_by_phase"]["scan"] == shard_mode["dispatches_by_phase"]["scan"]
     assert inlined["scoped_files_sha256"] == shard_mode["scoped_files_sha256"]
 

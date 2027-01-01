@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.sizing_fire import resumable_plan
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
@@ -23,7 +24,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git_init(repo):  # noqa: F811
-    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(repo)], capture_output=True, check=True, **no_console_creationflags())
 
 
 def _pulled_plan(repo):  # noqa: F811

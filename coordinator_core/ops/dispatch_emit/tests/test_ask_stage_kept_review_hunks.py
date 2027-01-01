@@ -406,7 +406,7 @@ NEW_R5 = (
 )
 R1 = "Unchanged launcher requirement"
 MUSE_TITLE = (
-    "Verify ordinary Windows interactive Muse from example-retrieval-repo using the genuine session identity and EM grant "
+    "Verify ordinary Windows interactive Muse from project-rag using the genuine session identity and EM grant "
     "through actual workflow.fire of retained plan-only validation 25d533. Preserve the caller and workspace "
     "binding. Test missing and foreign grants. Report native planning receipt; do not submit the 46-task handoff."
 )

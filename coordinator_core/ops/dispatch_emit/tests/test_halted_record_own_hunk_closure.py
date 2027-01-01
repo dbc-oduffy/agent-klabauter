@@ -7,8 +7,9 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import own_hunk_candidate
+from coordinator_core.ops.dispatch_emit import halted_record_commit, own_hunk_candidate
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
     RUN,
@@ -96,14 +97,15 @@ def test_case5_a_test_of_a_withheld_module_is_withheld(repo):
     assert (repo / TEST).read_text(encoding="utf-8") == TEST_TREE
 
 
-def test_a_path_that_needs_nothing_withheld_still_lands(repo):
+def test_a_path_that_needs_nothing_withheld_is_refused_only_as_product(repo):
     _halted_run(repo)
 
     out = _land_only(repo)
 
-    assert OTHER not in out.get("withheld", {})
-    assert OTHER in _landed(repo, out, "--name-only")
-    assert _git(["show", f"HEAD:{OTHER}"], repo) == OTHER_TREE
+    assert out["withheld"][OTHER] == HALT_PRODUCT_REASON
+    assert OTHER not in _landed(repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{OTHER}"], repo) == OTHER_HEAD
+    assert (repo / OTHER).read_text(encoding="utf-8") == OTHER_TREE
 
 
 def test_peer_hunk_pass_skips_a_path_candidate_refuses_as_coarse(repo, monkeypatch):

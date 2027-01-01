@@ -45,13 +45,14 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.session.resolve_chain_terminal_disposition as rctd
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(root),
         capture_output=True,
@@ -72,7 +73,7 @@ def _init_repo_with_origin(tmp_path: Path) -> Path:
     _git(root, "commit", "-m", "chore: initial skeleton")
 
     bare = tmp_path / "origin.git"
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "--bare", "-b", "main", str(bare)],
         check=True,
         capture_output=True,

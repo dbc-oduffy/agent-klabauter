@@ -176,12 +176,29 @@ def test_a_planted_wait_loop_turns_the_check_red(name, body, tmp_path):
         _assert_no_new_loop(_wait_loops(tmp_path))
 
 
-#: The wait loops already in the tree. Entries leave as loops are removed; none is added.
+#: The wait loops already in the tree. Entries leave as loops are removed. One is added only where nothing gives an
+#: event to wait on, with that reason beside it.
 _PINNED_LOOPS = {
+    # The engine writes the row after its reply, into a file.
+    "coordinator/bin/check-dispatch-event-parity.py::_request_row": 1,
+    # Samplers of a fixed step: the time that passes is what they measure.
+    "coordinator/bin/process-cpu-trace.ps1::<shell>": 1,
+    "coordinator/bin/warm-idle-cpu-measure.py::measure_window": 1,
+    "coordinator/bin/warm-idle-cpu-measure.py::settle": 1,
+    # The private supervisor shows itself in a discovery file only.
+    "coordinator/bin/warm-idle-cpu-measure.py::RealPair.boot": 1,
+    # The pause before a router that ended without the lease is started again.
+    "coordinator/bin/unimatrix-autolink.py::restart_router": 1,
+    # launchd refuses a load while the unload is finishing and tells nobody when it has.
+    "coordinator/bin/unimatrix-install.py::_bootstrap_login_agent": 1,
+    # The lease of another process: a blocking lock cannot be given up at the end of the wait.
+    "coordinator/bin/unimatrix-peer-router.py::Router.start": 1,
+    # A registration file that a reader holds open on Windows is removed on a later try.
+    "coordinator/bin/unimatrix-peer-router.py::Router.stop": 1,
     "coordinator/bin/_unimatrix/adapters/agy.py::_await_endpoint": 1,
     "coordinator/bin/_unimatrix/adapters/vibe.py::_spool_lock": 1,
     "coordinator/bin/_unimatrix/codex_reap.py::reap_codex_home": 2,
-    "coordinator/bin/_unimatrix/journal.py::_replace": 1,
+    "coordinator/bin/_unimatrix/journal.py::replace": 1,
     "coordinator/bin/_unimatrix/journal.py::append": 1,
     "coordinator/bin/_unimatrix/singleton.py::watch_owner.run": 1,
     "coordinator/bin/_unimatrix/turn_liveness.py::await_until_dead": 1,
@@ -219,11 +236,11 @@ _PINNED_LOOPS = {
     "coordinator/bin/unimatrix-agy-hook-sessionstart.py::write_rag_markers": 2,
     "coordinator/bin/unimatrix-agy-leg.py::main": 1,
     "coordinator/bin/unimatrix-agy-leg.py::nt_spool_lock": 1,
-    "coordinator/bin/unimatrix-autolink.py::_kickstart_and_wait": 1,
+    "coordinator/bin/unimatrix-autolink.py::_record_shows": 1,
     "coordinator/bin/unimatrix-autolink.py::cmd_boot": 1,
     "coordinator/bin/unimatrix-autolink.py::cmd_restart_box": 2,
     "coordinator/bin/unimatrix-autolink.py::converge_supervisors": 1,
-    "coordinator/bin/unimatrix-autolink.py::restart_router.lease_freed": 1,
+    "coordinator/bin/unimatrix-autolink.py::_lease_freed": 1,
     "coordinator/bin/unimatrix-bridge.py::watch_socket": 1,
     "coordinator/bin/unimatrix-bridge.py::watch_supervisor": 1,
     "coordinator/bin/unimatrix-codex-hook-sessionstart.py::_peers_lock": 1,

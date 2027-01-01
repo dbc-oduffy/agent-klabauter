@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import UNCHANGED_SINCE_HALT_REASON
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -19,7 +20,7 @@ STRANDED = "state/bug-backlog/2026-10-21-stranded.yaml"
 
 
 def _git(root, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *a], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 

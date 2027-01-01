@@ -18,14 +18,8 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile  # noqa: F401  (tests redirect Temp via this module's `tempfile` attribute)
-from datetime import date
 
 from coordinator_core.temp_layout import legacy_top_level_path, managed_tempdir
-from coordinator_core.ops.artifact_adopt_contract import (
-    adopt_command,
-    has_plan_producer_provenance,
-    is_plan_path,
-)
 
 _PLANS_SEGMENT = "docs/plans/"
 
@@ -81,6 +75,8 @@ async def advisory_text(tool_name: str, file_path: str, content: str, session_id
     """One-line adopt nudge for a hand-written plan Write; "" when it does not fire."""
     if tool_name != "Write" or not file_path:
         return ""
+    from coordinator_core.ops.artifact_adopt_contract import adopt_command, has_plan_producer_provenance, is_plan_path
+
     rel = _repo_relative(file_path, repo_root)
     if not is_plan_path(rel):
         return ""
@@ -102,6 +98,8 @@ def _missing_required(fm_text: str) -> list[str]:
     """Cockpit-required fields the plan frontmatter lacks, by the plans emit section's own rule.
     Fail-open: unparseable YAML answers []. A YAML date counts as a string value."""
     try:
+        from datetime import date
+
         import yaml
 
         from coordinator_core.ops.emit.sections._cockpit_required import missing_required_fields

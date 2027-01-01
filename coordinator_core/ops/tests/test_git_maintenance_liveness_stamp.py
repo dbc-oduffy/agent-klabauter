@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_state
+from coordinator_core.testing import git_setup
 from coordinator_core.git.run import GitResult
 from coordinator_core.ops import git_maintenance as gm
 from coordinator_core.ops.ceremony.housekeeping_liveness import (
@@ -31,7 +32,7 @@ def _hidden_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

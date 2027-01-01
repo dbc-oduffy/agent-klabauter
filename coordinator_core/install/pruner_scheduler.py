@@ -171,7 +171,7 @@ def _register_file_based(repo_root: Path, python_exe: Optional[str]) -> bool:
             print(
                 "[ADVISORY] pruner job not registered: no interpreter holding coordinator_core "
                 f"was found (running interpreter {sys.executable}); install the engine first "
-                "(python3 scripts/setup.py) or pass the interpreter explicitly."
+                "(`agent-klabauter install`) or pass the interpreter explicitly."
             )
             return False
     try:

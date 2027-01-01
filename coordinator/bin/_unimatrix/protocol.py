@@ -152,6 +152,11 @@ def minted_name(row, memo=None) -> str:
         return ""
     name = row.get("name")
     name = name if isinstance(name, str) else ""
+    from _unimatrix import cloud_door
+
+    if _is_claude_row(row) and not row.get("unimatrixRemote") and not row.get("unimatrixMirror") and cloud_door.configured():
+        # The harness makes a new name after each restart of a cloud VM; the session id stays.
+        return _folder_hex_projection(row) or name
     if not _is_claude_row(row) or row.get("nameSource") in (None, "derived"):
         return name
     projection = _folder_hex_projection(row)
@@ -454,7 +459,7 @@ def listed_name(name, box) -> str:
     if not isinstance(name, str) or not name or not slug:
         return name
     parts = name.split(".")
-    stem = next((".".join(parts[:cut]) for cut in range(1, len(parts)) if box_slug(".".join(parts[cut:])) == slug), name)
+    stem = next((".".join(parts[:cut]) for cut in range(1, len(parts)) if box_slug(box_id(".".join(parts[cut:]))) == slug), name)
     if stem.casefold().endswith(f"-{slug}"):
         return stem
     return f"{stem}-{slug}" if safe_alias(f"{stem}-{slug}") else name

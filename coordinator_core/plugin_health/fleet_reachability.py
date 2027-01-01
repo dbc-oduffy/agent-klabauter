@@ -628,7 +628,7 @@ def check_fleet_reachability(
     resolved_content_root = content_root if content_root is not None else _resolve_content_root()
     if resolved_content_root is None:
         # foreign-identity: NOT-REACHABLE — plugin_health fleet delete-safety
-        # gate, operator/gate-invoked, not ambient to a example-retrieval-repo EM (audit
+        # gate, operator/gate-invoked, not ambient to a project-rag EM (audit
         # row 22, fleet_reachability.py:612,642)
         return FleetReachabilityResult(
             ok=True,

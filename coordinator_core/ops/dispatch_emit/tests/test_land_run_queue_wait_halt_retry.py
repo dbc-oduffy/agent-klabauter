@@ -72,7 +72,8 @@ def test_the_queue_wait_exceeds_the_budget_the_scenario_is_about() -> None:
 
 def test_a_landing_that_queued_past_the_budget_still_gets_its_full_leg_budget(run) -> None:
     reply = run(_slow_landing(LAND_BUDGET - 1.0), QUEUE_WAIT_SECS)
-    assert reply == {"committed": True, "sha": "abc"}
+    assert (reply["committed"], reply["sha"]) == (True, "abc")
+    assert "refused" not in reply
 
 
 def test_a_leg_past_the_full_budget_halts_with_queue_wait_and_per_leg_elapsed(run) -> None:
@@ -84,6 +85,7 @@ def test_a_leg_past_the_full_budget_halts_with_queue_wait_and_per_leg_elapsed(ru
     assert reply["queue_wait_secs"] == QUEUE_WAIT_SECS
     assert reply["legs"] == [
         {"leg": land_deadline.SCOPE_LEG, "elapsed_secs": 0.0},
+        {"leg": "land_run.dispatch", "elapsed_secs": 0.0},
         {"leg": "land_run.script_read", "elapsed_secs": first_leg},
     ]
     assert "retried" not in reply

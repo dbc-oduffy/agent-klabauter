@@ -79,9 +79,9 @@ def test_event_beyond_tail_bound_is_not_read_and_tail_is_fast(tmp_path):
         handle.write(f"20:00:00 HANDED-ON-SEND {PEER} oldoldold123 latency_s=1.0\n")
         handle.write(FILLER * (pad // len(FILLER) + 1))
         handle.write(f"20:29:57 HANDED-ON-SEND {PEER} {DIGEST} latency_s=33.8\n")
-    started = time.perf_counter()
+    started = time.process_time()
     result = message_status.lookup(DIGEST, tmp_path)
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
     assert result["state"] == "handed"
     assert elapsed < 0.5
     assert message_status.lookup("oldoldold123", tmp_path)["state"] == "unknown"

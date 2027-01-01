@@ -57,16 +57,19 @@ def test_a_new_symbol_in_a_tracked_edit_reverifies_green_on_a_fresh_and_a_reused
     assert "1 passed" in reused.detail
 
 
-def test_an_own_edit_the_worktree_lost_is_overlaid_from_the_run_record(tmp_path):
+def test_an_own_edit_the_worktree_lost_is_reported_missing_never_run_as_a_red(tmp_path):
     root, head = _world(tmp_path)
-    _record_own_blob(root)
+    blob = _record_own_blob(root)
+    cov.measured_rev_record_path(root, RUN).with_name("write_prints.json").write_text(
+        json.dumps({TRACKED: blob}), encoding="utf-8"
+    )
 
     paths, overrides = cov.own_dirty_tracked_writes(root, RUN, head)
     out = cov.verify(root, RUN, head, [TEST], touched=[TEST])
 
     assert paths == [TRACKED] and overrides == {TRACKED: EDITED_SRC.encode()}
-    assert out.verdict == "green", out
-    assert "1 passed" in out.detail
+    assert (out.verdict, out.cause) == ("inconclusive", cov.CAUSE_OWN_DELTA_MISSING), out
+    assert TRACKED in out.detail
 
 
 def test_a_worktree_at_the_candidate_with_no_recorded_own_blob_names_nothing(tmp_path):
@@ -90,13 +93,15 @@ def test_a_mirror_that_holds_head_bytes_of_a_dirty_own_tracked_path_is_missing_i
     assert cov.own_paths_missing(root, dest, RUN) == []
 
 
-def test_a_mirror_still_lacking_an_own_write_is_an_engine_fault_naming_the_path_never_a_red(tmp_path, monkeypatch):
+def test_a_tree_still_lacking_an_own_write_is_an_engine_fault_naming_the_path_never_a_red(tmp_path):
     root, head = _world(tmp_path)
-    monkeypatch.setattr(cov, "own_dirty_tracked_writes", lambda *_a, **_k: ([], {}))
-    monkeypatch.setattr(cov, "_closure_for", lambda *_a, **_k: None)
+    lost = "t/own_lost_module.py"
+    cov.measured_rev_record_path(root, RUN).with_name("manifest.json").write_text(
+        json.dumps({"review_declared_paths": [TRACKED, TEST, lost]}), encoding="utf-8"
+    )
 
     out = cov.verify(root, RUN, head, [TEST], touched=[TEST])
 
     assert out.verdict == "inconclusive", out
     assert out.cause == cov.CAUSE_OWN_DELTA_MISSING
-    assert TRACKED in out.detail
+    assert lost in out.detail

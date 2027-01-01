@@ -145,8 +145,14 @@ def _engine() -> HomeResolutionLintEngine:
     )
 
 
+@functools.lru_cache(maxsize=None)
+def _found(rule: str) -> list:
+    """The findings of one rule. Each rule reads the whole tree (up to 200 s), and two tests ask for each."""
+    return getattr(_engine(), rule)()
+
+
 def test_no_x_ok_access_check():
-    findings = _engine().find_x_ok_checks()
+    findings = _found("find_x_ok_checks")
     baseline_keys = {(p, t) for p, _n, t in X_OK_BASELINE}
     new = [f for f in findings if f.key() not in baseline_keys]
     warnings.warn(
@@ -168,7 +174,7 @@ def test_no_x_ok_access_check():
 
 
 def test_x_ok_baseline_has_no_stale_entries():
-    live = {f.key() for f in _engine().find_x_ok_checks()}
+    live = {f.key() for f in _found("find_x_ok_checks")}
     stale = sorted(entry for entry in {(p, t) for p, _n, t in X_OK_BASELINE} if entry not in live)
     rendered = "\n".join(f"  {p}\n    {t}" for p, t in stale)
     assert stale == [], (
@@ -179,7 +185,7 @@ def test_x_ok_baseline_has_no_stale_entries():
 
 
 def test_no_literal_colon_path_list_join():
-    findings = _engine().find_colon_path_joins()
+    findings = _found("find_colon_path_joins")
     baseline_keys = {(p, t) for p, _n, t in COLON_JOIN_BASELINE}
     new = [f for f in findings if f.key() not in baseline_keys]
     warnings.warn(
@@ -194,7 +200,7 @@ def test_no_literal_colon_path_list_join():
 
 
 def test_colon_join_baseline_has_no_stale_entries():
-    live = {f.key() for f in _engine().find_colon_path_joins()}
+    live = {f.key() for f in _found("find_colon_path_joins")}
     stale = sorted(
         entry for entry in {(p, t) for p, _n, t in COLON_JOIN_BASELINE} if entry not in live
     )
@@ -206,7 +212,7 @@ def test_colon_join_baseline_has_no_stale_entries():
 
 
 def test_no_forward_slash_only_path_split():
-    findings = _engine().find_forward_slash_only_splits()
+    findings = _found("find_forward_slash_only_splits")
     baseline_keys = {(p, t) for p, _n, t in FORWARD_SLASH_BASELINE}
     new = [f for f in findings if f.key() not in baseline_keys]
     warnings.warn(
@@ -224,7 +230,7 @@ def test_no_forward_slash_only_path_split():
 
 
 def test_forward_slash_baseline_has_no_stale_entries():
-    live = {f.key() for f in _engine().find_forward_slash_only_splits()}
+    live = {f.key() for f in _found("find_forward_slash_only_splits")}
     stale = sorted(
         entry for entry in {(p, t) for p, _n, t in FORWARD_SLASH_BASELINE} if entry not in live
     )
@@ -247,7 +253,7 @@ def test_home_or_userprofile_present_at_every_claude_home_site():
     and created artifacts at the drive root). Correct form: add a
     `USERPROFILE` rung, or delegate the whole chain to `Path.home()`.
     """
-    findings = _engine().find_bare_home_or_chains()
+    findings = _found("find_bare_home_or_chains")
     baseline_keys = {(p, t) for p, _n, t in BARE_OR_BASELINE}
     new = [f for f in findings if f.key() not in baseline_keys]
     warnings.warn(
@@ -265,7 +271,7 @@ def test_home_or_userprofile_present_at_every_claude_home_site():
 
 
 def test_bare_or_baseline_has_no_stale_entries():
-    live = {f.key() for f in _engine().find_bare_home_or_chains()}
+    live = {f.key() for f in _found("find_bare_home_or_chains")}
     stale = sorted(entry for entry in {(p, t) for p, _n, t in BARE_OR_BASELINE} if entry not in live)
     rendered = "\n".join(f"  {p}\n    {t}" for p, t in stale)
     assert stale == [], (
@@ -287,7 +293,7 @@ def test_no_rung_order_violation():
     skipped rung mid-ladder passes, but a transposed rung, a literal '~'
     rung, or an unguarded expanduser rung does not.
     """
-    findings = _engine().find_rung_order_violations()
+    findings = _found("find_rung_order_violations")
     baseline_keys = {(p, t) for p, _n, t in RUNG_ORDER_BASELINE}
     new = [f for f in findings if f.key() not in baseline_keys]
     warnings.warn(
@@ -304,7 +310,7 @@ def test_no_rung_order_violation():
 
 
 def test_rung_order_baseline_has_no_stale_entries():
-    live = {f.key() for f in _engine().find_rung_order_violations()}
+    live = {f.key() for f in _found("find_rung_order_violations")}
     stale = sorted(
         entry for entry in {(p, t) for p, _n, t in RUNG_ORDER_BASELINE} if entry not in live
     )

@@ -44,7 +44,7 @@ def test_bump_on_externally_managed_interpreter_is_broken_and_names_fix(bump: Pa
     layer = doctor._check_engine_site_currency()
     assert layer.status == "broken"
     text = layer.findings[0].message
-    assert "3.15" in text and "3.13" in text and "python3 scripts/setup.py" in text
+    assert "3.15" in text and "3.13" in text and "agent-klabauter install" in text
 
 
 def test_bump_on_unguarded_interpreter_is_ok(bump: Path):

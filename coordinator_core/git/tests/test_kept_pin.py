@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_objects, kept_pin
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -15,7 +16,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True, capture_output=True, text=True, creationflags=_NO_WINDOW,
     )

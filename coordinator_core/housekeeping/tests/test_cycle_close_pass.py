@@ -11,13 +11,14 @@ from typing import Optional
 import pytest
 
 from coordinator_core.housekeeping import cycle
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True,
         **no_console_creationflags(),
     )
@@ -62,7 +63,7 @@ def _release_repo(tmp_path: Path) -> Path:
     live = root / "state" / "handoffs"
     _record(live / "2026-08-01_00001_inline.md", "hnd-inline", "awaiting_gate",
             blocked_by="blocked_by: [sat-b1]")
-    # Block-sequence shape, as in example-retrieval-repo 2026-10-01-tier2-residue-draft.md,
+    # Block-sequence shape, as in project-rag 2026-10-01-tier2-residue-draft.md,
     # including the column-0 comment that follows the sequence there.
     _record(live / "2026-08-02_00002_nested.md", "hnd-nested", "awaiting_gate",
             blocked_by="blocked_by:\n  - sat-b1\n# minted by someone")
@@ -155,7 +156,7 @@ def test_plan_gate_releases_predicts_what_run_releases(tmp_path):
 
 
 def _gated_on_unknown_repo(tmp_path: Path) -> Path:
-    """One gated record per id kind the example-retrieval-repo corpus holds that is NOT a
+    """One gated record per id kind the project-rag corpus holds that is NOT a
     finished handoff."""
     root = _repo(tmp_path)
     live = root / "state" / "handoffs"

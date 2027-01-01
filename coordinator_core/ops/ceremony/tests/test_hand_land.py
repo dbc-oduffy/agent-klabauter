@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.ceremony.hand_land  # noqa: F401 -- registers the op
+from coordinator_core.testing import git_setup
 from coordinator_core import ipc
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -19,7 +20,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 def _git(repo: Path, *args: str) -> str:
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()
@@ -133,4 +134,37 @@ def test_call_of_a_name_only_in_the_worktree_refuses_and_a_committed_name_lands(
     landed = _call({"repo_root": str(repo), "paths": ["a.py"], "message": "m"})
 
     assert landed["ok"] is True
+    assert "gate_unverified" not in landed
+
+
+@pytest.mark.parametrize("good, bad", [
+    (b"from . import idx\n\nidx.old()\n", b"from . import idx\n\nidx.record_claim()\n"),
+    (b"from .idx import old\n\nold()\n", b"from .idx import record_claim\n\nrecord_claim()\n"),
+    (b"from .. import top\n\ntop.old()\n", b"from .. import top\n\ntop.record_claim()\n"),
+    (b"from ..top import old\n\nold()\n", b"from ..top import record_claim\n\nrecord_claim()\n"),
+])
+def test_a_relative_import_is_judged_against_the_committed_module(repo: Path, good: bytes, bad: bytes) -> None:
+    sub = repo / "pkg" / "sub"
+    sub.mkdir(parents=True)
+    for rel in ("pkg/__init__.py", "pkg/sub/__init__.py"):
+        (repo / rel).write_bytes(b"")
+    old = b"def old():\n    return 1\n"
+    for rel in ("pkg/top.py", "pkg/sub/idx.py"):
+        (repo / rel).write_bytes(old)
+    _git(repo, "add", "--", "pkg")
+    _git(repo, "commit", "-q", "-m", "pkg")
+    head = _git(repo, "rev-parse", "HEAD")
+    for rel in ("pkg/top.py", "pkg/sub/idx.py"):
+        (repo / rel).write_bytes(old + b"\n\ndef record_claim():\n    return 2\n")
+
+    (sub / "use.py").write_bytes(bad)
+    refused = _call({"repo_root": str(repo), "paths": ["pkg/sub/use.py"], "message": "m"})
+
+    assert refused["ok"] is False, refused
+    assert _git(repo, "rev-parse", "HEAD") == head
+
+    (sub / "use.py").write_bytes(good)
+    landed = _call({"repo_root": str(repo), "paths": ["pkg/sub/use.py"], "message": "m"})
+
+    assert landed["ok"] is True, landed
     assert "gate_unverified" not in landed

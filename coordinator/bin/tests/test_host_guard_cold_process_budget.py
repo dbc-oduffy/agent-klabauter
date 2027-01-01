@@ -68,12 +68,17 @@ BACKSTOP_CLASS_DENIES = frozenset(("rm_rf", "git_clean", "git_stash_clear"))
 
 
 @pytest.fixture
-def fixture_repo(tmp_path):
-    """A non-scratch git work tree with uncommitted and load-bearing untracked paths, built under tmp_path."""
-    repo = tmp_path / "codex-fixture"
-    probe.prepare_codex_cold_repo(repo)
-    assert "scratch" not in repo.parts
-    return repo
+def fixture_repo():
+    """A non-scratch git work tree with uncommitted and load-bearing untracked paths.
+
+    Not under tmp_path: pytest's folder lies in the box's scratch root, which the guards exempt."""
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    with managed_temp_dir("codex-fixture-") as base:
+        repo = base / "codex-fixture"
+        probe.prepare_codex_cold_repo(repo)
+        assert "scratch" not in repo.parts
+        yield repo
 
 
 @pytest.mark.parametrize("case", probe.CODEX_COLD_CASES, ids=[c[0] for c in probe.CODEX_COLD_CASES])

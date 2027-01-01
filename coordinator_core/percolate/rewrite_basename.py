@@ -1357,15 +1357,14 @@ def published_name_map_key(src_basename: str) -> str:
 
     WHY THE MAP IS NOT KEYED BY THE NAME ITSELF. The map's keys are SOURCE
     basenames, and a source basename is exactly what the mirror's identity
-    scrub exists to remove: `probe-cwd-example-retrieval-repo-relevance.py` carries a
-    scrub-list codename verbatim. A map keyed by literal source names
-    therefore ships every renamed target's internal spelling into the public
-    mirror in plain text -- which the `no-residual-pattern` leak check refuses,
-    fail-closing the whole publish route and leaving the mirror holding nine
-    passing rows' certified bytes uncommitted. Keying by digest keeps the
-    binding the door cannot infer while putting no codename in the published
-    file (PM ruling, 2026-09-02: redesign the door lookup rather than exempt
-    the map from the leak check).
+    scrub exists to remove: it can carry a scrub-list codename verbatim. A map
+    keyed by literal source names therefore ships every renamed target's
+    internal spelling into the public mirror in plain text -- which the
+    `no-residual-pattern` leak check refuses, fail-closing the whole publish
+    route and leaving the mirror holding nine passing rows' certified bytes
+    uncommitted. Keying by digest keeps the binding the door cannot infer while
+    putting no codename in the published file (PM ruling, 2026-09-02: redesign
+    the door lookup rather than exempt the map from the leak check).
 
     HONEST LIMIT, stated rather than implied: a digest of a short guessable
     basename is not secrecy. Anyone holding a candidate name can confirm it by
@@ -1529,7 +1528,7 @@ def emit_door_name_map_for_row(
     reconstructed by inferring a token rewrite from the source basename:
     `check-agent-klabauter-doctor-sentinel.sh` -> `check-agent-klabauter-doctor-
     sentinel.py` looks inferable and three of the four live renames are, but
-    `probe-cwd-example-retrieval-repo-relevance.py` publishes as
+    `probe-cwd-project-rag-relevance.py` publishes as
     `probe-cwd-example-retrieval-repo-relevance.py`, derivable from nothing in
     the source name. It equally must NOT be re-derived by regenerating it from
     a tracked file list: `coordinator/bin/publish-allowlist-generate.py`

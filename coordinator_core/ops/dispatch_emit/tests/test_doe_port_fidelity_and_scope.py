@@ -82,7 +82,7 @@ created: 2026-09-07
 author: test
 status: draft
 prime_exit_criterion:
-  statement: the tree carries the thing
+  statement: the tree carries the thing, shown by `coordinator-invoke dispatch.emit` and `python3 -m pytest tests/test_thing.py`
   derived_from: state/sizings/2026-09-07-x.yaml
 census: []
 capabilities: []

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.workstream_complete import session_history
 from coordinator_core.ops import review_brightline_gate
@@ -30,7 +31,7 @@ _SID = "4839fcc4-7544-4ca6-bb5f-2cf0977e4620"
 
 
 def _run_git(args: list[str], cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **_NO_CONSOLE)
+    git_setup.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, **_NO_CONSOLE)
 
 
 def _commit(cwd: Path, message: str, filename: str = "a.py", content: str = "x = 1\n", when: str | None = None) -> str:
@@ -40,7 +41,7 @@ def _commit(cwd: Path, message: str, filename: str = "a.py", content: str = "x =
     if when is not None:
         env["GIT_AUTHOR_DATE"] = when
         env["GIT_COMMITTER_DATE"] = when
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(cwd), check=True, capture_output=True, env=env, **_NO_CONSOLE,
     )

@@ -886,7 +886,7 @@ def measure_in_server_staged_write(
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
     from coordinator_core.ops.dispatch_emit import op
 
-    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
     work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="warm-write-stall-probe-staged-")
     try:
@@ -954,7 +954,7 @@ def measure_in_server_staged_write(
         out["within_bar"] = out["caller_wait_ms"]["p95"] < _STAGED_P95_BAR_MS and indeterminate == 0
         return out
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        rmtree_or_raise(work, label="warm-write-stall-probe")
 
 
 def render_in_server(r: dict) -> str:
@@ -996,7 +996,7 @@ def measure(
     """The structured result `render` prints. Fixture dirs live under `root` and are removed on exit."""
     repo = Path(__file__).resolve().parents[2]
     n_entries = entries if entries is not None else _live_entries(repo)
-    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
     work = mkdtemp_for_clone(repo, prefix="warm-write-stall-probe-")
     try:
@@ -1029,7 +1029,7 @@ def measure(
             dumps if dumps is not None else live_svc_dir() / "stall-dumps", "" if day_key == "all" else day_key,
         )
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        rmtree_or_raise(work, label="warm-write-stall-probe")
     return result
 
 
@@ -1112,4 +1112,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

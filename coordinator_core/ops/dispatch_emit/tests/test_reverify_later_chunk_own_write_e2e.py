@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_withheld_index, run_write_prints
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -40,7 +41,7 @@ _TEST_SRC = (
 
 
 def _git(root, *args, stdin=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, input=None if stdin is None else stdin.encode("utf-8"),
         **no_console_creationflags(),
@@ -136,7 +137,8 @@ def test_the_same_run_with_a_co_tenant_also_holding_the_shared_module_passes_rev
     receipt = _reverify(run_repo, tmp_path / "o.json")
 
     _assert_mirror_verdict_is_the_runs_own(receipt)
-    assert MOD in receipt["own_tree"]["overlaid"] and NEWMOD in receipt["own_tree"]["overlaid"], receipt
+    assert receipt["own_tree"]["overlaid"] == [], receipt
+    assert "def f()" in (run_repo / MOD).read_text(encoding="utf-8") and (run_repo / NEWMOD).is_file()
 
 
 def test_a_path_only_the_co_tenant_declared_stays_out_of_the_mirror(run_repo, tmp_path):

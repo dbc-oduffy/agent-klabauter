@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.lifecycle import git_common_dir, main_worktree_root
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit import run_terminality, sibling_status, stage_receipts  # noqa: F401
@@ -21,7 +22,7 @@ CHILD = "ask-20261203T000000-c0ffee"
 
 @pytest.fixture
 def repo(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (tmp_path / "sub" / "dir").mkdir(parents=True)
     return tmp_path
 

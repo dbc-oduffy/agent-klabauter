@@ -333,7 +333,7 @@ def test_research_clause_names_the_accepted_repo_target_forms() -> None:
 
 _TARGET_REFUSAL = (
     "sizing-assemble: --research-target repo=example-game-workbench-repo: not a registered research target; "
-    "pass a path or one of: research_example_retrieval_repo"
+    "pass a path or one of: research_project_rag"
 )
 
 
@@ -759,7 +759,7 @@ def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_th
             "let _halted = null, _writes = [], _gated = [], _sizingRel = null;\n"
             "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
             "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; "
-            "const _briefPrecedenceTail = '';\nconst _refireCmd = () => 'refire';\nconst phase = () => {};\nconst _ragGate = async () => {};\n"
+            "const _briefPrecedenceTail = '';\nconst phase = () => {};\nconst _ragGate = async () => {};\n"
             f"const args = {args_js};\n"
             + m._prelude(m._compose())
             + "\nlet _ragBlock = '';\n"

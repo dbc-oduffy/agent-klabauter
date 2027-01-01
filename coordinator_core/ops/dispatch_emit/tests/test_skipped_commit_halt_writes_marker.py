@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, halted_run, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_run_landed as op
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -45,7 +46,7 @@ _TAIL = """
 const calls = [];
 const engineOp = async (op, params) => { calls.push([op, params]); return { committed: true, sha: 'stub' }; };
 let _halted = %s, _runId = %s, _RUN_TOKEN = %s, _commit = null, _haltCommit = null;
-let _consumedReturns = {}, _docs = null;
+let _consumedReturns = {}, _docs = null, _recoveryRecordDoc = {};
 %s
 (async () => {
   if (false) {}
@@ -70,7 +71,7 @@ def _skipped_halt() -> dict:
 def _co_tenant_halt() -> dict:
     verdict = (
         "{ status: 'error', sidecar_path: 'a.md', tests_run: 0, "
-        f"zero_run_cause: '{ask_compose.CO_TENANT_HALTED_CAUSE}', co_tenant: {{ owner: 'b', module: 'm' }} }}"
+        f"zero_run_cause: '{ask_compose.CO_TENANT_UNOWNED_CAUSE}', co_tenant: {{ owner: 'b', module: 'm' }} }}"
     )
     body = ask_compose._test_verdict_empty_halt_js(_SIZING).replace("TEST_GUARD", "_TEST_GUARD")
     return _node(_CO_TENANT % (json.dumps(RUN), verdict, ask_compose._TEST_RAN_JS, body))
@@ -94,7 +95,7 @@ def _run_tail(halted: dict, run_token: str) -> dict:
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=str(repo), check=True,
         capture_output=True, text=True, **no_console_creationflags(),
     )
@@ -126,7 +127,7 @@ def test_skipped_commit_halt_reply_names_the_halt_not_null() -> None:
 
 
 def test_co_tenant_halt_reply_names_the_halt_with_no_halt_commit() -> None:
-    assert _co_tenant_halt()["halted"] == ask_compose.CO_TENANT_HALTED_CAUSE
+    assert _co_tenant_halt()["halted"] == ask_compose.CO_TENANT_UNOWNED_CAUSE
 
 
 @pytest.mark.parametrize("halt", [_skipped_halt, _co_tenant_halt], ids=["skipped-commit", "co-tenant"])
@@ -177,7 +178,7 @@ def _review_kw() -> dict:
 def test_a_run_whose_script_wrote_no_marker_still_hand_lands_as_its_real_halt(repo) -> None:
     root, rd = repo
     (rd / "overlay-verdict.json").write_text(
-        json.dumps({"zero_run_cause": ask_compose.CO_TENANT_HALTED_CAUSE}), encoding="utf-8"
+        json.dumps({"zero_run_cause": ask_compose.CO_TENANT_UNOWNED_CAUSE}), encoding="utf-8"
     )
     out = op._handler({"run_id": RUN, "sha": _git(root, "rev-parse", "HEAD")}, root)
-    assert out["ok"] is True and out["written"] is True and out["halted"] == ask_compose.CO_TENANT_HALTED_CAUSE, out
+    assert out["ok"] is True and out["written"] is True and out["halted"] == ask_compose.CO_TENANT_UNOWNED_CAUSE, out

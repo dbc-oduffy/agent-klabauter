@@ -53,7 +53,9 @@ def test_a_grouped_member_gets_its_own_checklist_through_row_prompt(repo, monkey
     _fire(repo)
     script = seen["script"]
     assert "_rowPrompt(m) + '\\n\\n'" in script
-    assert "_reviseChecklist(r)" in next(ln for ln in script.splitlines() if ln.lstrip().startswith("const _rowPrompt = "))
+    assert "const _rowPrompt = (r) => _gate.arm === 'xs' ? _xsRowPrompt(r) : " in script
+    for name in ("const _rowPrompt = ", "const _xsRowPrompt = "):
+        assert "_reviseChecklist(r)" in next(ln for ln in script.splitlines() if ln.lstrip().startswith(name))
 
 
 def test_a_fresh_fire_composes_no_checklist(repo, monkeypatch):  # noqa: F811

@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from coordinator_core.bash_guards import dispatch_checks
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
 
@@ -26,7 +27,7 @@ _BOTH = _HUNK1.replace("line29\n", "line29-B\n")
 
 
 def _git(repo, *args, stdin=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True,
         input=None if stdin is None else stdin.encode(),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

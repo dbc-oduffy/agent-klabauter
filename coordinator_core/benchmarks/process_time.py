@@ -1120,6 +1120,8 @@ def _linux_run_measured_child(
             import runpy
 
             sys.argv = list(cmd[1:])
+            # trap: run_path leaves a plain script's own folder off sys.path; `python script.py` puts it first.
+            sys.path.insert(0, os.path.dirname(os.path.realpath(cmd[1])))
             try:
                 runpy.run_path(cmd[1], run_name="__main__")
             except SystemExit as exc:

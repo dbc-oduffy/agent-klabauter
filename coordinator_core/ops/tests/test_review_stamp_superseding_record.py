@@ -11,6 +11,7 @@ import pytest
 
 from coordinator_core.ops import review_stamp as m
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -20,7 +21,7 @@ _NOT_RUN = {"status": "not_run", "run": None, "failed": None, "sidecar": None}
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, **_FLAGS
     ).stdout.strip()
 

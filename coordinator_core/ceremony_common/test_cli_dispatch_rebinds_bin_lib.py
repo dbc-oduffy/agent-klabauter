@@ -1,6 +1,6 @@
 """An in-process bin CLI's bootstrap resolves its `<bin>/lib` siblings on every call in a worker.
 
-Example-retrieval-repo-82, 2026-11-11: `ModuleNotFoundError: python_interp` at coordinator-doc-new
+project-rag-82, 2026-11-11: `ModuleNotFoundError: python_interp` at coordinator-doc-new
 `_bootstrap_engine`. A warm worker had `lib` cached with `coordinator/bin/lib` restored off
 sys.path, and `baton_assemble.apply` runs doc-new through `invoke_cli_main`, which is outside the
 served-entrypoint re-bind (`invoke_from_argv._run_entrypoint`).

@@ -197,9 +197,7 @@ const reply = (opts, prompt) => {
   }
   return {};
 };
-let ledgerPrompt = '';
 const agent = (prompt, opts = {}) => {
-  if ((opts.label || '').startsWith('ledger-sweep')) ledgerPrompt = prompt;
   return new Promise((res) => setTimeout(() => res(reply(opts, prompt)), 1));
 };
 const budget = { spent: () => 0, remaining: () => null, total: null };
@@ -208,7 +206,7 @@ const out = await fn(
   { run_stamp: '20261114T000000Z', script_path: 'x.mjs', profile_dir: 'pd', repo_root: '/r', run_token: 'tok' },
   agent, () => {}, () => {}, budget, async (xs) => Promise.all(xs),
 );
-const record = decodeURIComponent(/RUNREC-OPEN-\S+\n\d+ [0-9a-f]{64}\n(\S+)\nRUNREC-CLOSE-/.exec(ledgerPrompt)[1]);
+const record = JSON.stringify(out.run_record);
 console.log(JSON.stringify({ routingCalls, record }));
 """
 

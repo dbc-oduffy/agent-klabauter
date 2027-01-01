@@ -200,21 +200,27 @@ def _script_sizings(script: Path) -> frozenset[str]:
     return sizings
 
 
+def _newest_scripts(root: Path) -> list[Path]:
+    """The newest ``EXECUTING_SCAN_CAP`` research scripts, newest first; one directory listing (`warp_run_deliverable.listing`)."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
+    base = Path(root) / RUN_DIR_ROOT
+    head = f"{RUN_ID_PREFIX}research-"
+    scripts = sorted(
+        (e for e in wrd.listing(base) or () if e.name.startswith(head) and e.name.endswith(_SCRIPT_SUFFIX)),
+        key=lambda e: (e.mtime, e.name), reverse=True,
+    )
+    return [base / e.name for e in scripts[:EXECUTING_SCAN_CAP]]
+
+
 def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
     """The newest research ``pipeline-`` run id whose emitted script closes against ``sizing_rel``, in any state, else None.
 
     The script carries its ``research.close`` params (``"sizing": <rel>``), so the run is found by that
     path alone; newest script wins. An unchanged script is not re-read (`_script_sizings`).
     """
-    base = Path(root) / RUN_DIR_ROOT
     needle = json.dumps(sizing_rel)
-    try:
-        scripts = sorted(
-            base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True
-        )
-    except OSError:
-        return None
-    for script in scripts[:EXECUTING_SCAN_CAP]:
+    for script in _newest_scripts(root):
         run_id = script.name[: -len(_SCRIPT_SUFFIX)]
         if pipeline_run_state(root, run_id) == "unknown":
             continue
@@ -247,24 +253,15 @@ def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
     Stats and reads only, no git spawn; an unsafe id skips that run. An unchanged script is not re-read
     (`_script_sizings`); finished, ledger-gate and trail state are read on every call. Never raises.
     """
-    from coordinator_core.ops import warp_run_deliverable as wrd
     from coordinator_core.ops._research_trail import locate_trail
 
     try:
-        base = Path(root) / RUN_DIR_ROOT
         needle = json.dumps(sizing_rel)
-        entries = wrd.listing(base)
-        if entries is None:
-            return None
-        head = f"{RUN_ID_PREFIX}research-"
-        scripts = sorted(
-            (e for e in entries if e.name.startswith(head) and e.name.endswith(_SCRIPT_SUFFIX)), key=lambda e: e.mtime, reverse=True
-        )
+        scripts = _newest_scripts(root)
     except (OSError, TypeError, ValueError):
         return None
-    for listed in scripts[:EXECUTING_SCAN_CAP]:
-        script = base / listed.name
-        run_id = listed.name[: -len(_SCRIPT_SUFFIX)]
+    for script in scripts:
+        run_id = script.name[: -len(_SCRIPT_SUFFIX)]
         try:
             if needle not in _script_sizings(script) or not research_finished(root, run_id):
                 continue
@@ -286,17 +283,9 @@ def carry_sources(root: Path, sizing_rel: str) -> list[str]:
     from coordinator_core.ops.dispatch_emit import run_hold
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
-    base = Path(root) / RUN_DIR_ROOT
     needle = _sizing_binding(sizing_rel)
-    try:
-        scripts = sorted(
-            ((p.stat().st_mtime, p) for p in base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}")),
-            key=lambda item: (item[0], item[1].name), reverse=True,
-        )
-    except OSError:
-        return []
     found: list[str] = []
-    for _mtime, script in scripts[:EXECUTING_SCAN_CAP]:
+    for script in _newest_scripts(root):
         run_id = script.name[: -len(_SCRIPT_SUFFIX)]
         state = pipeline_run_state(root, run_id)
         if state == "unknown":

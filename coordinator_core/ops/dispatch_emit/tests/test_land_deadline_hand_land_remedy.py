@@ -139,7 +139,12 @@ def test_the_held_land_record_names_its_blobs_and_unlanded_product_over_the_mani
     clock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from coordinator_core.ops.dispatch_emit import land_intent, land_run
+    from coordinator_core.warm import dispatch_fence
 
+    monkeypatch.setattr(dispatch_fence, "current_dispatch", lambda: (tmp_path, "key"))
     body = {"expected_blobs": {"pkg/z.py": "sha1", "pkg/y.py": "sha2"}, "unlanded_product": ["pkg/x.py"]}
     monkeypatch.setattr(land_intent, "_held", ("journal", "key", body))
     assert land_run._halt_landing_paths(tmp_path, {"run_id": RUN_ID}) == ["pkg/x.py", "pkg/y.py", "pkg/z.py"]
+    # Another dispatch's held record is not this one's: nothing is named from it.
+    monkeypatch.setattr(dispatch_fence, "current_dispatch", lambda: (tmp_path, "other"))
+    assert land_run._halt_landing_paths(tmp_path, {"run_id": RUN_ID}) == []

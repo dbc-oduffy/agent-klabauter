@@ -8,10 +8,13 @@ Negative-spec: pure; reads and writes no file, spawns no process, mutates neithe
 from __future__ import annotations
 
 import copy
+import posixpath
 import re
 from typing import Mapping, Optional, Sequence
 
 from coordinator_core.ops._research_contract import SPIKE_CLASS
+from coordinator_core.ops.dispatch_emit.design_conformance import ANCHOR_PREFIX as DESIGN_ANCHOR_PREFIX
+from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER
 from coordinator_core.sizing_route_table import _BASE_ROUTE_BY_TSHIRT
 
 # Sizing-local register ID credited when the reserved child's evidence is verified.
@@ -19,6 +22,53 @@ RESEARCH_EVIDENCE_ROW_ID = "research-evidence"
 
 _NOTEBOOKLM = "notebooklm"
 _DATE_PREFIX = re.compile(r"^(\d{4}-\d{2})-\d{2}-")
+
+
+def is_research_report(path: object) -> bool:
+    """True for a Markdown file under `docs/research/`, compared as a normalised repo-relative POSIX
+    path: a backslash spelling counts, a `..` escape does not."""
+    norm = posixpath.normpath(str(path).strip().replace("\\", "/"))
+    return norm.startswith("docs/research/") and norm.endswith(".md")
+
+
+def research_answered_row_ids(sizing: Mapping) -> frozenset[str]:
+    """Register row ids a research close settles: those named in `research.question_requirements`, or
+    the only non-EM-context row of a sizing with questions and no mapping, plus every EM-context row of a sizing whose
+    research has questions or a mapping. An EM-context row owes no delivery of its own.
+
+    Empty for a sizing with no research block, or with a sign of a build: `research.then_build`, or a
+    `writes` or `acceptance_rows[].writes` entry that is not a research report."""
+    research = sizing.get("research")
+    if not (isinstance(research, Mapping) and research) or research.get("then_build") is True:
+        return frozenset()
+    writes = list(sizing.get("writes") or ())
+    for row in sizing.get("acceptance_rows") or ():
+        if isinstance(row, Mapping):
+            writes.extend(row.get("writes") or ())
+    if any(str(w).strip() and not is_research_report(w) for w in writes):
+        return frozenset()
+    mapping = research.get("question_requirements")
+    if not (mapping or research.get("questions")):
+        return frozenset()
+    register = sizing.get("requirement_register")
+    rows = register.get("rows") if isinstance(register, Mapping) else None
+    rows = [r for r in rows or () if isinstance(r, Mapping)]
+    context = {str(r.get("id")) for r in rows if _is_em_context_row(r)}
+    if mapping:
+        answered = {
+            str(rid) for entry in mapping if isinstance(entry, Mapping) for rid in entry.get("requirements") or ()
+        }
+    else:
+        owed = [str(r.get("id")) for r in rows if str(r.get("id")) not in context]
+        answered = set(owed) if len(owed) == 1 else set()
+    return frozenset(answered | context)
+
+
+def _is_em_context_row(row: Mapping) -> bool:
+    """True for a register row holding the EM's context rather than an ask; a design-conformance row never is."""
+    return str(row.get("source_text") or "").lstrip().startswith(EM_CONTEXT_MARKER) and not str(
+        row.get("anchor") or ""
+    ).startswith(DESIGN_ANCHOR_PREFIX)
 
 
 def split_plan_rel(sizing_rel: str) -> str:
@@ -77,16 +127,23 @@ def split_research_build(
 
 _CRITERION_HEAD = "`coordinator-invoke research.close` records `trail.yaml` for the reserved research child with a `"
 _CRITERION_MID = "` containing an answer under each heading "
+_CRITERION_CHECK = "Check the recorded trail with `git show <close-sha>:<trail-path>`."
 _CRITERION_TAIL = (
+    ". In each section add `Evidence: outputs/<file>` for a supporting file included in the close outputs; "
+    "list several on one line separated by commas, as `Evidence: outputs/<file>, outputs/<file>`. "
+    + _CRITERION_CHECK
+)
+# Sizings already written carry this wording; `research_from_criterion` must still read it back.
+_SINGLE_PATH_CRITERION_TAIL = (
     ". In each section add `Evidence: outputs/<file>` for a supporting file included in the close outputs. "
-    "Check the recorded trail with `git show <close-sha>:<trail-path>`."
+    + _CRITERION_CHECK
 )
 _HEADING_JOIN = "`, `## "
 
 
-def _evidence_criterion_text(output: str, questions: Sequence[str]) -> str:
+def _evidence_criterion_text(output: str, questions: Sequence[str], tail: str = _CRITERION_TAIL) -> str:
     headings = ", ".join(f"`## {question}`" for question in questions)
-    return f"{_CRITERION_HEAD}{output}{_CRITERION_MID}{headings}{_CRITERION_TAIL}"
+    return f"{_CRITERION_HEAD}{output}{_CRITERION_MID}{headings}{tail}"
 
 
 def _research_evidence_criterion(research: Mapping) -> str:
@@ -99,16 +156,19 @@ def research_from_criterion(text: object) -> Optional[dict]:
 
     Inverse of the criterion `split_research_build` writes: None unless `text` is exactly that criterion
     (re-rendering the parsed output name and headings must reproduce it byte for byte)."""
-    if not isinstance(text, str) or not text.startswith(_CRITERION_HEAD) or not text.endswith(_CRITERION_TAIL):
+    if not isinstance(text, str) or not text.startswith(_CRITERION_HEAD):
         return None
-    middle = text[len(_CRITERION_HEAD):len(text) - len(_CRITERION_TAIL)]
+    tail = next((t for t in (_CRITERION_TAIL, _SINGLE_PATH_CRITERION_TAIL) if text.endswith(t)), None)
+    if tail is None:
+        return None
+    middle = text[len(_CRITERION_HEAD):len(text) - len(tail)]
     output, sep, headings = middle.partition(_CRITERION_MID)
     if not sep or output not in ("verdict.md", "synthesis.md"):
         return None
     if not (headings.startswith("`## ") and headings.endswith("`")):
         return None
     questions = headings[len("`## "):-1].split(_HEADING_JOIN)
-    if not all(questions) or _evidence_criterion_text(output, questions) != text:
+    if not all(questions) or _evidence_criterion_text(output, questions, tail) != text:
         return None
     return {"value_class": SPIKE_CLASS if output == "verdict.md" else None, "questions": questions}
 

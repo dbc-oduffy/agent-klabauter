@@ -41,6 +41,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import GAP_TITLE_PREFIX
 from coordinator_core.ops.dispatch_emit.clean_overlay_verify import TEST_INFRA_RETRY_LIMIT
 from coordinator_core.ops.dispatch_emit.land_run import TEST_LEG_AGENT_TYPE
 from coordinator_core.ops.dispatch_test_leg import LEG_TIMEOUT_S, MEASURING_MARKER
+from coordinator_core.ops.dispatch_emit import invoke_form
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
 from coordinator_core.ops.dispatch_emit.record_paths import record_prefix_js_regex
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import REVERIFY_INDETERMINATE
@@ -1020,22 +1021,14 @@ _PREP_GUARDS_JS = (
     "(typeof error === 'string' ? error : JSON.stringify(error)), "
     "reason: 'Review preparation failed before producing a verdict.', "
     "prep: _reviewPrep, wave: null, integration: null }; }\n"
-    # A single-reviewer-ok verdict over product files is one slice of the
-    # whole diff; prep that omitted it is synthesised here, never refused.
-    "  if (_reviewPrep && _reviewPrep.verdict === 'single-reviewer-ok' && "
-    "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && (_reviewPrep.product_files ?? 0) > 0) { "
-    "_reviewPrep.slices = [{ id: 'whole-diff', files: [], "
-    "diff_path: _reviewPrep.whole_diff_path, "
-    "sidecar_path: (_reviewPrep.whole_diff_sidecars?.personas ?? [])[0] ?? "
-    "String(_reviewPrep.whole_diff_path).replace(/\\.diff$/, '') + '.whole-slice.md', "
-    "contract_blocks: 0 }]; }\n"
-    # A reply with no slices, verdict, error or peer claim over counted product files is reviewed as the
-    # one whole-diff slice, never halted; product_files 0 keeps the verify-only route below.
-    "  if (_reviewPrep && _reviewPrep.verdict == null && _reviewPrep.error == null && "
-    "(_reviewPrep.slices === undefined || Array.isArray(_reviewPrep.slices)) && "
+    # Counted product files without a slice are reviewed as one whole-diff slice, never refused or halted: after a
+    # single-reviewer-ok verdict, and after a reply with no verdict, error, skip or peer claim. product_files 0
+    # keeps the verify-only route below.
+    "  if (_reviewPrep && (_reviewPrep.product_files ?? 0) > 0 && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && "
-    "!(_reviewPrep.foreign_claims ?? []).length && !_reviewPrep.review_skip && "
-    "(_reviewPrep.product_files ?? 0) > 0) { "
+    "(_reviewPrep.verdict === 'single-reviewer-ok' || (_reviewPrep.verdict == null && _reviewPrep.error == null && "
+    "(_reviewPrep.slices === undefined || Array.isArray(_reviewPrep.slices)) && "
+    "!(_reviewPrep.foreign_claims ?? []).length && !_reviewPrep.review_skip))) { "
     "_reviewPrep.slices = [{ id: 'whole-diff', files: [], "
     "diff_path: _reviewPrep.whole_diff_path, "
     "sidecar_path: (_reviewPrep.whole_diff_sidecars?.personas ?? [])[0] ?? "
@@ -1294,7 +1287,7 @@ _PREP_FROM_WAVE_JS = (
     "_waveRaw[i] = n; _reviewWave[i] = n.review; }\n"
     "    });\n"
     "  }\n"
-    "  // Only a range halts; a stray non-range id (a stale prep generation) is dropped and named by the foreign path below.\n"
+    # Only a range halts; a stray non-range id (a stale prep generation) is dropped and named by the foreign path below.
     "  const _outOfGroupAt = _waveRaw.findIndex(r => _hasRange(r));\n"
     "  if (_outOfGroupAt >= 0) { "
     f"return {{ halted: {_js_string_literal(SLICE_ID_UNKNOWN_HALT)} + ' (wave agent ' + _outOfGroupAt + "
@@ -1315,7 +1308,7 @@ _PREP_FROM_WAVE_JS = (
     "' outside its group ' + r._dispatched.i + ' of ' + r._dispatched.n + ' (' + JSON.stringify(own) + '); dropped, review kept');\n"
     "  });\n"
     "  if (_foreignAdvisories.length && typeof log === 'function') log('review wave: ' + _foreignAdvisories.join('; '));\n"
-    "  // A reply whose prep lists slices is rebound to them, so a non-range slice_id naming no real slice is remapped below, never halted.\n"
+    # A reply whose prep lists slices is rebound to them, so a non-range slice_id naming no real slice is remapped below, never halted.
     "  for (const r of _waveRaw) if (r && r.review && typeof r.review === 'object' && r.prep && !r.prep.error) {\n"
     "    const _own = Array.isArray(r.prep.slices) ? r.prep.slices : [];\n"
     "    const _emptyReal = !_own.length && r._dispatched && _truthReply && typeof r.review.slice_id === 'string' && "
@@ -1835,7 +1828,7 @@ def _reverify_phase(
     agent_type = _REVERIFY_AGENT_TYPE
     repo_pin = f" --repo '{repo_root}'" if repo_root else ""
     invoke = (
-        "coordinator-invoke" if os.name == "nt"
+        "coordinator-invoke" if invoke_form.host_shell() == invoke_form.POWERSHELL
         else f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
     )
     key_args = f',"run_key":{json.dumps(run_key)}' if run_key else ""
@@ -3658,6 +3651,7 @@ def _criterion_judge_prompt(
         f"verification_record: {plan_path} § Verification (EM-run legs, committed; "
         f"weigh one only for a leg you are denied, and mark it provenance em-recorded)"
         f"{_criterion_clause(criterion)}"
+        f"{withheld_rows_clause(withheld_rows)}"
         f"{struck_rows_clause(struck_rows)}"
         f"{falsifier_clause}"
         f"{pm_words_clause(coverage_report, pm_verbatims)}"

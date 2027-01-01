@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.distill import log_append
+from coordinator_core.testing import git_setup
 from coordinator_core.distill.harvest_debt import compute_harvest_debt
 from coordinator_core.distill.log_store import (
     CANONICAL_LOG_RELPATH,
@@ -32,7 +33,7 @@ _PLAN_OPEN = "docs/plans/2020-01-02-open.md"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
          "-c", "core.autocrlf=false", "-c", f"core.hooksPath={root / 'no-hooks'}", *args],
         check=True, capture_output=True, text=True, creationflags=_NO_WINDOW,
@@ -66,6 +67,8 @@ def repo(tmp_path: Path) -> Path:
     edit = {"path": "archive/specs/small.md", "kind": "write", "old": "", "new": "spec\n"}
     _write(root, "state/warp/warp-shard/own-edits.jsonl", json.dumps(edit) + "\n")
     _git(root, "init", "-q")
+    edit = {"path": "archive/specs/small.md", "kind": "write", "old": "", "new": "spec\n"}
+    _write(root, "state/warp/warp-shard/own-edits.jsonl", json.dumps(edit) + "\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "seed")
     return root

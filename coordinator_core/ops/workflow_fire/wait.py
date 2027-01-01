@@ -34,12 +34,14 @@ Negative-spec:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from coordinator_core.warp_live import WorkflowRetry
 
 from coordinator_core.git.run import run_git
 from coordinator_core.ipc import CallerFacingValidationError, register_op
@@ -172,16 +174,12 @@ def _worktree_root(repo_root: Path) -> Path:
 
 def _tokens_dir(repo_root: Path, wt: Path) -> Optional[Path]:
     from coordinator_core import _settings_home
+    from coordinator_core.ops.dispatch_emit.engine_record_home import RECORDS_DIR_NAME, engine_record_key
 
     common = repo_root if (repo_root / "HEAD").is_file() else (wt / ".git" if (wt / ".git").is_dir() else None)
     if common is None:
         return None
-    try:
-        resolved = common.resolve()
-    except OSError:
-        resolved = common
-    key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
-    return _settings_home.machine_local_dir() / "engine-records" / key / "coordinator-warp-run-tokens"
+    return _settings_home.machine_local_dir() / RECORDS_DIR_NAME / engine_record_key(common) / "coordinator-warp-run-tokens"
 
 
 def _caller_session_id(cwd: Optional[str]) -> Optional[str]:
@@ -243,7 +241,8 @@ def _initial_script(wt: Path, run_id: str, value: object) -> bool:
     return Path(value) in (expected, wt / expected)
 
 
-def _initial_stage(wt: Path, run_id: str, stage: dict, sid: str, *, token: dict | None) -> bool:
+def _initial_stage(wt: Path, run_id: str, stage: dict, sid: str, *, token: dict | None,
+                   retry: Optional[WorkflowRetry] = None) -> bool:
     from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import halt_resume_record, minted_run, run_token, staged_stall
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
@@ -274,16 +273,24 @@ def _initial_stage(wt: Path, run_id: str, stage: dict, sid: str, *, token: dict 
     if stage.get("fire_id") or stage.get("plan_started_at") or staged_stall.native_handoff_attached(wt, run_id):
         return False
     submission = warp_live._submission_path(wt, run_id)
+    if retry is not None:
+        from coordinator_core.ask_spool import drain
+
+        if (not token or token.get("ask_sha256") != retry.ask_sha256 or stage.get("stage") != "minted"
+                or not drain._never_launched_candidate(wt, run_id, stage)
+                or drain.why_not_started(wt, run_id, time.time(), lambda: [token], retry=retry)):
+            return False
     if not _absent(submission):
         try:
             sub = json.loads(submission.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
         if (not isinstance(sub, dict) or sub.get("run_id") != run_id or sub.get("session_id") != sid
-                or any(key not in sub or sub[key] is not None for key in ("tool_use_id", "transcript_path"))
+                or (retry is None and any(key not in sub or sub[key] is not None
+                                                 for key in ("tool_use_id", "transcript_path")))
                 or not _initial_script(wt, run_id, sub.get("script_path"))):
             return False
-    elif stage.get("stage") == "staged":
+    elif retry is not None or stage.get("stage") == "staged":
         return False
     if stage.get("stage") == "staged":
         return minted_run.staged_unfired(wt, run_id)
@@ -309,6 +316,7 @@ def _emit_pending(tdir: Path, run_id: str) -> bool | None:
 
 def _unfired_run_reply(
     repo_root: Path, run_id: str, cwd: Optional[str], *, caller_sid: Optional[str] = None,
+    retry: Optional[WorkflowRetry] = None,
 ) -> Optional[dict]:
     """Read-only observation of a caller-owned unfired `minted`/`staged` (or `emit_pending`) run."""
     from coordinator_core.ops._path_guard import safe_id
@@ -346,13 +354,18 @@ def _unfired_run_reply(
         tfile = tdir / f"{run_id}.json"
         try:
             tok = json.loads(tfile.read_text(encoding="utf-8"))
+            if tok is None:
+                return None
         except FileNotFoundError:
-            if (not _absent(tfile) or not _absent(tdir / "retired" / tfile.name)
+            parked = retry.retired(wt, run_id) if retry else None
+            if parked:
+                tok = parked[0]
+            elif (not _absent(tfile) or not _absent(tdir / "retired" / tfile.name)
                     or not _absent(wt / ".git" / tdir.name / "retired" / tfile.name)):
                 return None
         except (OSError, ValueError):
             return None
-        else:
+        if tok is not None:
             if (not isinstance(tok, dict) or tok.get("run_id") != run_id or tok.get("session_id") != sid
                     or not _initial_script(wt, run_id, tok.get("script_path"))
                     or type(tok.get("minted_at")) not in (int, float)
@@ -365,7 +378,7 @@ def _unfired_run_reply(
                 for item in prior
             ):
                 return None
-    if _initial_stage(wt, run_id, stage or {}, sid, token=tok):
+    if _initial_stage(wt, run_id, stage or {}, sid, token=tok, retry=retry):
         stage_name = stage["stage"] if stage else "minted"
         script = wt / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}"
         emitting = _emit_pending(tdir, run_id) if tdir is not None and tok is not None else False

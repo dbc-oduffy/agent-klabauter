@@ -108,9 +108,10 @@ def test_the_fenced_executor_prompt_drops_the_self_run_test_demand(tmp_path: Pat
 def test_the_test_gate_is_a_test_runner_agent_call_over_the_fenced_scope(tmp_path: Path) -> None:
     repo = _repo(tmp_path, _table(True))
     script = _script(repo, [_row("C1", "pkg/fenced/a.py")])
-    call = script[script.index("label: 'test:terminal'") - 3000 : script.index("label: 'test:terminal'") + 400]
+    label = script.index("label: 'test:terminal'")
+    call = script[script.rindex("agent(", 0, label) : label + 400]
     assert f"agentType: '{_TEST_RUNNER}'" in call
-    assert "pkg/fenced/tests/test_a.py" in call
+    assert "Run the scoped test targets: [pkg/fenced/tests/test_a.py]" in call
     assert "fence: C1 run no tests themselves" in script
 
 
@@ -126,7 +127,7 @@ def test_an_unfenced_row_emits_as_before(tmp_path: Path) -> None:
         prompt = _prompt_of(script, "C2")
         assert _SELF_RUN_CLAUSE in prompt
         assert "run-only fence" not in prompt
-        assert "fence: " not in script
+        assert "run no tests themselves" not in script
 
 
 def test_a_fenced_row_beside_an_unfenced_one_fences_only_its_own_prompt(tmp_path: Path) -> None:

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import record as spool
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit import halted_run, run_token, stage_wait, staged_stall, stranded_wait
 from coordinator_core.ops.dispatch_emit import co_tenant_owner
@@ -38,7 +39,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
     # A refire is spooled only for a real checkout whose sizing is on disk.
-    subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
     (root / OWNER_SIZING).parent.mkdir(parents=True)
     (root / OWNER_SIZING).write_text("schema: sizing\n", encoding="utf-8")
     monkeypatch.setattr(staged_stall, "fire_in_flight", lambda root, run_id, cutoff: False)

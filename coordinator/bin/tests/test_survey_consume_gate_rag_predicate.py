@@ -74,7 +74,7 @@ def test_zero_byte_index_is_absent(gate, tmp_path):
     assert "zero bytes" in out["reason"]
 
 
-def test_no_example_retrieval_repo_dir_is_absent(gate, tmp_path):
+def test_no_project_rag_dir_is_absent(gate, tmp_path):
     assert gate._rag_predicate(str(tmp_path))["rag_present"] is False
 
 
@@ -100,27 +100,39 @@ def test_predicate_only_on_a_rag_absent_tree_invokes_no_op(gate, tmp_path, monke
     assert out["coverage"] is None
 
 
-def _detected(monkeypatch, registry_roots):
-    from coordinator_core.install import rag_fleet_registration as reg
+def _detected(monkeypatch, tmp_path, registry_roots):
+    """Fakes only the interpreter resolver and the registry file; detection and the default path run for real."""
+    from coordinator_core.install.provisioned_interpreter import ProvisionedInterpreter
 
-    install = reg.RagInstall(root=Path("/rag"), interpreter="py")
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: install)
-    monkeypatch.setattr(reg, "registered_roots", lambda rag: {reg._canon(r) for r in registry_roots})
+    base = tmp_path / "settings"
+    (base / "project-rag").mkdir(parents=True)
+    (base / "project-rag" / "projects.json").write_text(
+        json.dumps({"sources": [{"path": str(r)} for r in registry_roots]}), encoding="utf-8"
+    )
+    monkeypatch.delenv("PROJECT_RAG_REGISTRY_PATH", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_DATA_HOME", raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(base))
+    monkeypatch.setattr(
+        "coordinator_core.install.provisioned_interpreter.resolve_provisioned_interpreter",
+        lambda *a, **k: ProvisionedInterpreter("py", "", str(base)),
+    )
 
 
 def test_unregistered_repo_with_rag_detected_carries_defect(gate, tmp_path, monkeypatch):
-    _detected(monkeypatch, [])
+    _detected(monkeypatch, tmp_path, [])
 
     out = gate.run_gate({"repo_root": str(tmp_path), "agent_klabauter_root": str(tmp_path), "run_id": "r", "predicate_only": True})
 
     pred = out["rag_predicate"]
     assert pred["rag_registered"] is False
     assert pred["defect"]["kind"] == "unregistered-repo"
-    assert "python scripts/setup.py" in pred["defect"]["fix"]
+    from coordinator_core.install.rag_fleet_registration import remedy_line
+
+    assert pred["defect"]["fix"] == remedy_line(tmp_path.name)
 
 
 def test_registered_repo_with_rag_detected_has_no_defect(gate, tmp_path, monkeypatch):
-    _detected(monkeypatch, [tmp_path])
+    _detected(monkeypatch, tmp_path, [tmp_path])
 
     pred = gate._rag_predicate(str(tmp_path))
 
@@ -131,11 +143,26 @@ def test_registered_repo_with_rag_detected_has_no_defect(gate, tmp_path, monkeyp
 def test_rag_absent_on_box_leaves_predicate_unchanged(gate, tmp_path, monkeypatch):
     from coordinator_core.install import rag_fleet_registration as reg
 
-    monkeypatch.setattr(reg, "detect_example_retrieval_repo", lambda: None)
+    monkeypatch.setattr(reg, "detect_project_rag", lambda: None)
 
     pred = gate._rag_predicate(str(tmp_path))
 
     assert set(pred) == {"rag_present", "checked_path", "reason"}
+
+
+def test_failed_registration_check_says_why(gate, tmp_path, monkeypatch):
+    from coordinator_core.install import rag_fleet_registration as reg
+
+    def _boom():
+        raise RuntimeError("resolver broke")
+
+    monkeypatch.setattr(reg, "detect_project_rag", _boom)
+
+    pred = gate._rag_predicate(str(tmp_path))
+
+    assert pred["rag_registration_error"] == "RuntimeError: resolver broke"
+    assert "rag_registered" not in pred
+    assert "defect" not in pred
 
 
 def test_rag_present_tree_fills_the_census_slot_without_invoking_an_op(gate, tmp_path, monkeypatch):

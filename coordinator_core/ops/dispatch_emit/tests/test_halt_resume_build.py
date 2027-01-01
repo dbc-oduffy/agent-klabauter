@@ -233,6 +233,18 @@ def test_build_without_a_parked_lineage_composes_with_no_stop_after(repo, monkey
     assert seen == [None] and record["stop_after"] is None
 
 
+@pytest.mark.parametrize("cloud", [False, True])
+def test_the_stored_script_carries_the_approval_of_its_venue(repo, monkeypatch: pytest.MonkeyPatch, cloud) -> None:
+    if cloud:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    composed = []
+    real = ask_compose.compose_ask_script
+    monkeypatch.setattr(ask_compose, "compose_ask_script", lambda **kw: (composed.append(real(**kw)), composed[-1])[1])
+    _halt(repo, monkeypatch)
+    assert hrb.build(repo, RUN)["composed_script_rel"]
+    assert [f"const _crossRepoApproved = {str(cloud).lower()};" in script for script in composed] == [True]
+
+
 def test_a_parked_xs_run_stages_only_once_its_stop_is_cleared(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit.ask_contract import (
         HALT_PARKED, STOP_AFTER_PLAN, write_stop_after_clear, write_stop_after_marker,
@@ -311,8 +323,9 @@ def test_recompose_script_runs_the_real_build_and_ensure_twin_stages_from_it(rep
 def _stamp_script(kept: Path, text: str) -> None:
     from coordinator_core.ops.dispatch_emit import emission_receipt
 
+    binding = emission_receipt._read_receipt(kept)["inventory_sha256"]
     kept.write_text(text, encoding="utf-8")
-    assert emission_receipt._write_emission_receipt(kept, None, {})
+    assert emission_receipt._write_emission_receipt(kept, None, {}, extras={"inventory_sha256": binding})
 
 
 def _kept_script_run(repo, monkeypatch, engine) -> Path:

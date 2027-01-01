@@ -21,11 +21,11 @@ def _denied(cmd: str, cwd: str = "") -> bool:
 
 
 ALLOWED = [
-    f"cd E:/example-retrieval-repo && {EXE} plan.readiness_verdict '{JSON_Q}'",
+    f"cd E:/project-rag && {EXE} plan.readiness_verdict '{JSON_Q}'",
     f"{EXE} plan.readiness_verdict '{JSON_Q}'",
     f"coordinator-invoke plan.readiness_verdict '{JSON_Q}'",
     f"{EXE} sizing.record_pm_resolution '{JSON_Q}'",
-    f"cd E:/example-retrieval-repo && coordinator-invoke plan.other_op '{JSON_Q}' 2>&1",
+    f"cd E:/project-rag && coordinator-invoke plan.other_op '{JSON_Q}' 2>&1",
     f"cat <<'EOF'\nsee {S} -> then > done\nEOF",
     f"cat <<'EOF' | wc -l\nsee CLAUDE.md for details > ok\nEOF",
     f'echo "see {S} and CLAUDE.md here"',
@@ -41,7 +41,7 @@ DENIED = [
     f"{EXE} plan.readiness_verdict '{JSON_Q}' | tee {S}",
     f"cat > {S} <<'EOF'\nbody\nEOF",
     f"echo x > {S}",
-    f"cd E:/example-retrieval-repo && {EXE} plan.readiness_verdict '{JSON_Q}' > {S}",
+    f"cd E:/project-rag && {EXE} plan.readiness_verdict '{JSON_Q}' > {S}",
 ]
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from coordinator_core.ops import research_close as rc
+from coordinator_core.testing import git_setup
 from coordinator_core.rulings import store
 from coordinator_core.rulings.contract import Ruling
 
@@ -112,7 +113,7 @@ def _git_repo(tmp_path: Path) -> Path:
     for args in (["init", "-q"], ["add", "seed.txt"], ["commit", "-q", "-m", "seed"]):
         if args[0] == "add":
             (repo / "seed.txt").write_text("seed\n")
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
             cwd=repo, capture_output=True, text=True, check=True, creationflags=nowin,
         )

@@ -19,7 +19,6 @@ import inspect
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -248,10 +247,10 @@ def replay(base: Path) -> list:
 
 def main() -> int:
     from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
-    from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise
 
     declare_benchmark_origin()
-    base = Path(tempfile.mkdtemp(prefix="drain-fire-land-"))
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="drain-fire-land-")
     try:
         with fixture_settings_home(base):
             lines = replay(base)

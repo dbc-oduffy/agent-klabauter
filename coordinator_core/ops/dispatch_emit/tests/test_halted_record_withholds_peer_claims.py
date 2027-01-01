@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import run_artifacts
+
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
@@ -74,13 +76,14 @@ def _two_chunks(repo):
     _marker_script(repo, [("C1", ["done.py"]), ("C2", ["other.py"])], {"C1": "DONE: C1\n", "C2": "DONE: C2\n"})
 
 
+# A passed chunk with no recorded write baseline is held by hunk provenance: "foreign-hunk-unproduced".
 def test_peer_held_declared_path_is_withheld_and_not_landed_chunk(repo, oracle):
     _two_chunks(repo)
     oracle.held = {"other.py"}
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["withheld"] == {"other.py": "peer-held", "done.py": "halt-record-only"}
+    assert out["withheld"] == {"other.py": "peer-held", "done.py": "foreign-hunk-unproduced"}
     assert out["peer_held_by"] == [{"session": "peer-sid", "paths": ["other.py"]}]
     assert "other.py" not in oracle.params[0]["paths"]
     assert "other.py" not in _landed(repo, out, "--name-only")
@@ -134,7 +137,7 @@ def test_lookup_raise_withholds_declared_paths_and_lands_run_artifacts(repo, mon
     assert out["withheld"]["other.py"] == "peer-claim-indeterminate"
     names = _landed(repo, out, "--name-only")
     assert "done.py" not in names and "other.py" not in names
-    assert any(n.endswith("/halted.json") for n in names)
+    assert run_artifacts.outcome_rel(RUN) in names
     assert "Lands-Chunks" not in _message(repo)
 
 
@@ -144,7 +147,7 @@ def test_per_path_indeterminate_withholds_only_that_path(repo, oracle):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["withheld"] == {"other.py": "peer-claim-indeterminate", "done.py": "halt-record-only"}
+    assert out["withheld"] == {"other.py": "peer-claim-indeterminate", "done.py": "foreign-hunk-unproduced"}
     assert "done.py" not in _landed(repo, out, "--name-only")
     assert "Lands-Chunks" not in _message(repo)
 
@@ -154,7 +157,7 @@ def test_no_hold_still_lands_no_product(repo, oracle):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["withheld"] == {"done.py": "halt-record-only", "other.py": "halt-record-only"}
+    assert out["withheld"] == {"done.py": "foreign-hunk-unproduced", "other.py": "foreign-hunk-unproduced"}
     assert "peer_held_by" not in out
     assert not set(oracle.params[0]["paths"]) & {"done.py", "other.py"}
     assert "Lands-Chunks" not in _message(repo)

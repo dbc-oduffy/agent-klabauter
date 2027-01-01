@@ -87,12 +87,48 @@ def test_select_first_run_pins_base_and_advances_cursor() -> None:
     assert proposed == rw.Watermark("distill", "H1", 4, "b", False)
 
 
-def test_select_mid_pass_keeps_base_and_adds_changed() -> None:
+def test_select_mid_pass_shares_the_budget_and_moves_the_base() -> None:
     wm = rw.Watermark("distill", "H1", 4, "b", False)
     changed = rw.ChangedSet({"a", "zzz"})
     scoped, proposed = rw.select(["a", "b", "c", "d", "e"], wm, changed, 2, head_sha="H2")
-    assert scoped == {"a", "c", "d"}
-    assert proposed.base_sha == "H1" and proposed.cursor == "d" and not proposed.pass_complete
+    assert scoped == {"a", "c"}
+    assert proposed.base_sha == "H2" and proposed.cursor == "c" and not proposed.pass_complete
+
+
+def test_select_carries_deferred_changed_files_oldest_first() -> None:
+    cands = ["a", "b", "c", "d"]
+    wm = rw.Watermark("distill", "H1", None, "d", True)
+    scoped, proposed = rw.select(cands, wm, rw.ChangedSet({"b", "c"}), 1, head_sha="H2")
+    assert scoped == {"b"} and proposed.deferred == ("c",)
+    scoped, proposed = rw.select(cands, proposed, rw.ChangedSet({"a"}), 1, head_sha="H3")
+    assert scoped == {"c"} and proposed.deferred == ("a",)
+    scoped, proposed = rw.select(["b", "c", "d"], proposed, rw.ChangedSet(), 1, head_sha="H4")
+    assert scoped == set() and proposed.deferred == ()
+
+
+def test_select_one_file_budget_drains_changed_then_moves_the_backlog() -> None:
+    cands = ["a", "b", "c"]
+    wm = rw.Watermark("distill", "H1", None, "b", False)
+    changed = rw.ChangedSet({"a"})
+    scoped, proposed = rw.select(cands, wm, changed, 1, head_sha="H2", fingerprint=lambda k: "v1")
+    assert scoped == {"a"} and proposed.cursor == "b"
+    # The same change reported again (uncommitted edit) is not owed again.
+    scoped, after = rw.select(cands, proposed, changed, 1, head_sha="H2", fingerprint=lambda k: "v1")
+    assert scoped == {"c"} and after.pass_complete
+    # A further edit is.
+    scoped, _ = rw.select(cands, after, changed, 1, head_sha="H2", fingerprint=lambda k: "v2")
+    assert scoped == {"a"}
+
+
+def test_owed_and_scanned_round_trip_and_malformed_reads_as_absent(tmp_path: Path) -> None:
+    repo, run_dir = tmp_path / "repo", tmp_path / "run"
+    proposed = rw.Watermark("distill", "H1", None, "b", False, ("a",), {"b": "f"})
+    rw.stage(run_dir, proposed)
+    path = rw.promote(repo, run_dir, "distill")
+    assert rw.load(repo, "distill") == proposed
+    for body in ('{"base_sha": "H", "deferred": "a"}', '{"base_sha": "H", "scanned": [1]}'):
+        path.write_text(body, encoding="utf-8")
+        assert rw.load(repo, "distill") is None
 
 
 def test_select_pass_completion_moves_base_to_head() -> None:

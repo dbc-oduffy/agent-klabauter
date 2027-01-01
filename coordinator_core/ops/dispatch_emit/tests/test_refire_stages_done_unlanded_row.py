@@ -101,4 +101,6 @@ def test_a_partial_return_with_uncommitted_writes_still_refuses(repo, monkeypatc
 def test_a_done_row_whose_writes_are_clean_is_not_credited_as_kept_unlanded(repo, monkeypatch):  # noqa: F811
     _world(repo, returns={"C1": "DONE: C1 wrote its file"}, c1_dirty=False)
     out = _refire(repo, monkeypatch)
-    assert out["error"].startswith("ROWS-DROPPED-WITHOUT-REASON") and "C1" in out["error"], out
+    assert "error" not in out, out
+    dropped = {d["id"]: d["reason"] for d in read_reply(repo, out["manifest_handle"])["dropped_rows"]}
+    assert "not re-run" in dropped["C1"] and "delta still uncommitted" not in dropped["C1"]

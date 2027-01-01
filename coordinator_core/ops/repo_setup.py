@@ -686,7 +686,7 @@ def handle(params: dict, repo_root: Optional[Path] = None) -> dict:
     if not root.is_dir():
         return _refuse("root", f"root does not exist: {raw}", key="root")
 
-    from coordinator_core.bash_guards.guard_repo_setup_claude_home_refusal import resolves_to_claude_home
+    from coordinator_core.install.claude_home_target import resolves_to_claude_home
 
     if resolves_to_claude_home(str(root), _claude_home_env()):
         return _refuse("root", "root resolves to the Claude home; repo-setup never targets it", key="root")

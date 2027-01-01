@@ -1,6 +1,6 @@
 """silent_override_value fires only when a body sentence names the ruling's quantity phrase.
 
-The ruling is modelled on example-retrieval-repo-ue-addon docs/decisions/2026-12-04-extraction-300s-is-a-target-not-a-ceiling.md
+The ruling is modelled on project-rag-ue-addon docs/decisions/2026-12-04-extraction-300s-is-a-target-not-a-ceiling.md
 at that repo's HEAD 560945cdee (status accepted; the 300s wall-time bar for a pico-slice extraction).
 """
 from __future__ import annotations

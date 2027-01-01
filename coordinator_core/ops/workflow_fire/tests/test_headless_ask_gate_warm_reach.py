@@ -144,7 +144,6 @@ def test_warm_read_is_bounded_by_the_caller_timeout(tmp_path: Path, monkeypatch:
     assert seen == {'read_deadline_secs': 7}
 
 
-# Mirrors _SERVER_CHILD in coordinator_core/benchmarks/tests/test_headless_fire_ask_gate_route.py: change both together.
 _SERVER_CHILD = r'''
 import os, sys
 from pathlib import Path
@@ -259,7 +258,7 @@ def test_real_warm_server_answers_a_headless_ask_gate_inside_the_bar(tmp_path: P
     note = route(tmp_path / 'op')
     assert note['route'] == 'warm' and note['reason'] is None and note['engine_root'] == str(root)
     assert note['token'] == skew.compute_client_token(root)
-    assert process_secs < 0.5, f'client process time {process_secs * 1000:.0f}ms (server side is billed in test_headless_fire_ask_gate_route)'
+    assert process_secs < 0.5, f'client process time {process_secs * 1000:.0f}ms (server side is not in this figure)'
 
 
 def test_real_no_server_falls_through_cold_without_starting_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_warm) -> None:

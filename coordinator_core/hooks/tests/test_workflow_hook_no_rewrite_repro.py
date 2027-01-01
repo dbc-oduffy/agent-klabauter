@@ -136,12 +136,6 @@ def test_a_post_compact_non_ascii_payload_is_rewritten(door, tmp_path):
 
 
 # (b) launch-anchor dependency: the bootstrap path does not resolve.
-@pytest.mark.xfail(
-    strict=True,
-    reason="REPRODUCES at base: a CLAUDE_PLUGIN_ROOT that does not resolve to _hook_boot.py makes the registered "
-    "`-c` loader write a stderr banner and exit 0 with no decision; the dispatcher never runs, so no dispatcher-side "
-    "fix reaches it. Settle on live fires from the C2 ledger (no entry record for the tool_use_id).",
-)
 def test_b_unresolvable_plugin_root_is_not_a_silent_pass(tmp_path):
     _need(_HOOKS_JSON)
     argv = _registered_argv(tmp_path / "no-such-plugin-root")
@@ -151,11 +145,6 @@ def test_b_unresolvable_plugin_root_is_not_a_silent_pass(tmp_path):
 
 
 # (c) unparseable stdin.
-@pytest.mark.xfail(
-    strict=True,
-    reason="REPRODUCES at base: main() catches the json parse failure and falls through; an engine-ask stub name in "
-    "raw text answers nothing, so the stub fires unrewritten. Fix: deny by name (C3).",
-)
 def test_c_unparseable_stdin_naming_a_submission_stub_is_denied():
     _need(_DISPATCHER)
     truncated = b'{"tool_name":"Workflow","tool_input":{"name":"coordinator:engine-ask","args":{"ask":"cut mid'
@@ -180,14 +169,8 @@ def test_d_pretooluse_workflow_registrations_are_the_known_set():
     for entry in doc["hooks"]["PreToolUse"]:
         if re.fullmatch(entry.get("matcher", ""), "Workflow"):
             hits.append(" ".join(h.get("command", "") + " " + " ".join(h.get("args", [])) for h in entry["hooks"]))
-    assert len(hits) == 2, hits
-    assert any("guard_brief_prescribed_method" in h for h in hits)
-    assert any("preuse-workflow-dispatch.py" in h for h in hits)
-
-
-# Whether the harness keeps updatedInput when guard_brief_prescribed_method (exit 0, no decision) runs beside the
-# dispatcher is merge order inside Claude Code and cannot be driven in-process; settle it from the C2 ledger exit record
-# (outcome=rewritten while the stub halts with 'did not rewrite'). PostToolUse matchers cannot affect a PreToolUse rewrite.
+    assert len(hits) == 1, hits
+    assert "hook-dispatch.py PreToolUse" in hits[0]
 
 
 # (e) dispatcher killed before its write.

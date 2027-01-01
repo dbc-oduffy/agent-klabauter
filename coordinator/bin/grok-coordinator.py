@@ -2,7 +2,8 @@
 """Parent for a Grok session that receives Unimatrix agent mail.
 
 Bare `grok` is unchanged. `coordinator-grok` and `grok-coordinator` stay the
-parent, default to `grok --dangerously-skip-permissions`, and drop a leading
+parent, default to `grok --dangerously-skip-permissions` when the handbrake is off
+(`_launch_defaults.handbrake_off`) and `--permission-mode auto` otherwise, and drop a leading
 `--coordinator` so a wrapper can pass that flag through. When the child
 appears in active_sessions.json, this process holds that session's agent
 inbox until the child exits. Mail waits on the shown spool for the live
@@ -10,6 +11,9 @@ session to read; no `grok -p` resume and no keystrokes are spawned for it.
 
 `grok-coordinator -p TEXT` and `--single TEXT` run one headless turn.
 JSON output supplies the session to mark. That path does not listen.
+
+`--login NAME` starts Grok under that login, `--login auto` under the one with most allowance left
+(`subscription-allowance logins` lists them). Without it the login is Grok's own, or the default set there.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ def grok_binary() -> str:
         raise SystemExit("grok-coordinator: grok is not on PATH")
     return found
 
+
+INSTALL_CLASS = False  # launches Grok; refreshes only the plugin copy Grok loads
 
 _VALUE_OPTIONS = frozenset("""
     --add-dir --agent --agents --allow --allowedTools --allowed-tools --cwd --debug-file
@@ -186,10 +192,22 @@ def interactive_argv(binary: str, extra: list[str], *, enroll: bool = False, tty
     return argv
 
 
+def _handbrake_off() -> bool:
+    """The installer's handbrake answer; a copy of this file without `_launch_defaults.py` beside it reads as handbrake on."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from _launch_defaults import handbrake_off
+    except ImportError:
+        return False
+    return handbrake_off()
+
+
 def _launch_defaults(options: dict[str, str | None]) -> list[str]:
     defaults = _plan_flags(options)
     if options.keys().isdisjoint(_PERMISSION_OPTIONS):
-        defaults.insert(0, "--dangerously-skip-permissions")
+        defaults[:0] = ["--dangerously-skip-permissions"] if _handbrake_off() else ["--permission-mode", "auto"]
     return defaults
 
 
@@ -469,7 +487,7 @@ def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
     if not admission.admitted:
         print(f"grok-coordinator: not admitted: {admission.reason}", file=sys.stderr)
         return 1
-    child = subprocess.Popen(argv, **stdio)
+    child = subprocess.Popen(argv, creationflags=0, **stdio)  # popup-intentional-last-resort: grok shares the invoking console
     spawn_admission.register_spawn(admission, child)
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok
     if job is None and os.name == "nt" and not stdio:
@@ -565,10 +583,34 @@ def refresh_plugin_copy() -> None:
     print(f"grok-coordinator: {what}: {' '.join(fault.split())}", file=sys.stderr)
 
 
+def take_login(argv: list[str]) -> list[str]:
+    """Drop `--login NAME|auto` and point this launch at that login's home."""
+    root = Path(__file__).resolve().parents[2]
+    if (root / "coordinator_core").is_dir() and str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    asked = any(arg == "--login" or arg.startswith("--login=") for arg in argv)
+    try:
+        from coordinator_core.subscriptions import login_choice
+    except ImportError as exc:
+        if asked:
+            raise SystemExit(f"grok-coordinator: --login needs a newer engine: {exc}") from exc
+        return argv
+    before = os.environ.get("GROK_HOME")
+    rest = login_choice.apply("grok", argv, "grok-coordinator")
+    if os.environ.get("GROK_HOME") != before:
+        try:
+            fault = login_choice.ensure_grok_plugin()
+        except Exception as exc:  # noqa: BLE001 -- a launch without the plugin beats no launch
+            fault = f"{type(exc).__name__}: {exc}"
+        if fault:
+            print(f"grok-coordinator: this login has no coordinator plugin: {' '.join(fault.split())}", file=sys.stderr)
+    return rest
+
+
 def main(argv: list[str] | None = None) -> int:
-    extra, options = _launch_options(sys.argv[1:] if argv is None else argv)
+    extra, options = _launch_options(take_login(sys.argv[1:] if argv is None else argv))
     if options.keys() & {"-v", "--version", "-h", "--help"}:
-        return subprocess.call([grok_binary(), *extra], **_inherit_redirected_stdio())
+        return subprocess.call([grok_binary(), *extra], creationflags=0, **_inherit_redirected_stdio())  # popup-intentional-last-resort: grok shares the invoking console
     refresh_plugin_copy()
     if options.keys() & _SINGLE_OPTIONS:
         return _run_headless(extra, options)

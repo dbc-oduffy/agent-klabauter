@@ -74,7 +74,6 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(relay, "endpoint_kind", lambda platform=None: "unix")
     monkeypatch.setattr(relay, "client_address", lambda: FAR_BOX)
     monkeypatch.setattr(relay.subprocess, "run", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(relay, "proc_start", lambda pid: None)
 
     class Helpers:
         @staticmethod

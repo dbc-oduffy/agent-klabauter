@@ -9,6 +9,7 @@ import types
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 _SCRIPT = _BIN_DIR / "coordinator-safe-commit.py"
@@ -27,7 +28,7 @@ _BOTH = _MINE.replace("line 19\n", "line 19 PEER\n")
 
 
 def _git(root: Path, *args: str, stdin: str | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), *args],
         check=True,
         capture_output=True,

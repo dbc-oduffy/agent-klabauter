@@ -79,15 +79,13 @@ EXCLUDED_PATHS: dict[str, str] = {
         "name must not resolve, and a fresh current name must outrank a stale "
         "old one inherited from an ancestor process."
     ),
-    "scripts/test_setup.py": (
-        "the installer's LABELLED second rung: setup.py runs against "
-        "un-migrated boxes, precisely the population still exporting the old "
-        "spelling, and is carved out in the sibling reads-ratchet for the same "
-        "reason."
-    ),
     "coordinator_core/bash_guards/tests/test_override_doc_display_portable.py": (
         "asserts the override-doc render is INVARIANT to this env var — the "
         "value is set in order to prove it changes nothing."
+    ),
+    "bin/tests/test_agent_klabauter_doctor_c14_probes.py": (
+        "asserts the doctor still reports a set-but-retired pin by name; the pin "
+        "is the subject."
     ),
 }
 

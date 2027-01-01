@@ -25,7 +25,7 @@ IDLE_WINDOW_S = 6.0
 
 @pytest.fixture
 def box():
-    d = Path(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))
+    d = Path(tempfile.mkdtemp(prefix="pr-", dir=None if os.name == "nt" else "/tmp"))
     for sub in ("sessions", "eps", "state"):
         (d / sub).mkdir()
     yield d

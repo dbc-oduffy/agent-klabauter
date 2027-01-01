@@ -2,7 +2,8 @@
 PowerShell) hard-deny for box-degrading recursive searches.
 
 Denies root/large-tree grep storms and non-scoped rg/ripgrep/embedded
-`claude -n` searches. Ignore-bypass flags are denied even on scoped rg paths.
+`claude -n` searches. Ignore-bypass flags are denied too, unless every target is a named
+folder deep inside a repo (`_deep_small_targets`).
 Scoped searches, git grep and stdin filtering remain available. A `git grep`
 with no pathspec in a repo with a very large index gets advice, never a deny.
 Stat-bounded: no tree walks, spawns no process. Never fails closed.
@@ -46,6 +47,9 @@ _LARGE_TREES = {"corpus", "node_modules", ".venv", "venv", "intermediate", "deri
                 "saved", "binaries"}
 _LARGE_SUFFIXES = ("appdata/local/coordinator", "appdata/local/temp", ".agent-coordinator-settings",
                    record_homes.home_rel("warp"), record_homes.home_rel("workstreams"), "tmp/coordinator", "temp/coordinator")
+_BYPASS_LABEL = "ripgrep with ignore rules disabled"
+_BYPASS_MAX_TARGETS = 2
+_BYPASS_MIN_DEPTH = 3
 _ESCAPED = set(" \t\"';&|()<>$`")
 _ROOTISH = re.compile(r"^(?:\.{1,2}[\\/]+)*\.{1,2}[\\/]*$")
 _DRIVE_ROOT = re.compile(r"^(?:[A-Za-z]:)?[\\/]*$|^/[A-Za-z]/?$")
@@ -133,12 +137,14 @@ def _segments(text: str) -> list[tuple[str, list[str]]]:
             if text[i + 1:i + 2] == "&":
                 i += 1
                 end_seg("&&")
-            elif cur and cur[-1] in "<>" or (not in_tok and i + 1 < n and text[i + 1] == ">"):
+            elif cur and cur[-1] in "<>" and not literal or (not in_tok and i + 1 < n and text[i + 1] == ">"):
                 cur.append(c)
                 in_tok = True
             else:
                 end_seg("&")
         else:
+            if c in "<>" and literal:
+                end_tok()
             cur.append(c)
             in_tok = True
         i += 1
@@ -367,6 +373,33 @@ def _storm_label(targets: list[str], cwd: str | None, ignore_aware: bool = False
     return None
 
 
+def _deep_small_targets(args: list[str], targets: list[str], cwd: str | None) -> bool:
+    """True when an ignore-bypassing rg names one or two existing paths, each scoped, at least
+    `_BYPASS_MIN_DEPTH` levels below its repo root with links resolved, and none in a large tree or `.git`.
+    Stats only. A variable, a glob or `--follow` is not judged: False."""
+    if not 1 <= len(targets) <= _BYPASS_MAX_TARGETS:
+        return False
+    if any(a == "--follow" or re.match(r"^-[A-Za-z.]*L", a) for a in args):
+        return False
+    for target in targets:
+        if any(ch in target for ch in "$`*?[{%") or _classify_search_target(target, cwd) != "scoped":
+            return False
+        named = _resolve_path(target, cwd)
+        try:
+            path = Path(named).resolve(strict=True) if named else None
+        except (OSError, ValueError, RuntimeError):
+            path = None
+        if path is None:
+            return False
+        parts = {p.lower() for p in (*Path(named).parts, *path.parts)}
+        if parts & (_LARGE_TREES | {".git"}):
+            return False
+        root = next((p for p in path.parents if _holds_git(str(p))), None)
+        if root is None or len(path.relative_to(root).parts) < _BYPASS_MIN_DEPTH:
+            return False
+    return True
+
+
 def _shallow_find(args: list[str]) -> bool:
     for i, t in enumerate(args[:-1]):
         if t == "-maxdepth" and args[i + 1].isdigit():
@@ -393,9 +426,10 @@ def _check_argv(name: str, args: list[str], cwd: str | None, prev: tuple[str, st
                 depth: int) -> str | tuple[str, str] | None:
     """Deny label for one command, or None. `prev` = (separator, name, args) of the prior segment."""
     if name in {"rg", "ripgrep"} or name == "claude" and "-n" in args:
-        bypass, targets = _grep_parse(_drop_redirects(args), ripgrep=True)
+        rg_args = _drop_redirects(args)
+        bypass, targets = _grep_parse(rg_args, ripgrep=True)
         if bypass:
-            return "ripgrep with ignore rules disabled"
+            return None if _deep_small_targets(rg_args, targets, cwd) else _BYPASS_LABEL
         if not targets and prev[0] == "|" and "--files" not in args:
             return None
         if any(_classify_search_target(t, cwd) != "scoped" for t in targets or ["."]):
@@ -470,7 +504,7 @@ _GIT_GREP_LONG_ARG = {"max-depth", "max-count", "threads", "context", "after-con
                       "before-context"}
 _CD_SUBSHELL = re.compile(r"(?<![^\s;&|$=])\(\s*(?:cd|pushd)\s(?:(?!grep)[^()])*\)")
 _ADVICE = ("`git grep` with no path reads every tracked file under its directory, which is slow in a repo this large. "
-           "Use example-retrieval-repo (`project_symbol`, `project_semantic_search`) for symbols and concepts, "
+           "Use project-rag for symbols and concepts, "
            "or `git grep <pattern> -- <paths>` for literal text.")
 
 
@@ -628,16 +662,12 @@ def _advice_record() -> Any:
 
 def _deny_reason(label: str, command: str) -> str:
     snippet = " ".join(command.split())[:140]
+    deeper = (f"for ignored files, name a folder at least {_BYPASS_MIN_DEPTH} levels below the repo root, or `ls -R <folder>`; "
+              if label == _BYPASS_LABEL else "")
     return (
-        f"[guard] {TRIPWIRE}: {label} is denied. Grep storms (many `grep -r` reading whole repo "
-        f"trees, .git packs included) fill the file cache and wedge the box; this is a standing "
-        f"box-poison class, not a style note. Command: {snippet}\n"
-        "Use instead: the project index (`project_symbol`, `project_semantic_search`, `project_referencers`); "
-        "or `git grep <pattern> -- <pathspec>` (tracked files only; works in every session "
-        "and every dispatched subagent); or `rg <pattern> <subpath>` (honours .gitignore). Sessions "
-        "that hold the Grep tool (not all dispatched subagents do) may use it too. A recursive grep "
-        "scoped to one or two small subdirectories that hold no .git still runs, e.g. `grep -rn X coordinator/hooks`. "
-        f"--exclude-dir=.git does not lift the deny. Tripwire: {TRIPWIRE}."
+        f"[guard] {TRIPWIRE}: {label} is denied. Command: {snippet}\n"
+        f"Use instead: {deeper}`git grep <pattern> -- <pathspec>`, `rg <pattern> <subpath>`, or `symbol` lookup. "
+        f"Tripwire: {TRIPWIRE}."
     )
 
 

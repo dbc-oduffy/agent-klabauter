@@ -92,6 +92,7 @@ def _make_claude_home(
 
     lines = []
     for key_suffix, repo_path in receiver_repos.items():
+        (Path(repo_path) / ".git").mkdir(parents=True, exist_ok=True)
         toml_val = str(repo_path).replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'"repos.{key_suffix}" = "{toml_val}"')
     (machine_local / "registry.local.toml").write_text(

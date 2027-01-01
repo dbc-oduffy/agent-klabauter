@@ -48,7 +48,7 @@ def _outbox_dir(root: Path) -> Path:
 def _write_memo(root: Path, name: str, status: str) -> Path:
     path = _outbox_dir(root) / name
     path.write_text(
-        f'---\ntitle: "t"\nto: "example-retrieval-repo-em"\nstatus: {status}\n---\n\nbody\n',
+        f'---\ntitle: "t"\nto: "project-rag-em"\nstatus: {status}\n---\n\nbody\n',
         encoding="utf-8",
     )
     return path

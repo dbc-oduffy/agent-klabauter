@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import repo_setup as mod
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -34,7 +35,7 @@ def repo(tmp_path, monkeypatch):
 
     target = tmp_path / "target"
     target.mkdir()
-    subprocess.run(["git", "init", "-q", str(target)], check=True)
+    git_setup.run(["git", "init", "-q", str(target)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return target
 
 

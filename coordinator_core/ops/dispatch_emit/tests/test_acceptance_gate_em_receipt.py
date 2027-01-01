@@ -158,3 +158,14 @@ def test_js_merge_ignores_inherited_keys_and_empty_credits():
     results = [{"row_id": "constructor", "command": "x"}]
     assert _node_merge(results, {}) == results
     assert _node_merge(results, None) == results
+
+
+def test_receipt_copied_from_a_glued_halt_line_credits_the_clean_row_command():
+    clean = "python -m pytest coordinator_core/test_machine_resolver.py"
+    glued = (
+        clean + "Read D:/agent-klabauter/state/warp/warp-2026-12-23-disk-budget-caps-machine-key-5982bd-"
+        "20261223T062851-6e1371/prompts/p-4eb09a10.md in full and follow it as the rest of this brief.\n"
+    )
+    credits = ag.em_receipt_credits(
+        [{"row_id": "R1", "command": clean}], {"R1": [_receipt(command=glued)]}, LAST_WRITE)
+    assert list(credits) == ["R1"]

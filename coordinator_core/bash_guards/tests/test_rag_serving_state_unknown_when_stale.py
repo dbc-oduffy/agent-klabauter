@@ -1,5 +1,5 @@
-"""A stale or absent example-retrieval-repo serving verdict is unknown, never not-serving (example-game-repo d6e4d0 fire da4ae171 halted
-example_retrieval_repo_not_serving at plan while example-retrieval-repo served: the verdict file was 62 minutes old against a 30 minute bound)."""
+"""A stale or absent project-rag serving verdict is unknown, never not-serving (example-game-repo d6e4d0 fire da4ae171 halted
+project_rag_not_serving at plan while project-rag served: the verdict file was 62 minutes old against a 30 minute bound)."""
 
 from __future__ import annotations
 

@@ -20,6 +20,7 @@ RUN = "ask-20261023T000000-aaaaaa"
 @pytest.fixture
 def repo(_bare_repo, monkeypatch):
     (_bare_repo / ".git").mkdir()
+    (_bare_repo / "pkg").mkdir()
     monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
     return _bare_repo
 

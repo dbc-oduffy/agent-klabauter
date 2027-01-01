@@ -372,11 +372,10 @@ class TestWarmGenerationProbe:
     def test_stale_generation_does_not_gate_step_zero_exit(self) -> None:
         """A remediation naming no action cannot be an install gate.
 
-        `_sz_severity` maps `required` to step-zero `hard`, and
-        `scripts/setup.py` returns EXIT_HEALTH_PROBE_HARD_FAILURE (94) for
-        any hard probe whose status is not `pass`. The stale-generation arm
-        drains on its own, so it must emit `advisory` and leave the exit
-        code at 0 — otherwise every install on a box with an in-flight warm
+        `_sz_severity` maps `required` to step-zero `hard`, and a step-zero
+        consumer counts any hard probe whose status is not `pass` as a
+        failure. The stale-generation arm drains on its own, so it must emit
+        `advisory` — otherwise every such run on a box with an in-flight warm
         server reports failure.
         """
         mod = _require_module()

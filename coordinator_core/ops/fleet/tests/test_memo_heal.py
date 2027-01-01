@@ -22,6 +22,7 @@ from coordinator_core.ops.fleet.memo_heal import (
     _MODE,
     _memo_heal_inbox,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -34,7 +35,7 @@ _FAKE_SHA_A = "a" * 40  # never a real object -- models "commit object gone"
 # ---------------------------------------------------------------------------
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check,
         **no_console_creationflags(),
     )

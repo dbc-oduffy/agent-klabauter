@@ -243,7 +243,7 @@ def test_host_dead_owner_token_with_no_marker_wakes_the_waiter_through_the_idle_
     assert stage_wait.read(repo, WAITER)["started"] is False
 
     hosts["owner"] = (False, "host-gone")
-    assert stranded_wait.on_idle_tick([repo]) is True
+    assert stranded_wait.on_idle_tick([repo], now=time.time() + stranded_wait.REVALIDATE_S + 1) is True
 
     from coordinator_core.ops.dispatch_emit import stage_wait_status
 
@@ -254,7 +254,8 @@ def test_host_dead_owner_token_with_no_marker_wakes_the_waiter_through_the_idle_
     assert (woke["status"], woke["resumed_by"], woke["session"]) == ("resumed", "engine", None)
     assert len(_refires_of(repo, WAITER)) == 1 and _refires_of(repo, OWNER) == []
     ((target, text),) = hosts["sent"]
-    assert target == WAITER_SESSION and "resumed by the engine" in text
+    assert target == WAITER_SESSION and f"run {WAITER} woken by the engine after " in text
+    assert "refire spooled, not started" in text and "resumed by the engine" not in text
     assert hosts["gem"] == [] and _pm_flags(repo) == []
 
     assert stranded_wait.on_idle_tick([repo]) is False and len(_refires_of(repo, WAITER)) == 1

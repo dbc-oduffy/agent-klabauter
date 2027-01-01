@@ -33,6 +33,9 @@ DetachShape = Literal["none", "recordable", "opaque"]
 _DETACH_WORD_RE = re.compile(r"&|nohup|setsid|disown|start-process|\bsaps\b", re.IGNORECASE)
 _START_PROCESS_NAMES = frozenset({"start-process", "saps"})
 _DETACH_WRAPPERS = frozenset({"nohup", "setsid"})
+_PS_DETACH_WORD_RE = re.compile(r"&|nohup|setsid|disown|start|\bsaps\b|\bsajb\b|-asjob\b", re.IGNORECASE)
+_PS_JOB_NAMES = frozenset({"start-job", "sajb", "start-threadjob"})
+_PS_ASSIGN_RE = re.compile(r"^\$[A-Za-z_][\w:.]*\+?=")
 _SHELLS_WITH_C = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _C_FLAG_RE = re.compile(r"^-[a-zA-Z]*c[a-zA-Z]*$")
 _START_PROCESS_PATH_FLAGS = frozenset({"-filepath", "-path"})
@@ -247,9 +250,10 @@ def _split_stages(tokens: List[str]) -> List[List[str]]:
     return [stage for stage, _sep in _stages_with_separator(tokens)]
 
 
-_PS_CALL = "\ue010"
-_PS_MASK_BRACES = str.maketrans("{}", "\ue011\ue012")
-_PS_UNMASK_BRACES = str.maketrans("\ue011\ue012", "{}")
+# trap: `_command_tokenizer` owns \ue010-\ue012; a shared mark turns a quoted brace into a separator.
+_PS_CALL = "\ue020"
+_PS_MASK_BRACES = str.maketrans("{}", "\ue021\ue022")
+_PS_UNMASK_BRACES = str.maketrans("\ue021\ue022", "{}")
 _PS_LEXEME_RE = re.compile(
     r"""(?P<skip>`\r?\n|<\#.*?\#>|\#[^\n]*|[ \t\r]+)
     |(?P<string>'[^']*(?:''[^']*)*'|"[^"`]*(?:(?:`.|"")[^"`]*)*")
@@ -274,7 +278,9 @@ def _mark_ps_call_operators(command: str) -> str:
     blocks: List[bool] = []
     for match in _PS_LEXEME_RE.finditer(command):
         kind, text = match.lastgroup, match.group()
-        if kind == "string":
+        if kind == "skip" and text.startswith("`"):
+            text = " "  # trap: the tokenizer reads a line continuation as a statement end
+        elif kind == "string":
             text, prev = text.translate(_PS_MASK_BRACES), "string"
         elif kind == "word":
             word = text.lower()
@@ -294,7 +300,11 @@ def _mark_ps_call_operators(command: str) -> str:
             elif text == "&":
                 doubled = "&" in (command[match.start() - 1 : match.start()], command[match.end() : match.end() + 1])
                 if not doubled and prev in _PS_CALL_AFTER and _PS_OPERAND_RE.match(command, match.end()):
-                    text = f" {_PS_CALL} "
+                    # trap: `& (expr)` runs a computed command, so it is given a non-literal head.
+                    computed = command[match.end() :].lstrip(" \t").startswith("(")
+                    text = f" {_PS_CALL} $_ " if computed else f" {_PS_CALL} "
+                elif command[match.start() - 1 : match.start()] == ">":
+                    text = ""  # trap: the tokenizer splits `2>&1` and `*>&1` at their `&`
                 prev = "&"
             elif not (text == "\n" and prev in _PS_BLOCK_KEYWORDS | {"cond)"}):
                 prev = text
@@ -324,6 +334,8 @@ def _stages_with_separator(tokens: List[str], powershell: bool = False) -> List[
             cur.append(tok)
             continue
         if re.fullmatch(r"[;&|]+", tok):
+            if powershell and "&" in tok.replace("&&", ""):
+                tok = "&"  # trap: a newline or `;` after a trailing `&` arrives joined to it
             if tok == "&" and closed > 0:
                 # trap: a `&` after a closing brace backgrounds the whole block, its opener included.
                 for j in call_stages:
@@ -339,6 +351,78 @@ def _stages_with_separator(tokens: List[str], powershell: bool = False) -> List[
     if cur:
         out.append((cur, ""))
     return out
+
+
+def _ps_command(stage: List[str]) -> List[str]:
+    """`stage` without its leading PowerShell grouping, call operator and assignment tokens."""
+    tokens = list(stage)
+    while tokens:
+        head = tokens[0]
+        assign = _PS_ASSIGN_RE.match(head)
+        if head[:1] in ("(", "{"):
+            rest = head[1:]
+        elif assign:
+            rest = head[assign.end() :]
+        elif head in ("&", ""):
+            rest = ""
+        elif head.startswith("$") and tokens[1:2] == ["="]:
+            tokens = tokens[2:]
+            continue
+        else:
+            break
+        tokens = ([rest] if rest else []) + tokens[1:]
+    return tokens or list(stage)
+
+
+def _ps_job_tokens(stages: List[tuple], index: int, start: int) -> List[str]:
+    """The job cmdlet's arguments from `stages[index][0][start]` to the end of its script block."""
+    out: List[str] = []
+    depth, opened = 0, False
+    for n in range(index, len(stages)):
+        for tok in stages[n][0][start if n == index else 0 :]:
+            out.append(tok)
+            opened = opened or "{" in tok
+            depth += tok.count("{") - tok.count("}")
+            if opened and depth <= 0:
+                return out
+        if not opened:
+            break
+    return out
+
+
+def _ps_launches(stages: List[tuple]) -> List[bool]:
+    """PowerShell detaches that `&` does not mark (a job cmdlet, `-AsJob`, `Start-Process` or `nohup`
+    inside a block or behind an assignment), one entry each: True when its command is opaque."""
+    found: List[bool] = []
+    for index, (stage, _sep) in enumerate(stages):
+        starts = [0] + [i + 1 for i, tok in enumerate(stage) if tok.endswith(("{", "("))]
+        for start in starts:
+            command = _ps_command(stage[start:]) if start < len(stage) else []
+            if not command:
+                continue
+            base = normalize_executable_basename(command[0])
+            if base == "cmd" and len(command) > 2 and command[1].lower() in ("/c", "/k"):
+                # trap: cmd's `start` takes an empty window title and spells its wait flag `/wait`.
+                command = [t for t in command[2:] if t]
+                if not command or any(t.lower() == "/wait" for t in command):
+                    continue
+                base = command[0].lower()
+            if base in _PS_JOB_NAMES:
+                found.append(any(_non_literal(t) for t in _ps_job_tokens(stages, index, start)))
+            # trap: the `start` alias is the bare word; `start.cmd` or `.\start` is a program of its own.
+            elif command[0].lower() == "start" or base in _START_PROCESS_NAMES:
+                args = [t for t in command[1:] if not t.startswith("/")]
+                if not any(t.lower() == "-wait" for t in args):
+                    found.append(_start_process_is_opaque(args))
+            elif base in _DETACH_WRAPPERS:
+                found.append(_stage_is_opaque(command))
+        for i, tok in enumerate(stage):
+            if tok.lower() == "-asjob":
+                # trap: `-AsJob` may follow the script block it runs, so the arguments before it count too.
+                begin = max(s for s in starts if s <= i)
+                tokens = _ps_command(stage[begin:i]) + _ps_job_tokens(stages, index, i)
+                found.append(any(_non_literal(t) for t in tokens))
+    return found
 
 
 def _is_detaching_stage(stage: List[str], sep: str) -> bool:
@@ -452,19 +536,31 @@ def detach_shape(command: str, run_in_background: bool = False, powershell: bool
     """Classify `command`: "none" (nothing detaches), "recordable" (a literal detached stage whose argv
     the recorder can corroborate), or "opaque" (a detached stage headed by eval, a $VAR/$(...) expansion,
     or a `-c` body that is not literal). `run_in_background` marks the whole command as the detached stage.
-    `powershell` reads `&` by PowerShell's call-operator grammar; unset keeps the Bash reading.
+    `powershell` reads `&` by PowerShell's call-operator grammar, backgrounds the whole pipeline chain a
+    trailing `&` ends, and counts job cmdlets and `start`; unset keeps the Bash reading.
     Heredoc bodies and quoted text are data, never stages; a command that cannot be tokenized is opaque
     only when a detach wrapper heads a command position or the command ends in a bare `&`."""
     if not isinstance(command, str):
         return "none"
     command = _strip_heredoc_bodies(_strip_here_string_bodies(command))
-    if not run_in_background and _DETACH_WORD_RE.search(command) is None:
+    words = _PS_DETACH_WORD_RE if powershell else _DETACH_WORD_RE
+    if not run_in_background and words.search(command) is None:
         return "none"
     stages = command_stages(command, powershell)
     if stages is None:
         if run_in_background or _UNTOKENIZABLE_DETACH_RE.search(command):
             return "opaque"
         return "none"
+    launches: List[bool] = []
+    chained: set = set()
+    if powershell:
+        launches = _ps_launches(stages)
+        for i, (_stage, sep) in enumerate(stages):
+            j = i - 1
+            while sep == "&" and j >= 0 and stages[j][1] in ("|", "||", "&&"):
+                chained.add(j)
+                j -= 1
+        stages = [(_ps_command(stage), sep) for stage, sep in stages]
     detached: List[List[str]] = []
     for i, (stage, sep) in enumerate(stages):
         head_base = normalize_executable_basename(stage[0])
@@ -472,8 +568,8 @@ def detach_shape(command: str, run_in_background: bool = False, powershell: bool
             if i > 0:
                 detached.append(stages[i - 1][0])
             continue
-        if run_in_background or _is_detaching_stage(stage, sep):
+        if run_in_background or i in chained or _is_detaching_stage(stage, sep):
             detached.append(stage)
-    if not detached:
+    if not detached and not launches:
         return "none"
-    return "opaque" if any(_stage_is_opaque(s) for s in detached) else "recordable"
+    return "opaque" if any(launches) or any(_stage_is_opaque(s) for s in detached) else "recordable"

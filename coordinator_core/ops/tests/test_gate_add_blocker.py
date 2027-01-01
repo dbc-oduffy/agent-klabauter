@@ -5,7 +5,7 @@ Purpose: `handoff_transition._gate_add_blocker`, the inverse of
 gate-cascade-clear. Adding a blocker was the only leg of the gate lifecycle with
 no op behind it, so it was done by hand — and by hand it costs three edits for
 one semantic change, each refused by a cross-field rule the PREVIOUS edit's
-remedy created (example-retrieval-repo, 2026-09-11). The property under test is that the
+remedy created (project-rag, 2026-09-11). The property under test is that the
 co-required set lands together or not at all.
 
 This module-local fixture spawns real git explicitly (one `git init` per test,
@@ -28,6 +28,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.handoff_transition  # noqa: F401 -- fires @register_op
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.handoff_transition import _handler
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -45,7 +46,7 @@ class _Repo:
         self.root = root
 
     def _git(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        return git_setup.run(
             ["git", *args], cwd=str(self.root), capture_output=True, check=True, **_NO_CONSOLE
         )
 
@@ -83,7 +84,7 @@ def repo(tmp_path) -> _Repo:
     repo_root.mkdir()
 
     def _git(*args: str) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(repo_root), capture_output=True, check=True, **_NO_CONSOLE
         )
 

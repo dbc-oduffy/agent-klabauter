@@ -33,6 +33,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from coordinator_core.authz.classification import OpClass, classify
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit_delta import _SCAN_DEPTH, _VERY_STALE
 from coordinator_core.ops import freshness_commit_delta as fcd
 from coordinator_core.win_portability import no_console_creationflags
@@ -42,7 +43,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

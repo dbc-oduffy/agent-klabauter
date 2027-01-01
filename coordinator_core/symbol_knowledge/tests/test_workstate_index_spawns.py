@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.symbol_knowledge import workstate_index as ws
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -16,7 +17,7 @@ SCIP = "scip-python python fixture 0.1 `pkg.mod`/fn()."
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True,
         capture_output=True,
@@ -123,7 +124,7 @@ def test_symbol_key_is_null_when_the_resolver_has_no_answer_or_is_absent(repo: P
     assert by_qual_line[9] is None and by_qual_line[4] == SCIP
 
     def down(path: str, qual: str):
-        raise RuntimeError("example-retrieval-repo down")
+        raise RuntimeError("project-rag down")
 
     out = ws.workstate_index(repo, resolver=down)
     assert out["scip_resolved"] == 0 or out["scip_calls"] == 0

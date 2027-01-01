@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.warm.tests.door_test_support import make_stub_engine_root
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -51,7 +52,7 @@ _COLD_ENTRYPOINT = (
 
 def _git_init(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=str(path), check=True, capture_output=True,
         **no_console_creationflags(),
     )

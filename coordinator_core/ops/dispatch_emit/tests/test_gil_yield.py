@@ -74,7 +74,7 @@ def test_prompt_fragments_scan_loop_calls_maybe_yield(monkeypatch: pytest.Monkey
 
     calls = []
     monkeypatch.setattr(prompt_fragments, "maybe_yield", lambda: calls.append(1))
-    spans, _dead = prompt_fragments._scan("const a = 'x'; const b = `t${1}`; // c\n")
+    spans, _dead = prompt_fragments._scan("const a = 'x'; const b = `t${1}`; // c\n" + "{}" * prompt_fragments._YIELD_MASK)
     assert calls
     assert spans == [(10, 13)]
 
@@ -84,7 +84,7 @@ def test_prompt_fragments_template_loop_calls_maybe_yield(monkeypatch: pytest.Mo
 
     calls: list[int] = []
     monkeypatch.setattr(prompt_fragments, "maybe_yield", lambda: calls.append(1))
-    prompt_fragments._scan("`" + "\\n" * 50 + "`")
+    prompt_fragments._scan("`" + "\\n" * (50 * (prompt_fragments._YIELD_MASK + 1)) + "`")
     assert len(calls) >= 50
 
 
@@ -108,6 +108,6 @@ def test_prompt_fragments_hoist_runs_loops_call_maybe_yield(monkeypatch: pytest.
     calls: list[int] = []
     monkeypatch.setattr(prompt_fragments, "maybe_yield", lambda: calls.append(1))
     monkeypatch.setattr(prompt_fragments, "_scan", lambda _src: ([], []))
-    out, defs, _next = prompt_fragments._hoist_runs(body, 100)
+    out, defs, _next, _scanned = prompt_fragments._hoist_runs(body, 100)
     assert defs
     assert len(calls) >= 6

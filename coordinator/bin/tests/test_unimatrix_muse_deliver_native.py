@@ -19,6 +19,8 @@ _spec.loader.exec_module(us)
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.syspath_prepend(str(BIN))
     from _unimatrix.adapters import muse
     sid = str(uuid.uuid4())
@@ -54,16 +56,13 @@ def send(muse, sid, text="nonce"):
     return asyncio.run(muse.deliver({"target": sid, "source_name": "codex.box"}, text))
 
 
-def test_accepted_native_send_is_delivered_native_with_body_on_stdin(env):
+def test_enrolled_send_uses_queue_even_when_native_would_accept(env):
     muse, sid, state = env
     enroll(muse, sid)
     receipt = send(muse, sid)
-    argv, kwargs = [c for c in state["calls"] if c[0][1:2] == ["session-message"]][0]
-    assert argv[1:] == ["session-message", "send", "--target", sid, "--json"]
-    assert kwargs["input"] == b"[unimatrix from codex.box] nonce"
-    assert receipt["delivery_state"] == "delivered-native" and receipt["written"] is True
-    assert receipt["target_verification"] == "verified_linux_registered_process"
-    assert not (muse._legs() / f"{sid}.queue").exists()
+    assert not [c for c in state["calls"] if c[0][1:2] == ["session-message"]]
+    assert receipt["queued"] and receipt["msg_id"]
+    assert (muse._legs() / f"{sid}.queue").exists()
 
 
 def test_refused_native_send_falls_back_to_queue_with_custody(env):
@@ -74,7 +73,7 @@ def test_refused_native_send_falls_back_to_queue_with_custody(env):
     assert receipt["delivery_state"] == "queued-until-next-turn" and receipt["queued"] is True
     assert receipt["custody"] and Path(receipt["custody"]).is_file()
     assert (muse._legs() / f"{sid}.queue").is_file()
-    assert "refused" in receipt["native_refused"]
+    assert not [c for c in state["calls"] if c[0][1:2] == ["session-message"]]
 
 
 def test_hooks_not_live_and_native_refused_is_not_receiving(env):
@@ -85,9 +84,10 @@ def test_hooks_not_live_and_native_refused_is_not_receiving(env):
     assert "not enrolled" in reply
 
 
-def test_native_accepted_without_hooks_still_delivers(env):
+def test_native_accepted_without_hooks_is_not_a_correlated_route(env):
     muse, sid, state = env
-    assert send(muse, sid)["delivery_state"] == "delivered-native"
+    assert "not enrolled" in send(muse, sid)
+    assert not state["calls"]
 
 
 def test_non_accepted_status_is_a_refusal_even_on_exit_zero(env, monkeypatch):

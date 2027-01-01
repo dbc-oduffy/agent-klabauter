@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ipc as ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.git import git_objects, ref_lock
 from coordinator_core.git.git_dir import resolve_git_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -27,7 +28,7 @@ _REF = "refs/heads/main"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True,
         stdin=subprocess.DEVNULL, **no_console_creationflags(),
     ).stdout.strip()

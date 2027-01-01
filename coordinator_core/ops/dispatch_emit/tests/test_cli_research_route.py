@@ -14,6 +14,7 @@ import coordinator_core.ops.dispatch_emit as _pkg
 import coordinator_core.sizing_assemble as sa
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.ops.dispatch_emit import script_minify
 from coordinator_core.session import record_homes
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "pipeline_research"
@@ -84,7 +85,9 @@ def test_from_sizing_emits_a_chain_with_halts_and_brief(repo, capsys):
     assert receipt["tier"] == "corpus" and receipt["pipelines"] == reply["pipelines"]
     close = reply["next_action"]
     assert close["op"] == "research.close"
-    assert close["params"] == {
+    rerun = close["params"]["rerun_emit"]
+    rerun = {**rerun, "from_sizing": Path(rerun["from_sizing"]).as_posix()}
+    assert {**close["params"], "rerun_emit": rerun} == {
         "scratch_dir": (repo / reply["scratch_dir"]).as_posix(),
         "tier": "corpus",
         "run_id": reply["run_id"],
@@ -93,8 +96,14 @@ def test_from_sizing_emits_a_chain_with_halts_and_brief(repo, capsys):
         "value_class": "corpus",
         "sizing": rel,
         "require_claims": ["notebooklm/merged-claims.json"],
+        "rerun_emit": {
+            "from_sizing": (repo / rel).as_posix(),
+            "target_root": repo.as_posix(),
+            "scratch_dir": (repo / reply["scratch_dir"]).as_posix(),
+        },
     }
-    assert f"const NEXT_ACTION = {json.dumps(close, sort_keys=True)};" in script
+    delivered_close = script_minify.unquote_keys(json.dumps(close, sort_keys=True), lambda _line: False)
+    assert f"const NEXT_ACTION = {delivered_close};" in script
 
 
 def test_from_sizing_honours_a_given_list(repo, capsys):
@@ -370,18 +379,34 @@ def test_list_values_the_scope_templates_cannot_key_on_are_refused():
     assert research_emit.list_key_refusals("repo", research_emit.CORPUS_DEFAULT_LISTS["repo"]) == []
 
 
-def test_an_unkeyable_list_value_refuses_the_emit(repo, monkeypatch):
-    import re
-
-    from coordinator_core.ops.dispatch_emit import research_emit
-
-    monkeypatch.setitem(
-        research_emit.LIST_KEY_SHAPES, "notebooklm", {"notebooks": (re.compile(r"^[A-Z]$"), "letters")}
-    )
+def test_an_unkeyable_list_value_refuses_the_emit(repo):
     rel = _write_sizing(repo, "--research-class", "corpus", "--research-source", "notebooklm", "--research-notebooklm-need", "youtube")
     with pytest.raises(op_module.PipelineEmitRefused) as exc:
         op_module._research_route_setup({"lists": {"notebooks": ["web-docs"]}}, repo, rel, None)
-    assert exc.value.reasons == ["pipeline 'notebooklm': --list notebooks=web-docs: values must be letters"]
+    assert exc.value.reasons == [
+        "pipeline 'notebooklm': --list notebooks=web-docs: values must be "
+        "the notebooklm scope's uppercase notebook letters A-Z"
+    ]
+    with pytest.raises(op_module.PipelineEmitRefused) as exc:
+        op_module._research_route_setup({"lists": {"notebooks": ["A"] * 27}}, repo, rel, None)
+    assert "at most 26" in exc.value.reasons[0]
+
+
+def test_from_sizing_judges_the_given_notebook_list(repo, capsys):
+    rel = _write_sizing(repo, "--research-class", "corpus", "--research-source", "notebooklm", "--research-notebooklm-need", "youtube")
+
+    def emit(values):
+        capsys.readouterr()
+        code = cli_module.main(["--from-sizing", rel, "--list", f"notebooks={values}"])
+        out = capsys.readouterr()
+        return code, out.out + out.err
+
+    code, text = emit("web-docs")
+    assert code != 0 and "--list notebooks=web-docs" in text and "uppercase notebook letters A-Z" in text
+    code, text = emit(",".join(["A"] * 27))
+    assert code != 0 and "at most 26" in text
+    code, text = emit("A,B")
+    assert code == 0, text
 
 
 @pytest.fixture
@@ -434,3 +459,25 @@ def test_a_local_only_sizing_runs_local_only_without_the_flag(split, capsys):
     assert code == cli_module.EXIT_OK, captured.err
     params = json.loads(captured.out)["next_action"]["params"]
     assert params["local_root"] == local.resolve().as_posix()
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_emit_refuses_nested_checkout_before_creating_local_scratch(split, link):
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
+
+    root, local = split
+    checkout = local / "nested"
+    checkout.mkdir()
+    (checkout / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+    parent = checkout
+    if link:
+        parent = local / "alias"
+        try:
+            parent.symlink_to(checkout, target_is_directory=True)
+        except OSError:
+            pytest.skip("directory symlinks unavailable")
+    with pytest.raises(PipelineEmitRefused, match="inside the git checkout"):
+        op_module._research_route_setup(
+            {"local_only": True, "scratch_dir": (parent / "new").as_posix()}, root, None, "What is X?"
+        )
+    assert not (checkout / "new").exists()

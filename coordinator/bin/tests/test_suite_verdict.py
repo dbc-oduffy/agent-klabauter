@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 REAL_FOLD_BAR = True
@@ -22,7 +23,7 @@ _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsig
 
 
 def _run(cmd: list[str]) -> str:
-    return subprocess.run(
+    return git_setup.run(
         cmd, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

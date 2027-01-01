@@ -101,61 +101,14 @@ PUSH_MODE_NEVER = "never"
 #: "deferred"/"none", where the hook is the only publisher there is.
 _PUSH_MODES_SUPPRESSING_POST_COMMIT_HOOK = frozenset({PUSH_MODE_SYNC, PUSH_MODE_NEVER})
 
-from coordinator_core.hooks.auto_push import branch_gate, classify_error, resolve_branch
+from coordinator_core.git.push_policy import branch_gate, classify_error, resolve_branch
 
-#: Retry-worthy `auto_push.classify_error()` classifications for THIS
-#: pipeline's specific recovery shape (fetch + worktree-safe merge +
-#: re-push) -- deliberately NOT the same set `auto_push.run_push_with_retry`
-#: treats as retryable (`_RETRYABLE_CLASSES = {"ref-lock", "network",
-#: "gh-transient"}`), because that retry is a bare re-send with backoff,
-#: never a rebase. Only "non-fast-forward" is REBASE-recoverable: it means a
-#: concurrent commit already landed upstream, and rebasing this session's
-#: own commit range onto the fetched ref is the correct fix. "ref-lock" is
-#: REMOTE ref contention, not a local lock -- a fetch+rebase cycle does
-#: nothing for it, so `push_with_retry`'s ref-lock arm below (its own
-#: comment carries the deferral rationale) routes it to a cadence deferral
-#: instead and it never enters this retry set. "gh-transient" is a
-#: server-side 5xx/disconnect -- also not a divergence, so rebasing is not
-#: the fix (a bare retry with backoff would be, which this pipeline does
-#: not implement here -- the PM ruled for deferral over retry on
-#: 2026-08-30). Every
-#: other classification (gh-push-protection, gh-size-limit, gh-lfs-quota,
-#: auth, gh-server-reject, network, spawn-error, unknown, empty-stderr) names a failure
-#: no rebase addresses, so none of them belong in THIS set -- which is a
-#: narrower question than whether `auto_push` re-sends them; it does re-send
-#: several. See `classify_error`'s docstring in
-#: `coordinator_core.hooks.auto_push` for the
-#: ordered ladder this reuses verbatim, rather than a duplicated/patched
-#: marker tuple (2026-08-07 fix: the old substring-based
-#: `_PUSH_REJECT_MARKERS`, including a bare "rejected", over-matched a
-#: GH013 push-protection refusal -- `remote: error: GH013 ... push
-#: declined` is always accompanied by `! [remote rejected]` and `failed to
-#: push some refs` -- driving three full fetch+rebase+re-push cycles for
-#: something no rebase can ever fix).
-#:
-#: Import-direction note: `auto_push` lives under `coordinator_core.hooks`,
-#: this module under `coordinator_core.ops.ceremony` -- checked for a cycle
-#: back into `ops.ceremony` (none: no `hooks/*.py` module imports
-#: `ops.ceremony` anything) before taking this dependency. The one real cost
-#: is that importing `coordinator_core.hooks.auto_push` also runs
-#: `coordinator_core.hooks/__init__.py` (Python always executes a parent
-#: package's `__init__` before a submodule), which registers the `hooks.*`
-#: ops as a side effect of that import. That side effect is idempotent,
-#: additive (registers ops into a dict, no I/O, no mutation of shared state),
-#: and already paid by any
-#: process that imports `coordinator_core.hooks` for any other reason -- not
-#: a new hazard this import introduces, just a real (small) cost worth
-#: naming rather than a hard blocker; a shared module hosting only the
-#: classification ladder (never importing `ops.ceremony`) would avoid even
-#: that, but splitting `auto_push` for this one function is out of this
-#: fix's two-file scope.
-#:
-#: `branch_gate`/`resolve_branch` (push-leg branch-policy fix, 2026-08-08)
-#: ride the same import and the same rationale above: same module, same
-#: acyclic direction, same already-paid `hooks/__init__.py` side effect.
-#: `push_with_retry()` below consults `branch_gate` as a read-only oracle --
-#: it does not extend it (see that function's own docstring for the
-#: `work/*`-only policy this module now enforces on its own push leg).
+#: The `classify_error()` classes a fetch + merge + re-push can recover from:
+#: only a concurrent commit that already landed upstream. No other class
+#: (push protection, size limit, LFS quota, auth, server reject, ref-lock,
+#: transient, spawn or timeout failure) is fixed by rebasing, so none belongs
+#: in this set. `push_with_retry()` consults `branch_gate` as a read-only
+#: oracle and does not extend it.
 _PUSH_RETRY_CLASSES = frozenset({"non-fast-forward"})
 _PUSH_MAX_RETRIES = 3
 
@@ -256,59 +209,17 @@ CEREMONY_PUSH_BUDGET_SECS: float = CEREMONY_BUDGET_SECS - _CEREMONY_PUSH_HEADROO
 # should read the leading underscore as "internal to the ceremony push
 # surface" rather than "internal to this file."
 def _ceremony_push_budget(pre_push_elapsed: Optional[float]) -> float:
-    """The push ladder's budget for a ceremony op, measured from what the op
-    has ALREADY SPENT rather than from a fixed slice of its ceiling.
+    """The push ladder's budget for a ceremony op, measured from what the op has already spent.
 
-    The fixed slice was wrong and the review caught it (2026-08-26, slice-3
-    reviewer, P2). `push_with_retry` stamps its deadline at ITS OWN entry, so
-    a flat `CEREMONY_PUSH_BUDGET_SECS` handed the push a full 1.2s ladder no
-    matter how long staging, gates and the commit had already taken. Pre-push
-    work over its 0.8s allowance therefore pushed the TOTAL past
-    `CEREMONY_BUDGET_SECS`, the outer `asyncio.wait_for` fired mid-push, and
-    the mid-flight cut this budget exists to prevent came back -- precisely in
-    the slow-box case it was written for. The 0.8s figure was also never
-    measured: it is `2.0 - 1.2`, the residual left after picking the push
-    number, and the reviewer was right to refuse it as a load-tested ceiling.
+    `push_with_retry` stamps its deadline at its own entry, so a flat slice would let slow pre-push work push the
+    total past `CEREMONY_BUDGET_SECS` and the outer `asyncio.wait_for` cut the push midway. `None` (no measurement)
+    falls back to the flat slice. Never returns <= 0: an op over its ceiling gets `_CEREMONY_PUSH_FLOOR_SECS`, one
+    honest attempt at the remote.
 
-    Measuring from actual elapsed time removes the need for that figure to be
-    true. A slow pre-push phase now TIGHTENS the ladder instead of silently
-    overrunning the ceiling, which is the direction that keeps the op inside
-    its budget under exactly the load that threatens it.
-
-    `None` (no measurement in hand) falls back to the flat slice, and still
-    bounded.
-
-    Never returns <= 0: an op already over its ceiling gets `_CEREMONY_PUSH_
-    FLOOR_SECS`, one honest attempt at the remote rather than a zero budget
-    that refuses to try. The outer clamp is the backstop for a genuinely
-    overrunning op; this function's job is to stop being the CAUSE of one.
-
-    Negative spec for `pre_push_elapsed`: every caller stamps it at ITS OWN
-    frame's entry, so it measures only the pre-push work that frame owns and
-    is a FLOOR on the op's true elapsed, not a span anchored to dispatch. That
-    is deliberate and sound in the only direction that matters — a floor can
-    only TIGHTEN the ladder relative to the flat slice, never loosen it past
-    prior behaviour. A dispatch-anchored span would be strictly better and
-    needs a dispatch-scoped clock this engine does not have; do not read this
-    docstring as a claim that one exists.
-
-    # The raw `CEREMONY_BUDGET_SECS - pre_push_elapsed` arithmetic, unclamped,
-    # HANDS OUT MORE than the flat slice for any pre_push_elapsed < 0.8s, up
-    # to nearly the whole 2.0s ceiling as pre_push_elapsed -> 0. That eats
-    # into the 0.8s `_CEREMONY_PUSH_HEADROOM_SECS` reserved for the post-push
-    # tail (post_commit_tail.py / consumed_handoff_stamp.py's remaining work
-    # after push_with_retry returns), reintroducing the mid-op overrun this
-    # budget exists to prevent, just from the tail end instead of the push
-    # leg. The tighten-only claim above is TRUE ONLY BECAUSE of the
-    # `min(..., CEREMONY_PUSH_BUDGET_SECS)` clamp below -- it is not an
-    # inherent property of the subtraction, and removing the clamp reopens
-    # this overrun. This is the conservative choice for a second, compounding
-    # reason: every caller stamps `pre_push_elapsed` at its own FRAME entry
-    # (see the negative-spec paragraph above), so it is a FLOOR on the op's
-    # true elapsed since dispatch -- meaning the raw `CEREMONY_BUDGET_SECS -
-    # pre_push_elapsed` systematically OVER-estimates budget remaining. Both
-    # errors run in the same direction, so clamping to the flat slice is the
-    # correct bound, not merely a convenient one.
+    invariant: the result never exceeds `CEREMONY_PUSH_BUDGET_SECS`. Unclamped, `CEREMONY_BUDGET_SECS -
+    pre_push_elapsed` hands out more than the flat slice for a quick pre-push phase and eats the
+    `_CEREMONY_PUSH_HEADROOM_SECS` the post-push tail needs. Every caller stamps `pre_push_elapsed` at its own
+    frame's entry, so it is a floor on the op's true elapsed: it can tighten the ladder, never loosen it.
     """
     if pre_push_elapsed is None:
         return CEREMONY_PUSH_BUDGET_SECS
@@ -506,7 +417,7 @@ class PushOutcome:
             takes N as measured. The cadence-sweep feed had no attempt count
             to give and passed a literal `1`, so three months of
             `cadence-sweep/... after 1` rows asserted a one-attempt ladder
-            that does not exist -- example-retrieval-repo-em read exactly that and
+            that does not exist -- project-rag-em read exactly that and
             inferred an asymmetric ladder from it (memo 2026-08-30, § Problem
             1). `None` is the explicit "this path never counted legs" sentinel
             under the same rule as `pushed_count`, and `log_failure` renders
@@ -733,22 +644,12 @@ def _is_push_reject(reason: str, err_class: Optional[str] = None) -> bool:
     return err_class in _PUSH_RETRY_CLASSES
 
 
-#: Sub-classifies a `gh-push-protection` rejection (C2, docs/plans/2026-08-27-
-#: the-merge-gate-gets-a-remote-authority-layer.md § C2). `auto_push.
-#: classify_error()` deliberately folds a GH013 RULE-VIOLATION refusal (the
-#: coverage-gate ruleset this plan adds) and a GH013 SECRET-SCANNING refusal
-#: into the SAME "gh-push-protection" class -- correct for that module's own
-#: purpose (both are equally non-rebase-recoverable), but wrong for THIS
-#: pipeline's recovery: a secret-scanning refusal must never be re-pushed
-#: (the secret is still in the commit), while a rule-violation refusal is
-#: exactly the case C1's status-poster exists to recover -- posting a fresh
-#: coverage-gate status and re-pushing the SAME, already-uploaded objects.
-#: Matched on the same phrasing GitHub's own secret-scanning refusal uses
-#: ("push cannot contain secrets", "Secret detected", "Push Protection");
-#: anything classified `gh-push-protection` that does NOT match this is
-#: treated as the rule-violation sub-class, since those are the only two
-#: refusals `_PAT_GH_PUSH_PROTECTION` (auto_push.py) matches in the first
-#: place.
+#: Sub-classifies a `gh-push-protection` rejection, a class that holds both a
+#: GH013 secret-scanning refusal and a GH013 rule violation. A secret-scanning
+#: refusal must never be re-pushed (the secret is still in the commit); a rule
+#: violation is recoverable by posting a fresh coverage-gate status and
+#: re-pushing. Anything in the class that does not match this is the
+#: rule-violation sub-class.
 _PAT_SECRET_SCANNING_REJECT = re.compile(
     r"(push cannot contain secrets|Secret detected|Push Protection)"
 )
@@ -1075,7 +976,7 @@ def _aside_dead_session_dirt(
     holders = {path: list(holdings[path]["holders"]) for path in paths}
     try:
         return None, dirt_aside.set_aside(worktree_root, paths, old_sha, holders)
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         return f"dirt-aside failed: {exc}", None
 
 
@@ -1094,7 +995,22 @@ def _restore_dirt_aside_after_merge(worktree_root: Path, record_id: str, branch:
             f"{', '.join(outcome['conflicted'])} "
             "(restore with coordinator-invoke push.restore_dirt_aside)"
         )
+    if outcome.get("staged_left"):
+        return (
+            f"merge recovery advanced {branch}; dirt-aside {record_id} restored the files, but not what was staged of "
+            f"{', '.join(outcome['staged_left'])}: it stays in the record's {dirt_aside._STAGED_FILE}"
+        )
     return ""
+
+
+def _rollback_target(worktree_root: Path, old_sha: str, new_sha: str) -> str:
+    """The commit index and files go back to when the branch ref refused the merge `new_sha` of `old_sha`: HEAD when
+    it already holds the merged upstream (a peer merged first, so `old_sha` would undo that merge on disk), else
+    `old_sha` (a peer's plain commit changes only its own paths, which the reverse read-tree leaves alone)."""
+    head = head_sha_local(worktree_root, fresh=True)
+    if head and head != old_sha and git_native.merge_base_is_ancestor(worktree_root, f"{new_sha}^2", head).ok:
+        return head
+    return old_sha
 
 
 def _rebase_onto_fetched_ref(
@@ -1128,7 +1044,8 @@ def _rebase_onto_fetched_ref(
     successful read-tree with a failed ref move leaves the index describing
     `new` while HEAD still names `old`, which every reader of this tree --
     a peer's scoped commit included -- sees as a large staged diff it did not
-    make. The reverse read-tree restores the status quo ante; a rollback that
+    make. The reverse read-tree restores the status quo ante, or goes to HEAD
+    when a peer merged the same upstream in the gap (`_rollback_target`); a rollback that
     itself fails is reported in the returned reason, because at that point
     the tree needs a human.
 
@@ -1243,7 +1160,8 @@ def _rebase_onto_fetched_ref(
         )
         if not update_result.ok:
             reason = condense_git_diagnostic(update_result.stderr) or "update-ref refused"
-            rollback = git_native.read_tree_merge_update(worktree_root, new_sha, old_sha)
+            back_to = _rollback_target(worktree_root, old_sha, new_sha)
+            rollback = git_native.read_tree_merge_update(worktree_root, new_sha, back_to)
             if aside_record and rollback.ok:
                 _restore_dirt_aside_after_merge(worktree_root, aside_record, branch)
             if not rollback.ok:

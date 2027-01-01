@@ -35,6 +35,15 @@ def test_parent_process_refused(sent):
     assert calls == []
 
 
+def test_what_the_session_left_behind_may_be_ended_while_the_reaper_names_it(sent, monkeypatch):
+    from coordinator_core.testing import orphan_reaper
+
+    guarded, calls = sent
+    monkeypatch.setattr(orphan_reaper, "ending", {os.getppid()})
+    guarded(os.getppid(), 15)
+    assert calls == [(os.getppid(), 15)]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="signal 0 is CTRL_C_EVENT on Windows")
 def test_a_posix_liveness_probe_of_a_foreign_pid_passes(sent):
     guarded, calls = sent

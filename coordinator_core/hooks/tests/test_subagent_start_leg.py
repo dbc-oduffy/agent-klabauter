@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import track_dispatched_agents
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks.subagent_start_leg import effective_type, subagent_start_answer
 from coordinator_core.hooks.support import plan_path_bridge
 from coordinator_core.session_hub_path import hub_for_common
@@ -53,7 +54,7 @@ def plugin(tmp_path: Path) -> Path:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
     monkeypatch.delenv("SUBAGENT_SANDBOX_POLICY", raising=False)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude-config"))

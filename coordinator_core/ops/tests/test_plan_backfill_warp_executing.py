@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ipc import CallerFacingValidationError
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import plan_backfill_warp_executing as op
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -24,7 +25,7 @@ SPINE_CODED_NO_REF = "## Tasks\n\n```yaml plan-tasks\n- id: C1\n  title: t\n  di
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -54,6 +55,7 @@ def _add_plan(root, name: str, text: str, newline=None) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-4000-8000-000000000000")
     _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     (tmp_path / "seed").write_text("1", encoding="utf-8")
     return tmp_path
 

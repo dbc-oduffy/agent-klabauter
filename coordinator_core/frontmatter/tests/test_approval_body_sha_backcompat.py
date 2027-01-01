@@ -1,5 +1,6 @@
-"""`approval_body_sha` is byte-identical to its pre-clearance-exclusion form for every real plan
-whose gated rows carry no engine-written clearance value, so existing stamps keep validating."""
+"""`approval_body_sha` is byte-identical to its first form for every real plan whose rows carry no
+field the engine writes after approval (gate clearance, plan edge, no-op close prose), so existing
+stamps keep validating."""
 
 from __future__ import annotations
 
@@ -86,7 +87,8 @@ def _gated_plans() -> list[Path]:
     for path in sorted((_REPO / "docs" / "plans").glob("*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "external_gate:" in text and "```yaml plan-tasks" in text and not re.search(
-            r"^\s+(?:-\s+)?(?:cleared: true|cleared_evidence:|closure_evidence:)", text, re.M
+            r"^\s+(?:-\s+)?(?:cleared: true|cleared_evidence:|closure_evidence:|depends_on_plan:|disposition_detail:)",
+            text, re.M,
         ):
             found.append(path)
         if len(found) >= 12:

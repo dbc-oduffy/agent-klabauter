@@ -67,7 +67,7 @@ const _hfPosix = (p) => String(p).replace(/\\\\/g, '/');
 const classifyReds = (failing) => ({ owned: failing.map(_hfPosix), foreign: [], unverified: [] });
 const rv = { failing_detail: %s, pre_existing: [], passed_at_base: [] };
 const failing = ['a::t1'];
-const _manifest = { review_declared_paths: [] };
+const ownPaths = () => [];
 %s
 console.log(JSON.stringify({ ownedTxt }));
 """

@@ -158,8 +158,8 @@ onto its synchronous branch -- see below):
 
   1. `git diff --name-only HEAD --  <40 paths>`        -- archive_and_commit's own drift gate (AC-9)
   2. `git hash-object -w --stdin-paths`                  -- archive_and_commit's own blob-write (sync `_git()`, invisible to an async-only spy)
-  3. `git -C <repo> rev-parse <branch>`                  -- auto_push.py's own pre-push branch resolution
-  4. `git -C <repo> push origin <branch> --set-upstream`  -- auto_push.py's own push
+  3. `git -C <repo> rev-parse <branch>`                  -- the post-commit hook's pre-push branch resolution
+  4. `git -C <repo> push origin <branch> --set-upstream`  -- the post-commit hook's push
   5. `git -c core.quotepath=false status --porcelain -- <40 paths>` -- session.scope's post-commit claim-release cleanliness check
 
 **Rows 1-2 are `archive_and_commit`'s OWN spawns; rows 3-5 are the
@@ -167,30 +167,16 @@ post-commit tail this chunk's own instruction says is "inside the measured
 window even though it is outside this plan's edit scope."** A first
 authored version of this file asserted a 2-spawn ceiling (rows 1-2 only,
 "the generator's own blind spot corrected") and it was WRONG -- it never
-drove `_commit_via_head_spine`'s `_replay_post_commit_hook`, which fires
-`auto_push.main` for every real commit, sync or (by default) detached. This
-plan's own Problem section says exactly why that tail cannot be waved off:
-"The post-commit tail ... lives in `coordinator_core/hooks/auto_push.py`
-and `coordinator_core/session/scope.py` ... Those spawns are inside the
-measured window and outside this plan's edit scope." AC-14's own ceiling
-(below) is therefore pinned against the FULL measured set, not the
-generator's undercount.
+drove `_commit_via_head_spine`'s `_replay_post_commit_hook`, which then
+fired a post-commit push for every real commit, sync or (by default)
+detached. AC-14's own ceiling (below) was therefore pinned against the FULL
+measured set, not the generator's undercount.
 
-**Why `COORDINATOR_AUTO_PUSH_SYNC=1` is set for every measured call, not
-left at its production default.** Left at the default, `_replay_post_commit_
-hook` detaches `auto_push.py` as its own child process and returns
-immediately -- the parent's job-object accounting can race the detached
-child's own git spawns (rows 3-4 above happening in a process the
-measurement's own job object may or may not still be tracking by the time
-it queries), which is exactly the async-vs-sync choice
-`test_commit_path_process_budget.py`'s own module docstring names and
-resolves the same way ("DETACHED AUTO-PUSH SUBTREE ... CONCRETE MECHANISM
-CHOSEN HERE ... `COORDINATOR_AUTO_PUSH_SYNC=1`"). This file follows that
-precedent rather than inventing a second convention. The honest cost of
-this substitution, stated per that file's own disclosure: the fixture's
-`origin` remote is a local bare repo (no network round trip), so the
-synchronous push is fast and bounded but still real, included spawns, not
-a materially identical shape to production's real detached-async push.
+**Why `COORDINATOR_AUTO_PUSH_SYNC=1` was set for these measurements.** Left
+at the default, the replayed hook pushed from a detached child, and the
+parent's job-object accounting could race that child's own git spawns (rows
+3-4 above). The fixture's `origin` remote is a local bare repo (no network
+round trip), so the synchronous push was fast and bounded but still real.
 
 MEASURED (this file, 5 outer samples x 5 inner invocations, zero variance
 across all 5 samples): **19.0 procs/call**, root-inclusive (the driving
@@ -287,6 +273,7 @@ from coordinator_core.benchmarks.process_time import (
     IS_WINDOWS,
     batched_process_time_ms,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -345,7 +332,7 @@ def _require_windows() -> None:
 
 
 def _git(repo, *args, check=True, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

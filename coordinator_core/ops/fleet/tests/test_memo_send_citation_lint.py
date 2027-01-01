@@ -2,7 +2,7 @@
 docs/state/coordinator/archive/cross-repo path without a repo qualifier —
 C3 (docs/plans/2026-09-11-memo-send-path-fail-loud.md), fixed at send time
 rather than held/refused (memo friction item 5,
-cross-repo/inbox/2026-09-28-example-retrieval-repo-em-memo-send-friction.md): an
+cross-repo/inbox/2026-09-28-project-rag-em-memo-send-friction.md): an
 unqualified path in a memo sent from repo X means repo X, so it is
 qualified and delivered on the FIRST call, never a second identical retry.
 
@@ -70,7 +70,7 @@ class TestUnqualifiedPathCitations:
         assert hits == []
 
     def test_repo_colon_path_with_line_number_not_flagged(self) -> None:
-        body = "example-retrieval-repo:mcp/x.py:12 has the bug."
+        body = "project-rag:mcp/x.py:12 has the bug."
         hits = _unqualified_path_citations(body, _QUALIFIERS)
         assert hits == []
 
@@ -120,7 +120,7 @@ class TestQualifyUnqualifiedCitations:
     def test_bare_path_gets_sender_qualified(self) -> None:
         body = "See docs/x.md for detail."
         out = _qualify_unqualified_citations(body, _QUALIFIERS, "project-rag")
-        assert out == "See example-retrieval-repo:docs/x.md for detail."
+        assert out == "See project-rag:docs/x.md for detail."
 
     def test_already_qualified_path_untouched(self) -> None:
         body = "See agent-klabauter coordinator/bin/x for detail."
@@ -130,7 +130,7 @@ class TestQualifyUnqualifiedCitations:
     def test_multiple_bare_paths_all_qualified(self) -> None:
         body = "docs/x.md and state/y.md both matter."
         out = _qualify_unqualified_citations(body, _QUALIFIERS, "project-rag")
-        assert out == "example-retrieval-repo:docs/x.md and example-retrieval-repo:state/y.md both matter."
+        assert out == "project-rag:docs/x.md and project-rag:state/y.md both matter."
 
     @pytest.mark.parametrize("fence", ["```", "~~~", "  ```", "    ~~~~"])
     def test_fenced_block_byte_identical_prose_still_qualified(self, fence) -> None:
@@ -141,8 +141,8 @@ class TestQualifyUnqualifiedCitations:
         out = _qualify_unqualified_citations(body, _QUALIFIERS, "project-rag")
         assert block in out
         assert out == (
-            "Run example-retrieval-repo:docs/a.md first:\n" + block
-            + "Then read example-retrieval-repo:state/b.md.\n"
+            "Run project-rag:docs/a.md first:\n" + block
+            + "Then read project-rag:state/b.md.\n"
         )
         assert _unqualified_path_citations(body, _QUALIFIERS) == ["docs/a.md", "state/b.md"]
 
@@ -226,9 +226,9 @@ class TestCitationOwnerDecisionTable:
         sender_repo, receiver_repo = sender_and_receiver
         _touch(receiver_repo, "docs/q.md")
         _, delivered = _send_and_read(
-            sender_repo, receiver_repo, "owner-explicit", "See example-retrieval-repo:docs/q.md here.\n",
+            sender_repo, receiver_repo, "owner-explicit", "See project-rag:docs/q.md here.\n",
         )
-        assert "See example-retrieval-repo:docs/q.md here." in delivered
+        assert "See project-rag:docs/q.md here." in delivered
         assert "agent-klabauter-engine:" not in delivered
 
     def test_both_left_bare_and_reported(self, sender_and_receiver) -> None:
@@ -316,7 +316,7 @@ class TestCitationLintQualifiesInsteadOfHolding:
         sender_repo, receiver_repo = sender_and_receiver
         _write_draft(
             sender_repo, "qualified-path-topic",
-            body="See example-retrieval-repo:docs/x.md for detail.\n",
+            body="See project-rag:docs/x.md for detail.\n",
         )
 
         result = _memo_send({"dry_run": False, "topic": "qualified-path-topic"}, repo_root=sender_repo)

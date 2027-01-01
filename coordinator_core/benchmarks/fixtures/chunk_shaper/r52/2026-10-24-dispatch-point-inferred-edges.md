@@ -15,9 +15,9 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
     - project_rag_core/dispatch_points.py
     - tests/test_dispatch_points.py
   reads_at_head:
-    - example_retrieval_repo_mcp/graph/schema.py
+    - project_rag_mcp/graph/schema.py
     - project_rag_core/addon_hookspecs_stable.py
-    - example_retrieval_repo_priming/producers/reference_edge_producer.py
+    - project_rag_priming/producers/reference_edge_producer.py
     - project_rag_core/symbol_extract/__init__.py
     - project_rag_core/symbol_extract/extract.py
   queue_scope: project
@@ -33,7 +33,7 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
         the detector id that found it.
       - `InferredDispatchEdge` dataclass: spec-side name, impl-side name, `detector_id`,
         `basis` (what was matched: `decorator+name`, `name-only`), and `confidence` drawn
-        from the EXISTING `CONFIDENCE_TIERS` vocabulary in `example_retrieval_repo_mcp/graph/schema.py`
+        from the EXISTING `CONFIDENCE_TIERS` vocabulary in `project_rag_mcp/graph/schema.py`
         (line 468: `{STATIC, INFERRED, NAMING, EXPLICIT}` — UPPERCASE, imported, never
         re-spelled locally) — `INFERRED` when both sides carry a resolved hookspec/hookimpl
         decorator, `NAMING` when the pairing rests on the name alone. A constructor given a
@@ -54,7 +54,7 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
         call target ends in `hookspec` / `hookimpl` (covering `@hookspec`,
         `@hookimpl`, `@SOMEMARKER.hookimpl`, and a marker bound from
         `HookspecMarker`/`HookimplMarker`), and pairs spec to impl by function name.
-        The `example_retrieval_repo_*` hook-name convention may raise a pair's `basis` detail but is
+        The `project_rag_*` hook-name convention may raise a pair's `basis` detail but is
         NEVER required for a pair to exist (see § Anti-scope).
 
     **Where the parse tree comes from is DECIDED here, not assumed.** `symbol_extract`'s
@@ -80,11 +80,11 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
 - id: C2
   title: "dispatch_point_producer: write kind='dispatch_impl' rows into structural references"
   change_kind: code-edit
-  surface: example_retrieval_repo_priming/producers/dispatch_point_producer.py
+  surface: project_rag_priming/producers/dispatch_point_producer.py
   writes:
-    - example_retrieval_repo_priming/producers/dispatch_point_producer.py
-    - example_retrieval_repo_priming/manifest.yaml
-    - example_retrieval_repo_priming/producer_fingerprint.py
+    - project_rag_priming/producers/dispatch_point_producer.py
+    - project_rag_priming/manifest.yaml
+    - project_rag_priming/producer_fingerprint.py
     - tests/test_dispatch_point_producer.py
   depends_on:
     - chunk: C1
@@ -176,7 +176,7 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
   body: |
     The exit criterion's fixture, and the only chunk with no predecessor. Three small
     Python files beside the other `tests/fixtures/` projects: a `hookspecs.py` declaring
-    one `@hookspec` function (named with this repo's `example_retrieval_repo_*` convention) plus a
+    one `@hookspec` function (named with this repo's `project_rag_*` convention) plus a
     second spec named WITHOUT it, so the generality anti-scope is testable; an
     `impl_plugin.py` with `@hookimpl` implementations of both and one decorated function
     matching no spec; and a `host.py` that registers the plugin and calls the hook — the
@@ -192,9 +192,9 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
 - id: C4
   title: "Read side: project_referencers surfaces dispatch_impl edges with their confidence tier"
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/symbol_references.py
+  surface: project_rag_mcp/tools/symbol_references.py
   writes:
-    - example_retrieval_repo_mcp/tools/symbol_references.py
+    - project_rag_mcp/tools/symbol_references.py
     - tests/test_symbol_references_dispatch_impl.py
   depends_on:
     - chunk: C1
@@ -246,10 +246,10 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
 - id: C5
   title: "project_trace start_layer='code': traverse structural symbols/references incl. dispatch edges"
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/live.py
+  surface: project_rag_mcp/tools/live.py
   writes:
-    - example_retrieval_repo_mcp/tools/dispatch_trace.py
-    - example_retrieval_repo_mcp/tools/live.py
+    - project_rag_mcp/tools/dispatch_trace.py
+    - project_rag_mcp/tools/live.py
     - tests/test_dispatch_point_trace_lane.py
   depends_on:
     - chunk: C1
@@ -264,7 +264,7 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
     answer before `_sql_project_trace` runs (`live.py:3810`) — so a Python hookspec cannot
     be named at all.
 
-      - New `example_retrieval_repo_mcp/tools/dispatch_trace.py`: a BFS over
+      - New `project_rag_mcp/tools/dispatch_trace.py`: a BFS over
         `structural_project.sqlite3`'s `symbols` + `references` (all kinds, dispatch edges
         included), with the same `direction` / `max_depth` / per-edge confidence semantics
         the cross-layer traversal already exposes. **The payload is EDGE-LIST-shaped, not
@@ -307,9 +307,9 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
 - id: C6
   title: "Advertise the lane: registry routing, producer deps, instructions metadata"
   change_kind: code-edit
-  surface: example_retrieval_repo_mcp/tools/registry.py
+  surface: project_rag_mcp/tools/registry.py
   writes:
-    - example_retrieval_repo_mcp/tools/registry.py
+    - project_rag_mcp/tools/registry.py
     - tests/test_dispatch_point_routing.py
   depends_on:
     - chunk: C1

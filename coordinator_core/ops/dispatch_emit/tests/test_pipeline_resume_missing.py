@@ -10,6 +10,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
+from coordinator_core.ops.dispatch_emit.tests.pipeline_graph import json_literal
 
 _MANIFEST = """\
 schema_version: 1
@@ -64,7 +65,7 @@ def _readers(reply):
     """Roster fan-outs carry one shared prompt plus per-item slugs (75b08994b6), not N filled prompts."""
     script = _script(reply)
     body = script.split("const common = ", 1)[1].split("\n};", 1)[0] + "\n}"
-    common = json.loads(body)
+    common = json.loads(json_literal(body))
     assert common["prompts"]["readers"].startswith("Read batch ")
     # Default grouping (fanout_cost.propose_groups) packs several batches into one leg, slug "b1+b2".
     return [member for item in common["items"]["readers"] for member in item["slug"].split("+")]

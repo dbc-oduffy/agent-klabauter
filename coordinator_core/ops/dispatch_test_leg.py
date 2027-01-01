@@ -23,9 +23,11 @@ from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, spli
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops.dispatch_emit.verdict_supersession import latest_tests_record
+from coordinator_core.timestamps import with_age
 from coordinator_core.win_portability import no_console_creationflags
 
 AGENT_TYPE = "dispatch.test_leg"
+RECEIPT_LOCK_WAIT_S = 2.0
 SIDECAR_DIR = Path(".coordinator-local") / "review-trail" / "test-leg"
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 _GIT_TIMEOUT_S = 10
@@ -383,7 +385,7 @@ def _detached_measurement(root: Path, plan_file: Path, targets: "list[str]", new
         except ValueError:
             age = LEG_TIMEOUT_S
         if age < LEG_TIMEOUT_S:
-            raise _measuring_refusal(f"test_leg_run pid {pid} started {held.get('started_at')}", out)
+            raise _measuring_refusal(f"test_leg_run pid {pid} started {with_age(held.get('started_at'))}", out)
         _kill_child(pid)
     if held is not None:
         lock.unlink(missing_ok=True)
@@ -489,24 +491,31 @@ def _detached_reply(plan_file: Path, root: Path, plan_id: str, sha: str, targets
     A live receipt replies `test-leg-running`; an absent one, or one whose job ended without a verdict the
     caller could read, spawns `test_leg_job` and replies `test-leg-started`. Either way the call returns at once."""
     from coordinator_core import run_scratch
+    from coordinator_core.locked_write import LockTimeout, held_lock
     from coordinator_core.ops import test_leg_job, test_leg_remote
 
     job = test_leg_job.job_id(plan_id, sha)
-    receipt = test_leg_job.read_receipt(plan_file, root)
     paths = test_leg_job.receipt_paths(plan_file, root)
     if not paths:
         raise CallerFacingValidationError(f"dispatch.test_leg: plan {str(plan_file)!r} has no receipt home")
     run_scratch.ensure_root_entry(paths[0].parent, "ops.dispatch_test_leg")
     reply = {"receipt_path": paths[0].as_posix(), "job_id": job, "agent_type": AGENT_TYPE}
-    if test_leg_job.receipt_is_live(receipt):
-        return {"status": "test-leg-running", **reply, "job_id": (receipt or {}).get("job_id", job)}
-    pid = test_leg_remote._spawn_detached(
-        [sys.executable, "-P", "-m", "coordinator_core.ops.test_leg_job", str(root), str(plan_file), sha], paths[0].parent
-    )
-    current = test_leg_job.read_receipt(plan_file, root)
-    child_wrote = bool(current) and current.get("job_id") == job and current.get("pid") == pid or test_leg_job.receipt_is_live(current)
-    if not child_wrote:
-        test_leg_job.write_receipt(plan_file, root, test_leg_job.new_receipt(job, pid, plan_file, sha, targets))
+    # invariant: look, spawn and record the pid are one step, so two calls at once start one job.
+    try:
+        with held_lock(paths[0], timeout=RECEIPT_LOCK_WAIT_S, holder_label=AGENT_TYPE):
+            receipt = test_leg_job.read_receipt(plan_file, root)
+            if test_leg_job.receipt_is_live(receipt):
+                return {"status": "test-leg-running", **reply, "job_id": (receipt or {}).get("job_id", job)}
+            pid = test_leg_remote._spawn_detached(
+                [sys.executable, "-P", "-m", "coordinator_core.ops.test_leg_job", str(root), str(plan_file), sha],
+                paths[0].parent,
+            )
+            current = test_leg_job.read_receipt(plan_file, root)
+            child_wrote = bool(current) and current.get("job_id") == job and current.get("pid") == pid or test_leg_job.receipt_is_live(current)
+            if not child_wrote:
+                test_leg_job.write_receipt(plan_file, root, test_leg_job.new_receipt(job, pid, plan_file, sha, targets))
+    except LockTimeout:
+        return {"status": "test-leg-running", **reply}
     return {"status": "test-leg-started", **reply}
 
 

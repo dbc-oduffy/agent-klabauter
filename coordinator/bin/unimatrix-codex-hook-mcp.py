@@ -10,7 +10,7 @@ import are dropped and imported again after an install changes any of them.
 
 An mcp_tool input template cannot carry an optional field, so the subagent marker `agent_id` is
 restored here from the call's `_meta.threadId` (else the transcript file's thread id): Codex gives a
-subagent's hook the root session_id and its own thread id. Any miss answers the open {} answer.
+subagent's hook the root session_id and its own thread id. On a PreToolUse miss the host guard checks irreversible commands.
 
 CLI: unimatrix-codex-hook-mcp.py [--engine-root PATH]   (stdio MCP, newline-delimited JSON-RPC)
 """
@@ -29,7 +29,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 from time import monotonic as _monotonic
-from typing import Any
+from typing import Any, TextIO
 
 HERE = Path(__file__).resolve().parent
 # Codex handler timeouts are 10s (PreToolUse) and 3s (other events) in unimatrix-install.py; answer below them.
@@ -86,7 +86,10 @@ TOOL = "hook"
 SERVER_NAME = "coordinator-hooks"
 PROTOCOL_VERSION = "2025-06-18"
 _THREAD_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
-_POST_TOOL_ENGINE_CONSUMERS = re.compile(r"close_agent|multi_agent_v1close_agent|mcp__project[-_]rag__.*")
+# trap: this server starts before an engine is on its path; coordinator_core/rag_servers.py owns the names and a test pins them.
+_POST_TOOL_ENGINE_CONSUMERS = re.compile(
+    r"close_agent|multi_agent_v1close_agent|apply_patch"
+    r"|mcp__(?:project[-_]rag|this[-_]repo|reference[-_]library|index[-_]builder)__.*")
 _MODULES: dict = {}
 _STAMPS: dict = {}
 _ENGINE_STAMPS: dict = {}  # engine module name -> (file, its stamp when first seen loaded)
@@ -303,7 +306,8 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
             kind, text = _classify_guard_degrade(cause, gdetail), _guard_text(cause, gdetail)
             if notes is not None:
                 notes.append((kind, text))
-            return advisory(kind, text)
+            refused = (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+            return out if refused else advisory(kind, text)
         return out
     bridge = _load("_coordinator_external_session", "coordinator-external-session.py")
     held = ""
@@ -333,9 +337,18 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
         return bridge.with_held(advisory(cause, text), held, *event_args)
 
 
-def _fallback(cause: str, detail: str, event: dict, meta: dict | None) -> dict:
-    """The advisory for a hook body that gave no answer; on UserPromptSubmit it also claims and carries the held text."""
+def _fallback(cause: str, detail: str, event: dict, meta: dict | None, engine_root: str | None = None) -> dict:
+    """Keep a PreToolUse refusal. Only UserPromptSubmit claims and carries held text."""
     out = advisory(cause, detail)
+    if event.get("hook_event_name") == "PreToolUse":
+        with contextlib.suppress(Exception):
+            payload, _ = thread_payload(event, meta)
+            guard = _load("_unimatrix_host_guard", "unimatrix-host-guard.py")
+            checked, _ = guard._degrade("codex", cause, PRETOOL_DEADLINE_SECS,
+                                        stdin_text=json.dumps(payload), engine_root=engine_root)
+            if (checked.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
+                return checked
+        return out
     if event.get("hook_event_name") != "UserPromptSubmit":
         return out
     claims: list = []
@@ -357,7 +370,7 @@ def _fallback(cause: str, detail: str, event: dict, meta: dict | None) -> dict:
 
 
 def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> dict:
-    """answer() inside the in-server deadline; every fallback is an allow-with-advisory body plus one cause-log row."""
+    """Run answer() inside the server deadline and record one cause per fallback."""
     name = event.get("hook_event_name")
     deadline = PRETOOL_DEADLINE_SECS if name == "PreToolUse" else OTHER_DEADLINE_SECS
     box: dict = {}
@@ -374,7 +387,7 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
     if _STUCK and _STUCK[0].is_alive():
         detail = "a previous hook body is still running past its deadline"
         record_cause("timeout", detail, name if isinstance(name, str) else None, 0.0)
-        return _fallback("timeout", detail, event, meta)
+        return _fallback("timeout", detail, event, meta, engine_root)
     worker = threading.Thread(target=work, daemon=True)
     worker.start()
     worker.join(deadline)
@@ -385,7 +398,7 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
         detail = f"no answer within {deadline}s"
         _STUCK[:] = [worker]
         record_cause("timeout", detail, event_name, elapsed)
-        return _fallback("timeout", detail, event, meta)
+        return _fallback("timeout", detail, event, meta, engine_root)
     exc = box.get("exc")
     if exc is None and notes:
         record_cause(notes[-1][0], notes[-1][1], event_name, elapsed)
@@ -393,12 +406,12 @@ def answer_bounded(event: dict, meta: dict | None, engine_root: str | None) -> d
         claims.close()
         cause, detail = classify_exception(exc), f"{type(exc).__name__}: {exc}"
         record_cause(cause, detail, event_name, elapsed)
-        return _fallback(cause, detail, event, meta)
+        return _fallback(cause, detail, event, meta, engine_root)
     out = box.get("out")
     if not isinstance(out, dict):
         claims.close()
         record_cause("exception", f"body returned {type(out).__name__}", event_name, elapsed)
-        return _fallback("exception", "body returned no object", event, meta)
+        return _fallback("exception", "body returned no object", event, meta, engine_root)
     _UNSETTLED.extend(claims)
     return out
 
@@ -441,7 +454,7 @@ def respond(message: dict, engine_root: str | None) -> dict | None:
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
 
-def serve(stdin, stdout, engine_root: str | None) -> None:
+def serve(stdin: TextIO, stdout: TextIO, engine_root: str | None) -> None:
     for line in stdin:
         line = line.strip()
         if not line:
@@ -495,4 +508,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: unimatrix-codex-hook-mcp.py [-h] [--engine-root PATH]\nCodex hook MCP server over stdio")
+        sys.exit(0)
     sys.exit(main())

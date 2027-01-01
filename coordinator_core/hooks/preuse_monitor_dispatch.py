@@ -35,15 +35,9 @@ TIMER_ONLY_ADVISORY = (
 )
 
 ADVISORY = (
-    "Monitor tripwire shape detected: an unbounded source (tail -f / while true) feeding a filter "
-    "that emits only when a threshold trips. Monitor wakes the session at its 30-minute cap even "
-    "when nothing tripped. Use a Bash call with run_in_background: true running a loop that (1) "
-    "exits on the trip, (2) exits when the watched job ends, and (3) prints its reason as its "
-    "last line, so the one completion notification is the whole wake. Example: "
-    "`while kill -0 \"$WATCHED_PID\" 2>/dev/null; do "
-    "if grep -q 'FAILED' build.log; then echo 'tripped: FAILED in build.log'; exit 0; fi; "
-    "sleep 30; done; echo 'watched job ended without a trip'`. "
-    "Keep Monitor for per-occurrence streams (CI step results, each log error)."
+    "An unbounded source feeding a threshold filter wakes you at Monitor's 30-minute cap even if "
+    "nothing trips. Use Bash run_in_background with a loop that exits on the trip or job end and "
+    "prints why."
 )
 
 

@@ -15,15 +15,18 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.ops.dispatch_emit import own_edit_journal, run_token, shell_edit_window, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RUN_DIR_ROOT,
     ManifestRow,
     StageManifest,
+    record_dir,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -43,7 +46,7 @@ B_MARK = f"x_{B_LINE} = 'B-EDIT'"
 
 
 def _git(args, cwd: Path, data: bytes | None = None) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, check=True, input=data,
         **no_console_creationflags(),
     ).stdout.decode("utf-8").strip()
@@ -94,8 +97,9 @@ def _halt_a(root: Path, seed: str, baseline: dict, *, withheld: bool, kept: bool
 
 def _build(
     tmp_path: Path, monkeypatch, *, b_declares: bool = True, withheld: bool = True, kept: bool = True,
-    b_baseline_sees_a: bool = True, b_baseline: bool = True,
+    b_baseline_sees_a: bool = True, b_baseline: bool = True, write: bool = True,
 ) -> Path:
+    """`write=False` leaves P clean, with both runs declared and run A halted."""
     root = tmp_path / "repo"
     root.mkdir(parents=True)
     _git(["init", "-q"], root)
@@ -112,14 +116,28 @@ def _build(
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     session_core.init(SELF, cwd=str(root))
     _halt_a(root, seed, wb.capture(root, [P]), withheld=withheld, kept=kept)
-    (root / P).write_text(_body(a=True), encoding="utf-8")
+    if write:
+        journaled_write(root, RUN_A, P, _body(a=True))
     if not b_baseline_sees_a:
         (root / P).write_text(_body(), encoding="utf-8")
     baseline = wb.capture(root, [P]) if b_baseline else None
     _declare(root, RUN_B, (P,) if b_declares else (Q,), baseline)
     run_token.mint(root, RUN_B, "run.mjs", session_id=SELF)
-    (root / P).write_text(_body(a=True, b=True), encoding="utf-8")
+    if not write:
+        return root
+    if not b_baseline_sees_a:
+        (root / P).write_text(_body(a=True), encoding="utf-8")
+    journaled_write(root, RUN_B, P, _body(a=True, b=True))
     return root
+
+
+def _write_whole(root: Path, run_id: str, rel: str, text: str) -> None:
+    """The Write tool, recorded before the write as `record_run_own_edit` does it: a run's first write to a
+    path is journaled as the whole new text, the other run's lines included."""
+    steps = shell_edit_window.whole_write_entries(root, run_id, rel, text)
+    for step in steps if steps is not None else [{"kind": own_edit_journal.KIND_WRITE, "old": "", "new": text}]:
+        own_edit_journal.append(record_dir(root, run_id), rel, step["kind"], step["old"], step["new"])
+    (root / rel).write_text(text, encoding="utf-8", newline="\n")
 
 
 def _fire_b(root: Path, *, session: bool = True) -> dict:
@@ -178,6 +196,26 @@ def _seed_of(root: Path) -> str:
 )
 def test_a_halted_peers_withheld_hunk_in_a_shared_path_is_never_landed(tmp_path, monkeypatch, case):
     root = _build(tmp_path, monkeypatch, **case)
+    seed = _seed_of(root)
+
+    out = _fire_b(root)
+
+    _assert_only_b_lands_or_run_a_is_named(root, seed, out)
+
+
+@pytest.mark.parametrize("withheld", [True, False], ids=["withheld", "halted-only"])
+@pytest.mark.parametrize("b_write", [journaled_write, _write_whole], ids=["b-edits", "b-writes-whole"])
+@pytest.mark.parametrize("a_write", [journaled_write, _write_whole], ids=["a-edits", "a-writes-whole"])
+@pytest.mark.parametrize("a_first", [True, False], ids=["a-first", "a-second"])
+def test_the_halted_runs_lines_never_land_whatever_the_order_and_the_way_of_writing(
+    tmp_path, monkeypatch, a_first, a_write, b_write, withheld,
+):
+    root = _build(tmp_path, monkeypatch, withheld=withheld, kept=withheld, write=False)
+    steps = [(a_write, RUN_A, "a"), (b_write, RUN_B, "b")]
+    done = {"a": False, "b": False}
+    for write, run_id, key in steps if a_first else reversed(steps):
+        done[key] = True
+        write(root, run_id, P, _body(**done))
     seed = _seed_of(root)
 
     out = _fire_b(root)

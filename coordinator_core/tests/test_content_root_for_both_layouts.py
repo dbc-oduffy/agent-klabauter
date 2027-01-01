@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core._content_root_primitive import repo_root_from_plugin_root_candidate
-from coordinator_core.data_root import content_root_for
+from coordinator_core.data_root import content_root_for, repo_root_from_plugin_root_candidate
 
 
 def _private_tree(root: Path) -> Path:
@@ -21,7 +20,7 @@ def _flat_mirror(root: Path) -> Path:
 
 
 def test_the_private_authoring_tree_resolves_to_its_coordinator_subdir(tmp_path):
-    root = _private_tree(tmp_path / "DoE-claude")
+    root = _private_tree(tmp_path / "coordinator-content-repo")
     assert content_root_for(str(root)) == root / "coordinator"
 
 
@@ -52,12 +51,12 @@ def test_an_unresolved_repo_root_is_none_never_a_raise(empty):
 
 
 def test_a_path_argument_is_accepted_as_well_as_a_string(tmp_path):
-    root = _private_tree(tmp_path / "DoE-claude")
+    root = _private_tree(tmp_path / "coordinator-content-repo")
     assert content_root_for(root) == root / "coordinator"
 
 
 def test_a_trailing_separator_does_not_defeat_the_probe(tmp_path):
-    root = _private_tree(tmp_path / "DoE-claude")
+    root = _private_tree(tmp_path / "coordinator-content-repo")
     assert content_root_for(str(root) + os.sep) == root / "coordinator"
 
 

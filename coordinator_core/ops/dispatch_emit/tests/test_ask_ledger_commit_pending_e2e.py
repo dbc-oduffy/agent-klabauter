@@ -16,8 +16,11 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.requirements_ledger import Item, Ledger, judge
 from coordinator_core.ops.dispatch_emit.tests._node_support import ledger_declarations, literal_script_text
+from coordinator_core.ops.dispatch_emit.tests.conftest import needed_decls
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW, _compose
 from coordinator_core.win_portability import no_console_creationflags
+
+pytestmark = pytest.mark.usefixtures("readable_compose")
 
 _RUN_TOKEN = "a" * 32
 
@@ -38,6 +41,8 @@ const agent = async (_prompt, opts) => {
   if (opts.label === 'commit') return { committed: true, sha: 'abc', close: null };
   throw new Error('unstubbed agent label ' + opts.label);
 };
+// The XS script prunes leg call sites to `_xsNoLeg`; these cases drive the verify reply handling through it.
+const _xsNoLeg = (label) => agent('', { label });
 let _halted = null;
 let _manifest = { plan_id: 'p', rows: [], gated: %(gated)s, owed: %(owed)s, doc_writes: %(doc_writes)s, test_targets: %(test_targets)s };
 let _docs = null, _commit = null, _nextAction = null;
@@ -55,7 +60,10 @@ const _viaRoadmap = false, _RUN_TOKEN = '%(token)s', _sizingRel = 'state/sizings
 const _gate = { arm: 'xs', tshirt: 'S' }, _runId = 'run-1', _resumeLedger = null, _preHaltCredit = false, _resumeNoDelta = false;
 const _briefPrecedenceTail = '';
 let _splitExit = null;
-const _lateViaOp = true, _lateFold = { ids: null, ran: false }, _lateFoldTake = () => {}, _lateFoldText = () => '', _docsPrompt = () => '';
+const _lateViaOp = true, _lateFold = { ids: null, ran: false };
+const _lateFoldTake = () => {};
+const _lateFoldText = () => '';
+const _docsPrompt = () => '';
 let _lateIds = [], _verifyLateIds = [], _lateLeg = null, _lateUnplanned = [];
 let _ragDegraded = []; const _checkpointFixIds = []; const _JUDGE_SCHEMA = {};
 const _lateRead = async () => [];
@@ -97,7 +105,7 @@ def _node() -> str:
     return node
 
 
-def _segment(in_run_commit: bool = True, judged: bool = False) -> str:
+def _segment(in_run_commit: bool = True, judged: bool = False, harness: str = "") -> str:
     """The composed script from the parallel tail through the terminal return."""
     script = _compose(
         prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=in_run_commit, xs_minimal=False,
@@ -106,16 +114,14 @@ def _segment(in_run_commit: bool = True, judged: bool = False) -> str:
     start = script.index("  let _testWanted;", script.index("phase('Review wave')"))
     ret = script.index("  return { arm:", start)
     stop = script.index("};", script.index("get terminal_commit_cli", ret)) + 2
-    hoisted = "".join(
-        m.group(0) + "\n" for m in re.finditer(r"^const (?:_posixRel|_targetedTests|_docPaths|_owedHandback|_refireCmd|_agentHead\d*|_RX\d+|_PF\d+|_BB\d+|_SJ\d+|_baselineClears|_batchTargets) = .*;$", script[:start], re.M)
-    )
-    hoisted += ledger_declarations(script[:start], judged=judged)
+    ledger = ledger_declarations(script[:start], judged=judged)
+    body = script[start:stop]
     acceptance = script.find("  const _ACCEPT_ROWS = ", 0, start)
+    gate = ""
     if acceptance >= 0:
         demote = script.index("  const _demoteRed =", acceptance)
-        end = re.compile(r"^  \};", re.M).search(script, demote).end()
-        hoisted += script[acceptance:end] + "\n"
-    return hoisted + "if (true) {\n" + script[start:stop]
+        gate = script[acceptance : re.compile(r"^  \};", re.M).search(script, demote).end()] + "\n"
+    return needed_decls(script, ledger + gate + body, harness) + "\n" + ledger + gate + "if (true) {\n" + body
 
 
 def _run(
@@ -151,7 +157,7 @@ def _run(
         "unmet_rows": ask_compose.UNMET_ROWS_DETAIL_JS,
         "commit_ledger": ask_compose.COMMIT_LEDGER_DETAIL_JS,
     }
-    body = _segment(in_run_commit, judged).replace(
+    body = _segment(in_run_commit, judged, prelude).replace(
         "  return { arm:",
         "  return { logs: _seen.logs, phases: _seen.phases, verify_spawns: _seen.labels.filter((l) => l === 'verify').length, arm:",
         1,
@@ -334,6 +340,8 @@ def test_the_composed_halt_matches_the_ledger_judge_whatever_the_checker_verdict
             if blocked != failed:
                 mismatches.append((name, verdict, blocked, failed))
     assert not mismatches, mismatches
+    (red,) = _run([{"verdict": "pass", "items": [_PARITY_ITEMS["not_met_essential"]], "conflicts": []}])
+    assert [i["id"] for i in red["halted_by"]["items"]] == ["R1"]
 
 
 def _gate_normalised(item: dict) -> dict:

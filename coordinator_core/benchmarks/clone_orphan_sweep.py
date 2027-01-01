@@ -1,4 +1,4 @@
-"""Reap python processes orphaned inside `<repo_root>/scratch/benchmark-clones/`.
+"""Reap python processes orphaned inside a repo's throwaway folders (and the old `scratch/benchmark-clones/`).
 
 A benchmark clone's warm supervisor/server can outlive its test: the parent died or the clone
 tree was removed. This sweep terminates only such orphans, outside pytest (the suite's
@@ -20,9 +20,9 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from coordinator_core.benchmarks.isolated_clone import _normalized, _process_is_rooted_under
+from coordinator_core import temp_layout
+from coordinator_core.benchmarks.isolated_clone import _SCRATCH_RELPATH, _normalized, _process_is_rooted_under
 
-CLONES_SUBDIR = ("scratch", "benchmark-clones")
 _TERMINATE_TIMEOUT_SECS = 5.0
 _KILL_TIMEOUT_SECS = 3.0
 _ROLE_ORDER = ("supervisor.py", "front_door.py", "server.py")
@@ -114,36 +114,45 @@ def _terminate_all(procs: list) -> List[int]:
     return [p.pid for p in procs]
 
 
+def _clone_bases(repo_root: str) -> List[str]:
+    """Normalized folders that can hold this repo's clones: both throwaway forms and the old folder."""
+    bases = [
+        temp_layout.throwaway_dir(repo_root),
+        temp_layout.throwaway_dir(repo_root, same_volume=True),
+        Path(repo_root).joinpath(*_SCRATCH_RELPATH),
+    ]
+    return list(dict.fromkeys(_normalized(base) for base in bases))
+
+
 def sweep(
     repo_root: str,
     *,
     parent_dead: Callable[[object], bool] = _parent_is_dead,
     stop_pair: Optional[Callable[[Path], object]] = None,
 ) -> List[int]:
-    """Terminate orphaned processes rooted under `<repo_root>/scratch/benchmark-clones/`.
+    """Terminate orphaned processes rooted in a clone of `repo_root` (`_clone_bases`); pytest basetemps are skipped.
 
     Orphan: its clone's top directory is gone, or `parent_dead(proc)`. Returns the pids signalled.
     Never raises.
     """
     import psutil
 
-    base = Path(repo_root).joinpath(*CLONES_SUBDIR)
-    base_norm = _normalized(base)
     from coordinator_core.box_memory.orphan_reap import protected_pids
 
     protected = protected_pids()
     by_clone: Dict[str, List[tuple]] = {}
     try:
+        bases = _clone_bases(repo_root)
         for proc in psutil.process_iter(["pid", "name"]):
             try:
                 if proc.pid in protected:
                     continue
                 if not (proc.info.get("name") or "").lower().startswith("python"):
                     continue
-                if not _process_is_rooted_under(proc, base_norm):
-                    continue
-                top = _clone_top(proc, base_norm)
-                if top is None:
+                top = next(
+                    (t for b in bases if _process_is_rooted_under(proc, b) and (t := _clone_top(proc, b))), None
+                )
+                if top is None or os.path.basename(top) == "pytest":
                     continue
                 orphan = (not os.path.isdir(top)) or parent_dead(proc)
                 by_clone.setdefault(top, []).append((proc, orphan))

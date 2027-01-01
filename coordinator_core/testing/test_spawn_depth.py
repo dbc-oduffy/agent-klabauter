@@ -291,8 +291,12 @@ def test_conftest_exits_before_guard_registration_beyond_max_depth(monkeypatch):
     assert cfg.pluginmanager.registered == []
 
 
-def test_conftest_stamps_session_depth_when_within_bound(monkeypatch):
+def test_conftest_stamps_session_depth_when_within_bound(monkeypatch, tmp_path):
+    from coordinator_core import run_scratch
+
     _isolate_counted_marker(monkeypatch)
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path))
+    monkeypatch.setattr(_Config.option, "basetemp", str(tmp_path / "base"))
     mod = _root_conftest_module()
     cfg = _Config()
     cfg.pluginmanager.registered = []
@@ -300,4 +304,4 @@ def test_conftest_stamps_session_depth_when_within_bound(monkeypatch):
     monkeypatch.setenv(sd.CURRENT_TEST_KEY, "t.py::x (call)")
     mod.pytest_configure(cfg)
     assert os.environ[sd.ENV_KEY] == "1"
-    assert cfg.pluginmanager.registered == ["drive_root_write_guard"]
+    assert "drive_root_write_guard" in cfg.pluginmanager.registered

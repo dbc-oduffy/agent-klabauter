@@ -123,7 +123,7 @@ class BaselineRefTest(_RepoCase):
             "HEAD of work/machine-a/2026-09-06to11 at authoring time",
             "HEAD 6fcd7b7b65 (re-run of the 4338d10ab2 baseline)",
             "agent-klabauter @ bbbfb0de (first taken at 9954721197)",
-            "1e076f3a2 (example-retrieval-repo-ue-addon)",
+            "1e076f3a2 (project-rag-ue-addon)",
         ]:
             with self.subTest(ref=ref):
                 before = _NESTED.format(ref=ref)

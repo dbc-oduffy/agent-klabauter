@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import settings_home_cutover as cut
+from coordinator_core.testing import git_setup
 
 REPO = Path(__file__).resolve().parents[3]
 OLD_NAME = cut.SOURCE_DIR_NAME
@@ -86,7 +87,7 @@ def populate(ctx):
     }))
     (agents / "com.project-rag.daemon.plist").write_bytes(plistlib.dumps({
         "Label": "com.project-rag.daemon",
-        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/example-retrieval-repo/serve; exec \"$S\" --flag"],
+        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/project-rag/serve; exec \"$S\" --flag"],
     }))
     ssh = base / ".ssh"
     ssh.mkdir()
@@ -243,11 +244,11 @@ def test_plist_sh_c_argument_shape_is_rewritten_by_component():
     old = f"/Users/u/{OLD_NAME}"
     data = plistlib.dumps({
         "Label": "lan-gate-code",
-        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/example-retrieval-repo/serve; exec \"$S\" --keep {old}-bak"],
+        "ProgramArguments": ["/bin/sh", "-c", f"S={old}/project-rag/serve; exec \"$S\" --keep {old}-bak"],
     })
     out_data = plistlib.loads(cut._transform("plist", data))
     arg = out_data["ProgramArguments"][2]
-    assert arg.startswith(f"S=/Users/u/{NEW_NAME}/example-retrieval-repo/serve;")
+    assert arg.startswith(f"S=/Users/u/{NEW_NAME}/project-rag/serve;")
     assert f"{old}-bak" in arg
 
 
@@ -482,7 +483,7 @@ def _gipsy_codex_config(old):
         '\n'
         '# launchers\n'
         '[mcp_servers."project-rag"]\n'
-        f'command = "/home/example-operator/{OLD_NAME}/example-retrieval-repo/mcp-launcher/project-rag-mcp"\n'
+        f'command = "/home/example-operator/{OLD_NAME}/project-rag/mcp-launcher/project-rag-mcp"\n'
         'args = []\n'
         'tool_timeout_sec = 120\n'
         '\n'
@@ -1151,7 +1152,7 @@ def test_cwd_pinned_process_is_read_in_process_on_darwin_and_only_for_apply(tmp_
 
     def fake_cwds(deadline_s=10.0, reader=None):
         reads.append(deadline_s)
-        return {91: f"{ctx.old}/example-retrieval-repo", 92: "/tmp"}
+        return {91: f"{ctx.old}/project-rag", 92: "/tmp"}
 
     monkeypatch.setattr(cut.proc_read, "cwds", fake_cwds)
     monkeypatch.setattr(cut.proc_read, "spawn_abandoned", lambda argv, timeout: spawns.append(argv))
@@ -1509,7 +1510,7 @@ def test_cli_dry_run_live_children_owned_pass_and_foreign_refuses(tmp_path):
 def _engine_repo(tmp_path, *blobs):
     """A throwaway git repo whose object store holds exactly `blobs`."""
     repo = tmp_path / "engine"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
     for blob in blobs:
         subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=blob, check=True, capture_output=True)
     return repo
@@ -1569,7 +1570,7 @@ def test_shipped_source_from_a_second_source_clone_is_not_a_holder(tmp_path):
     shipped = _shipped_source()
     engine = _engine_repo(tmp_path)
     other = tmp_path / "other"
-    subprocess.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(other), "hash-object", "-w", "--stdin"], input=shipped, check=True, capture_output=True)
     ctx = make_ctx(tmp_path, run=_real_git_run(), hooks=_hooks(engine_clone=lambda c: [engine, other]))
     populate(ctx)
@@ -1702,7 +1703,7 @@ class LaunchctlRun(FakeRun):
 
     def __call__(self, argv, env=None, timeout=30, input=None):
         if argv[0] == "launchctl" and argv[1] in ("bootout", "bootstrap", "print"):
-            label = argv[-1].rsplit("/", 1)[-1] if argv[1] != "bootstrap" else json_label(argv[-1])
+            label = argv[-1].replace("\\", "/").rsplit("/", 1)[-1] if argv[1] != "bootstrap" else json_label(argv[-1])
             self.calls.append(list(argv))
             if argv[1] == "bootout":
                 self.loaded.discard(label)

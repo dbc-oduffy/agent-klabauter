@@ -184,6 +184,7 @@ def claude_cli_runner(agent_file: Path | None = None, timeout_s: int = 900) -> R
         subprocess.run(
             ["claude", "-p", "--model", model, "--permission-mode", "bypassPermissions", "--append-system-prompt", body, brief],
             cwd=workdir, check=True, timeout=timeout_s, capture_output=True, text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     return run

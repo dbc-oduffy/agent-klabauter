@@ -73,7 +73,7 @@ Negative-spec:
     `.coordinator-local/coordinator-sessions/` or tempdir) — (c) is a resolution proof,
     not an execution proof, per AC3's own text.
   - Does NOT chase `test_op_module_map_matches_live_registry`'s pre-existing
-    `distill.curate_clusters` / `memo.fate_backfill` / `updatedocs.gates` gap
+    `distill.curate_clusters` / `updatedocs.gates` gap
     — it predates this chunk and is unrelated to hooks; (a) treats that gap
     closing (by a concurrent session) as a pass, and only fails if a NEW,
     non-allow-listed op joins the failing set — never for someone else fixing
@@ -112,9 +112,9 @@ _LAZY_OPS_ENV_KEY = "COORDINATOR_CORE_LAZY_OPS"
 
 # Pinned at HEAD (2026-08-06) via a direct scoped run of each guard, predating
 # this chunk and unrelated to it (registry_map_sync: OP_MODULE_MAP omissions
-# for three unrelated ops). See this file's module docstring, property (a).
+# for unrelated ops). See this file's module docstring, property (a).
 _KNOWN_PREEXISTING_MODULE_MAP_GAP = frozenset(
-    {"distill.curate_clusters", "memo.fate_backfill", "updatedocs.gates"}
+    {"distill.curate_clusters", "updatedocs.gates"}
 )
 #: EMPTY on purpose, and staying that way unless a NEW gap is pinned with its
 #: own dated evidence. Its sole entry, `write_surface.emit_manifest`, was not

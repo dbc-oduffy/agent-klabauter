@@ -49,6 +49,7 @@ Negative-spec (hard-won, restated for this row):
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import sys
 import time
@@ -63,6 +64,7 @@ from coordinator_core.git.commit import (
     FilterUnsupported,
     commit_paths,
     hash_worktree_blobs_via_spawn,
+    _index_key,
 )
 from coordinator_core.git.commit_trailers import (
     _UUID_RE,
@@ -106,6 +108,7 @@ from coordinator_core.ops.ceremony.commit_gates import (
     registration_quad_gate,
     reparse_advisory_gate,
     scratch_input_advisory_gate,
+    scratch_citation_gate,
 )
 from coordinator_core.ops.ceremony.commit_admission import (
     derived_artifact_admission_refusal,
@@ -536,7 +539,7 @@ def state_blob_gate(
     """
     from coordinator_core.git.git_objects import read_object_header
     from coordinator_core.git.git_state import head_blobs
-    from coordinator_core.ops.state_commit_policy import STATE_PREFIX, state_blob_violations
+    from coordinator_core.ops.state_commit_policy import STATE_BLOB_REMEDY, STATE_PREFIX, state_blob_violations
 
     gone = {p.replace("\\", "/") for p in deleted_paths}
     landed = [
@@ -560,16 +563,18 @@ def state_blob_gate(
 
     found = state_blob_violations(landed, read_source, head_size=head_size, grandfathered=grandfathered)
     if found:
-        found = [*found, "state/ holds small text; put a large or binary artifact under paths.scratch_root (scratch) or paths.build_root (builds)"]
+        # Joined to the first line: the caller shows only the first five diagnostics.
+        found = [f"{found[0]}. {STATE_BLOB_REMEDY}", *found[1:]]
     return GateOutcome(passed=not found, skipped=False, diagnostics=found)
 
 
 def _gate_row(name: str, passed: bool, mark: tuple) -> dict:
-    """One gate-check report row: verdict, process ms and spawns since `mark` (process_time, spawn_count)."""
+    """One gate-check report row: verdict, process/wall ms, spawns since `mark` (cpu, spawns, perf)."""
     return {
         "gate": name,
         "passed": bool(passed),
         "process_ms": round((time.process_time() - mark[0]) * 1000.0, 3),
+        "wall_ms": round((time.perf_counter() - mark[2]) * 1000.0, 3),
         "spawns": spawn_counter.spawn_count() - mark[1],
     }
 
@@ -588,100 +593,23 @@ def _pre_commit_gates(
     grandfathered: Optional[list] = None,
     report: Optional[list] = None,
 ) -> Optional[str]:
-    """Run the gates `run_commit_pipeline` ran before landing, returning a
-    refusal string or None. TWO of its four, and the omissions are the point.
+    """Run the pre-commit gates in order; the first refusal string, or None. No gate spawns a process.
 
-    Runs now, in order: `declared_deletion_gate`, `carry_gate`, `residue_gate`,
-    `op_scope_coverage_gate`, `leak_gate`, `registration_quad_gate`,
-    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `state_blob_gate`, `reparse_advisory_gate`, `scratch_input_advisory_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
-    `read_source` is the post-commit reader (`commit_source.post_commit_reader`): every gate
-    handed it judges the tree this commit lands, never the worktree or the index.
-
-    `run_commit_pipeline` ran four; C3 repointed every caller onto this op,
-    which ran none, and the resulting capability drop was filed as a P1
-    (`the-commit-v2-route-runs-none-of-the-fou`). The spike that P1 asked for
-    measured all four in this exact call shape:
+    `read_source` is the post-commit reader (`commit_source.post_commit_reader`): every gate handed it judges the
+    tree this commit lands, never the worktree or the index. The budget is `PROCESS_TIME_TARGET_MS`; costs:
     docs/research/spike-verdicts/2026-08-30-what-the-four-commit-gates-actually-cost.md.
-    All four together cost 71.6ms at one path and 99.0ms at 35, with ZERO
-    process spawns, so the budget objection the P1 anticipated never applied --
-    the brightline is about process creation, and these create none.
 
-    WHY `deletion_block_gate` IS NOT HERE, and it is not an oversight or a
-    budget call. It is the cheapest of the four to justify dropping and the
-    most expensive mistake to include. Its Assertion-3 refuses a commit whose
-    IN-SCOPE staged deletions are not accounted for by a "Step 2.67" block in
-    the commit body -- a `workstream-complete` CEREMONY convention, not a
-    general commit convention. `run_commit_pipeline` was the ceremony
-    committer and could assume it; `ceremony.commit_v2` is the general
-    committer every session and the dispatchable `git-commit-agent` route
-    through, and cannot. Measured against this repo's own history before
-    wiring: 346 of the last 400 commits delete a path and NONE carries a Step
-    2.67 block, so reinstating it here would have refused roughly 86% of this
-    repo's commits across every concurrent session. Verified it genuinely
-    fires rather than no-oping in this shape -- a staged deletion in scope
-    with an ordinary message returns passed=False -- so this is a real
-    exclusion, not a gate that would have sat inert.
+    Do not add `deletion_block_gate`: its Assertion-3 refuses an in-scope staged deletion without a "Step 2.67"
+    block in the commit body, a `workstream-complete` convention that about 86% of this repo's commits do not
+    follow. It runs from `commit_gates.main()`. Here `declared_deletion_gate` covers deletions: it compares
+    `params.deleted_paths` with staged reality.
 
-    That check still HAS a live home on the ceremony path it was written for:
-    `commit_gates.main()`, reached by
-    `coordinator/bin/check-workstream-complete-deletion-blocks`. What it lost
-    in the repoint was an in-commit caller on the ceremony route, and putting
-    it on the general route is not the way to give it one back.
+    Do not add `dirty_tree_gate`: the one case a scoped caller can reach, an unstaged deletion, is refused earlier
+    by `commit_paths`. trap: swapping its `read_index` for `parse_index_identity(unmerged_out=...)` to make it cheap
+    would turn a mid-merge-conflict refusal into a pass.
 
-    Deletion accountability itself is NOT skipped, though -- it is covered by
-    a DIFFERENT oracle, `declared_deletion_gate` (docs/plans/2026-08-30-
-    deletion-accountability-without-the-cere.md), called explicitly below
-    rather than through the loop. `commit_v2` receives `params.deleted_paths`
-    as a structured declaration of what this commit removes -- a parameter
-    the ceremony committer never had, which is exactly why the ceremony gate
-    had to parse the commit body instead. The new gate compares that
-    declaration against staged reality directly: every in-scope staged
-    deletion must appear in `deleted_paths`, no prose required. So the ~86%
-    figure above stays true of `deletion_block_gate` specifically -- its
-    prose-body oracle is still the wrong shape for this route -- but the gap
-    it left, an undeclared deletion landing unnoticed, is now closed.
-
-    WHY `dirty_tree_gate` IS NOT HERE EITHER, and this one is redundancy
-    rather than blast radius. DR-227's vacuity argument already proves that
-    for a SCOPED caller the only case-(c) member reachable at all is an
-    unstaged deletion -- an in-scope path with an index entry whose worktree
-    file has vacated. Through THIS op that path does not survive to the gate:
-    `commit_paths` reads every non-deleted member's bytes to build the tree
-    and refuses before anything lands. The axis is already covered, louder
-    and earlier, by the committer itself.
-
-    QUOTE THE MESSAGE FROM THE RAISE SITE, NOT FROM HERE. This paragraph
-    used to say the refusal reads `cannot read <path>`, which stopped being
-    true at `62fe8736d1`: a named path that git still tracks and the
-    worktree no longer has now refuses with "<path> is gone from the
-    worktree but still tracked -- pass it in `deleted_paths` to commit the
-    deletion", and only a path git does not track falls through to the
-    errno-shaped `cannot read`. The stale quote cost a real reader real
-    time -- coordinator-content-repo-em read it on 2026-08-31 while verifying a cross-repo
-    memo, concluded the refusal gave the caller no route, and filed an ask
-    for a fix that had landed in the very tree they were reading. A
-    docstring that quotes a message verbatim is a copy that goes stale
-    silently; `coordinator_core/git/commit.py::commit_paths` is the
-    authority.
-
-    It is also the one that could not be made cheap. Its scoped branch calls
-    `read_index` unscoped -- 35.16ms of the ~40ms it costs -- and the obvious
-    swap to `parse_index_identity` (1.95-3.91ms, and what `commit_paths`
-    already uses) does NOT preserve behaviour: `read_index` raises
-    `IndexParseError` on an unmerged index and `parse_index_identity` raises
-    it too unless handed `unmerged_out`; a swap that passed `unmerged_out`
-    would silently turn a mid-merge-conflict refusal into a
-    pass -- the exact regression this gate's own F1 code-review finding
-    exists to prevent. Reinstating it as written would also put this op over
-    `PROCESS_TIME_TARGET_MS` (50.0), the standing budget its own gate asserts.
-
-    `carry_gate` and `op_scope_coverage_gate` are free (zero spawns) and catch two things
-    nothing else on this route catches: a staged handoff whose `carried_items` declare
-    undeclared state, and a registry-map change registering an op with no scope coverage.
-
-    `leak_gate` (`coordinator_core/authoring_leaks`) runs every detector in
-    `authoring_leaks.WIRED_DETECTORS` over one shared `HeadView`, with zero spawns; a
-    detector that fails to import or raises refuses the commit.
+    `leak_gate` runs every detector in `authoring_leaks.WIRED_DETECTORS` over one shared `HeadView`; a detector that
+    fails to import or raises refuses the commit.
     """
     gate_paths = list(paths) + list(deleted_paths)
     if not gate_paths:
@@ -691,7 +619,7 @@ def _pre_commit_gates(
 
     # `declared_deletion_gate` takes the declaration the other gates do not, so it runs outside the
     # `(name, gate)` loop, explicitly and BEFORE `commit_paths`: a refusal after the commit is none.
-    mark = (time.process_time(), spawn_counter.spawn_count())
+    mark = (time.process_time(), spawn_counter.spawn_count(), time.perf_counter())
     land_deadline.mark("commit_gates.declared_deletion_gate")
     deletion_outcome = declared_deletion_gate(
         worktree_root, gate_paths, deleted_paths,
@@ -744,6 +672,7 @@ def _pre_commit_gates(
         )),
         ("reparse_advisory_gate", reparse_advisory_gate),
         ("scratch_input_advisory_gate", partial(scratch_input_advisory_gate, read_source=read_source)),
+        ("scratch_citation_gate", partial(scratch_citation_gate, read_source=read_source)),
         ("import_closure_gate", partial(import_closure_gate, read_source=read_source)),
         ("landed_names_gate", partial(landed_names_gate, read_source=read_source)),
         ("attribution_gate", partial(
@@ -752,14 +681,15 @@ def _pre_commit_gates(
             read_source=read_source,
         )),
     ):
-        mark = (time.process_time(), spawn_counter.spawn_count())
+        mark = (time.process_time(), spawn_counter.spawn_count(), time.perf_counter())
         land_deadline.mark(f"commit_gates.{name}")
         outcome = gate(worktree_root, gate_paths)
         if report is not None:
             report.append(_gate_row(name, outcome.passed, mark))
         # A failing gate's diagnostics go to its refusal, never to advisories.
         if name in (
-            "reparse_advisory_gate", "scratch_input_advisory_gate", "landed_names_gate", "import_closure_gate",
+            "reparse_advisory_gate", "scratch_input_advisory_gate", "scratch_citation_gate", "landed_names_gate",
+            "import_closure_gate",
         ) and advisories is not None and (name == "reparse_advisory_gate" or outcome.passed):
             advisories.extend(outcome.diagnostics)
         if not outcome.passed:
@@ -1158,6 +1088,23 @@ def _process_message(message: str) -> str:
     return subject.rstrip() + _PROCESS_SUBJECT_SUFFIX + sep + rest
 
 
+def _whole_deletion_refusal(worktree_root: Path, removed: list, message: str) -> Optional[str]:
+    """`commit_paths`' undeclared-deletion refusal over both halves of a split call, or None.
+
+    Only HEAD-tracked members count: a path HEAD never carried, or one an earlier half already
+    removed, is not a deletion."""
+    from coordinator_core.git import action_guard
+    from coordinator_core.git.git_state import head_blobs
+
+    norm = [p.replace("\\", "/") for p in removed]
+    tracked = head_blobs(worktree_root, norm) if norm else {}
+    try:
+        action_guard.assert_no_undeclared_staged_deletion([p for p in norm if p in tracked], message)
+    except CommitRefused as exc:
+        return str(exc)
+    return None
+
+
 def _half_expectations(
     expected: dict, h_paths: list, half_index: int, mixed: bool, all_paths: list
 ) -> dict:
@@ -1258,6 +1205,126 @@ def _journal_committing(
     )
 
 
+_ATLAS_FILE_INDEX = "docs/architecture/file-index.md"
+_LOG = logging.getLogger(__name__)
+
+
+class _AtlasRecount:
+    """One landing's atlas recount: `prepare` before `commit_paths`, this object as its
+    `derived_pages` hook, `settle` once it lands.
+
+    `skip` is every path the whole call names; `paths` the ones this landing names.
+    """
+
+    def __init__(self, root: Path, skip: Sequence[str], paths: Sequence[str]) -> None:
+        self.root = root
+        self.skip = {p.replace("\\", "/") for p in skip}
+        self.paths = [p.replace("\\", "/") for p in paths]
+        self._reset()
+
+    def _reset(self) -> None:
+        self.parent_sha: Optional[str] = None
+        self.added: list = []
+        self.removed: list = []
+        self.corrections = None
+        self.failure = ""
+        self.used = False
+
+    def prepare(self, paths: Sequence[str], removing: Sequence[str], finish_merge: bool) -> None:
+        """Recount against the HEAD seen now; all the listing this landing does happens here.
+        Never raises."""
+        from coordinator_core.cartography import atlas_catchup, atlas_freshness
+        from coordinator_core.git.git_state import read_commit
+
+        self._reset()
+        try:
+            if finish_merge and (resolve_git_dir(self.root) / "MERGE_HEAD").exists():
+                return
+            # fresh: a memo primed here would become `commit_paths`' own parent.
+            parent = head_sha(self.root, fresh=True)
+            if parent is None:
+                return
+            gone = [_index_key(self.root, p) for p in removing]
+            named = [p for p in (_index_key(self.root, p) for p in paths) if p not in set(gone)]
+            commit = read_commit(self.root, parent)
+            spine = (
+                read_tree_spine(self.root, [*named, *gone], root_tree_sha=commit.tree)
+                if commit else None
+            )
+            if spine is None:
+                self.parent_sha, self.failure = parent, "the atlas recount could not read HEAD"
+                return
+
+            def _in_head(p: str) -> bool:
+                head_dir, _, head_name = p.rpartition("/")
+                return head_name in spine.get(head_dir, {})
+
+            added = [p for p in named if not _in_head(p)]
+            removed = [p for p in gone if _in_head(p)]
+            if not atlas_catchup.atlas_recount_needed(self.root, added, removed):
+                return
+            self.parent_sha, self.added, self.removed = parent, added, removed
+            self.corrections = atlas_freshness.page_corrections(
+                self.root, parent, added, removed, self.skip
+            )
+            if self.corrections is None:
+                self.failure = "the atlas recount could not read the parent tree"
+        except Exception as exc:  # noqa: BLE001 -- a recount never blocks a commit
+            self.failure = f"{type(exc).__name__}: {exc}"[:300]
+            _LOG.warning("atlas recount failed for %s", self.root, exc_info=True)
+
+    def __call__(self, parent_sha: str, added: Sequence[str], removed: Sequence[str]) -> dict:
+        # A count taken on another parent or another change is dropped, never retaken.
+        self.used = parent_sha == self.parent_sha and (
+            bool(self.failure)
+            or (set(added) == set(self.added) and set(removed) == set(self.removed))
+        )
+        if not self.used or self.corrections is None:
+            return {}
+        return self.corrections.pages
+
+    def settle(self, sha: str, derived: Sequence[str]) -> None:
+        """Record the acted facts and settle the queue for landed `sha`; a no-op, leaving the
+        commit to catch-up, when this landing did not use a recount. Never raises."""
+        unplaced = self.parent_sha is None and bool(self.failure)
+        if not (self.used or unplaced):
+            return
+        from coordinator_core.cartography import atlas_catchup, atlas_freshness
+
+        try:
+            if unplaced:
+                atlas_freshness.record_acted(
+                    self.root,
+                    [atlas_freshness.ActedFact(_ATLAS_FILE_INDEX, "", "fold_error", self.failure)],
+                    sha,
+                )
+                return
+            facts = atlas_freshness.plan_repair(self.root, self.paths, self.removed, self.added)
+            if self.corrections is None:
+                facts.append(atlas_freshness.ActedFact(_ATLAS_FILE_INDEX, "", "fold_error", self.failure))
+                atlas_freshness.record_acted(self.root, facts, sha)
+                return
+            counts = self.corrections.counts
+            facts += [
+                atlas_freshness.ActedFact(page, "", "repaired", f"files: {counts[page]}")
+                for page in derived
+            ]
+            atlas_freshness.record_acted(self.root, facts, sha)
+            # New mapping rules landed: these counts used the parent's, so catch-up reads the commit.
+            if _ATLAS_FILE_INDEX in self.paths:
+                return
+            # Only a page the caller named, or one the landing dropped, can still be wrong.
+            unsure = {
+                page: count
+                for page, count in counts.items()
+                if page not in derived and (page in self.skip or page in self.corrections.pages)
+            }
+            behind = atlas_catchup.differences(self.root, sha, unsure) if unsure else {}
+            atlas_catchup.settle_commit(self.root, behind, sha, self.parent_sha)
+        except Exception:  # noqa: BLE001 -- catch-up re-derives from the range
+            _LOG.warning("atlas settle failed for %s", sha, exc_info=True)
+
+
 def _land(
     worktree_root: Path,
     paths: list,
@@ -1273,6 +1340,7 @@ def _land(
     supplied_blobs: Optional[dict] = None,
     allow_empty: bool = False,
     finish_merge: bool = False,
+    derived_pages: Optional[Callable] = None,
 ) -> _Landing:
     """One `commit_paths` attempt; `allow_empty` is tried only after `NothingToCommit` with no predecessor."""
 
@@ -1295,6 +1363,7 @@ def _land(
             expected_blobs=expected_blobs or None,
             expected_content_sha256=expected_content_sha256 or None,
             supplied_blobs=supplied_blobs or None,
+            derived_pages=derived_pages,
         )
 
     try:
@@ -1491,93 +1560,50 @@ def _rederive_unlandable(
 def _parse_params(params: dict, repo_root: Optional[Path]) -> "_Parsed | dict":
     """Validate `params` of "ceremony.commit_v2": a `_Parsed`, or the structured-error dict.
 
-    Mutating, sync handler contract.
-
-    Sync (not async): `commit_paths` does synchronous filesystem I/O only
-    (zero git spawns on the common shapes); ipc.py offloads sync handlers via
-    asyncio.to_thread (commit_exec_bit / commit_anchors pattern).
+    Mutating, sync handler contract: `commit_paths` does synchronous filesystem I/O only, and ipc.py offloads sync
+    handlers via asyncio.to_thread.
 
     Params:
-        repo_root (str, optional)   -- D3 consistency assertion only
-                                       (check_repo_root); NEVER the
-                                       worktree-resolution source.
-        paths     (list[str], required) -- repo-relative paths to commit.
-                                       At least one of `paths`/`deleted_paths`
-                                       must be non-empty (an empty pathspec is
-                                       refused by `commit_paths` itself --
-                                       it commits the WHOLE INDEX otherwise).
-        deleted_paths (list[str], optional) -- repo-relative paths to record
-                                       as removed in this commit. A path still
-                                       present in the worktree is refused.
-        untracked_paths (list[str], optional) -- paths this commit removes from HEAD and the index
-                                       while the worktree keeps the file (`git rm --cached`).
-                                       Declared, never inferred: the phantom-deletion refusal cannot
-                                       tell this from a stale shared index.
-        message   (str, required)   -- the commit message.
-        prefer_staged (list[str], optional) -- paths whose STAGED bytes are
-                                       committed in preference to differing
-                                       worktree bytes (commit_paths invariant
-                                       1 -- a deliberate partial stage,
-                                       declared, never inferred).
-        prefer_deliberate_stage (bool, optional, DEFAULT FALSE) -- the
-                                       blanket form of `prefer_staged`
-                                       (DR-379): preserve the staged bytes of
-                                       every path in this call that has them,
-                                       without naming the paths up front. The
-                                       shared-branch case, where the diverging
-                                       content is a peer's and cannot be
-                                       enumerated in advance. Default stays
-                                       False -- see the backlog row
-                                       `commit-v2-prefers-worktree-over-index`
-                                       for why it is not flipped.
-        allow_empty (bool, optional, DEFAULT FALSE) -- land ONE marker commit (tree equal to
-                                       HEAD's) when every declared path already matches HEAD.
-                                       Tried only after nothing-to-commit and no recent commit
-                                       carries this message. A mixed set lands at most one marker.
-        finish_merge (bool, optional, DEFAULT FALSE) -- with MERGE_HEAD present and every conflict
-                                       resolved, land the merge as one two-parent commit over
-                                       `paths`, never split into halves; reply has `merge_parent`.
-        one_commit (bool, optional, DEFAULT FALSE) -- land a mixed product/process set as ONE
-                                       commit under `message`, skipping the process split.
-        session_id (str, optional)  -- canonical UUID (8-4-4-4-12 hex,
-                                       case-insensitive) threaded into
-                                       `apply_missing_trailers` as
-                                       `session_id_override`, taking
-                                       precedence over the env-ladder
-                                       resolution for the Session-Id trailer.
-                                       Malformed (present but not UUID-
-                                       shaped) refuses the whole call rather
-                                       than silently falling back to the env
-                                       ladder. Absent -- behaviour unchanged
-                                       from before this parameter existed.
-                                       Exists because dispatched git-commit-
-                                       agent commits were landing with no
-                                       Session-Id trailer under the env-
-                                       ladder alone, blinding the review-
-                                       brightline gate (coordinator-claude#52a).
-        declared_reverts (list[str], optional) -- paths deliberately reverted to an older exact blob;
-                                       excluded from `commit_paths`'s staged-rollback check
-                                       (`detect_rollback=True`), which otherwise raises
-                                       `StagedRollbackRefused`, returned as a structured refusal.
-        ignored_untracked (list[str], optional) -- caller-read subset of `paths` that is gitignored and
-                                       untracked; when present no `check-ignore` runs.
+        repo_root (str, optional) -- D3 consistency assertion only (check_repo_root); NEVER the
+            worktree-resolution source.
+        paths (list[str], required) -- repo-relative paths to commit. At least one of `paths`/`deleted_paths` must
+            be non-empty: an empty pathspec would commit the WHOLE INDEX, so `commit_paths` refuses it.
+        deleted_paths (list[str], optional) -- repo-relative paths to record as removed. A path still present in the
+            worktree is refused.
+        untracked_paths (list[str], optional) -- paths this commit removes from HEAD and the index while the
+            worktree keeps the file (`git rm --cached`). Declared, never inferred: the phantom-deletion refusal
+            cannot tell this from a stale shared index.
+        message (str, required) -- the commit message.
+        prefer_staged (list[str], optional) -- paths whose STAGED bytes are committed in preference to differing
+            worktree bytes (commit_paths invariant 1: a deliberate partial stage, declared, never inferred).
+        prefer_deliberate_stage (bool, optional, DEFAULT FALSE) -- `prefer_staged` for every path in this call that
+            has staged bytes (DR-379), for a shared branch where the diverging content is a peer's and cannot be
+            named in advance. Why the default stays False: backlog row `commit-v2-prefers-worktree-over-index`.
+        allow_empty (bool, optional, DEFAULT FALSE) -- land ONE marker commit (tree equal to HEAD's) when every
+            declared path already matches HEAD. Tried only after nothing-to-commit and no recent commit carries
+            this message. A mixed set lands at most one marker.
+        finish_merge (bool, optional, DEFAULT FALSE) -- with MERGE_HEAD present and every conflict resolved, land the
+            merge as one two-parent commit over `paths`, never split into halves; reply has `merge_parent`.
+        one_commit (bool, optional, DEFAULT FALSE) -- land a mixed product/process set as ONE commit under
+            `message`, skipping the process split.
+        session_id (str, optional) -- canonical UUID (8-4-4-4-12 hex, case-insensitive) for the Session-Id trailer,
+            ahead of the env ladder. Malformed refuses the whole call. Dispatched git-commit-agent commits need
+            it: under the env ladder alone they carry no trailer.
+        declared_reverts (list[str], optional) -- paths deliberately reverted to an older exact blob; excluded from
+            `commit_paths`'s staged-rollback check, which otherwise raises `StagedRollbackRefused`, returned as a
+            structured refusal.
+        ignored_untracked (list[str], optional) -- caller-read subset of `paths` that is gitignored and untracked;
+            when present no `check-ignore` runs.
     Returns:
         {"committed": True, "sha": str, "tree": str|None (tree of the landed commit), "staged_preferred": [str, ...],
          "worktree_over_staged": [str, ...], "warnings": [str, ...],
-         "guard_class_relay": {"transitions": [...], "skips": [...]}} on
-        success -- `warnings` is non-empty exactly when
-        `worktree_over_staged` is, and says the same thing in the register
-        an operator reads. `guard_class_relay` is the C2 step (docs/plans/
-        2026-08-29-a-guard-class-flip-announces-itself.md): a detected
-        `write_guards` module CLASS transition in this commit, per path
-        under `coordinator_core/write_guards/`. It never gates or delays
-        the commit above -- a step failure degrades to a `skips` entry.
-        `warnings` also carries one entry per named path a live peer session holds a touch-claim on;
-        never a refusal (see `_peer_claim_warnings`).
-        Or
-        {"committed": False, "sha": None, "error": str} on any
-        structured refusal (an empty pathspec, a directory in `paths`, an unresolvable CAS ref, a lost
-        CAS race, or a path needing a checkin conversion neither this module nor its `blob_fallback` can reproduce).
+         "guard_class_relay": {"transitions": [...], "skips": [...]}} on success. `warnings` says
+        `worktree_over_staged` in the operator's register, plus one entry per named path a live peer session holds a
+        touch-claim on (`_peer_claim_warnings`), never a refusal. `guard_class_relay` names each `write_guards`
+        module whose CLASS this commit changes; it never gates the commit, a step failure becomes a `skips` entry.
+        {"committed": False, "sha": None, "error": str} on any structured refusal (an empty pathspec, a directory in
+        `paths`, an unresolvable CAS ref, a lost CAS race, or a path needing a checkin conversion neither this module
+        nor its `blob_fallback` can reproduce).
 
     on_main_reason (str, optional) -- the one explicit door past the refusal of a commit while HEAD is
     `main` and a remote is configured; a non-empty reason admits, never ambient. In-process callers of
@@ -1597,11 +1623,8 @@ def _parse_params(params: dict, repo_root: Optional[Path]) -> "_Parsed | dict":
     "blob_drift": [{"path", "basis", "expected", "actual"}, ...]}; `actual` is null when the
     committed bytes are not worktree bytes read here. A mixed process/product call gives each
     half only the keys in its own paths. Absent, the reply is unchanged.
-    supplied_blobs ({path: git blob sha}, optional, in-process callers) -- committed in place of the
-    worktree bytes for each path, forwarded to `commit_paths`; split per half like the expectations.
-
-    supplied_blobs ({path: git blob sha}, optional) -- the blob to commit for each path in place of
-    its worktree bytes; the worktree is left byte-identical. Each sha must already be a stored blob,
+    supplied_blobs ({path: git blob sha}, optional) -- the blob to commit for each path in place of its worktree
+    bytes, which stay byte-identical; split per half like the expectations. Each sha must already be a stored blob,
     else the call refuses {"refused": "supplied-blob-missing"} before any write.
 
     run_id (string) + blobs_from ("withheld-own-delta") -- lands exactly the blobs the run's
@@ -2041,9 +2064,9 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         }
     if gate_refusal is not None:
         return _error(gate_refusal)
-    reparse_only = [a for a in reparse_advisories if not a.startswith("[scratch-input]")]
-    if reparse_only:
-        _record_reparse_advisories(reparse_only, repo_root)
+    reparse_lines = [line for line in reparse_advisories if line.startswith("reparse\t")]
+    if reparse_lines:
+        _record_reparse_advisories(reparse_lines, repo_root)
 
     # EOL repair (`docs/reference/eol-drift-detection.md`) runs BEFORE the commit and never refuses; a
     # repair-side exception is worse than the drift. `prefer_staged` paths are excluded.
@@ -2295,6 +2318,11 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             )
         if whole_refusal:
             return _error(whole_refusal)
+        deletion_refusal = _whole_deletion_refusal(
+            worktree_root, [*raw_deleted, *raw_untracked], message
+        )
+        if deletion_refusal:
+            return _name_withheld(_error(deletion_refusal), checkpoint_withheld, checkpoint_reasons)
 
     # (paths + removed, message, landing outcome or None, sha, process half?)
     landed_halves: list = []
@@ -2311,7 +2339,18 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         _journal_committing(
             worktree_root, h_paths, [*h_deleted, *h_untracked], half_expectations, mixed=mixed,
         )
+        atlas = (
+            _AtlasRecount(
+                worktree_root,
+                skip=[*raw_paths, *raw_deleted, *raw_untracked],
+                paths=[*h_paths, *h_deleted, *h_untracked],
+            )
+            if (worktree_root / _ATLAS_FILE_INDEX).is_file()
+            else None
+        )
         with ledger.phase("land.process" if is_process else "land.product"):
+            if atlas is not None:
+                atlas.prepare(h_paths, [*h_deleted, *h_untracked], raw_finish_merge)
             landing = _land(
                 worktree_root,
                 h_paths,
@@ -2329,12 +2368,16 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                     [p for p in raw_declared_reverts if (p in proc_set) == is_process]
                     if mixed else raw_declared_reverts
                 ),
+                derived_pages=atlas,
                 **half_expectations,
             )
         h_all = list(h_paths) + list(h_deleted) + list(h_untracked)
         if landing.error is None:
             assert landing.outcome is not None
             _journal_committed(landing.outcome.sha)
+            # Before the next half lands: `settle_commit` only applies while HEAD is this sha.
+            if atlas is not None:
+                atlas.settle(landing.outcome.sha, landing.outcome.derived)
             landed_halves.append((h_all, h_message, landing.outcome, landing.outcome.sha, is_process))
             if landing.stale_warning is not None:
                 index_stale_warnings.append(landing.stale_warning)
@@ -2403,6 +2446,12 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         )
     warnings.extend(peer_claim_warnings)
     warnings.extend(reparse_advisories)
+    atlas_pages = [p for o in outcomes for p in o.derived]
+    if atlas_pages:
+        shown = ", ".join(atlas_pages[:5]) + (", ..." if len(atlas_pages) > 5 else "")
+        warnings.append(
+            f"also committed {len(atlas_pages)} atlas page(s) with corrected `files:` counts: {shown}."
+        )
     if grandfathered_state_blobs:
         warnings.append(
             "state_blob_gate grandfathered oversize state blob(s) no larger than HEAD, pending migration: "
@@ -2508,6 +2557,8 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         "dropped_ignored": dropped_ignored,
         "skipped_missing": skipped_missing,
     }
+    if atlas_pages:
+        result["atlas_pages"] = atlas_pages
     sync_refused = [p for o in outcomes for p in o.sync_refused]
     if sync_refused:
         result.update({"worktree_sync_refused": sync_refused, "sync_incomplete": True})

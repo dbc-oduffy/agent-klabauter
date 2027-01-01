@@ -4,8 +4,8 @@ consumer-corpus pre-flight.
 
 Purpose: report, PER REGISTERED FLEET REPO, how many ``state/handoffs/**`` +
 ``archive/handoffs/**`` records carry each ``kind`` frontmatter value — scanning
-CONSUMER trees (coordinator-content-repo, agent-klabauter, example-retrieval-repo, example-cockpit-repo,
-Example-retrieval-repo-ue-addon, example-game-workbench-repo, example-market-data-repo), never just
+CONSUMER trees (coordinator-content-repo, agent-klabauter, project-rag, example-cockpit-repo,
+project-rag-ue-addon, example-game-workbench-repo, example-market-data-repo), never just
 this repo's own corpus — AND fail loud the moment any counted LIVE value falls
 outside the live ``kind`` enum, or the fleet-repo set itself has silently
 fallen behind the registry. This closes the exact gap named in
@@ -13,7 +13,7 @@ fallen behind the registry. This closes the exact gap named in
 preflight.yaml``: DR-084 C7 retired old-vocabulary dual-read tolerance on the
 strength of a test that scanned ONLY agent-klabauter's own corpus, while agent-klabauter's ops
 execute INSIDE consumer repos against THEIR corpora — at retirement time
-Example-retrieval-repo was 100% un-migrated and example-cockpit-repo ~96% un-migrated, and
+project-rag was 100% un-migrated and example-cockpit-repo ~96% un-migrated, and
 nothing caught it before ceremony failures did. A producer-scoped oracle is the
 exact bug this module exists to stop repeating; landing it here IS the notice
 protocol the queue entry asked for.
@@ -22,7 +22,7 @@ protocol the queue entry asked for.
 corpus-preflight-blind-to-half-the-fleet.md): the first cut of this module
 COULD NOT have caught the thing it was built for. A 2026-07-29 enum narrow
 (``kind: spinoff-roadmap`` retired) stranded 59 live records — 34 of them in
-two repos (``example-retrieval-repo-ue-addon``, ``example-game-workbench-repo``) that were not
+two repos (``project-rag-ue-addon``, ``example-game-workbench-repo``) that were not
 even in ``FLEET_REPO_KEYS``, and the other 25 (``example-cockpit-repo``, which WAS
 in the set) went uncaught anyway because nothing compared counted ``kind``
 values against the live enum — ``exit_code`` was ``1`` only for an
@@ -44,7 +44,7 @@ under ``archive/handoffs/`` — or under a nested ``archive/``/``.archive/`` dir
 inside ``state/handoffs/`` — on a retired kind is CORRECT, not stranded; the
 first cut of this hardening would have gated a re-vendor on agent-klabauter's
 own 25 correctly-archived ``spinoff-roadmap`` records (0 live), and dozens more
-across example-retrieval-repo and example-market-data-repo. A gate that fires on correct data
+across project-rag and example-market-data-repo. A gate that fires on correct data
 gets acknowledged reflexively and ignored, which is no better than the
 pre-flight that never fired at all. This module now loads BOTH enums,
 classifies every scanned record live-or-archived (by directory shape, not by
@@ -185,7 +185,7 @@ class PreflightOracleError(Exception):
 
 
 FLEET_REPO_KEYS: Dict[str, str] = {
-    "DoE-claude": "content_root",
+    "coordinator-content-repo": "content_root",
     "agent-klabauter": "agent_klabauter",
     "project-rag": "project_rag",
     "cockpit": "example_cockpit_repo",

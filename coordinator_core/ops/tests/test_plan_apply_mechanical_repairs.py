@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.plan_apply_mechanical_repairs as mod
+from coordinator_core.testing import git_setup
 from coordinator_core.authz.classification import OP_CLASSIFICATION
 from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops._registry_map import OP_MODULE_MAP
@@ -266,7 +267,7 @@ def _git_repo(tmp_path: Path) -> Path:
     (tmp_path / _NEEDLE_PATH).write_text("a needle here\n", encoding="utf-8", newline="\n")
     (tmp_path / "docs" / "plans").mkdir(parents=True)
     for args in (("init", "-q"), ("add", _NEEDLE_PATH), ("commit", "-q", "-m", "base")):
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t", *args],
             check=True,
             capture_output=True,

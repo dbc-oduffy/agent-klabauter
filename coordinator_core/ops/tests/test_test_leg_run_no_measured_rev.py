@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
@@ -20,7 +21,7 @@ TARGET = "tests/test_mod.py"
 
 
 def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    out = git_setup.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                          capture_output=True, text=True, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return out.stdout.strip()
@@ -69,6 +70,7 @@ def test_a_run_with_no_record_gets_one_recorded_and_its_tests_run(repo, tmp_path
 
 @pytest.mark.spawns_process
 def test_a_refused_measure_falls_back_to_git_head_loudly_and_runs_the_tests(repo, tmp_path, monkeypatch, capsys):
+    _declare(repo, [TARGET])
     monkeypatch.setattr(measured_rev, "_handler", lambda params, root=None: {"error": "no manifest", "refused": "measured-rev"})
     head = _git(repo, "rev-parse", "HEAD")
     code, result = _leg(repo, tmp_path)

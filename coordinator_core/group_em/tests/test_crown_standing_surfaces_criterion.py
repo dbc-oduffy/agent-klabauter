@@ -10,7 +10,7 @@ _FALSIFIER = (
     Path(__file__).resolve().parents[3]
     / "docs"
     / "plans"
-    / "2026-09-01-the-crowns-standing-surfaces-report-themselves.falsifier.py"
+    / "2026-09/2026-09-01-the-crowns-standing-surfaces-report-themselves.falsifier.py"
 )
 
 

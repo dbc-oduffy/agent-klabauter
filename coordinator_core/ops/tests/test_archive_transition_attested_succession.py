@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 import coordinator_core.ops.handoff_archive_transition as _op  # noqa: F401 — fires @register_op
 from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
@@ -44,7 +45,7 @@ def _run(coro):
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, check=True,
         **no_console_creationflags(),
     )

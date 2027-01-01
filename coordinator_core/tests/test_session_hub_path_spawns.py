@@ -15,4 +15,4 @@ def test_module_is_a_leaf():
         "import sys; import coordinator_core.session_hub_path;"
         "sys.exit(1 if 'coordinator_core.session.core' in sys.modules else 0)"
     )
-    assert subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).parents[2])).returncode == 0
+    assert subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).parents[2]), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0

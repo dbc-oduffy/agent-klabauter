@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import warp_run_deliverable as wrd
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_holder_lookup as lookup
 from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run, halted_withheld_index
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
@@ -27,7 +28,7 @@ def _no_background_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

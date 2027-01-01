@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import derive_global_doctrine_live_copy as mod
+from coordinator_core.testing import git_setup
 
 RETIRED = ("context7.md", "fleet-friction-reporting.md")
 
@@ -35,7 +36,7 @@ def env(tmp_path: Path, monkeypatch):
     import subprocess
 
     def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+        git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     git("init", "-q")

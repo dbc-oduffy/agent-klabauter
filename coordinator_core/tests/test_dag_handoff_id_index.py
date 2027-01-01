@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dag
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 pytestmark = [
@@ -41,22 +42,22 @@ pytestmark = [
 def _init_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs()
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=root,
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"],
         cwd=root,
         check=True,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"],
         cwd=root,
         check=True,

@@ -1,6 +1,6 @@
-"""Does a example-retrieval-repo server serve this repo? One local file read, no network.
+"""Does a project-rag server serve this repo? One local file read, no network.
 
-The example-retrieval-repo hooks leave a per-box verdict file (`rag-nudge-server.json`, under
+The project-rag hooks leave a per-box verdict file (`rag-nudge-server.json`, under
 the directory named by the COORDINATOR_RAG_STATE_DIR environment variable or `<settings-home>/rag-state-dir`;
 only this module, never the door, also falls back to the legacy per-OS location) listing the source names
 the running server serves. A repo counts as served when its root directory's name
@@ -26,7 +26,7 @@ _parsed: Dict[Tuple[str, int], FrozenSet[str]] = {}
 
 def _state_dir() -> Optional[Path]:
     """The COORDINATOR_RAG_STATE_DIR environment variable, else the first line of `<settings-home>/rag-state-dir`
-    (written by scripts/setup.py). The door's `pc_verdict_path` resolves the same way."""
+    (written by `agent-klabauter install`). The door's `pc_verdict_path` resolves the same way."""
     env = os.environ.get("COORDINATOR_RAG_STATE_DIR", "")
     if env:
         return Path(env)
@@ -89,7 +89,7 @@ def _repo_root(start: str) -> Optional[Path]:
 
 
 def serves_repo(cwd: Optional[str] = None) -> bool:
-    """True iff the cached example-retrieval-repo verdict lists the git repo containing `cwd`
+    """True iff the cached project-rag verdict lists the git repo containing `cwd`
     (default: the process cwd) among its served sources."""
     sources = _served_sources()
     if not sources:

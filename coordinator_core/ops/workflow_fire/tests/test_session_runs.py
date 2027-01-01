@@ -1176,6 +1176,15 @@ def test_a_refused_refire_line_does_not_hide_the_launch_before_it(line_repo: Pat
     assert line_run(line_repo, SESSION) == SessionRun(LINE_RUN_ID, "staged")
 
 
+@pytest.mark.parametrize(("age", "live"), [(60, True), (session_runs._UNLAUNCHED_SECONDS + 60, False)],
+                         ids=["within-grace", "past-grace"])
+def test_a_first_launch_requested_and_never_started_leaves_the_line(line_repo: Path, age: float, live: bool) -> None:
+    assert run_pointers.put(line_repo, LINE_RUN_ID, "live", {"session_id": SESSION, "minted_at": time.time() - age})
+    (line_repo / "scratch" / "warp" / LINE_RUN_ID / "submission.json").unlink()
+    (record_dir(line_repo, LINE_RUN_ID) / "run-stage.json").unlink()
+    assert line_run(line_repo, SESSION) == (SessionRun(LINE_RUN_ID, "minted") if live else None)
+
+
 def test_line_read_constants_match_warp_live():
     assert session_runs._HALT_KEPT_SLACK_SECONDS == halted_run.HALT_TIME_KEPT_SLACK_SECS
     assert session_runs._UNLAUNCHED_SECONDS == warp_live.UNLAUNCHED_GRACE_SECONDS

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.frontmatter import body_blocks
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halted_hold_release, peer_hunk_gate, run_dir_stat_cache
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -221,7 +222,7 @@ def test_the_gate_holds_a_sibling_whose_row_touches_the_landing_path_and_not_one
 
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     own = "5e1f0000-0000-4000-8000-0000000000c1"

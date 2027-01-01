@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import klabauter_freshness as kf
+from coordinator_core.testing import git_setup
 from coordinator_core.install import klabauter_freshness_apply as apply
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
@@ -23,8 +24,9 @@ _ENV = {
 
 
 def _g(cwd, *args):
-    out = subprocess.run(
-        ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, env={**os.environ, **_ENV}
+    out = git_setup.run(
+        ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, env={**os.environ, **_ENV},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return out.stdout.strip()
 

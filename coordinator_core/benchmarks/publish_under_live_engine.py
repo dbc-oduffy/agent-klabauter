@@ -41,6 +41,8 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, reap_processes_under, rmtree_or_raise
+
 #: Mirrors `coordinator_core.warm.client.WARM_DISPATCH_INDETERMINATE` (pinned equal by test).
 MINUS_32004 = -32004
 HEALTH_OP = "session.whoami_live"
@@ -570,14 +572,24 @@ def run_round(work: Path, repo: Path) -> str:
 
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--work", help="fixture directory (default: scratch/publish-under-live-engine)")
+    ap.add_argument("--work", help="fixture directory, kept (default: a removed folder in the throwaway folder)")
     args = ap.parse_args(argv)
     repo = _repo_root()
-    work = Path(args.work) if args.work else repo / "scratch" / "publish-under-live-engine"
-    work.mkdir(parents=True, exist_ok=True)
-    print(run_round(work, repo))
+    if args.work:
+        work = Path(args.work)
+        work.mkdir(parents=True, exist_ok=True)
+        print(run_round(work, repo))
+        return 0
+    work = mkdtemp_for_clone(repo, prefix="pul-")
+    try:
+        print(run_round(work, repo))
+    finally:
+        rmtree_or_raise(work, label="publish-under-live-engine", reaped=reap_processes_under(work))
     return 0
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     raise SystemExit(main())

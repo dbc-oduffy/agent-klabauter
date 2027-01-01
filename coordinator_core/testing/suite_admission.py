@@ -43,6 +43,8 @@ _BACKOFF_MAX_S = 5.0
 # A sample that lets a booking through decide() whatever RAM is free.
 _NEUTRAL_RAM_AVAIL_MB = 1e15
 SCOPED_RUN_RAM_MB = 150
+# The least booked for a broad run nobody measured or declared; its real peak is recorded when it ends.
+UNKNOWN_RUN_RAM_MB = 6 * 1024
 _SCOPED_INFIX = "#scoped"
 _ADMISSION_INFIX = "#admission"
 # A scoped arrival may overtake older scoped waiters only while the oldest of them has waited less than this.
@@ -62,16 +64,12 @@ def _physical_cores() -> int:
 def scoped_slot_count() -> int:
     """How many named-file runs fit now: ``max(1, min(physical_cores // 2, available_MB // 150))``.
 
-    Read live from ``psutil`` on every call; any failure reads as 1 (today's exclusive behaviour).
+    Read live on every call; unreadable memory reads as 1 (one run at a time).
     """
-    try:
-        import psutil
-
-        cores = _physical_cores()
-        by_ram = int(psutil.virtual_memory().available / 2**20 // SCOPED_RUN_RAM_MB)
-        return max(1, min(cores // 2, by_ram))
-    except Exception:  # contract: fail closed to one slot, never crash
+    free = _live_free_ram_mb()
+    if free is None:
         return 1
+    return max(1, min(_physical_cores() // 2, int(free // SCOPED_RUN_RAM_MB)))
 
 
 def unmeasured_slot_count() -> int:
@@ -86,12 +84,11 @@ def unmeasured_slot_count() -> int:
 
 
 def _live_free_ram_mb() -> Optional[float]:
-    try:
-        import psutil
+    """Available RAM now; None when it cannot be read."""
+    from coordinator_core.telemetry import host_sampler
 
-        return psutil.virtual_memory().available / 2**20
-    except Exception:  # contract: unreadable RAM is None, never a crash
-        return None
+    free, _total = host_sampler.avail_mb()
+    return free
 
 
 def _unmeasured_resource(index: int) -> str:
@@ -403,13 +400,15 @@ def _is_measured(sample: dict, peak: Optional[dict], declared: Optional[dict]) -
     return (_has_axes(peak) or _has_axes(declared)) and sample.get("stale") is not True
 
 
-def _reserved_ram_mb(peak: Optional[dict], declared: Optional[dict]) -> float:
-    """The recorded ``ram_mb`` peak, else the declared one, else one suite's share."""
+def _reserved_ram_mb(job_type: str, peak: Optional[dict], declared: Optional[dict]) -> float:
+    """The recorded ``ram_mb`` peak, else the declared one, else the largest any broad run of the same
+    worktree reached, at least ``UNKNOWN_RUN_RAM_MB``."""
     for source in (peak, declared):
         value = source.get("ram_mb") if isinstance(source, dict) else None
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             return float(value)
-    return float(suite_mutex.SUITE_SHARE_GIB * 1024)
+    prefix = job_type.rpartition(":")[0] + ":"
+    return max(float(UNKNOWN_RUN_RAM_MB), job_peaks.largest_ram_mb(prefix) if prefix != ":" else 0.0)
 
 
 def _admit_unmeasured(
@@ -419,7 +418,7 @@ def _admit_unmeasured(
     """``capacity_admit`` reply for a broad run holding unmeasured slot ``slot``, judged on live free RAM.
 
     When the reservation does not fit, slot 0 alone proceeds if no other broad suite is booked,
-    booking half the free RAM. With free RAM unreadable, slot 0 proceeds only with no suite booked.
+    booking what it needs, at most half the free RAM. With free RAM unreadable, slot 0 proceeds only with no suite booked.
     """
     box_id = sample.get("box_id")
 
@@ -429,7 +428,7 @@ def _admit_unmeasured(
             declared={"ram_mb": ram_mb}, pid=pid, owner_sid=owner,
         )
 
-    need = _reserved_ram_mb(peak, declared)
+    need = _reserved_ram_mb(job_type, peak, declared)
     free = _live_free_ram_mb()
     if free is not None:
         reply = book(free, need)
@@ -438,7 +437,7 @@ def _admit_unmeasured(
             return reply
         if slot != 0 or _other_suite_booking(run, broad_only=True) is not None:
             return reply
-        return book(_NEUTRAL_RAM_AVAIL_MB, free / 2)
+        return book(_NEUTRAL_RAM_AVAIL_MB, min(need, free / 2))
     other = _other_suite_booking(run)
     if slot != 0 or other is not None:
         reason = "suite_booking_live" if other is not None else "free_ram_unreadable"
@@ -520,8 +519,9 @@ class _Queues:
             if self.wt_ticket is None and ticketed:
                 self.wt_ticket = suite_mutex.take_ticket(owner, pid=pid, path=self.wt_path, extra={"kind": kind})
         if ticketed and kind == "unmeasured":
+            # invariant: one place for both queues. Two runs in opposite order would wait for each other.
             self.um_ticket = suite_mutex.take_ticket(
-                owner, pid=pid, path=self.um_path, extra={"kind": kind, "worktree": worktree}
+                owner, pid=pid, path=self.um_path, extra={"kind": kind, "worktree": worktree}, place=self.wt_ticket
             )
         self.taken_at = time.time()
         if self.wt_ticket is not None:
@@ -848,9 +848,10 @@ def held(
     ``job_peaks`` measurement, else ``declared``); a refusal releases the locks before backing off.
     A broad run with no peak or no fresh sample is unmeasured: after its resource locks it takes the
     first free of ``unmeasured_slot_count()`` slot locks, probed without waiting, and reserves its
-    recorded else declared ``ram_mb``, else ``suite_mutex.SUITE_SHARE_GIB``, against live free RAM.
+    recorded else declared ``ram_mb``, else the worktree's largest recorded one (at least
+    ``UNKNOWN_RUN_RAM_MB``), against live free RAM.
     When that does not fit, the slot-0 holder alone proceeds if no other broad suite is booked,
-    booking half the free RAM. On exit the locks are released in reverse and the subject tree's peak
+    booking what it needs, at most half the free RAM. On exit the locks are released in reverse and the subject tree's peak
     resident memory is recorded under ``job_type``; the booking lapses once ``pid`` is gone. Never
     admitted unless both the booking and the locks are held.
 

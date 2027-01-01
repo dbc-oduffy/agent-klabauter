@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import updatedocs_gates as _gates_mod
 
 # Declared, not excused: `test_cli_subcommand_smoke` and
@@ -210,10 +211,10 @@ def test_repomap_gate_requested_repository(tmp_path, monkeypatch):
         }),
     ):
         root.mkdir()
-        subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=console_flags)
+        git_setup.run(["git", "init", "-q", str(root)], check=True, creationflags=console_flags)
         for name, content in files.items():
             (root / name).write_text(content, encoding="utf-8")
-        subprocess.run(
+        git_setup.run(
             ["git", "-C", str(root), "add", "--force", "--", *files],
             check=True,
             creationflags=console_flags,

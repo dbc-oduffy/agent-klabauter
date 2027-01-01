@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_hold_release as hr
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -30,7 +31,7 @@ HALTED = _mint(OLD)
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], check=True, **no_console_creationflags())
     return tmp_path
 
 
@@ -124,7 +125,7 @@ def test_token_listing_is_read_once_per_scope(root, monkeypatch: pytest.MonkeyPa
 
 
 def _git(root, *args: str) -> str:
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True,
         text=True, **no_console_creationflags(),
     )

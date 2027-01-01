@@ -26,6 +26,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import kept_work, land_run_halt
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.shipped_claims import (
     ShippedClaim,
     judge_shipped_claims,
@@ -51,7 +52,7 @@ def repo(tmp_path: Path) -> Path:
     root.mkdir()
 
     def git(*args) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags()
         )
 

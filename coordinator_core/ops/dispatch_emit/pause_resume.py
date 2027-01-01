@@ -50,7 +50,7 @@ def _co_tenant_gone(root: Path, pause: halt_pauses.Pause, marker: dict, now: flo
 
 RETEST_BACKOFF_SECONDS: int = 900
 
-#: Per-repo stamp of the first sweep that could restart test halts by themselves. An older halt stays held.
+#: Per-repo stamp of the first sweep that could restart test halts and dead runs by itself. An older halt stays held.
 RETEST_SINCE_FILE = f"{STATE_DIR}/retest-since.json"
 
 
@@ -75,20 +75,36 @@ def _epoch(stamp: object) -> Optional[float]:
     return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
 
 
-def retest_due(root: Path, marker: dict, now: float) -> bool:
-    """True when a test halt recorded at or after the repo's cut-off may restart: HEAD moved past the run's base, or
-    `RETEST_BACKOFF_SECONDS` passed since the halt. No test ran; the restarted run runs them, and the caller's
-    cooldown and same-halt cap bound the restarts. False with no stamp, or for a marker with no `halted_at`."""
-    halted = _epoch(marker.get(halted_run.HALTED_AT_FIELD))
-    if halted is None:
+def halted_since_cutoff(root: Path, marker: dict) -> bool:
+    """True for a halt recorded at or after the repo's cut-off. False with no stamp or no readable `halted_at`, so an
+    engine upgrade never restarts a repo's old halts in a wave."""
+    return _since_cutoff(root, marker.get(halted_run.HALTED_AT_FIELD))
+
+
+def died_since_cutoff(root: Path, marker: dict) -> bool:
+    """`halted_since_cutoff` for a run the engine found dead: judged on its last own sign of life, never on the time
+    somebody found it. False when the marker records none."""
+    return _since_cutoff(root, marker.get(halted_run.LAST_SIGNAL_FIELD))
+
+
+def _since_cutoff(root: Path, stamp: object) -> bool:
+    at = _epoch(stamp)
+    if at is None:
         return False
     try:
         since = json.loads((Path(root) / RETEST_SINCE_FILE).read_text(encoding="utf-8")).get("since")
     except (OSError, ValueError, AttributeError):
         return False
-    if isinstance(since, bool) or not isinstance(since, (int, float)) or halted < since:
+    return not isinstance(since, bool) and isinstance(since, (int, float)) and at >= since
+
+
+def retest_due(root: Path, marker: dict, now: float) -> bool:
+    """True when a test halt recorded at or after the repo's cut-off may restart: HEAD moved past the run's base, or
+    `RETEST_BACKOFF_SECONDS` passed since the halt. No test ran; the restarted run runs them, and the caller's
+    cooldown and same-halt cap bound the restarts. False with no stamp, or for a marker with no `halted_at`."""
+    if not halted_since_cutoff(root, marker):
         return False
-    if now - halted >= RETEST_BACKOFF_SECONDS:
+    if now - _epoch(marker[halted_run.HALTED_AT_FIELD]) >= RETEST_BACKOFF_SECONDS:
         return True
     base, head = marker.get(halted_run.HALT_RUN_BASE_FIELD), git_state.head_sha(Path(root))
     return isinstance(base, str) and bool(base) and bool(head) and head != base

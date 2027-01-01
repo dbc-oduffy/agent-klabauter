@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.codex_runner import sandbox_preflight
-from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh, shape_codex_child
+from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh, rekey_hook_trust, shape_codex_child
 from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 
 
@@ -225,7 +227,7 @@ def test_refreshed_config_is_rekeyed_again(tmp_path: Path, monkeypatch: pytest.M
     assert f"[hooks.state.'{home / 'hooks.json'}:stop:0:0']" in (home / "config.toml").read_text()
 
 
-_EXAMPLE_RETRIEVAL_REPO = '[mcp_servers.example_retrieval_repo]\nurl = "http://127.0.0.1:8767/mcp"\n\n[mcp_servers.example_retrieval_repo.env]\nA = "1"\n'
+_PROJECT_RAG = '[mcp_servers.project_rag]\nurl = "http://127.0.0.1:8767/mcp"\n\n[mcp_servers.project_rag.env]\nA = "1"\n'
 
 
 def test_newer_isolated_config_gains_real_mcp_servers_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,13 +235,13 @@ def test_newer_isolated_config_gains_real_mcp_servers_table(tmp_path: Path, monk
     real, hooks, _ = _real_home(tmp_path)
     home, _ = _isolated(tmp_path, real)
     cfg = real / "config.toml"
-    cfg.write_text(cfg.read_text() + "\n" + _EXAMPLE_RETRIEVAL_REPO)
+    cfg.write_text(cfg.read_text() + "\n" + _PROJECT_RAG)
     old = (home / "config.toml").stat().st_mtime - 10
     os.utime(cfg, (old, old))
     _isolated(tmp_path, real)
     text = (home / "config.toml").read_text()
-    assert _EXAMPLE_RETRIEVAL_REPO in text
-    assert text.count("[mcp_servers.example_retrieval_repo]") == 1
+    assert _PROJECT_RAG in text
+    assert text.count("[mcp_servers.project_rag]") == 1
     assert f"[hooks.state.'{home / 'hooks.json'}:pre_tool_use:0:0']" in text
     assert str(hooks) not in text
     before = text
@@ -251,7 +253,7 @@ def test_isolated_mcp_server_changed_or_removed_follows_real_profile(tmp_path: P
     monkeypatch.setattr(sandbox_preflight, "_is_windows", lambda: False)
     real, _, _ = _real_home(tmp_path)
     cfg = real / "config.toml"
-    cfg.write_text(_EXAMPLE_RETRIEVAL_REPO + "\n" + cfg.read_text())
+    cfg.write_text(_PROJECT_RAG + "\n" + cfg.read_text())
     home, _ = _isolated(tmp_path, real)
     assert "8767" in (home / "config.toml").read_text()
     cfg.write_text(cfg.read_text().replace("8767", "9999"))
@@ -259,7 +261,7 @@ def test_isolated_mcp_server_changed_or_removed_follows_real_profile(tmp_path: P
     os.utime(cfg, (older, older))
     _isolated(tmp_path, real)
     assert "9999" in (home / "config.toml").read_text()
-    cfg.write_text(cfg.read_text().replace(_EXAMPLE_RETRIEVAL_REPO.replace("8767", "9999"), ""))
+    cfg.write_text(cfg.read_text().replace(_PROJECT_RAG.replace("8767", "9999"), ""))
     os.utime(cfg, (older, older))
     _isolated(tmp_path, real)
     text = (home / "config.toml").read_text()
@@ -611,3 +613,14 @@ def test_project_record_for_another_repo_is_not_selected_and_does_not_age_the_us
     assert not any("older-than-installed" in t for t in trail)
     assert not any(os.path.normcase(str(roots["newer"])) in os.path.normcase(t) and t.endswith("selected") for t in trail)
     assert cse.judge_plugin_root(str(roots["user"]), repo_root=roots["repo"])[0] is True
+
+
+@pytest.mark.parametrize("old, new", [
+    ("/home/me/.codex/hooks.json", "/run/codex-home/hooks.json"),
+    ('/home/a "b"\\c/hooks.json', "/run/é\\d/hooks.json"),
+])
+def test_hook_trust_follows_the_copy_when_codex_wrote_double_quoted_keys(old, new):
+    """Codex's own spelling on macOS and Linux; an unmoved key leaves the copied hook guard untrusted."""
+    text = "".join(f'[hooks.state.{json.dumps(p + ":pre_tool_use:0:0")}]\ntrusted_hash = "sha256:aa"\n' for p in (old, "/other/hooks.json"))
+    keys = set(tomllib.loads(rekey_hook_trust(text, Path(old), Path(new)))["hooks"]["state"])
+    assert keys == {f"{Path(new)}:pre_tool_use:0:0", "/other/hooks.json:pre_tool_use:0:0"}

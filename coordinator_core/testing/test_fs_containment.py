@@ -1,9 +1,11 @@
+import subprocess
 import os
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.testing import fs_containment as fc
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -188,6 +190,7 @@ def test_explicit_basetemp_inside_a_git_tree_is_a_usage_error(tmp_path, monkeypa
 
 
 def test_both_in_repo_refusals_name_the_placed_pytest_root(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     placed = tmp_path / "placed-root" / "pytest"
     monkeypatch.setattr(fc, "_pytest_root", lambda rootpath: placed)
     (tmp_path / "work" / ".git").mkdir(parents=True)
@@ -343,9 +346,14 @@ def test_placed_passing_session_removes_its_basetemp(tmp_path, monkeypatch):
 def test_pass_tombstones_a_basetemp_rmtree_could_not_remove(tmp_path, monkeypatch):
     cfg, base = _minted(monkeypatch, tmp_path)
     monkeypatch.setattr(fc, "_rmtree", lambda path: None)
+    parked = base.parent / ".reap" / base.name
+    seen = []
+    real = fc.empty_parked
+    monkeypatch.setattr(fc, "empty_parked", lambda: (seen.append(parked.is_dir()), real()))
     fc.pytest_sessionfinish(_Sess(cfg), 0)
     assert not base.exists()
-    assert (base.parent / ".reap" / base.name).is_dir()
+    assert seen == [True]
+    assert not parked.exists()
 
 
 def _plugin_pytest(tmp_path, body):
@@ -370,6 +378,7 @@ def _plugin_pytest(tmp_path, body):
         env=env,
         capture_output=True,
         text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return proc, work
 
@@ -399,6 +408,35 @@ def test_failing_subprocess_keeps_at_most_two(tmp_path):
     parent = Path((work / "where.txt").read_text()).parent.parent
     kept = [p for p in parent.iterdir() if p.is_dir() and (p / fc._KEPT_MARKER).is_file()]
     assert 1 <= len(kept) <= fc._KEEP_FAILING
+
+
+def _killed_run(temp, pid="999999999-abcdef"):
+    dead = temp / "coordinator" / "myrepo" / "pytest" / pid
+    (dead / "popen-gw0" / "t0").mkdir(parents=True)
+    (dead / "popen-gw0" / "t0" / "f").write_text("x")
+    return dead
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_two_runs_after_killed_ones_leave_no_parked_dir(tmp_path, monkeypatch, status):
+    pytest_root = tmp_path / "Temp" / "coordinator" / "myrepo" / "pytest"
+    monkeypatch.setattr(fc, "_pytest_root", lambda rootpath: pytest_root)
+    (pytest_root / ".reap" / "888888888-abcdef" / "deep").mkdir(parents=True)  # what a run without a drain left
+    for _ in range(2):
+        dead = _killed_run(tmp_path / "Temp")
+        cfg, base = _minted(monkeypatch, tmp_path)
+        assert not dead.exists() and list((pytest_root / ".reap").iterdir())
+        fc.pytest_sessionfinish(_Sess(cfg), status)
+        assert list((pytest_root / ".reap").iterdir()) == []
+        assert base.exists() == bool(status), "a failing run keeps its own folder"
+
+
+def test_a_run_that_parked_nothing_drains_nothing(tmp_path, monkeypatch):
+    parked = tmp_path / "Temp" / "coordinator" / "myrepo" / "pytest" / ".reap" / "888888888-abcdef"
+    parked.mkdir(parents=True)
+    cfg, _ = _configure(monkeypatch, tmp_path, basetemp=str(tmp_path / "explicit"))
+    fc.pytest_sessionfinish(_Sess(cfg), 0)
+    assert parked.is_dir()
 
 
 def test_explicit_basetemp_is_never_deleted(tmp_path, monkeypatch):
@@ -736,7 +774,7 @@ _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsig
 def _git(repo, *args):
     import subprocess
 
-    subprocess.run([*_GIT, *args], cwd=repo, check=True, capture_output=True)
+    git_setup.run([*_GIT, *args], cwd=repo, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _tracked_repo(path):
@@ -845,7 +883,8 @@ def test_uses_tmp(tmp_path):
     return pytester.runpytest_subprocess("-p", "no:cacheprovider", "--basetemp", str(basetemp))
 
 
-def test_conftest_install_refuses_in_repo_basetemp_without_the_plugin(pytester, tmp_path):
+def test_conftest_install_refuses_in_repo_basetemp_without_the_plugin(pytester, tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     (tmp_path / "work" / ".git").mkdir(parents=True)
     victim = tmp_path / "work" / "state"
     victim.mkdir()

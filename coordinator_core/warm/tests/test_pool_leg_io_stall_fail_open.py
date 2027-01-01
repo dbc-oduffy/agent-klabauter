@@ -24,6 +24,7 @@ from coordinator_core.benchmarks import pool_leg_io_stall_canary as canary
 from coordinator_core.warm import breadcrumb, client, hang_restart, server
 from coordinator_core.warm.engine_root import current_engine_clone
 from coordinator_core.warm.tests.io_stall_reader import CHUNK_BYTES, io_stall_reader
+from coordinator_core.warm.tests.test_client_machine_local_stall import _short_runtime_base
 
 _DOOR_DIR = Path(server.__file__).resolve().parent / "door"
 _LOAD_SECS = 25.0
@@ -77,11 +78,11 @@ def test_the_reader_holds_its_rate_cap_and_removes_its_file(tmp_path: Path) -> N
 @pytest.mark.cadence
 @pytest.mark.warm_tier
 @pytest.mark.deliberate_wall_clock(reason="the hook lane budget deadline under an IO load is the behaviour under test")
-def test_hook_lane_guards_never_fail_open_with_an_indeterminate_error_under_a_capped_io_load(tmp_path: Path) -> None:
+def test_hook_lane_guards_never_fail_open_with_an_indeterminate_error_under_a_capped_io_load(request: pytest.FixtureRequest) -> None:
     allowed = provably_undispatched_codes()
     result = canary.run(
         canary.WORKTREE,
-        tmp_path / "canary",
+        Path(_short_runtime_base(request)) / "canary",
         _LOAD_SECS,
         _THREADS,
         io_reader=True,
@@ -120,14 +121,14 @@ class _DelayedPipe:
 
 
 @pytest.mark.deliberate_wall_clock(reason="a reply held past the client read deadline is the behaviour under test")
-def test_one_server_delay_costs_each_hook_only_its_own_call(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_one_server_delay_costs_each_hook_only_its_own_call(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     """A delayed (not dead) engine fails open only the calls it delayed: it is never ended, and the next call is answered.
 
     Amplifier: `client._note_unanswered` counts every delayed concurrent hook toward
     `UNANSWERED_RESTART_K`, and `_request_restart` then `hang_restart.exit_server`s an engine that is
     still answering, so every following call finds no pipe and fails open in milliseconds.
     """
-    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path))
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", _short_runtime_base(request))
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
     monkeypatch.setattr(client, "engine_token", lambda: _TOKEN)
     monkeypatch.setattr(client.election, "pipe_name", lambda token: "fake-pipe")

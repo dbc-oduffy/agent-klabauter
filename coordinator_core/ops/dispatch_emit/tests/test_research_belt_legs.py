@@ -150,8 +150,8 @@ def test_the_prompt_names_output_path_dir_sizing_root_and_ask(tmp_path: Path) ->
     out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
     prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
     run_dir = f"{REPO}/state/warp/r1"
-    assert f"output_path: {run_dir}/pre-planning/example-retrieval-repo-ue-addon/corpus-basis.md" in prompt
-    assert f"output_dir: {run_dir}/pre-planning/example-retrieval-repo-ue-addon\n" in prompt
+    assert f"output_path: {run_dir}/pre-planning/project-rag-ue-addon/corpus-basis.md" in prompt
+    assert f"output_dir: {run_dir}/pre-planning/project-rag-ue-addon\n" in prompt
     assert "state/sizings/s.yaml" in prompt and f"repo_root: {REPO}" in prompt and ASK in prompt
 
 
@@ -381,7 +381,7 @@ def test_the_provider_prompt_asks_for_sha_pinned_cites_and_a_bearing_mark(tmp_pa
 
 @needs_node
 @pytest.mark.parametrize("ask", ["", "   ", ASK])
-def test_a_declared_ue_repo_pre_planning_prompt_orders_a_example_retrieval_repo_spray_that_records_queries_and_envelopes(
+def test_a_declared_ue_repo_pre_planning_prompt_orders_a_project_rag_spray_that_records_queries_and_envelopes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ask: str
 ) -> None:
     monkeypatch.setattr("coordinator_core.ue_project_detection.declared_ue", lambda _root: True)
@@ -562,9 +562,9 @@ def test_a_long_ask_is_cut_in_both_leg_prompts() -> None:
 def test_a_ue_repo_pre_planning_prompt_carries_the_routing_clause_and_names_the_band_proof(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("coordinator_core.ue_project_detection.declared_ue", lambda _root: True)
     monkeypatch.setattr("coordinator_core.ue_project_detection.is_ue_repo", lambda _root: True)
-    monkeypatch.setattr(legs, "_route_for", lambda _root: {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"})
+    monkeypatch.setattr(legs, "_route_for", lambda _root: {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"})
     prompt = legs._pre_prompt_js("REPO", "task", "RUNDIR")
-    assert "example-retrieval-repo-ue-addon:ue-research-belt" in prompt and "source=unreal" in prompt
+    assert "project-rag-ue-addon:ue-research-belt" in prompt and "source=unreal" in prompt
     assert "ue_bands_searched" in prompt and "research-found-material.json owes" in prompt
 
 
@@ -580,7 +580,7 @@ def test_a_repo_with_a_root_uproject_and_no_declaration_is_asked_for_the_band_pr
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     (tmp_path / "Game.uproject").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(legs, "_route_for", lambda _root: {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"})
+    monkeypatch.setattr(legs, "_route_for", lambda _root: {"agent_type": "project-rag-ue-addon:ue-research-belt", "source": "unreal"})
     prompt = legs._pre_prompt_js(str(tmp_path), "task", "RUNDIR")
     assert "ue_bands_searched" in prompt
 

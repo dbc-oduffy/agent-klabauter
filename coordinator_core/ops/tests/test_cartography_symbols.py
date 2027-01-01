@@ -271,7 +271,7 @@ def test_dependency_absent_degrades_gracefully_ts_only(target_root, monkeypatch)
 
     assert "coverage_note" in result
     assert "symbol_extract" in result["coverage_note"]
-    assert "example-retrieval-repo-symbol-extract" in result["coverage_note"]
+    assert "project-rag-symbol-extract" in result["coverage_note"]
 
 
 def test_dependency_absent_mixed_python_still_extracts_python(target_root, monkeypatch):
@@ -511,7 +511,7 @@ def test_python_and_extraction_eligible_extension_degrades_gracefully_with_real_
     assert "classes" not in ts_entry
     assert "functions" not in ts_entry
     assert "coverage_note" in result
-    assert "example-retrieval-repo-symbol-extract" in result["coverage_note"]
+    assert "project-rag-symbol-extract" in result["coverage_note"]
 
 
 def test_missing_grammar_still_raises_with_dependency_present(target_root, monkeypatch):
@@ -795,7 +795,7 @@ def test_ac8_emit_without_run_id_fails_loud_at_the_handler_boundary(target_root)
     do NOT let the handler go back to raising a plain `ValueError` for
     this case. A generic envelope on a param this op newly requires is
     exactly the defect `CallerFacingValidationError` was introduced to
-    close (cross-repo/inbox/2026-08-15-example-retrieval-repo-em-wsc-review-trail-skips-silently.md)."""
+    close (cross-repo/inbox/2026-08-15-project-rag-em-wsc-review-trail-skips-silently.md)."""
     with pytest.raises(ValueError, match="run_id"):
         _cartography_symbols(
             {"target_root": str(target_root), "files": ["main.py"], "emit": True}

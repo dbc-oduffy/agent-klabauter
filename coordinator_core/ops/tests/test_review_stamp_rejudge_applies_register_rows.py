@@ -33,7 +33,10 @@ def _repo(tmp_path: Path, criterion: str) -> Path:
         "schema": "sizing-object", "intent": "Test intent.", "estimate": {"tshirt": "M", "provisional": True},
         "route": "spec-dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "routed",
         "premise": {"provenance": "read", "evidence": "fixture"},
-        "requirement_register": {"rows": [_row("R1", "partial", [PLAN_REL]), _row("R2", "open", [])]},
+        "requirement_register": {
+            "sources": [{"doc": "brief.md", "ref": "r@abc"}],
+            "rows": [_row("R1", "partial", [PLAN_REL]), _row("R2", "open", [])],
+        },
     }
     (repo / SIZING_REL).parent.mkdir(parents=True)
     (repo / SIZING_REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
@@ -189,4 +192,4 @@ def test_doe_183aca_replay_landing_run_reconcile_leaves_r1_r2_met_and_ship_succe
     for rid in ("R1", "R2"):
         assert rows[rid]["status"] == "met" and rows[rid]["wired"] is True
         assert f"{c3._PLAN}@{out['sha']}" in rows[rid]["met_by"]
-    assert out.get("sizing_shipped") == c3._SIZING, out
+    assert out.get("sizing_shipped") == {"sizing": c3._SIZING, "sha": out["sha"]}, out

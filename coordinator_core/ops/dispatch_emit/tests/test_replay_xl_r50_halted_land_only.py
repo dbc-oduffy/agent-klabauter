@@ -10,6 +10,7 @@ import time
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -29,7 +30,7 @@ def _hosts_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout
 

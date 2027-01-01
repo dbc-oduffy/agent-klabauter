@@ -15,7 +15,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 from .test_ask_compose import _JUDGE_KW, _compose
 
-pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence, pytest.mark.usefixtures("readable_compose")]
 
 _SIZING = "state/sizings/x.yaml"
 _OWN = "pkg/mod.py"
@@ -194,6 +194,6 @@ def test_a_scope_with_no_needed_path_is_a_direction_call_and_runs_no_admit_leg()
 def test_the_composed_script_carries_the_scope_admit_leg_on_the_plan_agent():
     script = _compose(**_JUDGE_KW)
 
-    assert f"label:'{_ADMIT}'" in script
-    assert "body:admitBody" in script
+    assert f"label: '{_ADMIT}'" in script
+    assert "body: admitBody" in script
     assert "admit_run_id" in script

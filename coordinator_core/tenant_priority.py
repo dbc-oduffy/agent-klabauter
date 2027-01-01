@@ -1,4 +1,4 @@
-"""Prime-tenant background priority: lower batch legs on a box that serves example-retrieval-repo first.
+"""Prime-tenant background priority: lower batch legs on a box that serves project-rag first.
 
 Prime tenancy is the machine-local key `project_rag_prime_tenant` (truthy string); absent or
 unreadable means not prime. Off-prime boxes, win32 and serve-lineage argv are never touched; the engine itself is never lowered.
@@ -40,7 +40,7 @@ _DARWIN_SETPRIORITY = _resolve_darwin_setpriority()
 
 
 def is_prime_tenant() -> bool:
-    """True when this box's machine-local config marks example-retrieval-repo as the prime tenant; memoised per process, any failure is False."""
+    """True when this box's machine-local config marks project-rag as the prime tenant; memoised per process, any failure is False."""
     global _PRIME
     if _PRIME is _UNSET:
         try:
@@ -77,18 +77,27 @@ def _lower_child() -> None:
         pass
 
 
-def popen_kwargs(argv=None) -> dict:
+def popen_kwargs(argv=None, *, then=None) -> dict:
     """Popen kwargs that lower a batch leg to nice 15 on a prime box, whatever the parent's nice; {} off-prime, on win32, or for a serve-lineage argv.
 
     A spawner whose own sys.argv names a serve marker (the serve's descendants) is never lowered.
-    A caller with its own preexec_fn chains it: call the returned one first, then its own.
+    A caller with its own child setup passes it as `then`: it runs after the lowering, and alone where no lowering applies.
     """
     try:
-        if sys.platform == "win32" or _names_serve(argv) or _names_serve(sys.argv) or not is_prime_tenant():
-            return {}
-        return {"preexec_fn": _lower_child}
+        lower = None
+        if not (sys.platform == "win32" or _names_serve(argv) or _names_serve(sys.argv) or not is_prime_tenant()):
+            lower = _lower_child
     except Exception:
-        return {}
+        lower = None
+    if lower is None or then is None:
+        fn = lower or then
+        return {} if fn is None else {"preexec_fn": fn}
+
+    def both() -> None:
+        lower()
+        then()
+
+    return {"preexec_fn": both}
 
 
 def lowering_failure() -> "dict | None":
@@ -114,7 +123,7 @@ def lowering_failure() -> "dict | None":
 
 
 def is_serve_lineage(cmdline) -> bool:
-    """True when a process cmdline (string or argv sequence) names a example-retrieval-repo serve marker; the bounce selector excludes these and their descendants."""
+    """True when a process cmdline (string or argv sequence) names a project-rag serve marker; the bounce selector excludes these and their descendants."""
     if isinstance(cmdline, str):
         return _text_names_serve(cmdline)
     return _names_serve(cmdline)

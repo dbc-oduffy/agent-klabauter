@@ -157,8 +157,9 @@ def write_deferral(root: RepoRoot, run_id: str, params: dict) -> Path:
 
 #: `<engine_record_dir>/halt-deferrals/<root key>/<run_id>`: one empty pointer per deferral record of a checkout, written
 #: before the record and removed after it. Legal reader states: pointer and record, or a pointer alone (skipped); never a
-#: record alone. `.adopted` marks a checkout whose pre-pointer records were found by one scan of its record root.
-HALT_DEFERRALS_DIR = "halt-deferrals"
+#: record alone. `.adopted` marks a checkout whose pre-pointer records were found by one scan of its record root; a
+#: checkout without a single run gets no folder, since a question about a repository leaves nothing behind.
+_DEFERRALS_DIR_NAME = "halt-deferrals"
 ADOPTED_NAME = ".adopted"
 
 
@@ -174,12 +175,12 @@ def _pointer_dir(root: RepoRoot) -> Optional[Path]:
         return None
     if home is None:
         return None
-    return home / HALT_DEFERRALS_DIR / hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return home / _DEFERRALS_DIR_NAME / hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
 
 
 def _adopt(root: RepoRoot, pointers: Path) -> bool:
-    """One scan of the checkout's record root: a pointer for every record found, then `.adopted`. False, with `.adopted`
-    unwritten, when the scan or a pointer write failed."""
+    """One scan of the checkout's record root: a pointer for every record found, then `.adopted`; nothing when it holds no
+    run. False, with `.adopted` unwritten, when the scan or a pointer write failed."""
     base = Path(root) / RECORD_DIR_ROOT
     try:
         names = os.listdir(base)
@@ -187,6 +188,8 @@ def _adopt(root: RepoRoot, pointers: Path) -> bool:
         names = []
     except OSError:
         return False
+    if not names:
+        return True
     try:
         pointers.mkdir(parents=True, exist_ok=True)
         for name in names:
@@ -215,6 +218,8 @@ def _pointer_names(root: RepoRoot) -> Optional[list]:
             return None
         try:
             listed = os.listdir(pointers)
+        except FileNotFoundError:
+            listed = []
         except OSError:
             return None
     return sorted(n for n in listed if n != ADOPTED_NAME)

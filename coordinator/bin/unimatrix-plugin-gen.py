@@ -29,6 +29,29 @@ SKIP_NAMES = frozenset({"__pycache__", ".DS_Store", ".git"})
 DOCTRINE_NAMES = ("AGENTS.md", "CLAUDE.md")
 RULES_SOURCE = "global-doctrine/rules/rules.md"
 NO_MAP = "host has no mapping table entry"
+CORE_SKILLS_LIST = "codex-core-skills.txt"
+
+
+def resident_core_names(skills_root) -> set[str]:
+    """Read the installed core manifest for Muse and Agy; resolve command aliases."""
+    path = Path(skills_root) / CORE_SKILLS_LIST
+    remedy = "repair the selected --plugin-root, then rerun unimatrix-install.py --enroll-runtime"
+    try:
+        names = [line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"core skills list unreadable: {path}; {remedy}") from exc
+    names = [name for name in names if name]
+    if not names or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) for name in names):
+        raise ValueError(f"core skills list empty or malformed: {path}; {remedy}")
+    return {"merging-to-main" if name == "merge-to-main" else name for name in names}
+
+
+def validate_core_sources(skills_root, wanted, available) -> None:
+    """Refuse a missing or unprojectable core source before replacing the resident inventory."""
+    missing = wanted - set(available)
+    if missing:
+        raise ValueError(f"core skills unresolved in {skills_root}: {', '.join(sorted(missing))}; "
+                         "repair the selected --plugin-root, then rerun unimatrix-install.py --enroll-runtime")
 
 
 def load_table():
@@ -109,6 +132,8 @@ class _Plan:
         self.unmapped = set()
         self.command_skill_outs = set()
         self.suffixes = tuple(token_suffixes)
+        self.core_names = None
+        self.core_sources = set()
 
     def miss(self, kind, source, reason) -> None:
         self.unmapped.add((kind, source, reason))
@@ -264,10 +289,14 @@ def _command_skills(plan, plugin_root) -> None:
             plan.miss("command", src, "host has no command surface")
             continue
         name = "-".join(Path(rel[:-3]).parts)
+        if plan.core_names is not None and name not in plan.core_names:
+            continue
         out = f"skills/{name}/SKILL.md"
         head, body = _split_frontmatter(plan.rewrite(_lf(p.read_text(encoding="utf-8"))))
         head = list(head or [])
         if (_field(head, "disable-model-invocation")[1] or "").lower() == "true":
+            continue
+        if plan.core_names is not None and (_field(head, "user-invocable")[1] or "").lower() == "false":
             continue
         i, _ = _field(head, "name")
         if i is None:
@@ -281,6 +310,8 @@ def _command_skills(plan, plugin_root) -> None:
             _put_split_skill(plan, name, text, src)
         else:
             _put_skill_md(plan, out, text, src)
+        if out in plan.files:
+            plan.core_sources.add(name)
 
 
 def _split_text(text, budget) -> list:
@@ -357,10 +388,14 @@ def _skills(plan, plugin_root) -> None:
         if not child.is_dir() or not (child / "SKILL.md").is_file():
             plan.miss("skill", src, "not a directory holding SKILL.md")
             continue
+        if plan.core_names is not None and child.name not in plan.core_names:
+            continue
         text = plan.rewrite(_lf((child / "SKILL.md").read_text(encoding="utf-8")))
         head, body = _split_frontmatter(text)
         head = list(head or [])
         if (_field(head, "disable-model-invocation")[1] or "").lower() == "true":
+            continue
+        if plan.core_names is not None and (_field(head, "user-invocable")[1] or "").lower() == "false":
             continue
         i, name = _field(head, "name")
         name = name or child.name
@@ -371,6 +406,8 @@ def _skills(plan, plugin_root) -> None:
             plan.miss("skill", f"{src}/SKILL.md", f"output path {out_dir}/SKILL.md already produced by another source")
         else:
             _put_skill_md(plan, f"{out_dir}/SKILL.md", _join_frontmatter(head, body), f"{src}/SKILL.md")
+        if f"{out_dir}/SKILL.md" in plan.files:
+            plan.core_sources.add(child.name)
         for rel, p in _walk(child):
             if rel != "SKILL.md":
                 plan.put_file(f"{out_dir}/{rel}", p, "skill-file", f"{src}/{rel}")
@@ -1195,6 +1232,12 @@ def _toml_str(s):
     return f'"{out}"'
 
 
+def _hooks_source(plugin_root):
+    """The rows to translate: hooks.direct.json, whose launches a host can carry over, else hooks.json."""
+    direct = plugin_root / "hooks" / "hooks.direct.json"
+    return direct if direct.is_file() else plugin_root / "hooks" / "hooks.json"
+
+
 def _hooks_vibe(plan, plugin_root) -> None:
     """Vibe branch: Claude hooks.json -> ai.mistral.vibe/hooks.toml [[hooks]] entries plus the strict shim.
 
@@ -1203,7 +1246,7 @@ def _hooks_vibe(plan, plugin_root) -> None:
     a foreign handler's reply, so keeping one would be a guard bypass. strict rides on the
     escalation-capable types when the map row requires it; Vibe forbids it on the rest.
     """
-    src = plugin_root / "hooks" / "hooks.json"
+    src = _hooks_source(plugin_root)
     if not src.is_file():
         return
     try:
@@ -1339,7 +1382,7 @@ def _adapter_only(groups, adapted, plan) -> list:
 def _hooks(plan, plugin_root) -> None:
     if plan.cfg.get("hooks_format") == "toml":
         return _hooks_vibe(plan, plugin_root)
-    src = plugin_root / "hooks" / "hooks.json"
+    src = _hooks_source(plugin_root)
     if not src.is_file():
         return
     try:
@@ -1550,6 +1593,23 @@ def _unhandled_top_level(plan, plugin_root) -> None:
             plan.miss("surface", child.name, "no mapping for this plugin surface")
 
 
+def _resident_catalog(plan, plugin_root) -> None:
+    if plan.host == "agy":
+        plan.core_names = resident_core_names(plugin_root / "skills")
+    _command_skills(plan, plugin_root)
+    _skills(plan, plugin_root)
+    if plan.core_names is not None:
+        validate_core_sources(plugin_root / "skills", plan.core_names, plan.core_sources)
+
+
+def validate_agy_core(plugin_root) -> None:
+    """Check the Agy source selection using its actual translation without publishing any files."""
+    cfg = load_table()["agy"]
+    plan = _Plan(cfg, cfg.get("token_suffixes", ()))
+    plan.host = "agy"
+    _resident_catalog(plan, Path(plugin_root))
+
+
 def _prepare_out(out_dir, plugin_root):
     out, src = out_dir.resolve(), plugin_root.resolve()
     if out == src or src.is_relative_to(out) or out.is_relative_to(src):
@@ -1593,8 +1653,7 @@ def generate(plugin_root, out_dir, host: str = "agy") -> dict:
     else:
         _manifest(plan, plugin_root)
         _agents(plan, plugin_root)
-        _command_skills(plan, plugin_root)
-        _skills(plan, plugin_root)
+        _resident_catalog(plan, plugin_root)
         _hooks(plan, plugin_root)
         _rules(plan, plugin_root)
         _copied_dirs(plan, plugin_root)

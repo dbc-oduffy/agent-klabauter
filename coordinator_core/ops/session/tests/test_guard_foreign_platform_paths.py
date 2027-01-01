@@ -44,7 +44,7 @@ def _posix_settings():
             ]
         },
         "extraKnownMarketplaces": {
-            "project-rag": {"source": {"source": "directory", "path": "/Users/alice/X/example-retrieval-repo"}}
+            "project-rag": {"source": {"source": "directory", "path": "/Users/alice/X/project-rag"}}
         },
     }
 
@@ -637,3 +637,33 @@ def test_old_posix_status_line_is_still_flagged_on_a_windows_host():
     data = {"statusLine": {"type": "command", "command": _OLD_STATUS_LINE}}
     shapes = {f.shape for f in detect_foreign_platform_paths(data, host_is_windows=True)}
     assert "posix-env-var-syntax-on-windows-host" in shapes
+
+
+def test_banner_details_hook_commands_and_counts_the_rest():
+    data = _windows_corrupted_settings()
+    data["statusLine"] = {"type": "command", "command": "python Q:/a/statusline.py"}
+    data["permissions"] = {"additionalDirectories": ["Q:/data", "Q:/c"]}
+    findings = detect_foreign_platform_paths(data, host_is_windows=False)
+    assert len(findings) == 5
+
+    banner = format_banner(findings, "settings.json")
+
+    assert [line for line in banner.splitlines() if "KEY:" in line] == [
+        "\u2551  KEY:      /hooks/PreToolUse/0/hooks/0/command"
+    ]
+    assert "Q:/" not in banner and "plugins" not in banner
+    assert [line for line in banner.splitlines() if "ALSO:" in line] == [
+        "\u2551  ALSO: 4 finding(s) outside hooks[*].command (under: extraKnownMarketplaces, permissions, statusLine)"
+    ]
+
+
+def test_banner_with_no_hook_command_finding_is_only_the_count():
+    findings = detect_foreign_platform_paths({"env": {"X": "Q:/a"}}, host_is_windows=False)
+    banner = format_banner(findings, "settings.json")
+    assert "ALSO: 1 finding(s) outside hooks[*].command (under: env)" in banner
+    assert "KEY:" not in banner and "REMEDIATE" not in banner
+
+
+def test_banner_without_other_findings_has_no_count_line():
+    findings = detect_foreign_platform_paths(_hooks_with_command("python3 Q:/a/x.py"), host_is_windows=False)
+    assert "ALSO:" not in format_banner(findings, "settings.json")

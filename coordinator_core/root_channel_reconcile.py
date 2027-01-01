@@ -119,6 +119,8 @@ _ROOTS: Tuple[_RootSpec, ...] = (
         purpose="the published engine build every warm dispatch resolves to (DR-326)",
         channels=(
             _ChannelSpec("registry", "repos.agent_klabauter"),
+            # publishing writes here; dispatch resolves the key above
+            _ChannelSpec("registry", "publish.mirrors.agent_klabauter.path"),
             _ChannelSpec("pointer", ".agent-klabauter-root"),
         ),
     ),

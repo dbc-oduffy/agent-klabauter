@@ -259,7 +259,7 @@ def test_stage_runs_inside_the_plan_agent_only_when_the_script_goes_on_to_stage(
     assert full.index("let _authored") < full.index("if (_stagedManifest) { _manifest = _stagedManifest; }")
     assert "label: 'stage'" not in full
     planned = _compose(stop_after=STOP_AFTER_PLAN)
-    head = "const _adoptStageReply = async (r, soft) => {"
+    head = "const _adoptStageReply = async ("
     tail = "_stagedManifest = got.manifest;\n  };"
     start = planned.index(head)
     end = planned.index(tail, start) + len(tail)

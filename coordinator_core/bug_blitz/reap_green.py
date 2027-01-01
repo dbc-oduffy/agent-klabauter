@@ -33,7 +33,7 @@ from coordinator_core.frontmatter import primitives as fm_primitives
 from coordinator_core.git import git_state
 from coordinator_core.ops.queue_family import load_family_records
 from coordinator_core.session.declared_writes import declare_write
-from coordinator_core.testing.suite_run_record import strip_ansi
+from coordinator_core.testing.suite_run_record import NODE_ID_PATTERN, strip_ansi
 
 # `targeted_run.admit` sets no file-count ceiling (600 files measured as scoped); 40 files bound one
 # chunk's runtime under `targeted_run.DEFAULT_TIMEOUT`, and a refused or timed-out chunk is halved.
@@ -43,8 +43,8 @@ _FIRST_CHUNK_FLOOR_S = 60
 # can each take `DEFAULT_TIMEOUT`, so the overshoot is bounded by the chunk's attempts, not by one timeout.
 DEFAULT_BUDGET_S = 420.0
 
-_ERROR_RE = re.compile(r"^ERROR (\S+)", re.MULTILINE)
-_RAN_RE = re.compile(r"^(?:PASSED|FAILED|XFAIL|XPASS) (\S+)", re.MULTILINE)
+_ERROR_RE = re.compile(rf"^ERROR ({NODE_ID_PATTERN})", re.MULTILINE)
+_RAN_RE = re.compile(rf"^(?:PASSED|FAILED|XFAIL|XPASS) ({NODE_ID_PATTERN})", re.MULTILINE)
 _PYTEST_FLAGS = ("-q", "-rap", "-p", "no:cacheprovider", "--continue-on-collection-errors")
 
 _Member = tuple[str, str]  # (file, node id; equals file for a file-only member)
@@ -251,7 +251,11 @@ def reap(
 
     red: set[str] = set()
     green: set[str] = set()
-    prior = _prior_record(root, head)
+    last = _last_record(root)
+    prior = last if last is not None and head and last.head_sha == head else None
+    # Rows the last pass settled go last: a new head must not spend the budget on known reds before unreached rows.
+    settled = set() if last is None else {*last.red, *(i for i, why in (last.unrun or {}).items() if why != "budget")}
+    seen_files = {f for i in settled if i in rows for f, _ in rows[i][1]}
     if prior is not None:
         # Open red rows are skipped; closed green rows are no longer in `rows` and carry by id.
         red.update(r for r in prior.red if r in rows)
@@ -260,7 +264,7 @@ def reap(
             del rows[done]
 
     pending = dict(rows)
-    all_files = sorted({f for _, members in pending.values() for f, _ in members})
+    all_files = sorted({f for _, members in pending.values() for f, _ in members}, key=lambda f: (f in seen_files, f))
     verdicts: dict[str, dict] = {}
     deadline = None if budget is None else time.monotonic() + budget
 
@@ -293,15 +297,12 @@ def reap(
     return _persist(root, head, red, green, unrun)
 
 
-def _prior_record(root: Path, head: str) -> ReapRecord | None:
-    """The on-disk record when it was written at `head`; None when absent, unreadable or at another head."""
-    if not head:
-        return None
+def _last_record(root: Path) -> ReapRecord | None:
+    """The on-disk record, whatever head it was written at; None when absent or unreadable."""
     try:
-        record = ReapRecord.from_json(json.loads((root / reap_record_rel()).read_text(encoding="utf-8")))
+        return ReapRecord.from_json(json.loads((root / reap_record_rel()).read_text(encoding="utf-8")))
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return record if record.head_sha == head else None
 
 
 def _persist(root: Path, head: str, red: set[str], green: set[str], unrun: dict[str, str]) -> ReapRecord:

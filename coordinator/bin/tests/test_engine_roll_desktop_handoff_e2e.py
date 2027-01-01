@@ -3,7 +3,8 @@
 Seams: engine-roll-request (the caller's `.request` file), serve-requests-spawn (autolink's
 `serve_engine_rolls` starting a real `engine_roll.py --serve-requests` child) and engine-roll-result
 (the `.result` the caller prints). Only `desktop_session_refused` and `launchctl` are faked; the clone the
-child resolves holds a launcher that swaps `roll` for a canned result, so no real engine is touched.
+child resolves holds a launcher that swaps `roll` and its front-door wait for canned results, so no real
+engine is touched.
 """
 import importlib.util
 import json
@@ -25,6 +26,7 @@ from coordinator_core.warm import engine_roll
 
 CANNED = json.loads(os.environ["ENGINE_ROLL_E2E_CANNED"])
 engine_roll.roll = lambda clone, now=False: {{**CANNED, "rolled_by_pid": os.getpid()}}
+engine_roll.wait_for_front_door = lambda clone: 0.0
 detached_spawn.desktop_session_refused = lambda: False
 sys.exit(engine_roll.main(sys.argv[1:]))
 '''

@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.install import substrate_migrate as sm
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -58,7 +59,7 @@ def _git_repo_tracking(claude_base: Path, *, tracked: list[str]) -> None:
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
-    run = lambda *a: subprocess.run(  # noqa: E731
+    run = lambda *a: git_setup.run(  # noqa: E731
         ["git", "-C", str(claude_base), *a],
         check=True,
         capture_output=True,

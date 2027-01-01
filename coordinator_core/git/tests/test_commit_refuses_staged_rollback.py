@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from coordinator_core.git import commit as gcommit
+from coordinator_core.testing import git_setup
 from coordinator_core.git.commit import CommitRefused, StagedRollbackRefused
 from pathlib import Path
 
@@ -23,7 +24,7 @@ _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _git(repo, *args, check: bool = True):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=check, **_NOWIN
     )
 

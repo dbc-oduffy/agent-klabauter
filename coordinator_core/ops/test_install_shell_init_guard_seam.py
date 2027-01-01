@@ -1,11 +1,9 @@
 """
-Co-located pytest for coordinator_core.ops.install_shell_init_guard_seam
-(install.md § 3.5b.1 native port, coordinator-content-repo repo). Covers: --check-only
-reports without mutating the rc file; a live run writes the sentinel-guarded
-block and is idempotent on re-run (append-not-clobber — pre-existing rc
-content is preserved, and a second live run is a silent no-op rather than a
-second append); and the graceful skip when no agent-klabauter guard script is
-resolvable (or not executable).
+Co-located pytest for coordinator_core.ops.install_shell_init_guard_seam.
+Covers: the guard's two lines are baked into the rc block as literals, with no
+interpreter call; an older block is replaced where it stands and every other
+byte is kept; a second run writes nothing; --check-only never mutates; and the
+graceful skip when no guard script is resolvable.
 
 Never touches a real rc file — every rc path in this suite is under
 tmp_path, and REPO_PROJECT_MAKIMA is set explicitly per test so resolution
@@ -20,12 +18,14 @@ the one test that relies on tier-2 falling through
 operator's REAL registry either -- per
 `state/lessons/2026-07-17-redirect-state-home-env-to-tmp-in-unit-t-*.yaml`.
 
-Spec backlink: coordinator/commands/install.md § 3.5b.1 [coordinator-content-repo repo]
+Spec backlink: docs/plans/2026-09-30-shell-init-guard-inline-bake.md
 """
 
 from __future__ import annotations
 
 import os
+import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -34,16 +34,54 @@ import pytest
 from coordinator_core.ops import install_shell_init_guard_seam as seam
 
 
+_REAL_GUARD = Path(__file__).resolve().parents[2] / "bin" / "shell-init-guard.py"
+
+_DEFAULT_ULIMIT = "ulimit -S -f 8388608"  # 8 GiB in 1 KiB blocks
+_FAILGLOB = "if command -v shopt >/dev/null 2>&1; then shopt -s failglob; fi"
+
+
+def _pre_bake_block(guard_src: str) -> str:
+    """The block this installer wrote before the bake, byte for byte."""
+    return (
+        f"{seam.SENTINEL}\n"
+        "# Graceful no-op if agent-klabauter absent or python3 missing: the -f check + eval's 2>/dev/null +\n"
+        "# the emitter's own fail-open behavior combine to make this safe to source unconditionally.\n"
+        "# -f, not -x: the guard is interpreter-invoked and ships 100644 like the rest of agent-klabauter's bin/.\n"
+        f'_cc_fsize_guard="{guard_src}"\n'
+        'if [ -f "$_cc_fsize_guard" ]; then eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"; fi\n'
+        "unset _cc_fsize_guard\n"
+        f"{seam.SENTINEL_END}"
+    )
+
+
+def _legacy_block(guard_src: str) -> str:
+    """The pre-C6 block: `-x`, and no closing marker."""
+    return (
+        f"{seam.SENTINEL}\n"
+        f'_cc_fsize_guard="{guard_src}"\n'
+        'if [ -x "$_cc_fsize_guard" ]; then eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"; fi\n'
+        "unset _cc_fsize_guard"
+    )
+
+
+def _code_lines(rc_path: Path) -> "list[str]":
+    """The one guard block's executable lines."""
+    text = rc_path.read_text(encoding="utf-8")
+    assert text.count(seam.SENTINEL) == 1 and text.count(seam.SENTINEL_END) == 1
+    block = text[text.index(seam.SENTINEL) : text.index(seam.SENTINEL_END)]
+    return [line for line in block.splitlines() if not line.startswith("#")]
+
+
 @pytest.fixture()
 def agent_klabauter_clone(tmp_path: Path) -> Path:
-    """A fake agent-klabauter checkout carrying shell-init-guard.py at the mode
+    """A agent-klabauter checkout carrying the real shell-init-guard.py at the mode
     agent-klabauter's real `bin/` uses: 100644, no execute bit. Every happy-path test
     below therefore doubles as a regression against re-introducing an
     exec-bit gate (bug fix, 2026-08-22)."""
     clone = tmp_path / "agent-klabauter"
     (clone / "bin").mkdir(parents=True)
     guard = clone / "bin" / "shell-init-guard.py"
-    guard.write_text("#!/usr/bin/env python3\nprint('')\n")
+    shutil.copyfile(_REAL_GUARD, guard)
     guard.chmod(0o644)
     return clone
 
@@ -54,6 +92,7 @@ def _isolate_env(monkeypatch, tmp_path):
     or the real $SHELL/$HOME — every test sets what it needs explicitly."""
     monkeypatch.delenv("REPO_PROJECT_MAKIMA", raising=False)
     monkeypatch.delenv("COORDINATOR_SHIM_RC", raising=False)
+    monkeypatch.delenv("COORDINATOR_OVERRIDE_FSIZE_CAP", raising=False)
     # Status rows gain a "PowerShell NOT covered" suffix on native Windows
     # (nt without MSYSTEM); pin the Git Bash shape so the literal-row
     # assertions are host-independent. The suffix has its own test below.
@@ -93,8 +132,9 @@ def test_check_only_when_sentinel_already_present_reports_ready(
 ):
     monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
-    guard_src = str(agent_klabauter_clone / "bin" / "shell-init-guard.py")
-    rc_path.write_text(f"# pre-existing content\n\n{seam._render_block(guard_src)}\n")
+    rc_path.write_text(
+        f"# pre-existing content\n\n{seam._render_block([_DEFAULT_ULIMIT, _FAILGLOB])}\n", newline="\n"
+    )
     before = rc_path.read_text()
 
     rc = seam.main(["--check-only", "--rc", str(rc_path)])
@@ -125,67 +165,108 @@ def test_live_run_writes_sentinel_block_and_preserves_prior_content(
     # Prior content preserved verbatim (append, not clobber).
     assert contents.startswith("# pre-existing content\nexport FOO=bar\n")
     assert seam.SENTINEL in contents
-    guard_src = str(agent_klabauter_clone / "bin" / "shell-init-guard.py")
-    assert guard_src in contents
-    assert 'eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"' in contents
-    # `-f`, never `-x`: the guard ships 100644 and is interpreter-invoked, so
-    # an `-x` test in the emitted block would make the eval dead on every
-    # clone (bug fix, 2026-08-22).
-    assert 'if [ -f "$_cc_fsize_guard" ]; then' in contents
-    assert 'if [ -x "$_cc_fsize_guard" ]' not in contents
+    assert _code_lines(rc_path) == [_DEFAULT_ULIMIT, _FAILGLOB]
+    for banned in ("python", "eval", "shell-init-guard.py", str(agent_klabauter_clone)):
+        assert banned not in contents
     # END marker closes the block (chunk C6) -- present on every fresh
     # write, positioned after the BEGIN sentinel.
     assert seam.SENTINEL_END in contents
     assert contents.index(seam.SENTINEL) < contents.index(seam.SENTINEL_END)
 
 
-def test_legacy_begin_only_block_is_replaced_not_duplicated(
-    capsys, monkeypatch, tmp_path, agent_klabauter_clone
+@pytest.mark.parametrize("old_block", [_pre_bake_block, _legacy_block], ids=["pre-bake", "begin-only"])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_older_block_is_replaced_where_it_stands(
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone, old_block, eol
 ):
-    """The pre-C6 BEGIN-only block tests `-x` on a 100644 guard, so it never
-    ran; it is replaced by the current block and the rc's other content stays."""
+    """Every byte outside the block survives, including CRLF and bytes that are not UTF-8."""
     monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
-    guard_src = str(agent_klabauter_clone / "bin" / "shell-init-guard.py")
-    rc_path.write_text(
-        "# pre-existing content\n"
-        f"\n{seam.SENTINEL}\n"
-        f'_cc_fsize_guard="{guard_src}"\n'
-        'if [ -x "$_cc_fsize_guard" ]; then eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"; fi\n'
-        "unset _cc_fsize_guard\n"
-        "# trailing operator line\n",
-        newline="\n",
-    )
-
-    rc = seam.main(["--rc", str(rc_path)])
-
-    assert rc == 0
-    assert f"shell_init_guard: updated ({rc_path})" in capsys.readouterr().out
-    text = rc_path.read_text()
-    assert text.count(seam.SENTINEL) == 1
-    assert 'if [ -x "$_cc_fsize_guard" ]' not in text
-    assert seam.SENTINEL_END in text
-    assert "# pre-existing content" in text and "# trailing operator line" in text
-
-
-def test_block_naming_another_engine_clone_is_rewritten_to_the_resolved_one(
-    capsys, monkeypatch, tmp_path, agent_klabauter_clone
-):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
-    rc_path = tmp_path / ".bashrc"
-    other = str(tmp_path / "other-engine" / "bin" / "shell-init-guard.py")
-    rc_path.write_text(f"# keep\n\n{seam._render_block(other)}\n", newline="\n")
+    before = b"# caf" + b"\xe9" + f"{eol}export A=1{eol}{eol}{eol}".encode()
+    after = f"{eol}{eol}export B=2{eol}unset _cc_other{eol}no newline at the end".encode()
+    old = old_block("/elsewhere/bin/shell-init-guard.py").replace("\n", eol).encode()
+    rc_path.write_bytes(before + old + after)
 
     assert seam.main(["--check-only", "--rc", str(rc_path)]) == 1
     assert "would update" in capsys.readouterr().out
-    assert seam.main(["--rc", str(rc_path)]) == 0
+    assert rc_path.read_bytes() == before + old + after
 
-    text = rc_path.read_text()
-    assert text.count(seam.SENTINEL) == 1
-    assert other not in text
-    assert str(agent_klabauter_clone / "bin" / "shell-init-guard.py") in text
-    assert text.startswith("# keep\n")
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    assert f"shell_init_guard: updated ({rc_path})" in capsys.readouterr().out
+    # A CRLF rc's closing `\r` belongs to the block's last line; the `\n` after it stays.
+    kept_after = after.removeprefix(b"\r")
+    block = seam._render_block([_DEFAULT_ULIMIT, _FAILGLOB]).encode()
+    assert rc_path.read_bytes() == before + block + kept_after
+
     assert seam.main(["--check-only", "--rc", str(rc_path)]) == 0
+
+
+def test_a_second_older_block_is_dropped(monkeypatch, tmp_path, agent_klabauter_clone):
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
+    rc_path = tmp_path / ".bashrc"
+    rc_path.write_text(
+        f"# a\n{_legacy_block('/one')}\n# b\n{_pre_bake_block('/two')}\n# c\n", newline="\n"
+    )
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    assert _code_lines(rc_path) == [_DEFAULT_ULIMIT, _FAILGLOB]
+    text = rc_path.read_text()
+    assert [line for line in text.splitlines() if line in ("# a", "# b", "# c")] == ["# a", "# b", "# c"]
+    assert "python3" not in text
+
+
+def test_block_with_no_close_is_reported_and_left_alone(capsys, monkeypatch, tmp_path, agent_klabauter_clone):
+    """With no closing line the span is unknown, so a replace could eat the operator's lines."""
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
+    rc_path = tmp_path / ".bashrc"
+    content = f"# a\n{seam.SENTINEL}\nexport KEEP=1\n"
+    rc_path.write_text(content, newline="\n")
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    assert "shell_init_guard: skipped (the existing block in" in capsys.readouterr().out
+    assert seam.main(["--check-only", "--rc", str(rc_path)]) == 1
+    assert rc_path.read_text() == content
+
+
+@pytest.mark.parametrize(
+    "cap, ulimit_line, noted",
+    [("2", "ulimit -S -f 2097152", False), ("unlimited", "ulimit -S -f unlimited", False), ("lots", _DEFAULT_ULIMIT, True)],
+)
+def test_cap_override_is_baked_at_install_time(
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone, cap, ulimit_line, noted
+):
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
+    rc_path = tmp_path / ".bashrc"
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("COORDINATOR_OVERRIDE_FSIZE_CAP", cap)
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    assert _code_lines(rc_path) == [ulimit_line, _FAILGLOB]
+    assert ("ignored invalid" in capsys.readouterr().err) is noted
+
+
+def test_guard_without_the_import_contract_fails_and_writes_nothing(
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
+):
+    (agent_klabauter_clone / "bin" / "shell-init-guard.py").write_text("x = 1\n")
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
+    rc_path = tmp_path / ".bashrc"
+    assert seam.main(["--rc", str(rc_path)]) == 1
+    assert "shell_init_guard: failed (cannot load the guard lines from" in capsys.readouterr().out
+    assert not rc_path.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink and mode bits")
+def test_update_keeps_a_symlinked_rc_and_its_mode(monkeypatch, tmp_path, agent_klabauter_clone):
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
+    target = tmp_path / "dotfiles" / "bashrc"
+    target.parent.mkdir()
+    target.write_text(f"{_pre_bake_block('/old')}\n")
+    target.chmod(0o640)
+    rc_path = tmp_path / ".bashrc"
+    rc_path.symlink_to(target)
+    assert seam.main(["--rc", str(rc_path)]) == 0
+    assert rc_path.is_symlink()
+    assert _code_lines(target) == [_DEFAULT_ULIMIT, _FAILGLOB]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
 def test_running_engine_outranks_the_registry(monkeypatch, tmp_path, agent_klabauter_clone):

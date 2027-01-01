@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -61,7 +62,7 @@ def spawn_counter(monkeypatch):
 
 
 def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
         capture_output=True, check=True, text=True, creationflags=_NO_WINDOW,
     )
@@ -84,7 +85,7 @@ def _assert_flat(counter: dict, run_rows, k_cpu: float) -> None:
 
 
 @pytest.fixture
-def post_rsync_world(tmp_path):
+def post_rsync_world(tmp_path, klabauter_mirror_registry):
     root, _rung = publish._resolve_percolate_root_and_rung(override=None)
     setup_dir = root / "setup"
     store_path = publish.locate_percolate_store(setup_dir)

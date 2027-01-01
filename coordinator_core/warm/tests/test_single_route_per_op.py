@@ -51,6 +51,8 @@ def test_both_row_kinds_carry_the_route(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.delenv("COORDINATOR_OP_LATENCY_DISABLE", raising=False)
 
     written = []
+    # trap: a server booted by an earlier test leaves its writer thread on; the rows would come too late.
+    monkeypatch.setattr(op_latency, "_DEFERRED", None)
     monkeypatch.setattr(op_latency, "_append_line", lambda sink, encoded: written.append(encoded))
     monkeypatch.setattr(op_latency, "_sink_path", lambda _p: tmp_path / "sink.ndjson")
     monkeypatch.setattr("coordinator_core.lifecycle.git_common_dir", lambda _p: tmp_path)

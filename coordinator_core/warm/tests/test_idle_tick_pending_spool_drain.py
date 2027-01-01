@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -153,3 +154,27 @@ def test_the_server_idle_tick_drains_a_pending_entry_once_and_marks_activity(ctx
     marks.clear()
     ctx._idle_tick()
     assert drained == [repo] and not marks
+
+
+@pytest.mark.parametrize("state", ["free", "held", "unregistered"])
+def test_the_tick_also_drains_a_recorded_repo_that_sent_no_request_since_the_server_started(
+    ctx, repo, tmp_path, drained, monkeypatch, state
+):
+    """The unlanded-ask leg writes resumes for served plus recorded repos; undrained, they waited for the next request there."""
+    from coordinator_core.ops.dispatch_emit import stranded_wait
+    from coordinator_core.warm import recovery_roots
+
+    quiet = tmp_path / "quiet"
+    (quiet / ".git").mkdir(parents=True)
+    (quiet / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    known = {repo} if state == "unregistered" else {repo, quiet}
+    monkeypatch.setattr(recovery_roots, "registered_roots", lambda: frozenset(known))
+    roster = tmp_path / "roster.json"
+    roster.write_text(json.dumps({"repos": [str(quiet)]}), encoding="utf-8")
+    monkeypatch.setattr(stranded_wait, "_roster_path", lambda: roster)
+    _spool(quiet)
+    if state == "held":
+        (quiet / ".coordinator-local" / "automatic-recovery.hold").write_text("", encoding="utf-8")
+    ctx._idle_tick()
+    ctx._idle_tick()
+    assert drained == ([quiet] if state == "free" else [])

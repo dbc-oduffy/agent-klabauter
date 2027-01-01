@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.sizing_ship as ship_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
 
 # Declared, not excused: this file spawns a real process (git) because the
@@ -36,7 +37,7 @@ _GIT_ENV = {"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "t@t",
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     import os
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, env={**os.environ, **_GIT_ENV},
         timeout=15, stdin=subprocess.DEVNULL,

@@ -10,32 +10,11 @@ This module additionally mints a DR-260 unlock sentinel
 (``guard_unlock_sentinel.sentinel_path``) so the write it authorizes takes
 effect the moment the grant is minted, with no separate operator hand-off.
 
-WHY ``_VALID_GRANTED_BY`` IS ``{"em"}`` HERE WHEN ``claude_md_grant``
-REJECTED AN EM-FLAVOURED VALUE (load-bearing — read this before touching
-either constant)
-
-``claude_md_grant.py`` deliberately rejected adding an ``"em-dispatch"``
-value to its own ``_VALID_GRANTED_BY``: that module's gate
-(``block_unauthorized_claude_md_write``) exists to stop *subagents* writing
-doctrine files, so handing the EM-flavoured value to the very party the gate
-restricts — a subagent could mint ``"em-dispatch"`` on every dispatch and
-clear its own gate unconditionally — reopened the exact defect the guard
-closed. Self-mintability by the gated party was the failing criterion, not
-the honesty of the label.
-
-That reasoning does not transfer here, because the *gated party is a
-different actor*. The guards in ``_GRANTABLE_GUARDS`` (the ``bump-*`` pair
-this wave) exist to slow down a session about to touch a foreign/outside
-repo tree — the EM itself is the legitimate party the guard is warning, not
-an actor the guard exists to keep out. A dispatched subagent is separately,
-structurally barred from ever reaching this module's grant route at all:
-the acquisition path is gated upstream by
-``bash_guards/block_subagent_guard_grant.py`` (the Bash-channel gate) and
-``write_guards/block_subagent_guard_grant_write.py`` (the direct-write
-gate on this module's own artifact) — see C3/C4. ``"em"`` is dangerous only
-if the gated party (a subagent) can mint it; here it cannot, by
-construction of those two upstream guards, so there is no analogous defect
-to reopen.
+The EM may grant ``bump-foreign-repo-write`` for its own session. Grants for
+other purposes use their own authorization rules. In particular,
+``claude_md_grant`` records explicit PM authorization.
+Dispatch alone cannot authorize a CLAUDE.md write. A subagent could
+mint an ``em-dispatch`` record on every call without the PM’s approval.
 
 Writes/reads ``.coordinator-local/coordinator-sessions/<sid>/em-guard-grant.json``, plus
 the DR-260 sentinel at ``guard_unlock_sentinel.sentinel_path(sid,
@@ -158,7 +137,7 @@ from coordinator_core.session import core, guard_unlock_sentinel, liveness
 # artifact.
 GENERATES = []
 
-_GRANTABLE_GUARDS = frozenset({"bump-foreign-repo-write", "bump-outside-repo-write"})
+_GRANTABLE_GUARDS = frozenset({"bump-foreign-repo-write"})
 
 #: The only legal value of the ``granted_by`` field — see module docstring
 #: for why an EM-flavoured value is safe HERE when ``claude_md_grant``

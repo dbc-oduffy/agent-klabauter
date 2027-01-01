@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_withheld_index as idx
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import EVICTED_PARKED, plan_tree_eviction
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -30,12 +31,12 @@ def _root(tmp_path: Path, monkeypatch) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
     (root / "pkg/own").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for p in _own_paths():
         (root / p).write_text("VALUE = 0\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True)
+    git_setup.run(["git", "add", "."], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for p in _own_paths():
         (root / p).write_text("VALUE = 1\n", encoding="utf-8")
     for i in range(HALTED_COUNT):

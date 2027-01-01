@@ -39,7 +39,7 @@ def _no_window() -> int:
 def run_ssh(argv: list) -> int:
     """Run argv on this process's stdio; return its exit status (255 when it could not start)."""
     try:
-        return subprocess.run(argv).returncode
+        return subprocess.run(argv, creationflags=0).returncode  # popup-intentional-last-resort: ssh shares the invoking console
     except OSError as exc:
         print(f"unimatrix-emergency: ssh could not run: {exc}", file=sys.stderr)
         return 255
@@ -69,11 +69,25 @@ def normalize_key(raw: str) -> str:
     return key + "\n"
 
 
+def _temp_parent():
+    """The managed Temp root, or None (system Temp) when the engine cannot be imported."""
+    try:
+        import lib  # noqa: F401
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(__file__)
+        from coordinator_core.temp_layout import managed_tempdir
+
+        return managed_tempdir()
+    except (ImportError, OSError, RuntimeError):
+        return None
+
+
 def write_key_file(key: str, restrict=restrict_to_current_user) -> tuple:
     """Write `key` to a new file inside a fresh private directory; return (directory, file).
 
     The file is restricted before the key is written. On any failure the directory is removed and the error propagates."""
-    directory = Path(tempfile.mkdtemp(prefix="unimatrix-01-"))
+    directory = Path(tempfile.mkdtemp(prefix="unimatrix-01-", dir=_temp_parent()))
     try:
         path = directory / "key"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

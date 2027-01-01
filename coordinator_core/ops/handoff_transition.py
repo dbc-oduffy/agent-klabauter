@@ -198,7 +198,7 @@ Verb contracts (mirrored from the JS spec):
     - Writes the COUPLED gate set in one pass: blocker_ids join blocked_by,
       deployment_state becomes awaiting_gate, pickup_ready is forced false. By
       hand this is three edits, each refused by a cross-field rule the previous
-      edit's remedy created (example-retrieval-repo, 2026-09-11).
+      edit's remedy created (project-rag, 2026-09-11).
     - ACT-TIME VERIFICATION, same shape as gate-cascade-clear's: every blocker id
       must resolve to a record on disk before any write. An edge naming nothing
       can never be cleared, so the gate it writes is one nobody can discharge.
@@ -3865,7 +3865,7 @@ def _gate_add_blocker(
     Adding a blocker was the only leg of the gate lifecycle with no op behind it,
     so it was done by hand — and by hand it takes THREE edits for one semantic
     change, each refused by a different cross-field rule that the previous edit's
-    remedy created (example-retrieval-repo, 2026-09-11). `blocked_by` on a `ready_to_fire`
+    remedy created (project-rag, 2026-09-11). `blocked_by` on a `ready_to_fire`
     record is refused; setting `awaiting_gate` then makes a surviving
     `pickup_ready: true` refused; and an author who stops after either one leaves
     a record whose fields disagree about whether it may fire.

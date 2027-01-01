@@ -25,6 +25,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops import renormalize_index as rni
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -36,7 +37,7 @@ pytestmark = [
 
 def _git(cwd, *args, **kwargs):
     run_kwargs = {**no_console_creationflags(), **kwargs}
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,

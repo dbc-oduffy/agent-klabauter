@@ -121,8 +121,9 @@ def test_an_empty_script_is_returned_empty():
 
 @pytest.fixture
 def _production_inputs(monkeypatch):
-    from coordinator_core.ops.dispatch_emit import emit
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
 
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)

@@ -7,7 +7,7 @@ three-branch decision tree. Never writes a dead "offer to index" note for a
 repo that cannot be indexed.
 
 Decision branches:
-    1. UE repo + example-retrieval-repo daemon present  -> emit "offer to index" text
+    1. UE repo + project-rag daemon present  -> emit "offer to index" text
        (caller surfaces it; nothing written to disk).
     2. Non-UE repo (any daemon state)        -> print the decision; nothing
        is written to the target repo.
@@ -15,10 +15,10 @@ Decision branches:
        is written to the target repo.
 
 Non-UE upstream limitation (branch 2): the "offer to index" branch is
-currently UE-only because an upstream `example-retrieval-repo-ue-addon`
+currently UE-only because an upstream `project-rag-ue-addon`
 .uproject-abstention defect blocks indexing of non-UE repos. This is a known
-upstream limitation in example-retrieval-repo-ue-addon (tracked via cross-repo memo
-Example-retrieval-repo-ue-addon-em); widen to non-UE only after that defect is resolved.
+upstream limitation in project-rag-ue-addon (tracked via cross-repo memo
+project-rag-ue-addon-em); widen to non-UE only after that defect is resolved.
 
 No branch writes CLAUDE.md: no RAG Index heading or tripwire block is ever
 added to a target repo. The consumer profile skips the whole decision.
@@ -30,7 +30,7 @@ rather than silently picking a branch.
 Mockable probe: SETUP_RAG_DAEMON_PROBE can be set to a command string
 (word-split, NOT shell-interpreted -- no shell metacharacter injection) that
 exits 0 (daemon present) or non-zero (daemon absent). If unset, the default
-probe checks `example-retrieval-repo status` on PATH.
+probe checks `project-rag status` on PATH.
 
 Exit codes (parity-critical -- matches the bash oracle's contract exactly):
     0  Decision resolved and action taken (or dry-run completed).
@@ -200,12 +200,12 @@ def _is_ue_repo(root: str) -> int:
 
 
 def _daemon_present() -> bool:
-    """Return True if the example-retrieval-repo daemon is reachable.
+    """Return True if the project-rag daemon is reachable.
 
     Uses SETUP_RAG_DAEMON_PROBE if set (word-split into argv -- NOT
     shell-interpreted, mirroring the bash oracle's direct (unquoted-var)
     invocation which refuses shell-metacharacter injection); falls back to
-    `example-retrieval-repo status` on PATH.
+    `project-rag status` on PATH.
 
     Every subprocess call carries an explicit timeout and a stdin guard
     (porter-brief addendum rule 2) -- the bash oracle had neither, an
@@ -241,12 +241,12 @@ def _daemon_present() -> bool:
             print(f"skip: _daemon_present: result = subprocess.run( failed: {sys.exc_info()[1]}", file=sys.stderr)
             return False
 
-    example_retrieval_repo = shutil.which("project-rag")
-    if not example_retrieval_repo:
+    project_rag = shutil.which("project-rag")
+    if not project_rag:
         return False
     try:
         result = subprocess.run(
-            [example_retrieval_repo, "status"],
+            [project_rag, "status"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -360,18 +360,18 @@ def setup_rag_decision(argv: List[str]) -> int:
 
     # Branch 2: non-UE repo -> decision printed only (daemon state irrelevant).
     # Upstream limitation: the "offer to index" branch is currently UE-only
-    # because example-retrieval-repo-ue-addon's .uproject-abstention defect blocks
+    # because project-rag-ue-addon's .uproject-abstention defect blocks
     # indexing of non-UE repos (tracked via cross-repo memo
-    # example-retrieval-repo-ue-addon-em). Widen after that upstream defect is resolved.
+    # project-rag-ue-addon-em). Widen after that upstream defect is resolved.
     if dry_run:
         print(
             "[setup-rag-decision dry-run] branch 2: non-UE repo → no index offered "
-            "(upstream .uproject-abstention defect, cross-repo memo example-retrieval-repo-ue-addon-em)"
+            "(upstream .uproject-abstention defect, cross-repo memo project-rag-ue-addon-em)"
         )
     else:
         print("setup-rag-decision: branch 2 — non-UE repo. RAG indexing is not yet supported")
         print("  for non-UE repos: blocked by the UE addon's .uproject-abstention defect")
-        print("  (cross-repo memo example-retrieval-repo-ue-addon-em).")
+        print("  (cross-repo memo project-rag-ue-addon-em).")
     return 0
 
 

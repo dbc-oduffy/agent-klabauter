@@ -636,13 +636,7 @@ _resolve_agent_klabauter_root = _resolve_engine_root
 # session on the box. Exporting both names costs nothing and closes that window.
 # In the mirror this line transforms into a self-assignment, which is a harmless
 # no-op. Remove it only once no published engine references the old spelling.
-_resolve_agent_klabauter_root = _resolve_agent_klabauter_root  # invariant: callers restored to the agent-klabauter spelling import this name
-
-
-def resolve_colocated_agent_klabauter_root(script_file: str) -> str:
-    return resolve_colocated_agent_klabauter_root(script_file)
-
-
+_resolve_agent_klabauter_root = _resolve_agent_klabauter_root
 def resolve_colocated_agent_klabauter_root(script_file: str) -> str:
     """Resolve the engine root for a CLI that lives INSIDE the engine checkout itself.
 
@@ -1443,7 +1437,7 @@ def _announce_repinned_engine_twin(report: "ProvenanceReport") -> None:
         sys.stderr.write(
             f"engine split: coordinator_core bound from '{report.imported_file}', dispatch "
             f"root is '{report.engine_root}' -- evaluating on the bound copy; "
-            "re-run scripts/cloud_setup.py to repoint the interpreter's .pth at the engine link\n"
+            "re-run `agent-klabauter cloud-setup` to repoint the interpreter's .pth at the engine link\n"
         )
     except Exception:
         return
@@ -2826,7 +2820,7 @@ def _try_stamped_in_process_dispatch(
         _front_insert_on_path(agent_klabauter_root)
         from coordinator_core import ipc
 
-        if os.path.realpath(str(ipc._DISPATCH_ENGINE_ROOT)) != os.path.realpath(agent_klabauter_root):
+        if os.path.realpath(str(ipc._dispatch_engine_root())) != os.path.realpath(agent_klabauter_root):
             sys.path[:] = path_before
             return None
         if not ipc._is_dispatch_engine_stamped():

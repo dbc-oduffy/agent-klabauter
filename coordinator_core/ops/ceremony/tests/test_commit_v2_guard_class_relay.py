@@ -45,6 +45,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Spawns real external `git` processes; runs at cadence gates, not per-commit.
@@ -58,7 +59,7 @@ _GUARD_PATH = "coordinator_core/write_guards/some_guard.py"
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

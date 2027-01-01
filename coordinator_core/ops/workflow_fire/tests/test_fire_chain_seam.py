@@ -10,7 +10,8 @@ import sys
 import pytest
 
 from coordinator_core.ops.workflow_fire import fire
-from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS
+from coordinator_core.ops.workflow_fire.rag_tools import CLAUDE_WORKER_RAG_TOOLS, CLAUDE_WORKER_SPLIT_TOOLS
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -21,9 +22,10 @@ _PINNED_ARGV = [
     fire.render_prompt("/s/wf.js"),
     "--allowedTools",
     "Workflow", "Read", "Write", "Edit", "Bash", "PowerShell", "Grep", "Glob", "ToolSearch",
-    *CLAUDE_WORKER_RAG_TOOLS,
+    *CLAUDE_WORKER_RAG_TOOLS, *CLAUDE_WORKER_SPLIT_TOOLS,
     "--plugin-dir",
     "/plug",
+    "--disable-slash-commands",
     "--model",
     "haiku",
     "--max-turns",
@@ -72,7 +74,7 @@ def _repo_with_script(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     cnw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, creationflags=cnw)
+    git_setup.run(["git", "init", "-q", str(repo)], check=True, creationflags=cnw)
     script = repo / "wf.js"
     script.write_text("// workflow\n", encoding="utf-8")
     return repo, script

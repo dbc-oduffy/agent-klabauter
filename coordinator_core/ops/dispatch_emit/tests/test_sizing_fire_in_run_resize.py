@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import sizing_fire as sf
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -17,7 +18,7 @@ _ROUTE = {"XS": "dispatch", "S": "spec-dispatch", "M": "plan", "L": "plan", "XL"
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         check=True,

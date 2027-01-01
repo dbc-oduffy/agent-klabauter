@@ -15,6 +15,7 @@ from coordinator_core.ops.merge_quiet_activity_gate import (
     _resolve_quiet_threshold_seconds,
     evaluate,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -24,7 +25,7 @@ pytestmark = [
 
 
 def _git(*args: str, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

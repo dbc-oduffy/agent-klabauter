@@ -20,7 +20,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 TEST_PATH = "coordinator_core/ops/workflow_fire/tests/test_lineage_owner_handoff.py"
-BENCH_PATH = "coordinator_core/benchmarks/staged_not_landed_halt_replay.py"
+BENCH_PATH = "coordinator_core/benchmarks/land_blobs_bar_profile.py"
 
 
 def _dirty_core_files(root) -> None:

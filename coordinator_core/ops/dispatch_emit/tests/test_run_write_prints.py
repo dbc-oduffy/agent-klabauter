@@ -6,6 +6,7 @@ import os
 import time
 
 from coordinator_core.ops.dispatch_emit import kept_work, run_write_prints
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from pathlib import Path
 import pytest
@@ -170,7 +171,7 @@ def _codex_leg(root: Path, monkeypatch: pytest.MonkeyPatch, committed: dict, *ab
         (root / rel).write_bytes(data)
     who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false")
     for args in (("add", "--", ".gitignore", *committed), ("commit", "-q", "-m", "seed")):
-        subprocess.run(["git", "-C", str(root), *who, *args], capture_output=True, check=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(root), *who, *args], capture_output=True, check=True, **no_console_creationflags())
     home = record_dir(root, RUN)
     home.mkdir(parents=True)
     (home / "manifest.json").write_text(json.dumps({
@@ -319,7 +320,7 @@ def _git_repo(root: Path) -> None:
     from coordinator_core.win_portability import no_console_creationflags
 
     def git(*args: str) -> None:
-        subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True, **no_console_creationflags())
+        git_setup.run(["git", "-C", str(root), *args], capture_output=True, check=True, **no_console_creationflags())
 
     git("init", "-q")
     (root / ".gitignore").write_text(".coordinator-local/\n", encoding="utf-8")
@@ -349,7 +350,7 @@ def test_record_write_still_prints_a_tracked_path_that_gitignore_matches(tmp_pat
     tracked = ".coordinator-local/kept.md"
     (tmp_path / tracked).parent.mkdir(parents=True)
     (tmp_path / tracked).write_bytes(b"kept\n")
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(tmp_path), "add", "-f", tracked], capture_output=True, check=True, **no_console_creationflags()
     )
 

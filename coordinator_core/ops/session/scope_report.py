@@ -152,9 +152,9 @@ fail-closed liveness gate (`coordinator_core.session.liveness`), and
 re-deriving that gate here is exactly the mistake `compute_offer`'s own
 docstring warns against (see `safe_commit_offer.py`'s module docstring:
 "do NOT call compute_scope directly"). This module composes `compute_offer`
-only; it never touches `coordinator_core.bash_guards._alternative_liveness`
-or `check_raw_pid_liveness` — those modules probe guard-CHECK command
-alternatives, an unrelated concern, and are named in this dispatch's own
+only. It never touches `coordinator_core.bash_guards._alternative_liveness`,
+which probes guard-CHECK command
+alternatives, an unrelated concern, and is named in this dispatch's own
 substrate notes only as the wrap-not-modify seam were a liveness check ever
 needed here (it is not, for this chunk).
 

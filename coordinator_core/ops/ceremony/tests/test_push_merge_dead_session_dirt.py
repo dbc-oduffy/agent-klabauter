@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.ceremony import dirt_aside, git_native
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import push as push_mod
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -18,7 +19,7 @@ _BASE = "a\nb\nc\nd\ne\nf\ng\nh\n"
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         check=True,

@@ -18,10 +18,12 @@ Spec backlink: coordinator_core/bash_guards/block_noncanonical_branch_creation.p
 
 from __future__ import annotations
 
+import subprocess
 import pytest
 
 
 from coordinator_core.bash_guards import block_noncanonical_branch_creation as guard
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 
 
@@ -305,10 +307,11 @@ def _git_init(path, origin=None):
     import subprocess
 
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    git_setup.run(["git", "init", "-q", str(path)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if origin:
-        subprocess.run(
-            ["git", "-C", str(path), "remote", "add", "origin", origin], check=True
+        git_setup.run(
+            ["git", "-C", str(path), "remote", "add", "origin", origin], check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     return path
 
@@ -524,6 +527,9 @@ def test_percolate_module_falls_back_to_engine_lib_when_source_tree_import_fails
     monkeypatch.setattr(sys, "path", list(sys.path))
     for stale in [m for m in sys.modules if m == "percolate" or m.startswith("percolate.")]:
         monkeypatch.delitem(sys.modules, stale)
+    for name in ("percolate", "percolate.probe_mod"):  # recorded, so the teardown drops the fake package
+        monkeypatch.setitem(sys.modules, name, None)
+        monkeypatch.delitem(sys.modules, name)
 
     mod = guard._percolate_module("probe_mod")
 

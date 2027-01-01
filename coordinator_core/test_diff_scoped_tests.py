@@ -14,6 +14,7 @@ from coordinator_core.diff_scoped_tests import (
     find_changed_source_files,
     find_changed_test_files,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [
@@ -28,7 +29,7 @@ _MARKER_CMD = (
 
 
 def _git(args, cwd):
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

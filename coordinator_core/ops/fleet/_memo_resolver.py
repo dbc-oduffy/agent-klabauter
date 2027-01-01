@@ -21,7 +21,7 @@ Negative-spec:
   - Does NOT fall back to a sender-parent-folder scan (or ANY directory scan) on
     registry-read failure or on receiver-not-found, in any form — no opt-in flag,
     no environment-variable gate, no default-on-first-run convenience path. This is
-    precisely the uncommanded-write safety edge (footgun #3, example-retrieval-repo-em hit it
+    precisely the uncommanded-write safety edge (footgun #3, project-rag-em hit it
     live 2026-07-17) this module exists to remove. A future change proposing ANY
     scan-based fallback here is reintroducing that footgun, not fixing a gap.
   - `read_registry_repos()` distinguishes "registry not configured" (no
@@ -95,7 +95,7 @@ Functions:
         in either branch.
   - `convention_repo_key(receiver_em_id: str) -> str`
         Pure convention mapping: strip trailing `-em`, dashes→underscores, prefix
-        `repos.`. Example: `'example-retrieval-repo-em' -> 'repos.project_rag'`. Never raises.
+        `repos.`. Example: `'project-rag-em' -> 'repos.project_rag'`. Never raises.
   - `receiver_em_to_repo_key(receiver_em_id: str) -> str`
         Manifest-alias lookup, else `convention_repo_key()` fallback. NON-central
         resolution path only (see `resolve_receiver_inbox` for central fan-in).
@@ -179,6 +179,7 @@ import sys
 
 import configparser
 import difflib
+import importlib
 import json
 import logging
 import os
@@ -830,22 +831,15 @@ _KLABAUTER_MIRROR_BASENAMES = frozenset({"agent-klabauter", "klabauter"})
 _KLABAUTER_MIRROR_EM_IDS = frozenset(f"{b}-em" for b in _KLABAUTER_MIRROR_BASENAMES)
 
 
-def _klabauter_source_key() -> Optional[str]:
-    """The source repo's name, found by inverting the codename seed's table.
+# The publish rewrite turns this into a mirror basename, so a published copy has no source name.
+_KLABAUTER_SOURCE_REPO = "agent-klabauter"
 
-    The key whose placeholder is the klabauter mirror name; the seed is excluded from the
-    publish rewrite, so the answer is the source id even in published code. Longest key wins
-    (`project-<codename>` over the bare codename). None when the seed has no such key.
-    """
-    try:
-        from coordinator_core.percolate.codename_provenance_seed import CODENAME_TO_PLACEHOLDER
-    except ImportError:
+
+def _klabauter_source_key() -> Optional[str]:
+    """The source repo's name, or None in a published copy (it never reroutes a mirror to itself)."""
+    if _KLABAUTER_SOURCE_REPO in _KLABAUTER_MIRROR_BASENAMES:
         return None
-    keys = [
-        k for k, v in CODENAME_TO_PLACEHOLDER.items()
-        if v == "agent-klabauter" and k == k.lower() and "_" not in k
-    ]
-    return max(keys, key=len) if keys else None
+    return _KLABAUTER_SOURCE_REPO
 
 
 def mirror_source_owner(
@@ -1176,7 +1170,7 @@ def suggest_nearest_receiver(
     matching a retired id produces a confidently wrong answer rather than no
     answer: measured 2026-08-31 against this box's 20 registered repos,
     `claude-central-em` scored closest to `example-game-workbench-repo-em` and
-    `central-em` to `example-retrieval-repo-em`, so the most-cited dead address in this
+    `central-em` to `project-rag-em`, so the most-cited dead address in this
     tree advised the operator toward an unrelated team. A retirement that looks
     like a typo is worse than one that looks like a retirement.
 
@@ -1254,7 +1248,7 @@ def unique_nearest_receiver(
     # Auto-accept only an ABBREVIATION of the candidate: every hyphen token
     # typed must appear in it ('agent-klabauter-em' -> 'agent-klabauter-em'). Edit
     # distance alone would redirect a valid-but-unregistered receiver to a
-    # different repo ('agent-klabauter-em' -> 'example-retrieval-repo-em' when agent-klabauter is
+    # different repo ('agent-klabauter-em' -> 'project-rag-em' when agent-klabauter is
     # absent from the registry); that must fail loud as UNKNOWN instead.
     typed_tokens = set(receiver_em_id.strip().lower().split("-"))
     if not typed_tokens <= set(matches[0].lower().split("-")):
@@ -1275,7 +1269,7 @@ def unique_nearest_receiver(
 # `reroute_owner()`/`publish_mirror_path_match()` above already rereoute a
 # CORRECTLY-registered mirror to its owner, but that routing is itself
 # registry-state-dependent (a mirror's `.path`/`.owner` must be
-# set) — the live hole this closes (2026-09-23, reported by example-retrieval-repo-em):
+# set) — the live hole this closes (2026-09-23, reported by project-rag-em):
 # a `to: coordinator-claude-em` item on a machine where that mirror wasn't
 # (fully) declared fell through registry-driven classification entirely,
 # resolved as an ordinary `repos.*` receiver, and got written+committed+

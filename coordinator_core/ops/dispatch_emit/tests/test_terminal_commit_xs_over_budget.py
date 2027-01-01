@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_token
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
 from coordinator_core.ops.dispatch_emit import terminal_commit_refusals as refusals
@@ -21,7 +22,7 @@ SCRIPT = f"scratch/warp/{RUN_ID}.workflow.mjs"
 
 
 def _git(root, *a):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *a], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 

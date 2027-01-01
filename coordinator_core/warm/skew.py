@@ -49,11 +49,9 @@ behind a drain-armed idle gate:
      `coordinator_core.lifecycle._compute_core_version()` re-hashes only
      when the stamp moved. No git spawn after boot.
 
-Deliberately NOT `resolve_engine_sha()` per request: that is a
-`git rev-parse` at ~5-15ms, and paying a subprocess per request to avoid a
-subprocess per request is self-defeating. `ServerVersionState` resolves it
-ONCE at construction (server boot) for the human-readable sha carried in
-`build_skew_response`'s error payload.
+`ServerVersionState` resolves `resolve_engine_sha()` ONCE at construction
+(server boot), for the human-readable sha carried in `build_skew_response`'s
+error payload; no request reads it anew.
 
 NEGATIVE SPEC -- does an `engine.target` flip (C3's box-wide fact in the
 machine-local registry) evict a running server? A flip that changes WHICH
@@ -186,8 +184,8 @@ def _no_stamp_message(root: Path) -> str:
     Claude Code session exists (`COLD_PATH_MODULES`).
 
     TWO CONDITIONS, TWO MESSAGES. A root that does not exist is not an
-    unpublished engine, and directing an operator to `scripts/setup.py`
-    under a directory that is not there names a path that cannot run. That
+    unpublished engine, and telling an operator to install it names an
+    action that cannot help. That
     case is a root-resolution channel pointing somewhere this box has
     nothing -- a pointer file carried in from another machine is the live
     instance (2026-08-22 install dogfood) -- so it names the absent path and
@@ -200,11 +198,10 @@ def _no_stamp_message(root: Path) -> str:
             "Remediation: python3 -m coordinator_core.root_channel_reconcile"
         ).format(root=root)
     root = root.resolve()
-    setup_script = root / "scripts" / "setup.py"
     return (
         "engine root has no build stamp: {root} is not a published engine.\n"
-        "Remediation: python3 {setup_script}"
-    ).format(root=root, setup_script=setup_script)
+        "Remediation: agent-klabauter install"
+    ).format(root=root)
 
 def __getattr__(name: str):
     """PEP 562 lazy re-export of `client.ENGINE_SKEW`, the sole definition
@@ -749,9 +746,9 @@ def _reader_owns_engine_repo() -> bool:
 # git, and the door only reads it.
 #
 # THE WRITER RUNS ON THE INVALIDATING EVENT. A commit is what changes the
-# answer, so the cache is refreshed by the post-commit path
-# (`hooks/auto_push.run_push_with_retry`, in its already-detached child) rather
-# than by a timeout. That is what answers C5's standing objection to a stored
+# answer, so the cache is keyed on the source HEAD and written by
+# `write_currency_cache` (`install/klabauter_freshness_apply.py`) rather
+# than expired by a timeout. That is what answers C5's standing objection to a stored
 # ref: this one is never "a ref nothing compares against", because the thing
 # that would falsify it is the thing that rewrites it. Publish rounds are the
 # other invalidating event and should write here too when one is wired.

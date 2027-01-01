@@ -35,7 +35,7 @@ def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
 
 def _run_posix(cmd: str, env: dict[str, str], cwd: Path, *, double: bool) -> subprocess.CompletedProcess:
     line = " ".join(shlex.split(cmd)) if double else cmd
-    return subprocess.run([BASH, "-lc", line], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
+    return subprocess.run([BASH, "-lc", line], env=env, cwd=cwd, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _ps_tokens(command: str) -> list[str]:
@@ -135,6 +135,7 @@ def test_the_script_path_form_with_root_dash_refuses_by_name_when_no_root_resolv
     probe = subprocess.run(
         [sys.executable, "-c", "import importlib.util as u,sys;sys.exit(0 if u.find_spec('coordinator_core') else 1)"],
         cwd=tmp_path, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if probe.returncode == 0:
         pytest.skip("coordinator_core is importable from this interpreter, so no root needs resolving")
@@ -155,14 +156,14 @@ def test_bind_engine_commands_powershell_form_tokenizes_to_the_same_argv_after_a
     assert "-c" not in argv
     assert _ps_tokens(" ".join(argv)) == argv
     assert _ps_tokens(_ps_requote(argv)) == argv
-    result = subprocess.run(argv, env=_env(tmp_path), cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    result = subprocess.run(argv, env=_env(tmp_path), cwd=tmp_path, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ["probe", "__main__", str(root), str(root)]
     if PWSH is None:
         return
     for line in (cmd, " ".join(argv)):
         ps = subprocess.run([PWSH, "-NoProfile", "-Command", line], env=_env(tmp_path), cwd=tmp_path,
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert ps.returncode == 0, ps.stderr
         assert ps.stdout.split() == ["probe", "__main__", str(root), str(root)]
 
@@ -206,14 +207,14 @@ def test_engine_module_command_powershell_forms_tokenize_stably_and_run(tmp_path
     if portable:
         argv[0] = sys.executable
         env["PYTHONPATH"] = str(ENGINE_ROOT)
-    result = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    result = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert result.returncode == 0, result.stderr
     assert "usage: mailbox_line" in result.stdout
     if PWSH is None or portable:
         return
     for line in (cmd, " ".join(argv)):
         ps = subprocess.run([PWSH, "-NoProfile", "-Command", line], env=env, cwd=tmp_path,
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert ps.returncode == 0, ps.stderr
         assert "usage: mailbox_line" in ps.stdout
 
@@ -230,7 +231,7 @@ def test_em_watch_runner_survives_the_double_split(tmp_path, key, double):
     cmd = commands[key]
     if key == "em_rewatch":
         proc = subprocess.Popen([BASH, "-lc", " ".join(shlex.split(cmd)) if double else cmd], env=_env(tmp_path),
-                                cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         import time
 
         time.sleep(3)

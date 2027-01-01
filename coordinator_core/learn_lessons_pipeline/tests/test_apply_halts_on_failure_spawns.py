@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from coordinator_core.contract import apply_base
+from coordinator_core.testing import git_setup
 from coordinator_core.learn_lessons_pipeline import apply as llp_apply
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.win_portability import no_console_creationflags
@@ -126,7 +127,7 @@ _SID = "00000000-0000-4000-8000-000000000000"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout

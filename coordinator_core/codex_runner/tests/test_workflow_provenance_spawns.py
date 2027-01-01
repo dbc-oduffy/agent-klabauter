@@ -35,7 +35,7 @@ def test_kernel_lock_deduplicates_across_real_processes(tmp_path: Path) -> None:
     script = ('import json; from coordinator_core.codex_runner.workflow import _append_canonical_usage; '
               f'print(json.dumps(_append_canonical_usage({complete_receipt()!r})))')
     processes = [subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE,
-                 stderr=subprocess.PIPE, text=True, env=dict(os.environ)) for _ in range(3)]
+                 stderr=subprocess.PIPE, text=True, env=dict(os.environ), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) for _ in range(3)]
     results = []
     try:
         for process in processes:

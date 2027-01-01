@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import ipc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import new_project_scaffold
 from coordinator_core.ops import repo_setup as setup_mod
 
@@ -34,7 +35,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 
 
 def _git_init(path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
+    git_setup.run(["git", "init", "-q", str(path)], check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @pytest.fixture

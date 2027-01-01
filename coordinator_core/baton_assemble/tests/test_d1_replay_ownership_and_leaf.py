@@ -63,7 +63,7 @@ def _seed_claim(repo: Path, sid: str, basename: str) -> Path:
 
 def test_held_claim_on_continued_baton_resolves_to_live_leaf(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
-    _baton(repo, "2026-10-28-a.md", *_continued("example-retrieval-repo:state/handoffs/2026-10-31-b.md"), archived=True)
+    _baton(repo, "2026-10-28-a.md", *_continued("project-rag:state/handoffs/2026-10-31-b.md"), archived=True)
     _baton(repo, "2026-10-31-b.md", "authoring_session: " + SESSION)
     _hold(monkeypatch, "2026-10-28-a.md")
 

@@ -4,12 +4,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from coordinator_core.ops.dispatch_emit import ask_stage_plan
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_stage_plan, sibling_split
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import slot_withheld_rows
 from coordinator_core.ops.dispatch_emit.spine_read import leg_exceeds_self_admit_tier, with_leg_slot
 
 PLAN_REL = "docs/plans/2026-10-01-heavy-cap.md"
+
+
+@pytest.fixture(autouse=True)
+def _sixteen_wide_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ask_stage` cuts a wave to the box's `runtime_cap` (2 on four cores), so the box is pinned."""
+    monkeypatch.setattr(sibling_split, "runtime_cap", lambda cpus=None: 16)
 
 
 def _leg(cap: float) -> str:

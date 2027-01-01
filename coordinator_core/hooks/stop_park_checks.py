@@ -1,7 +1,7 @@
 """The two Stop park checks, ported from DoE's ``stop-refuse-false-pm-park.py`` and
 ``stop-park-names-blocker.py``. Patterns and message texts match those scripts.
 
-Both are advisory: no irreversible class covers a park, so neither may call ``deny()``.
+Both are advisory: no irreversible class covers a park, so neither may refuse.
 """
 
 from __future__ import annotations
@@ -70,11 +70,8 @@ _RULING_ACT_RE = re.compile(r"\b(?:direction|ruling|rule|scope|priority)\b", re.
 _APM_RE = re.compile(r"\bAPM\b|coordinator:apm")
 
 REFUSAL = (
-    f"[park] {TOKEN}: this stop parks on the PM for an act that does not need the PM's own hands. "
-    "Route a scope, direction or priority question to the APM (coordinator:apm), a blocker another "
-    "session can clear to that peer or the G-EM, and keep working on everything not behind the wait. "
-    "Name the PM as your blocker only on a `PM-hands:` line naming an interactive login, a licence "
-    "or spend call, or a direction ruling the APM could not make (name the APM's answer on that line)."
+    f"[park] {TOKEN}: ask coordinator:apm or a peer and go on. Only a login, licence, spend, or ruling the APM "
+    "left open (quote it) waits, on a `PM-hands:` line."
 )
 
 _PARK_RE = re.compile(

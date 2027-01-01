@@ -65,11 +65,15 @@ def test_an_engine_row_that_did_not_finish_is_still_refused(world) -> None:
         _reasons(root, nxt, {"scope-1": {"id": "scope-1", "body": ENGINE_BODY}})
 
 
-def test_a_plan_row_that_is_not_engine_created_is_still_refused_even_when_done(world) -> None:
+def test_a_plan_row_that_is_not_engine_created_is_refused_unless_it_returned_done(world) -> None:
     root, prior, nxt = world
-    _return(prior, "C1", "DONE: C1")
+    raw = {"C1": {"id": "C1", "body": "a plan row\n"}}
+    _return(prior, "C1", "PARTIAL: C1")
     with pytest.raises(ask_stage.AskStageError, match="ROWS-DROPPED-WITHOUT-REASON"):
-        _reasons(root, nxt, {"C1": {"id": "C1", "body": "a plan row\n"}})
+        _reasons(root, nxt, raw)
+    _return(prior, "C1", "DONE: C1")
+    out = _reasons(root, nxt, raw)
+    assert out[0]["id"] == "C1" and "engine-created" not in out[0]["reason"]
 
 
 def test_a_refire_resumes_the_halted_run_id_unless_a_successor_is_minted() -> None:

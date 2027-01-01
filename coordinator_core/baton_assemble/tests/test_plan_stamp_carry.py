@@ -49,6 +49,13 @@ pytestmark = [
 ]
 
 
+@pytest.fixture
+def _no_session_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resolvable session id adds the d1t task-carry directive, which these directive lists do not cover."""
+    for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+
+
 def test_governing_plan_stamped_at_mint_from_claimed_plan(tmp_path):
     """AC1: a standalone mint (no predecessor) under a currently-claimed plan
     carries that plan's own path onto the baton via the `d1c` directive --
@@ -126,6 +133,7 @@ def test_governing_plan_survives_the_successor_hop(tmp_path):
     ]
 
 
+@pytest.mark.usefixtures("_no_session_id")
 def test_governing_plan_stays_null_absent_any_rung(tmp_path):
     """AC3: absent plan is the common case and must be cheap and truthful --
     no `governing_plan` on the predecessor, no claimed plan, no plan-input

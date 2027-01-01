@@ -1665,7 +1665,7 @@ def _fire_or_hand_off(
         submitter = submitter_of(Path(cwd or os.getcwd()), run_id) or ""
     route = native_route.resolve(submitter)
     if route.kind == native_route.NATIVE and run_id:
-        delivery = native_route.handoff_notice(run_id, path, {}, submitter)
+        delivery = native_route.handoff_ready(cwd or os.getcwd(), run_id, path, {}, submitter)
         if delivery.status not in ("delivered", "already-delivered", "handed-off", "queued"):
             print(f"emit-dispatch-workflow: native handoff to {submitter} undelivered ({delivery.status}); run the native_call yourself", file=sys.stderr)
         return {
@@ -2711,14 +2711,7 @@ def _main(argv: "list[str]") -> int:
         print(hand_back.line, file=sys.stderr)
         return EXIT_OK
     except ScriptOverCapError as exc:
-        if args.plan and not args.inventory:
-            print(
-                f"emit-dispatch-workflow: ERROR — no supported split exists for a direct plan emit: {exc}. "
-                "Emit the plan through the inventory route (`--inventory <record>`), which cuts parts.",
-                file=sys.stderr,
-            )
-        else:
-            print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
+        print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
         return EXIT_DATA_ERROR
     except PipelineEmitRefused as exc:
         for reason in exc.reasons:

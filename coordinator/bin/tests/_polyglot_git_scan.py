@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.dirname(
@@ -12,7 +13,7 @@ _REPO_ROOT = os.path.dirname(
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", _REPO_ROOT, *args],
         capture_output=True,
         text=True,

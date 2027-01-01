@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
-from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from pathlib import Path
 
+import pytest
+
+from coordinator_core.ops.dispatch_emit import sibling_split
+from coordinator_core.ops.dispatch_emit.ask_stage import stage
+
 PLAN_REL = "docs/plans/2026-10-01-fanout.md"
+
+
+@pytest.fixture(autouse=True)
+def _sixteen_wide_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ask_stage` cuts a wave to the box's `runtime_cap` (2 on four cores), so the box is pinned."""
+    monkeypatch.setattr(sibling_split, "runtime_cap", lambda cpus=None: 16)
 
 
 def _plan(rows: list[str]) -> str:

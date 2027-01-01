@@ -108,6 +108,7 @@ def test_saturation_recycle_still_retires_holders_past_their_own_result_deadline
     assert ctx._dispatch_pool is None and pool.shutdown_args is not None
 
 
+@pytest.mark.deliberate_wall_clock(reason="the holder is parked; the next waiter must not wait for it")
 def test_a_holder_parked_outside_every_timeout_leg_loses_its_slot_to_the_next_waiter() -> None:
     gate = server._AdmissionGate(1)
     parked = threading.Event()

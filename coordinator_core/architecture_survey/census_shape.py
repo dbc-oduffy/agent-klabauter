@@ -1,7 +1,7 @@
 """The census-shaped payload the atlas workflow's census-skip branch consumes.
 
 One shape for both producers: the cartography chunk-table path and the tree-walk
-fallback used when example-retrieval-repo is absent. Stdlib only; pure build and validate.
+fallback used when project-rag is absent. Stdlib only; pure build and validate.
 """
 from __future__ import annotations
 

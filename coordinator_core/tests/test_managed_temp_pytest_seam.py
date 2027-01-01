@@ -75,6 +75,8 @@ def test_default_basetemp_is_gone_after_a_passing_finish(tmp_path, monkeypatch):
     monkeypatch.setattr(temp_layout.tempfile, "gettempdir", lambda: str(tmp_path))
     repo = tmp_path / "repo"
     repo.mkdir()
+    killed = temp_layout.pytest_basetemp_root(repo) / "999999999-abcdef"
+    killed.mkdir(parents=True)
     config = types.SimpleNamespace(
         option=types.SimpleNamespace(basetemp=None),
         rootpath=repo,
@@ -88,6 +90,8 @@ def test_default_basetemp_is_gone_after_a_passing_finish(tmp_path, monkeypatch):
     seam.managed_temp_session_finish(session, 0)
     assert not path.exists()
     assert not any(path.parent.glob(f"{os.getpid()}-*"))
+    assert not killed.exists()
+    assert list((path.parent / ".reap").iterdir()) == []
 
 
 def test_tempfile_tempdir_is_a_managed_session_dir():

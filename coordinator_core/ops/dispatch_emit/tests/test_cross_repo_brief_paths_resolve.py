@@ -19,13 +19,29 @@ _RECORD_PATH = re.compile(r"(?<![\w/.])((?:/|[A-Za-z]:/)?" + re.escape(RECORD_DI
 
 
 # Repo-relative values the engine parses (script marker, op params, result fields), never read by an agent as a path.
-_DATA_PREFIXES = ("ask-run-manifest v1 ", "plan_path: ", "ledger: '", "manifest: '", '"plan_path": "')
+_DATA_PREFIXES = ("ask-run-manifest v1 ", "plan_path: ", "ledger: '", "manifest: '", '"plan_path": "', "plan_path:'", "ledger:'", "manifest:'")
+
+
+_RUN_ID_DECL = re.compile(r"\bconst _S ?= ?'([^']+)';")
+_POINTER_FN = re.compile(r"const (\w+) ?= ?\(n\) ?=> ?'Read ([^'\n]+/prompts/)'\+n\+'\.md in full")
+
+
+def _resolved(script: str) -> tuple[str, list[Path]]:
+    """`script` with its shared run id substituted, and every prompt file it tells an agent to read."""
+    decl = _RUN_ID_DECL.search(script)
+    if decl:
+        script = script.replace("'+_S+'", decl.group(1))
+    pointers = [Path(m.group(1)) for m in _READ_POINTER.finditer(script) if "'+n+'" not in m.group(1)]
+    for fn, folder in _POINTER_FN.findall(script):
+        pointers += [Path(f"{folder}{name}.md") for name in re.findall(rf"(?<![\w$]){fn}\('([\w-]+)'\)", script)]
+    return script, pointers
 
 
 def _emit(target: Path, out: Path, ask: str) -> tuple[str, Path]:
     assert cli.main(["--ask", ask, "--ask-source", "relayed", "--repo-root", str(target), "--out", str(out)]) == 0
     script = out.read_text(encoding="utf-8")
-    (record,) = {Path(m.group(1)).parent.parent for m in _READ_POINTER.finditer(script)}
+    script, pointers = _resolved(script)
+    (record,) = {pointer.parent.parent for pointer in pointers}
     return script, record
 
 
@@ -44,7 +60,7 @@ def test_two_sibling_cross_repo_emit_briefs_resolve_from_a_foreign_cwd(tmp_path,
         records.append(record)
         root = target.as_posix()
         assert record.as_posix().startswith(f"{root}/{RECORD_DIR_ROOT}/")
-        pointers = [Path(m.group(1)) for m in _READ_POINTER.finditer(script)]
+        pointers = _resolved(script)[1]
         assert pointers, "the emit staged no prompt"
         for pointer in pointers:
             assert pointer.is_absolute() and pointer.is_file(), pointer
@@ -69,4 +85,5 @@ def test_a_relative_record_dir_pointer_is_what_the_fix_refuses(tmp_path, monkeyp
     relative = f"Read {RECORD_DIR_ROOT}/{record.name}/prompts/"
     assert relative not in script
     assert not (foreign / RECORD_DIR_ROOT / record.name / "prompts" / "scout.md").exists()
-    assert (record / "prompts" / "scout.md").is_file()
+    pointers = _resolved(script)[1]
+    assert pointers and all(p.is_file() and p.is_relative_to(record) for p in pointers), pointers

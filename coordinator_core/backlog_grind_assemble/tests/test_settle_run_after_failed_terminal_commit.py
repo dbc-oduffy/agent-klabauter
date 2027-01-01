@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.backlog_grind_assemble import grind_fix_paths, grind_rows
+from coordinator_core.testing import git_setup
 from coordinator_core.backlog_grind_assemble.tests.test_grind_rows import _write_profile
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import write_object
@@ -34,7 +35,7 @@ FIXED = "FLAG = 2\n"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

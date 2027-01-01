@@ -15,7 +15,7 @@ from coordinator_core.ops.dispatch_emit.ask_fanout_contract import ParentRecord,
 
 RUN = "ask-20261220T000000-abc123"
 REL = "state/sizings/2026-12-20-req.yaml"
-SENDER = "example-retrieval-repo-84"
+SENDER = "project-rag-84"
 WORDS = "the planner must also cover the retry path"
 
 

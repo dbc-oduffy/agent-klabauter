@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -39,7 +40,7 @@ def _touch(repo: Path, name: str, mtime: float) -> None:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
 
 
 def _offer_down(_repo, _sid):

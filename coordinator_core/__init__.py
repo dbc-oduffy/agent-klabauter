@@ -231,11 +231,33 @@ except Exception:  # noqa: BLE001 - same fail-open contract as the gate above
     pass
 
 _ENGINE_SITE_DIR_NAME = "engine-site"
+# invariant: the two names of `_settings_home`; test_engine_site_check_knows_every_settings_home pins them.
+_SETTINGS_DIR_NAMES = (".agent-coordinator-settings", ".coordinator-claude-settings")
+
+
+def _no_engine_site_anywhere() -> bool:
+    """True when no folder that `settings_home()` can answer holds an engine-site.
+
+    Most processes import this package without needing the settings home; two or three stats here spare them
+    `_settings_home` and the pathlib, dataclasses and re it loads.
+    """
+    base = (
+        _os.environ.get("CLAUDE_HOME")
+        or (_os.environ.get("USERPROFILE") if _os.name == "nt" else None)
+        or _os.path.expanduser("~")
+    )
+    homes = [_os.path.join(base, name) for name in _SETTINGS_DIR_NAMES]
+    override = _os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override:
+        homes.append(override)
+    return not any(_os.path.isdir(_os.path.join(home, _ENGINE_SITE_DIR_NAME)) for home in homes)
 
 
 def _prepend_engine_site() -> None:
     # Historic name: engine-site is appended last (engine_interpreter.append_site).
     try:
+        if "coordinator_core._settings_home" not in _sys.modules and _no_engine_site_anywhere():
+            return
         from coordinator_core._settings_home import settings_home
 
         home = settings_home()

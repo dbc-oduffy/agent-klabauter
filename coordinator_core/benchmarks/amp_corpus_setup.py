@@ -38,7 +38,6 @@ import pstats
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
@@ -48,6 +47,8 @@ import pytest
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
+
+from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: E402
 
 AXES = ("cold", "warm-unchanged", "warm-one-edit")
 PLAN = (
@@ -584,6 +585,7 @@ def _run_worker(gate: str, impl: str, axis: str, state: Path) -> dict:
             "cwd": str(_REPO),
         },
         job_memory_limit_bytes=MEMORY_CAP_BYTES,
+        background=True,
     )
     try:
         out, err = proc.communicate(timeout=WORKER_TIMEOUT_S)
@@ -674,10 +676,11 @@ def _served_manifest(ref: str, work: Path) -> dict:
 def _pytest_once(target: str, work: Path, tag: str, cache_dir: Path | None, extra_env: dict) -> tuple[dict, dict | None]:
     """One whole fresh `python -m pytest` process: `(record, plugin profile payload or None)`."""
     from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
+    from coordinator_core.testing.nested_session_guard import guarded_child_env
 
     count_file = work / f"parses-{tag}.txt"
     profile_file = work / f"profile-{tag}.json"
-    env = {**os.environ, PARSE_COUNT_ENV: str(count_file), **extra_env}
+    env = {**guarded_child_env(os.environ, _REPO), PARSE_COUNT_ENV: str(count_file), **extra_env}
     if extra_env:
         env[PROFILE_ENV] = str(profile_file)
     out_path = work / f"pytest-{tag}.out"
@@ -844,7 +847,7 @@ def main(argv=None) -> int:
         gate, impl, axis, state = args.worker
         return _worker(gate, impl, axis, Path(state))
 
-    work = Path(tempfile.mkdtemp(prefix="amp-corpus-setup-"))
+    work = mkdtemp_for_clone(_REPO, prefix="amp-")
     try:
         if args.pytest_process is not None:
             targets = args.pytest_process or [
@@ -856,7 +859,7 @@ def main(argv=None) -> int:
             gates = tuple(GATE_MODULES) if args.gate == "all" else (args.gate,)
             records = _run_matrix(gates, work)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        rmtree_or_raise(work, label="amp-corpus-setup")
     if args.json:
         print(json.dumps(records, indent=2))
     elif args.pytest_process is None:
@@ -870,4 +873,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    if "--worker" not in sys.argv:  # a self-spawned child inherits the declaration
+        from coordinator_core.benchmarks import declare_benchmark_origin
+
+        declare_benchmark_origin()
     sys.exit(main())

@@ -21,6 +21,8 @@ WARP = "warp-2026-12-12-resumed-live-20261212T100000-bbbbbb"
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / ".git").mkdir()
+    (tmp_path / SIZING).parent.mkdir(parents=True)
+    (tmp_path / SIZING).write_text("schema: sizing-object\nestimate:\n  tshirt: M\n", encoding="utf-8")
 
     def _compose(base, run_id):
         script = f"// script\n{rl._LATE_LEG_MARKER}\n"

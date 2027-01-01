@@ -92,11 +92,6 @@ def test_published_row_ships_every_sibling_module_it_imports(
     )
 
 
-def test_scripts_row_ships_bind_roots() -> None:
-    rows = {name: entries for name, _rel, entries in _rows()}
-    assert "_bind_roots.py" in rows["agent-klabauter-scripts"]
-
-
 def test_closure_check_flags_an_omitted_sibling(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "a.py").write_text("import _b\n", encoding="utf8")

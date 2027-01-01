@@ -132,7 +132,7 @@ from coordinator_core.bash_guards._command_tokenizer import (
 from coordinator_core.bash_guards._dialect import Dialect, resolve_segments_for_dialect
 from coordinator_core.bash_guards._verdict import record_silent
 
-_GUARD_NAME = "block-dev-repo-sentinel-removal-advisory"
+_GUARD_NAME = "block-dev-repo-sentinel-removal"
 
 #: PowerShell-only verb spellings this guard's Rule 1 (`_remove_arg_denies`)
 #: must ALSO recognize under `Dialect.POWERSHELL`, per

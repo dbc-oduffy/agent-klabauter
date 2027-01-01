@@ -110,6 +110,7 @@ def test_commit_v2_deadline_is_indeterminate_not_a_retry_safe_claim(monkeypatch:
     assert box["out"]["error"]["code"] == WARM_DISPATCH_INDETERMINATE
 
 
+@pytest.mark.deliberate_wall_clock(reason="the worker hangs; the deadline must end the wait")
 def test_pool_dispatch_untimed_returns_the_typed_indeterminate_outcome_for_a_mutating_op(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -131,6 +132,7 @@ def test_pool_dispatch_untimed_returns_the_typed_indeterminate_outcome_for_a_mut
     assert box["out"]["error"]["code"] == WARM_DISPATCH_INDETERMINATE
 
 
+@pytest.mark.deliberate_wall_clock(reason="the result never comes; the ceiling must end the wait")
 @pytest.mark.parametrize("bad", [None, float("inf"), float("nan"), 10_000.0])
 def test_await_pool_result_clamps_an_untimed_wait_to_the_ceiling(
     monkeypatch: pytest.MonkeyPatch, bad
@@ -143,6 +145,7 @@ def test_await_pool_result_clamps_an_untimed_wait_to_the_ceiling(
     assert time.monotonic() - t0 < 2.0
 
 
+@pytest.mark.deliberate_wall_clock(reason="the result never comes; the wait must end")
 def test_await_pool_result_expiry_is_bounded_with_and_without_a_drive_root(tmp_path) -> None:
     for root in (None, tmp_path):
         fut: concurrent.futures.Future = concurrent.futures.Future()

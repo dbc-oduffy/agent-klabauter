@@ -24,6 +24,8 @@ WARP = "warp-2026-12-05-resumed-live-20261205T100000-aaaaaa"
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
+    (tmp_path / SIZING).parent.mkdir(parents=True)
+    (tmp_path / SIZING).write_text("schema: sizing-object\n", encoding="utf-8")
     return tmp_path
 
 

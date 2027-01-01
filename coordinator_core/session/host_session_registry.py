@@ -1910,10 +1910,12 @@ def main(argv=None) -> int:
     parser.add_argument("--provider", choices=("codex", "claude", "grok", "mistral", "muse"), default="codex")
     args = parser.parse_args(argv)
     response = {}
+    cwd = None
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
+        cwd = payload.get("cwd")
         if args.provider in ("grok", "mistral", "muse"):
             payload = {**payload, "provider": args.provider}
         claude = args.provider == "claude"
@@ -1926,6 +1928,12 @@ def main(argv=None) -> int:
     except Exception as exc:
         if args.provider != "muse" or args.event != "SessionStart":
             print(f"host-session: {type(exc).__name__}: {exc}", file=sys.stderr)
+        else:
+            # invariant: the kind alone; the error's text can hold launch details and is never logged.
+            with contextlib.suppress(Exception):
+                from coordinator_core.hooks.support.friction_log import record_friction
+
+                record_friction("host-session", f"Muse startup failed: {type(exc).__name__}", args.event, cwd)
     print(json.dumps(response))
     return 0
 

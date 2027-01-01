@@ -207,7 +207,8 @@ def test_prompt_id_readers_do_not_import_gem_home() -> None:
     import subprocess
     import sys
 
-    code = "import sys; import coordinator_core.group_em.human_entry; sys.exit('coordinator_core.group_em.gem_home' in sys.modules)"
+    root = str(Path(__file__).resolve().parents[3])  # -I drops the checkout from sys.path
+    code = f"import sys; sys.path.insert(0, {root!r}); import coordinator_core.group_em.human_entry; sys.exit('coordinator_core.group_em.gem_home' in sys.modules)"
     assert subprocess.run([sys.executable, "-I", "-c", code], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
 
 

@@ -165,4 +165,6 @@ def test_posix_door_resolves_pointer_and_refuses_with_rungs(tmp_path: Path) -> N
     refused = _run(exe, home)
     assert refused.returncode != 0
     assert FALLBACK_MARKER not in refused.stdout
-    assert str(unstamped) in refused.stderr
+    assert "coordinator engine was not found" in refused.stderr
+    detail = (home / "state" / "door-fail-open.log").read_text(encoding="utf-8")
+    assert f"{unstamped} is not a stamped engine root" in detail

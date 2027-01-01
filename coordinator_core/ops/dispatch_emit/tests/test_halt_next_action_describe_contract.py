@@ -21,6 +21,8 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
 from coordinator_core.win_portability import no_console_creationflags
 
 _REVISE = "workflow.revise"
+pytestmark = pytest.mark.usefixtures("readable_compose")
+
 _NOT_REVISE = ask_compose._NOT_REVISE_NA_JS
 _ASSIGN = re.compile(r"_nextAction\.params\.([A-Za-z_]\w*)\s*=(?!=)")
 _LITERAL_START = "op: 'workflow.revise', params: {"

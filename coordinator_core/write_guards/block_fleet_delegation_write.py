@@ -19,7 +19,7 @@ narrowing, no escape-hatch env var. The EM is not exempted: unlike
 legitimate acquirer of that grant), the fleet-delegation grant here has no
 legitimate write-tool acquirer at all — it is produced by the grant CLI,
 never by an agent process of any kind. Modeled instead on
-``block_worktree_sentinel_write.py``'s shape: one fixed target, no
+``block_disarm_marker_sentinel_write.py``'s shape: one fixed target, no
 identity gate, deny is unconditional for every caller class, exactly as
 that sibling and ``block_approval_sentinel_creation``-class guards
 withhold one, and for the same reason — an override a subagent (or the EM
@@ -82,7 +82,7 @@ Spec backlink:
   docs/plans/2026-08-28-the-ask-the-pm-step-gets-an-artifact-to-check.md
   § chunk C3.
 Precedent (unconditional, no-identity-gate shape):
-  coordinator_core/write_guards/block_worktree_sentinel_write.py
+  coordinator_core/write_guards/block_disarm_marker_sentinel_write.py
 Precedent (path-resolution shape, per this chunk's brief):
   coordinator_core/write_guards/block_subagent_grant_record_write.py
 """

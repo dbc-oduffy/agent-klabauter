@@ -1,4 +1,4 @@
-"""The SubagentStart example-retrieval-repo leg delivers the repo-key sentence once, even when the rag-first line is already carried."""
+"""The SubagentStart project-rag leg delivers the repo-key sentence once, even when the rag-first line is already carried."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as
 _KEY = "repos.claude_unreal_holodeck"
 _KEY_MARK = "project-rag repo key for this run:"
 _SENTENCE = f'{_KEY_MARK} pass repo="{_KEY}" (never the directory name).'
-_LINE_MARK = "Code lookup: example-retrieval-repo first."
+_LINE_MARK = "Code lookup: project-rag first."
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +28,7 @@ def _payload(session: str = "s-key") -> dict:
 
 
 def _leg(tmp_path: Path, prompt: str = "", already: str = "", session: str = "s-key") -> str:
-    return mod._compose_example_retrieval_repo_leg(_payload(session), str(tmp_path), already)
+    return mod._compose_project_rag_leg(_payload(session), str(tmp_path), already)
 
 
 def test_spawn_prompt_without_the_line_gets_the_line_with_the_key(tmp_path, monkeypatch):
@@ -38,7 +38,7 @@ def test_spawn_prompt_without_the_line_gets_the_line_with_the_key(tmp_path, monk
 
 
 def test_plugin_token_prompt_still_receives_the_key_sentence_exactly_once(tmp_path, monkeypatch):
-    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nEXAMPLE-RETRIEVAL-REPO-FIRST: example-retrieval-repo is running here")
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nPROJECT-RAG-FIRST: project-rag is running here")
     first = _leg(tmp_path)
     assert first.strip() == _SENTENCE
     assert _LINE_MARK not in first
@@ -46,7 +46,7 @@ def test_plugin_token_prompt_still_receives_the_key_sentence_exactly_once(tmp_pa
 
 
 def test_prompt_already_carrying_the_key_gets_nothing(tmp_path, monkeypatch):
-    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: f"task\nEXAMPLE-RETRIEVAL-REPO-FIRST: x\n{_SENTENCE}")
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: f"task\nPROJECT-RAG-FIRST: x\n{_SENTENCE}")
     assert _leg(tmp_path) == ""
 
 
@@ -63,5 +63,5 @@ def test_already_composed_line_with_key_gets_nothing(tmp_path, monkeypatch):
 
 def test_unregistered_repo_with_plugin_token_gets_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: None)
-    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "EXAMPLE-RETRIEVAL-REPO-FIRST: x")
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "PROJECT-RAG-FIRST: x")
     assert _leg(tmp_path) == ""

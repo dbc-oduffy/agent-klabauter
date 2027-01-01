@@ -13,14 +13,16 @@ re-included. Declared gaps (`None`): config `include`/`includeif`, an `excludesF
 absolute or `~/`-rooted, POSIX bracket classes, a trailing backslash, an unreadable ignore file,
 an ignored directory the caller says holds tracked files.
 
-No process-lifetime cache: per-call file reads go through `call_io_scope.read_bytes`; verdict
-memos live on the matcher instance.
+No process-lifetime cache of files or verdicts: per-call file reads go through
+`call_io_scope.read_bytes`; verdict memos live on the matcher instance. Only the pattern-to-regex
+translation, a pure function of its arguments, is cached.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -117,6 +119,8 @@ def _bracket(pattern: str, i: int) -> Tuple[Optional[str], int]:
     return "[" + ("^" if negate else "") + body + "]", k + 1
 
 
+# invariant: larger than a repo's pattern count; `re`'s own 512-entry cache is not, and thrashes.
+@lru_cache(maxsize=4096)
 def _compile(pattern: str, ignore_case: bool) -> "re.Pattern[str]":
     """gitignore wildmatch -> regex: `*`/`?` never cross `/`; `**` only as a whole segment."""
     out: List[str] = []

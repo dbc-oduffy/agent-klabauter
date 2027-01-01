@@ -3,7 +3,10 @@
 
 Claims the thread's rows from the held spool (coordinator_core.agent_pipe.codex_held_spool), prints one
 PostToolUse additionalContext block, and journals `delivered-hook` per claimed id. Never raises.
+While the thread has a message in Codex's native queue, the router's op `drain` withdraws and claims it first.
 """
+
+from __future__ import annotations
 import importlib.util
 import json
 import os
@@ -34,6 +37,42 @@ def _spool_module() -> "types.ModuleType":
             spec.loader.exec_module(module)
             return module
     raise ImportError("coordinator_core/agent_pipe/codex_held_spool.py not found beside this script or under registry key repos.agent_klabauter")
+
+
+ROUTER_DRAIN_TIMEOUT_S = 1.5  # inside the 3 s PostToolUse budget
+
+
+def _queued_ctl(spool, home, sid) -> "str | None":
+    """The control endpoint of the router holding a native-queue copy (a `.flushed` row) for thread `sid`, else None; one scan, only `.flushed` rows are read."""
+    try:
+        with os.scandir(spool.spool_dir(home)) as entries:
+            paths = [e.path for e in entries if e.name.endswith(".flushed")]
+    except OSError:
+        return None
+    for path in paths:
+        try:
+            row = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("thread_id") == sid and isinstance(row.get("ctl"), str):
+            return row["ctl"]
+    return None
+
+
+def _router_drain(ctl, sid) -> dict:
+    """The router's answer to op `drain`; {} when it cannot be asked (the direct spool claim still runs)."""
+    try:
+        name = "unimatrix_peer_router_drain_client"
+        router = sys.modules.get(name)
+        if router is None:
+            spec = importlib.util.spec_from_file_location(name, _BIN_DIR / "unimatrix-peer-router.py")
+            router = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(router)
+            sys.modules[name] = router
+        return router.request_line(ctl, {"op": "drain", "session_id": sid}, timeout=ROUTER_DRAIN_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 -- an unreachable router never breaks the hook
+        print(f"unimatrix-codex-held-drain: router drain failed, queued mail waits: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return {}
 
 
 def _journal_delivered(home, peer_for, records) -> None:
@@ -99,6 +138,13 @@ def drain_for_response(payload, home=None, spool=None) -> tuple:
         spool = spool or _spool_module()
         home = home or spool.resolve_settings_home(__file__)
         spool.release_stale(home)
+        ctl = _queued_ctl(spool, home, sid)
+        # A subagent's thread never claims its parent's mail (the spool claim holds the same rule).
+        if ctl and os.environ.get("CODEX_THREAD_ID", "").strip() in ("", sid):
+            reply = _router_drain(ctl, sid)
+            if reply.get("ids"):
+                records = [spool.HeldRecord(msg_id=i, sender="", text="", peer=reply.get("peer")) for i in reply["ids"]]
+                return reply["text"], HeldClaim(home, spool, reply.get("peer"), records)
         paths = spool.pending_paths(home)
         if not paths:
             return "", None
@@ -145,4 +191,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print("usage: unimatrix-codex-held-drain.py [-h]\nCodex PostToolUse hook: reads the hook payload JSON on stdin")
+        sys.exit(0)
     main()

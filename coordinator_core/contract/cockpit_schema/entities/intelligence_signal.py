@@ -78,15 +78,15 @@ class IntelligenceSignal(BaseModel):
     content_key: str | None = Field(
         description=(
             "sha256 hex of the backing ledger claim's canonical body — the "
-            "projection-render join anchor (example-retrieval-repo fleet identity). "
-            "Nullable on the shared contract; example-market-data-repo enforces "
-            "non-null producer-side per cgs-03. Bare scalar join key (join on "
+            "projection-render join anchor (the retrieval service's fleet identity). "
+            "Nullable on the shared contract; the producer enforces "
+            "non-null on its side per cgs-03. Bare scalar join key (join on "
             "equality) — deliberately NOT the structured ContentHash provenance shape."
         )
     )
     claim_id: str | None = Field(
         description=(
-            "Informational: example-retrieval-repo producer-local surrogate id. NOT a "
+            "Informational: the producer-local surrogate id. NOT a "
             "fleet-stable join key — join on content_key, never on this."
         )
     )
@@ -121,7 +121,7 @@ class IntelligenceSignal(BaseModel):
             "Confidence band as an ordered [lo, hi] numeric tuple in [0,1] "
             "around the scalar `confidence` point-estimate — NOT an interval "
             "around sentiment_score. Present-as-null. Wire shape confirmed by "
-            "example-market-data-repo + cockpit 2026-07-14 (see D30)."
+            "the producer and the cockpit 2026-07-14 (see D30)."
         )
     )
     measurement_basis: str | None = Field(

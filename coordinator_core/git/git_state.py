@@ -1,75 +1,32 @@
-"""coordinator_core.git.git_state -- an in-process reader for the pieces of
-git state a commit-path caller actually needs (staged index, HEAD sha, HEAD
-tree blobs). `head_blobs` routes through `read_tree_spine`'s in-process
-tree-spine walk rather than spawning `git ls-tree` -- see that function's
-own call site in `head_blobs` for the mode-admission rule a caller needs
-(gitlink `160000` is a blob-equivalent leaf, not a directory to descend
-into).
+"""coordinator_core.git.git_state -- an in-process reader for the pieces of git state a commit-path caller needs
+(staged index, HEAD sha, HEAD tree blobs). It parses `.git/index` (v2/v3/v4) and `.git/HEAD` itself: plain file
+reads, no spawn.
 
-This module hand-parses `.git/index` (v2/v3/v4) and `.git/HEAD` directly: plain file reads, no spawn.
+Path resolution routes through `coordinator_core.git.git_dir`, never a hand-joined `<repo_root>/.git/...`: `index`
+and `HEAD` are WORKTREE-PRIVATE (`resolve_git_dir`), `refs/heads/*` and `packed-refs` live in the SHARED common dir
+(`resolve_git_common_dir`). The wrong one works on a plain clone and mis-resolves silently in a linked worktree.
 
-MANDATORY REUSE, BLOCKING:
-    - Path resolution routes through `coordinator_core.git.git_dir`, never a
-      hand-joined `<repo_root>/.git/...`. `index` and `HEAD` are
-      WORKTREE-PRIVATE (`resolve_git_dir`); `refs/heads/*` (loose) and
-      `packed-refs` both live in the SHARED common dir
-      (`resolve_git_common_dir`) -- using the private dir for either lookup
-      works on a plain clone (private == common there) and mis-resolves
-      silently only in a linked worktree.
-
-THE WORKTREE HASH DOES NOT WORK, FOR RAW BYTES -- measured, not suspected.
-This module never hashes on-disk bytes AS-IS and compares the result to a
-git OID (`core.autocrlf`/`core.filemode`/smudge filters make that NAIVE
-comparison wrong for a meaningful fraction of paths on this repo -- 326 of
-400 clean tracked files MISMATCH here under `core.autocrlf=true`). No
-`worktree_blob()` is provided in THIS module, deliberately: a caller here
-needing a worktree-vs-git answer keeps its spawn.
-
-SATISFIED, NOT LIFTED, ELSEWHERE: what is forbidden is hashing RAW worktree
-bytes. `coordinator_core.git.content_hash.content_matches_index_sha` hashes
-NORMALIZED bytes -- git's own `core.autocrlf=true`, default-attribute
-checkin-side transform, reproduced in process and verified byte-identical
-against real `git hash-object` over 14 shapes -- which is a different
-operation with a different correctness argument, and it DECLINES (returns
-`None`, caller keeps its spawn) for every path outside the exact
-precondition set that verification covers (`autocrlf` not resolved to
-exactly `true`, any repo-local `text`/`-text`/`eol=` attribute pin, any
-`filter=` clean pipeline, or a read failure).
-`coordinator_core/git/divergence.py :: diverging_paths` is the one
-consumer, settling only its stat-mismatch "candidate" paths this way and
-falling back to the spawn for every DECLINE. Do not re-open the RAW-bytes
-question this section still forbids, and do not add a stat-based worktree
-comparison to THIS module -- the normalize-then-hash path lives in
-`content_hash.py`, not here, and stays scoped to the one caller above.
+THE WORKTREE HASH DOES NOT WORK, FOR RAW BYTES. Never hash on-disk bytes as they are and compare with a git OID:
+`core.autocrlf`, `core.filemode` and smudge filters make that wrong (326 of 400 clean tracked files mismatched under
+`core.autocrlf=true`). This module offers no `worktree_blob()` and no stat-based worktree comparison; a caller that
+needs a worktree-vs-git answer keeps its spawn. `coordinator_core.git.content_hash.content_matches_index_sha` hashes
+NORMALIZED bytes instead and declines every case outside its verified preconditions; its one consumer is
+`divergence.py :: diverging_paths`.
 
 Negative-spec:
-    - NO process-lifetime cache, NO memoisation keyed on repo root. A caller
-      needing a second observation (a compare-and-swap, e.g.
-      `_agree_branch_cas_refusal`) takes its pre-state as a value parameter
-      and calls this module fresh for the current side; a process-lifetime
-      cache here would collapse that CAS into a single stale look with the
-      guard still reading green. `read_index` therefore stats the index
-      file FRESH on every call BY DEFAULT (see `IndexSnapshot.stat_identity`).
-    - The ONE exception: `index_read_cache_scope()` opens a cache scoped to
-      a single call's lifetime (a `contextvars.ContextVar`), for callers
-      that read the SAME on-disk index multiple times within one op. Every
-      hit is validated against the index file's stat identity, so a write
-      inside the scope is observed. A scope that opens empty is seeded from
-      `_INDEX_PROCESS_LRU`, a bounded process-lifetime store keyed by the
-      full stat identity, so an unchanged index is not reparsed across ops. A caller that needs the CAS
-      re-observation passes
-      `read_index(repo, fresh=True)`, which always stats+parses regardless
-      of an open scope and never populates it --
-      `_agree_branch_cas_refusal` is the one production caller that does
-      this, by design.
-    - Does NOT return `{}` on any parse failure. Signature mismatch,
-      unsupported version, a split index, or any unmerged (`stage > 0`)
-      entry all RAISE `IndexParseError` -- an empty dict reads as "nothing
-      is staged", the worst possible wrong answer for every caller here.
-    - The SECOND per-call exception: `head_sha` memoises under
-      `call_io_scope.HEAD_NAMESPACE` while a `call_io_scope()` is open (ref
-      writers invalidate it); `head_sha(repo, fresh=True)` bypasses it, same
-      contract as `read_index(fresh=True)`.
+    - NO process-lifetime cache, NO memoisation keyed on repo root. A caller needing a second observation (a
+      compare-and-swap, e.g. `_agree_branch_cas_refusal`) takes its pre-state as a value parameter and reads the
+      current side fresh; a cache would collapse that CAS into one stale look with the guard still green.
+      `read_index` stats the index file FRESH on every call by default (see `IndexSnapshot.stat_identity`).
+    - Exception: `index_read_cache_scope()` opens a cache scoped to a single call's lifetime (a
+      `contextvars.ContextVar`). Every hit is validated against the index file's stat identity, so a write inside
+      the scope is observed. A scope that opens empty is seeded from `_INDEX_PROCESS_LRU`, a bounded
+      process-lifetime store keyed by the full stat identity. `read_index(repo, fresh=True)` always stats and
+      parses and never populates the scope.
+    - Exception: `head_sha` memoises under `call_io_scope.HEAD_NAMESPACE` while a `call_io_scope()` is open (ref
+      writers invalidate it); `head_sha(repo, fresh=True)` bypasses it.
+    - Does NOT return `{}` on any parse failure. Signature mismatch, unsupported version, a split index, or any
+      unmerged (`stage > 0`) entry all RAISE `IndexParseError`: an empty dict reads as "nothing is staged".
 """
 
 from __future__ import annotations
@@ -88,7 +45,7 @@ from typing import Any, Dict, Iterator, NamedTuple, Optional, Sequence, Tuple, U
 
 from coordinator_core.git.call_io_scope import HEAD_NAMESPACE, memo, scope_open
 from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
-from coordinator_core.git.git_objects import _read_object, _retry_transient_read
+from coordinator_core.git.git_objects import _read_object, _retry_transient_read, read_objects
 from coordinator_core.git.run import run_git
 
 __all__ = [
@@ -107,6 +64,8 @@ __all__ = [
     "head_branch",
     "head_sha",
     "ref_tips_digest",
+    "read_ref_tips",
+    "digest_ref_tips",
     "head_tree_sha",
     "source_sha_suffix",
     "format_source_sha_suffix",
@@ -725,33 +684,56 @@ def _head_sha_uncached(repo: Union[str, Path]) -> Optional[str]:
     return None
 
 
-def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
-    """A sha256 hex digest over every ref tip: HEAD's raw value, each loose ref under
-    `<common-dir>/refs/`, and the `packed-refs` entries (a packed ref shadowed by a loose one is
-    dropped). Moves when a commit lands or a ref is created, deleted, moved or repacked. Zero
-    spawns; transient `*.lock` files are ignored. Files-backend repos only: under reftable the
-    digest does not move on a commit.
+def _read_loose_refs(refs_root: str) -> Dict[str, str]:
+    """`refs/...` name -> stripped content; symlinked directories are not followed.
 
-    `None` when HEAD is unreadable; a caller treats it as "changed", never as stable.
-    """
-    try:
-        head = (resolve_git_dir(repo) / "HEAD").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    common_dir = resolve_git_common_dir(repo)
-
+    Raw `os.open`/`os.read`, not `Path` methods: a repo holds thousands of loose refs and
+    callers are on a process-time budget."""
     loose: Dict[str, str] = {}
-    refs_root = common_dir / "refs"
-    for dirpath, _dirs, files in os.walk(refs_root):
-        for name in files:
-            if name.endswith(".lock"):
-                continue
-            full = Path(dirpath) / name
+    pending = [(refs_root, "refs/")]
+    while pending:
+        directory, prefix = pending.pop()
+        try:
+            with os.scandir(directory) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
             try:
-                content = full.read_text(encoding="utf-8").strip()
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                if not entry.is_symlink():
+                    pending.append((entry.path, f"{prefix}{entry.name}/"))
+                continue
+            if entry.name.endswith(".lock"):
+                continue
+            try:
+                fd = os.open(entry.path, os.O_RDONLY)
+                try:
+                    raw = chunk = os.read(fd, 4096)
+                    while len(chunk) == 4096:
+                        chunk = os.read(fd, 4096)
+                        raw += chunk
+                finally:
+                    os.close(fd)
             except OSError:
                 continue
-            loose[full.relative_to(common_dir).as_posix()] = content
+            loose[prefix + entry.name] = raw.decode("utf-8").strip()
+    return loose
+
+
+def read_ref_tips(repo: Union[str, Path]) -> Tuple[Optional[str], Dict[str, str], Dict[str, str]]:
+    """`(head, loose, packed)` read from disk with zero spawns: HEAD's raw value (`None` when
+    unreadable), each loose ref under `<common-dir>/refs/` (`*.lock` ignored), and each
+    `packed-refs` entry no loose ref shadows, its peeled `^sha` line appended to the value."""
+    try:
+        head: Optional[str] = (resolve_git_dir(repo) / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        head = None
+    common_dir = resolve_git_common_dir(repo)
+    loose = _read_loose_refs(str(common_dir / "refs"))
 
     packed: Dict[str, str] = {}
     try:
@@ -772,6 +754,27 @@ def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
         if not shadowed:
             packed[ref_name] = sha
 
+    return head, loose, packed
+
+
+def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
+    """A sha256 hex digest over every ref tip: HEAD's raw value, each loose ref under
+    `<common-dir>/refs/`, and the `packed-refs` entries (a packed ref shadowed by a loose one is
+    dropped). Moves when a commit lands or a ref is created, deleted, moved or repacked. Zero
+    spawns; transient `*.lock` files are ignored. Files-backend repos only: under reftable the
+    digest does not move on a commit.
+
+    `None` when HEAD is unreadable; a caller treats it as "changed", never as stable.
+    """
+    return digest_ref_tips(*read_ref_tips(repo))
+
+
+def digest_ref_tips(head: Optional[str], loose: Dict[str, str], packed: Dict[str, str]) -> Optional[str]:
+    """`ref_tips_digest` over an existing `read_ref_tips` result, for a caller that also needs
+    the tips themselves."""
+    if head is None:
+        return None
+
     digest = hashlib.sha256()
     digest.update(b"HEAD\0" + head.encode("utf-8") + b"\n")
     entries = [("L", n, v) for n, v in loose.items()] + [("P", n, v) for n, v in packed.items()]
@@ -783,37 +786,15 @@ def ref_tips_digest(repo: Union[str, Path]) -> Optional[str]:
 
 
 def source_sha_suffix(repo: Union[str, Path]) -> str:
-    """The mirror-currency stamp every percolate commit subject carries:
-    `" [source-head <sha12>]"` for `repo`'s HEAD, or `""` when HEAD does
-    not resolve.
+    """The mirror-currency stamp every percolate commit subject carries: `" [source-head <sha12>]"` for `repo`'s
+    HEAD, or `""` when HEAD does not resolve. Never raises, no spawn.
 
-    THE STAMP NAMES HEAD; IT DOES NOT NAME THE PUBLISHED BYTES. publish.py
-    materializes every row from the round-pinned committed ref
-    (`_round_pin_source_sha` -> `_git_materialize_ref`), not the worktree.
+    trap: the stamp names the source's HEAD at publish time, not the published bytes: publish.py materializes from
+    the round-pinned ref. So `merge-base --is-ancestor <fix> <stamp>` tells whether the fix was in the source's
+    history, not whether it was published. Do not shorten `-head` to `[source <sha>]`, which reads as provenance.
 
-    THE SPELLING IS THE FIX AND IS LOAD-BEARING. Do NOT shorten `-head` to
-    `[source <sha>]`: that spelling reads as a claim about provenance of the
-    bytes, which this stamp cannot make. What it asserts is exactly what it
-    can know -- the source repo's HEAD at publish time.
-
-    With the sha in the subject, `git -C <mirror> log -1` names the source commit the round ran from.
-
-    IT DOES NOT ESTABLISH THAT A GIVEN FIX IS IN THE PUBLISHED BYTES. A
-    `git -C <source> merge-base --is-ancestor <fix> <stamp>` query answers
-    only whether the fix was in the SOURCE's history at publish time, which
-    is a different question from whether the published bytes contain it --
-    see the block above. Do not claim it answers that question exactly.
-
-    Lives here, beside `head_sha`, rather than in any one publish CLI: all
-    three legs that write mirror history (`publish.py`, `percolate-round.py`,
-    `percolate-mirror.py`) must emit a byte-identical stamp, because a signal
-    present on only SOME publish commits is worse than none -- a consumer
-    reading an unstamped commit cannot tell "old publisher" from "this leg
-    never stamps". Two of those legs are spawned standalone and share no
-    module import path with each other, so the only reach point common to all
-    three is the engine they each already bootstrap.
-
-    Degrades to `""` on an unresolvable HEAD, never raising. Zero-spawn.
+    It lives here because all three legs that write mirror history (`publish.py`, `percolate-round.py`,
+    `percolate-mirror.py`) must emit a byte-identical stamp and share no other import path.
     """
     return format_source_sha_suffix(head_sha(repo))
 
@@ -915,32 +896,21 @@ def diff_commit_trees(
         return None
     common_dir = resolve_git_common_dir(repo)
     out: list = []
+    # (path, old tree, new tree) still to compare, one directory depth at a time: a depth is one batched read.
+    level: list = [] if old.tree == new.tree else [("", old.tree, new.tree)]
+    below: list = []
 
-    def load(sha: Optional[str]) -> Optional[Dict[str, Tuple[int, str]]]:
-        if sha is None:
-            return {}
-        res = _read_object(common_dir, sha)
-        if res is None or res[0] != "tree":
-            return None
-        return _parse_tree_entries(res[1])
-
-    def emit_side(path: str, mode: int, sha: str, added: bool) -> bool:
+    def emit_side(path: str, mode: int, sha: str, added: bool) -> None:
         if mode == _TREE_MODE:
-            return walk(path, None if added else sha, sha if added else None)
+            below.append((path, None if added else sha, sha if added else None))
+            return
         out.append(
             TreeChange("A", path, None, None, mode, sha)
             if added
             else TreeChange("D", path, mode, sha, None, None)
         )
-        return True
 
-    def walk(prefix: str, old_sha: Optional[str], new_sha: Optional[str]) -> bool:
-        if old_sha == new_sha:
-            return True
-        old_entries = load(old_sha)
-        new_entries = load(new_sha)
-        if old_entries is None or new_entries is None:
-            return False
+    def compare(prefix: str, old_entries: Dict[str, Tuple[int, str]], new_entries: Dict[str, Tuple[int, str]]) -> None:
         for name in old_entries.keys() | new_entries.keys():
             path = f"{prefix}/{name}" if prefix else name
             o = old_entries.get(name)
@@ -950,20 +920,27 @@ def diff_commit_trees(
             o_tree = o is not None and o[0] == _TREE_MODE
             n_tree = n is not None and n[0] == _TREE_MODE
             if o_tree and n_tree:
-                if not walk(path, o[1], n[1]):
-                    return False
+                if o[1] != n[1]:
+                    below.append((path, o[1], n[1]))
             elif o is not None and n is not None and not o_tree and not n_tree:
                 status = "T" if o[0] != n[0] else "M"
                 out.append(TreeChange(status, path, o[0], o[1], n[0], n[1]))
             else:
-                if o is not None and not emit_side(path, o[0], o[1], False):
-                    return False
-                if n is not None and not emit_side(path, n[0], n[1], True):
-                    return False
-        return True
+                if o is not None:
+                    emit_side(path, o[0], o[1], False)
+                if n is not None:
+                    emit_side(path, n[0], n[1], True)
 
-    if not walk("", old.tree, new.tree):
-        return None
+    while level:
+        read = read_objects(common_dir, [sha for _, *pair in level for sha in pair if sha is not None])
+        if any(obj is None or obj[0] != "tree" for obj in read.values()):
+            return None
+        for prefix, old_sha, new_sha in level:
+            sides = [_parse_tree_entries(read[sha.lower()][1]) if sha is not None else {} for sha in (old_sha, new_sha)]
+            if sides[0] is None or sides[1] is None:
+                return None
+            compare(prefix, sides[0], sides[1])
+        level, below = below, []
     out.sort(key=lambda c: c.path)
     return tuple(out)
 

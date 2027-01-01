@@ -30,6 +30,7 @@ from coordinator_core.ops.discover_working_repos import (
     _to_posix_key,
     main,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 # Declared, not excused: this file spawns a real git process because
@@ -51,18 +52,18 @@ def _cwd_outside_any_repo(tmp_path_factory, monkeypatch):
 
 def _init_git_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q", str(path)], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-C", str(path), "checkout", "-q", "-b", "main"],
         check=False,
         timeout=30,
         **no_console_passthrough_kwargs(),
     )
-    subprocess.run(["git", "-C", str(path), "config", "user.email", "t@e.com"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(path), "config", "user.name", "t"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "config", "user.email", "t@e.com"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "config", "user.name", "t"], check=True, timeout=30, **no_console_passthrough_kwargs())
     (path / "f").write_text("x")
-    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True, timeout=30, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "init"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "add", "-A"], check=True, timeout=30, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "-C", str(path), "commit", "-q", "-m", "init"], check=True, timeout=30, **no_console_passthrough_kwargs())
 
 
 class TestIsGitRoot:
@@ -278,8 +279,8 @@ class TestFsProbePath:
 
 class TestTierAGreedyDecode:
     def test_resolves_hyphenated_dir_name_against_real_fixture_tree(self, tmp_path: Path):
-        (tmp_path / "DoE-claude").mkdir()
-        out = _tier_a_greedy_decode("DoE-claude", "X", str(tmp_path))
+        (tmp_path / "coordinator-content-repo").mkdir()
+        out = _tier_a_greedy_decode("coordinator-content-repo", "X", str(tmp_path))
         assert out == "C:\\coordinator-content-repo"
 
     def test_resolves_hyphenated_segment(self, tmp_path: Path):
@@ -353,8 +354,8 @@ class TestTierAExcludeRegex:
 
 class TestSortUnique:
     def test_matches_locale_collation_not_ordinal(self):
-        out = _sort_unique(["DoE-claude", "example-store-repo", "example-sim-repo-md"])
-        assert set(out) == {"DoE-claude", "example-store-repo", "example-sim-repo-md"}
+        out = _sort_unique(["coordinator-content-repo", "example-store-repo", "example-sim-repo-md"])
+        assert set(out) == {"coordinator-content-repo", "example-store-repo", "example-sim-repo-md"}
         assert len(out) == 3
 
     def test_dedups(self):

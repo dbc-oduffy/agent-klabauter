@@ -6,6 +6,7 @@ import sys
 
 import pytest
 from pathlib import Path
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -41,7 +42,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _run(cmd, cwd):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **_NO_CONSOLE)
+    return git_setup.run(cmd, cwd=cwd, capture_output=True, text=True, **_NO_CONSOLE)
 
 
 @pytest.fixture
@@ -244,6 +245,35 @@ def test_boot_still_adopts_when_head_is_already_at_the_branch_tip(sandbox_repo) 
         env=dict(os.environ), stderr=sys.stderr, caller="boot",
     )
     assert res.result == seb.ADOPTED_EXISTING
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_boot_reads_refs_itself_and_starts_git_only_to_switch(sandbox_repo, monkeypatch, packed) -> None:
+    work, day = sandbox_repo, "alice/testmachine/2026-07-21"
+    started = []
+    real = subprocess.Popen
+
+    def _boot() -> str:
+        started.clear()
+        with monkeypatch.context() as m:
+            m.setattr(subprocess, "Popen", lambda argv, *a, **k: started.append(list(argv)) or real(argv, *a, **k))
+            return seb.session_ensure_branch(
+                "testmachine", "2026-07-21", "main", "no", "0",
+                env=dict(os.environ), stderr=sys.stderr, caller="boot",
+            ).result
+
+    def _refs() -> None:
+        if packed:
+            _run(["git", "pack-refs", "--all"], str(work))
+
+    _refs()
+    assert _boot() == "FRESH-CUT"
+    assert [argv[1:] for argv in started] == [["checkout", "-b", day]]
+
+    _run(["git", "checkout", "-q", "main"], str(work))
+    _refs()
+    assert _boot() == seb.ADOPTED_EXISTING
+    assert [argv[1:] for argv in started] == [["checkout", day]]
 
 
 def _current_branch(work) -> str:

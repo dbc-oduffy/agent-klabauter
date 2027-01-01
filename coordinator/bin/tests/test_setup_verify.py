@@ -443,7 +443,7 @@ def test_plugin_registered_pass_when_in_both(tmp_path: Path, capsys) -> None:
 def test_plugin_registered_fails_when_missing_from_installed_plugins(tmp_path: Path, capsys) -> None:
     installed = tmp_path / "installed_plugins.json"
     known = tmp_path / "known_marketplaces.json"
-    _write_installed_plugins(installed, ["some-other@example-retrieval-repo"])
+    _write_installed_plugins(installed, ["some-other@project-rag"])
     _write_known_marketplaces(known, ["project-rag"])
 
     ns = _mod.build_parser().parse_args([
@@ -457,7 +457,7 @@ def test_plugin_registered_fails_when_missing_from_installed_plugins(tmp_path: P
     err = capsys.readouterr().err
     assert rc == 1
     assert "FAIL" in err
-    assert "claude plugin marketplace add example-retrieval-repo" in err
+    assert "claude plugin marketplace add project-rag" in err
     assert "claude plugin install project-rag@project-rag" in err
 
 
@@ -833,6 +833,33 @@ def test_retired_plugins_unreachable_manifest_falls_back_to_coordinator(
     assert ns.func(ns) == 0
     err = capsys.readouterr().err
     assert "web-dev@coordinator-claude" in err
+
+
+def test_retired_plugins_of_the_registered_marketplace_are_pruned(tmp_path: Path, monkeypatch, capsys) -> None:
+    home = tmp_path / "home"
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator", "plugins": [{"name": "coordinator"}]}), encoding="utf-8"
+    )
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({"agent-coordinator": {"installLocation": str(clone)}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(_mod, "_default_claude_plugins_dir", lambda: plugins)
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"enabledPlugins": {
+        "coordinator@agent-coordinator": True, "web-dev@agent-coordinator": True,
+        "notebooklm@coordinator-claude": True, "other@elsewhere": True,
+    }}), encoding="utf-8")
+    ns = _mod.build_parser().parse_args([
+        "check-settings-membership", "--settings", str(settings), "--prune-retired",
+    ])
+    assert ns.func(ns) == 0
+    assert json.loads(settings.read_text(encoding="utf-8"))["enabledPlugins"] == {
+        "coordinator@agent-coordinator": True, "other@elsewhere": True,
+    }
 
 
 # ---------------------------------------------------------------------------

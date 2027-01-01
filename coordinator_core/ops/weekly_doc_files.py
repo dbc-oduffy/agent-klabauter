@@ -1,7 +1,7 @@
-"""Adapter over example-retrieval-repo's doc_files read-contract views, with a git fallback.
+"""Adapter over project-rag's doc_files read-contract views, with a git fallback.
 
 The four views (`plans_completed`, `plan_footprint`, `paths_to_docs`, `plan_preview`) are
-read-only sqlite views owned by example-retrieval-repo; this module only SELECTs from them. With no
+read-only sqlite views owned by project-rag; this module only SELECTs from them. With no
 resolvable index the same four functions answer from git: a `git log` + `git diff-tree --stdin`
 pair for completions (deletions under docs/plans), one `git cat-file --batch` for previews.
 

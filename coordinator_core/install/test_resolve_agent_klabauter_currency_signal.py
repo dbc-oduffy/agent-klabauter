@@ -1,15 +1,6 @@
 """
 coordinator_core.install.test_resolve_agent_klabauter_currency_signal — covers the
-currency verdict the forwarder door READS, the post-commit path that WRITES
-it, and the seam between them.
-
-THE PROPERTY THAT MATTERS IS THE SEAM, NOT EITHER END. A reader with no
-writer is silent forever, and a writer with no reader is 15.6ms of process
-time nobody consults; both pass a suite that invokes each side directly.
-``test_the_post_commit_writer_makes_the_door_say_the_number`` therefore drives
-the REAL path — ``auto_push._refresh_engine_currency_cache`` writes, then the
-door's own ``_maybe_emit_skew_advisory`` is asked what it says — and is the
-one test here that would fail if the two halves were wired to nothing.
+currency verdict the forwarder door READS and the cache writer behind it.
 
 WHY THE DOOR MAY NOT COMPUTE THIS. ``warm.skew.publish_lag`` costs 15.6ms of
 process time and two git spawns (measured k=5, 2026-08-28); this module is on
@@ -59,8 +50,7 @@ assert _spec is not None and _spec.loader is not None
 door = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(door)
 
-from coordinator_core import engine_root  # noqa: E402
-from coordinator_core.hooks import auto_push  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.warm import skew  # noqa: E402
 
 
@@ -70,7 +60,7 @@ from coordinator_core.warm import skew  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
+    proc = git_setup.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
@@ -159,51 +149,8 @@ def _add_commits(source_repo: Path, n: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# the seam — the only test here that can tell wired from unwired
+# the writer
 # ---------------------------------------------------------------------------
-
-
-def test_the_post_commit_writer_makes_the_door_say_the_number(
-    monkeypatch, source_repo, mirror, cache_home
-):
-    """End to end over the REAL seam: the post-commit refresh computes, and
-    the door then states the count. Every other test in this file invokes one
-    side directly and would pass identically with the two halves connected to
-    nothing."""
-    _add_commits(source_repo, 3)
-
-    # `_refresh_engine_currency_cache` imports these lazily, so the patch has
-    # to land on the module they come FROM, not on auto_push's namespace.
-    monkeypatch.setattr(engine_root, "published_engine_mirror_path", lambda: str(mirror))
-    monkeypatch.setattr(engine_root, "is_published_engine_mirror", lambda _root: False)
-    # The writer's scope test is IDENTITY against the tree it runs from; point
-    # that at the fixture rather than weakening the test's own subject.
-    monkeypatch.setattr(
-        auto_push, "_engine_source_root_for_currency", lambda: source_repo, raising=False
-    )
-    auto_push._refresh_engine_currency_cache(str(source_repo))
-
-    assert (cache_home / "coordinator" / "engine-currency.json").is_file()
-    out = _door_says(monkeypatch, mirror, source_repo)
-    assert "3 commit(s)" in out
-    assert "coordinator-publish.py" in out
-    assert "percolate-round.py" not in out
-
-
-def test_the_writer_declines_a_repo_that_is_not_the_engine_source(
-    monkeypatch, source_repo, mirror, cache_home, tmp_path
-):
-    """The post-commit hook fires in every fleet repo on the box. A lag
-    computed against example-retrieval-repo's history would be a number about nothing."""
-    other = tmp_path / "some-other-repo"
-    other.mkdir()
-    monkeypatch.setattr(engine_root, "published_engine_mirror_path", lambda: str(mirror))
-    monkeypatch.setattr(engine_root, "is_published_engine_mirror", lambda _root: False)
-    monkeypatch.setattr(
-        auto_push, "_engine_source_root_for_currency", lambda: source_repo, raising=False
-    )
-    auto_push._refresh_engine_currency_cache(str(other))
-    assert not (cache_home / "coordinator" / "engine-currency.json").exists()
 
 
 def test_the_writer_never_replaces_a_good_verdict_with_an_empty_one(

@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core import warp_live
+from coordinator_core.testing import git_setup
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
@@ -29,7 +30,7 @@ NOW = 1_800_000_000.0
 
 
 def _git(repo: Path, *argv: str) -> None:
-    subprocess.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *argv], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _stage(repo: Path, run_id: str, stage: str = "minted") -> None:

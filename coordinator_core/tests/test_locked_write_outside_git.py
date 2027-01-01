@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import errno
 import os
+import types
+import sys
 from pathlib import Path
 
 import pytest
@@ -175,12 +177,19 @@ def test_dual_acquire_orders_new_then_legacy_and_releases_in_reverse(tmp_path, m
     assert released == ["coordinator-locks", "locks"]
 
 
+def _simulate_windows_backend(monkeypatch: pytest.MonkeyPatch, lw: types.ModuleType) -> None:
+    monkeypatch.setattr(lw, "_FCNTL_AVAILABLE", False)
+    if os.name != "nt":
+        fake = types.SimpleNamespace(locking=lambda *a: None, LK_NBLCK=2, LK_UNLCK=0)
+        monkeypatch.setitem(sys.modules, "msvcrt", fake)
+
+
 def test_transient_legacy_open_denial_on_windows_is_retried_not_skipped(tmp_path, monkeypatch):
     from coordinator_core import locked_write as lw
 
     repo = _repo(tmp_path)
     target = _target(repo)
-    monkeypatch.setattr(lw, "_FCNTL_AVAILABLE", False)
+    _simulate_windows_backend(monkeypatch, lw)
     real_open = os.open
     legacy_s = os.path.normcase(str(_legacy_dir(repo)))
     attempts: list[int] = []
@@ -211,7 +220,7 @@ def test_persistent_legacy_open_denial_on_windows_skips_after_short_bound(tmp_pa
 
     repo = _repo(tmp_path)
     target = _target(repo)
-    monkeypatch.setattr(lw, "_FCNTL_AVAILABLE", False)
+    _simulate_windows_backend(monkeypatch, lw)
     _deny_git_writes(monkeypatch, repo / ".git")
     locked_rmw(target, lambda t: t + "b\n", repo_root=repo, timeout=2)
     assert target.read_text(encoding="utf-8") == "a\nb\n"

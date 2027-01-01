@@ -75,7 +75,7 @@ Human ceremony is the sole canonical writer.
 `strategic.generate` — **MUTATING** (writes the draft artifact), scope `"none"` (fleet-generic,
 explicit `target_root` required — no `common_dir` self-only default), classified per the DR-208
 five-question model in `coordinator_core/authz/classification.py`. Closest working sibling: the
-cartography ops (`coordinator_core/ops/cartography_tree.py`) — same scope-`"none"` +
+cartography ops (`coordinator_core/ops/cartography_file_index.py`) — same scope-`"none"` +
 `target_root` + `path_guard`-validated shape.
 
 | Wire param | Type | Required | Notes |

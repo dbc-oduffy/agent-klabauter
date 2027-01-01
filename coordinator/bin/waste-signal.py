@@ -784,10 +784,10 @@ def run_attribute_diff(
 
 #: Direct daemon port. Stopgap per module docstring's THE STATIC SIGNAL section -- lives in this
 #: one module constant, no retry/backoff layer, no cache.
-EXAMPLE_RETRIEVAL_REPO_MCP_URL = "http://127.0.0.1:8767/mcp"
+PROJECT_RAG_MCP_URL = "http://127.0.0.1:8767/mcp"
 
 #: example-retrieval-repo's own documented per-call contract (module docstring, cause (a)).
-EXAMPLE_RETRIEVAL_REPO_CALL_TIMEOUT_S = 30
+PROJECT_RAG_CALL_TIMEOUT_S = 30
 
 #: The three failure causes, named apart, never sharing a word (module docstring). Cause (c) --
 #: `unindexed_paths` -- is deliberately NOT a member of this set: it is a measured, partial-success
@@ -824,7 +824,7 @@ class _HttpStreamableTransport:
     fake transports used in tests implement that same narrow interface without touching a socket.
     """
 
-    def __init__(self, url: str = EXAMPLE_RETRIEVAL_REPO_MCP_URL, timeout: float = EXAMPLE_RETRIEVAL_REPO_CALL_TIMEOUT_S) -> None:
+    def __init__(self, url: str = PROJECT_RAG_MCP_URL, timeout: float = PROJECT_RAG_CALL_TIMEOUT_S) -> None:
         self._url = url
         self._timeout = timeout
         self._session_id: Optional[str] = None
@@ -1005,7 +1005,7 @@ def fetch_duplicate_block_candidates(
         return DuplicateBlocksCallResult(
             status=MEASUREMENT_STATUS_NOT_MEASURABLE,
             not_measurable_reason=STATIC_NOT_MEASURABLE_DAEMON_UNREACHABLE,
-            hint=f"example-retrieval-repo daemon unreachable: {exc}",
+            hint=f"project-rag daemon unreachable: {exc}",
             response=None,
         )
     return _classify_duplicate_blocks_envelope(envelope)
@@ -1038,6 +1038,11 @@ class ReverifiedDuplicateGroups:
             "duplicate_groups": list(self.groups),
             "dropped_count": self.dropped_count,
         }
+
+
+def _member_path(member: Any) -> Any:
+    """A duplicate group member's file. external-constraint: project-rag says `file_path`, an older server `path`."""
+    return (member.get("file_path") or member.get("path")) if isinstance(member, dict) else None
 
 
 def _read_span_text(repo_root: Path, rel_path: Any, line_start: Any, line_end: Any) -> Optional[str]:
@@ -1143,7 +1148,7 @@ def reverify_duplicate_groups(
         for member in members:
             text = _read_span_text(
                 repo_root_resolved,
-                member.get("path") if isinstance(member, dict) else None,
+                _member_path(member),
                 member.get("line_start") if isinstance(member, dict) else None,
                 member.get("line_end") if isinstance(member, dict) else None,
             )
@@ -1186,7 +1191,7 @@ STATIC_PATH_STATUS_COULD_NOT_MEASURE_UNCOVERED = "could-not-measure-index-did-no
 #: is the freshness gap `state/audits/2026-08-27-static-waste-signal-disposition.md` already names
 #: and ratifies as a standing limit, not one this module claims to have closed.
 _STATIC_ATTRIBUTION_BASIS = (
-    "per-path re-verified duplicate-block membership: example-retrieval-repo's index (built at its own last "
+    "per-path re-verified duplicate-block membership: project-rag's index (built at its own last "
     "indexing time) filtered to duplicate groups whose members' current on-disk bytes, re-read and "
     "re-hashed at report time, still match the group's own reported content_hash -- never "
     "cross-member agreement alone, and never a claim the index itself is current"
@@ -1298,7 +1303,7 @@ def build_static_waste_report(
     findings_by_path: Dict[str, List[dict]] = {}
     for group in reverified.groups:
         for member in group.get("members") or []:
-            member_path = member.get("path") if isinstance(member, dict) else None
+            member_path = _member_path(member)
             if not isinstance(member_path, str) or not member_path:
                 continue
             rel = _normalize_repo_relative(member_path, root)
@@ -1330,7 +1335,6 @@ def build_static_waste_report(
     )
 
 
-RAG_TOOL_PREFIX = "mcp__project-rag__"
 GREP_TOOL_NAME = "Grep"
 
 
@@ -1352,7 +1356,10 @@ def _read_transcript_entries(path: Path) -> List[dict]:
 
 def count_greps_after_rag(transcript: Path) -> Dict[str, Any]:
     """Read-only meter over a session transcript JSONL: total Grep tool calls, and those after the
-    first `mcp__project-rag__*` tool call. Advisory only; never denies."""
+    first code-index (`rag_servers.TOOL_PREFIXES`) tool call. Advisory only; never denies."""
+    _ensure_engine_on_path()
+    from coordinator_core.rag_servers import TOOL_PREFIXES
+
     total = 0
     after = 0
     first_rag_seen = False
@@ -1367,7 +1374,7 @@ def count_greps_after_rag(transcript: Path) -> Dict[str, Any]:
             name = block.get("name")
             if not isinstance(name, str):
                 continue
-            if name.startswith(RAG_TOOL_PREFIX):
+            if name.startswith(TOOL_PREFIXES):
                 first_rag_seen = True
             elif name == GREP_TOOL_NAME:
                 total += 1
@@ -1416,7 +1423,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Session transcript JSONL path. Prints, as JSON, the total Grep calls and the Grep "
-            "calls after the first mcp__project-rag__* call. Read-only; mutually exclusive with "
+            "calls after the first code-index call. Read-only; mutually exclusive with "
             "a target and --attribute-diff."
         ),
     )

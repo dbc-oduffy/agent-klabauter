@@ -61,7 +61,7 @@ _spec.loader.exec_module(resolve_agent_klabauter)
 RENAMED_FOUR = {
     "check-agent-klabauter-doctor-sentinel.sh": "check-agent-klabauter-doctor-sentinel.py",
     "gen-agent-klabauter-live-root-pointer.py": "gen-agent-klabauter-root-pointer.py",
-    "probe-cwd-example-retrieval-repo-relevance.py": "probe-cwd-example-retrieval-repo-relevance.py",
+    "probe-cwd-project-rag-relevance.py": "probe-cwd-example-retrieval-repo-relevance.py",
     "remove-agent-klabauter-precommit-hook.py": "remove-agent-klabauter-precommit-hook.py",
 }
 
@@ -178,7 +178,7 @@ def _exec_cli_target_path(monkeypatch, bin_dir: Path, target: str, resolution_cl
 
 def test_exec_cli_retries_under_the_published_name_on_a_resolved_engine(tmp_path, monkeypatch):
     bin_dir = _bin_with_map(tmp_path, RENAMED_FOUR)
-    asked = "probe-cwd-example-retrieval-repo-relevance.py"
+    asked = "probe-cwd-project-rag-relevance.py"
     seen = _exec_cli_target_path(
         monkeypatch, bin_dir, asked, resolve_agent_klabauter.RESOLUTION_RESOLVED_ENGINE
     )
@@ -191,7 +191,7 @@ def test_exec_cli_does_not_retry_under_the_live_working_tree(tmp_path, monkeypat
     seen = _exec_cli_target_path(
         monkeypatch,
         bin_dir,
-        "probe-cwd-example-retrieval-repo-relevance.py",
+        "probe-cwd-project-rag-relevance.py",
         resolve_agent_klabauter.RESOLUTION_LIVE_WORKING_TREE,
     )
     assert seen["code"] == 127

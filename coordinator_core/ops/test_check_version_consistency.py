@@ -16,6 +16,7 @@ from typing import Optional
 import pytest
 
 from coordinator_core.ops.check_version_consistency import main
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 # Declared, not excused: this file spawns real git because the bash-oracle parity
@@ -105,9 +106,9 @@ def test_ac7_flat_layout(tmp_path):
 
 
 def _git_bundle(d: Path, tag: Optional[str] = None) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=d, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "add", "-A"], cwd=d, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=d, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=d, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
         cwd=d,
         check=True,
@@ -276,9 +277,9 @@ def test_c1_f_nested_repo_root_reaches_ok_via_bundle_holder(tmp_path, capsys):
     d = tmp_path / "doe3"
     d.mkdir()
     _make_v3_bundle(d, "2.9.0", "2.9.0", "2.9.0")
-    subprocess.run(["git", "init", "-q"], cwd=d, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "add", "-A"], cwd=d, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=d, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=d, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
         cwd=d,
         check=True,

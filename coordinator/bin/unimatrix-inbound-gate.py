@@ -502,6 +502,9 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
     out = out or sys.stdout
     try:
         roster, mem = _roster_ctx()
+        if members is None and roster._core_module("cloud_door").configured():
+            print("inbound gate: no far box can be asked to send to a cloud session; run `unimatrix-https check`", file=out)
+            return 0
         roster.export_settings_home()  # an ssh login session carries no env: pin the delivery default before any strict read
         if members is None:
             members = mem.verified_members(roster.settings_home())

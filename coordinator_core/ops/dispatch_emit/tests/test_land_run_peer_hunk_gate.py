@@ -45,6 +45,18 @@ def _prov(out: dict, reason: str) -> list:
     return [e for e in out.get("provenance") or [] if e["reason"] == reason]
 
 
+def _assert_held(root, out: dict, holders: dict) -> None:
+    """A commit of the run's records alone is `land-not-landed`; every held path stays out of HEAD and dirty."""
+    assert out["committed"] is False and out["refused"] == "land-not-landed", out
+    assert out["unlanded_paths"] == sorted(holders), out
+    named = {e["path"]: e["detail"] for e in _prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)}
+    assert set(named) == set(holders), out
+    in_head = prod._git(["ls-tree", "-r", "--name-only", "HEAD"], root).split()
+    for path, holder in holders.items():
+        assert holder in named[path], out
+        assert path not in in_head and (root / path).is_file(), in_head
+
+
 def _land_dirty(root) -> tuple:
     prod._author(root, PATH, "x = 1\n")
     prod._declare(root, PATH)
@@ -194,12 +206,12 @@ def test_plan_landing_in_two_commits_under_two_runs_releases_each_path_and_leave
 def test_halted_peer_on_a_different_plan_is_provenance_and_is_not_marked_landed(repo):
     _sizing(repo, SIZING)
     # a halted peer holds only what it withheld or left dirty
-    rdir = _holder(repo, _aged(60, "aaaaaa"), "halted", plan="docs/plans/other.md", withheld={PATH: "peer-held"})
+    holder = _aged(60, "aaaaaa")
+    rdir = _holder(repo, holder, "halted", plan="docs/plans/other.md", withheld={PATH: "peer-held"})
 
     out, _head = _land_dirty(repo)
 
-    assert out["committed"] is True, out
-    assert _prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED), out
+    _assert_held(repo, out, {PATH: holder})
     assert json.loads((rdir / "halted.json").read_text(encoding="utf-8"))["status"] == "halted"
 
 
@@ -210,8 +222,7 @@ def test_resumed_peer_with_an_unlanded_successor_lands_and_is_provenance(repo):
     _holder(repo, second, "halted", manifest=False, withheld={PATH: "peer-held"})
 
     held, _head = _land_dirty(repo)
-    assert held["committed"] is True, held
-    assert second in str(_prov(held, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)), held
+    _assert_held(repo, held, {PATH: second})
 
 
 def test_halted_peer_whose_halt_record_omits_a_declared_dirty_path_lands(repo):
@@ -254,8 +265,7 @@ def test_live_peer_unlanded_on_a_superseded_sizing_lands_with_provenance(repo):
 
     out, _head = _land_dirty(repo)
 
-    assert out["committed"] is True, out
-    assert live in str(_prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)), out
+    _assert_held(repo, out, {PATH: live})
 
 
 def test_two_live_holders_on_two_declared_paths_are_both_named_in_the_provenance(repo):
@@ -281,10 +291,7 @@ def test_two_live_holders_on_two_declared_paths_are_both_named_in_the_provenance
 
     out = _land(repo)
 
-    assert out["committed"] is True, out
-    text = str(_prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED))
-    for needle in (*holders, *holders.values()):
-        assert needle in text, text
+    _assert_held(repo, out, holders)
 
 
 def test_path_a_halted_sibling_declares_only_in_its_plan_spine_lands_naming_it_in_provenance(repo):
@@ -292,9 +299,7 @@ def test_path_a_halted_sibling_declares_only_in_its_plan_spine_lands_naming_it_i
 
     out, _head = _land_dirty(repo)
 
-    assert out["committed"] is True, out
-    assert SIBLING in str(_prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)), out
-    assert PATH not in prod._tree(repo)
+    _assert_held(repo, out, {PATH: SIBLING})
 
 
 def test_halted_sibling_whose_halt_record_withholds_the_path_lands_naming_it_in_provenance(repo):
@@ -302,9 +307,7 @@ def test_halted_sibling_whose_halt_record_withholds_the_path_lands_naming_it_in_
 
     out, _head = _land_dirty(repo)
 
-    assert out["committed"] is True, out
-    assert SIBLING in str(_prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)), out
-    assert PATH not in prod._tree(repo)
+    _assert_held(repo, out, {PATH: SIBLING})
 
 
 def test_an_unbacked_shipped_claim_lands_and_is_recorded_as_provenance(repo, monkeypatch):
@@ -336,7 +339,7 @@ def test_an_unbacked_shipped_claim_lands_and_is_recorded_as_provenance(repo, mon
     assert out.get("refused") is None, out
     assert [e["reason"] for e in out["provenance"]] == [shipped_claims.SHIPPED_CLAIM_REFUSED], out
     assert out["shipped_claims"] == summary
-    assert PATH in prod._tree(repo)
+    assert PATH in prod._tree(repo, out["sha"])
 
 
 def test_a_destructive_or_secret_reason_still_refuses_through_the_same_split():
@@ -503,5 +506,4 @@ def test_a_non_artifact_path_the_sibling_holds_with_no_same_parent_record_lands_
     prod._record_dir(repo)
     out = _land(repo)
 
-    assert out["committed"] is True, out
-    assert [e["path"] for e in _prov(out, peer_hunk_gate.PEER_HUNKS_CO_DECLARED)] == ["docs/other.md"], out
+    _assert_held(repo, out, {"docs/other.md": SIBLING})

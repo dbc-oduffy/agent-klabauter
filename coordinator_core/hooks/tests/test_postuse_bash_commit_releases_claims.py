@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 from coordinator_core.win_portability import no_console_passthrough_kwargs
+from coordinator_core.testing import git_setup
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -40,13 +41,13 @@ SESSION = "sess-r03-bash-commit"
 def _init_repo(repo_root: Path) -> None:
     import subprocess
 
-    subprocess.run(["git", "init", "-q"], cwd=str(repo_root), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=str(repo_root), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "config", "user.email", "test@example.com"],
         cwd=str(repo_root),
         check=True, **no_console_passthrough_kwargs(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "Test"], cwd=str(repo_root), check=True, **no_console_passthrough_kwargs(),
     )
 
@@ -101,8 +102,8 @@ def test_landed_via_git_state_fallback_when_committed(tmp_path, monkeypatch):
     target.write_text("x = 1\n", encoding="utf-8")
     import subprocess
 
-    subprocess.run(["git", "add", "foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(
+    git_setup.run(["git", "add", "foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(
         ["git", "commit", "-m", "msg", "--", "foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs(),
     )
     spawns = []
@@ -127,7 +128,7 @@ def test_not_landed_via_git_state_fallback_when_still_staged(tmp_path):
     target.write_text("x = 1\n", encoding="utf-8")
     import subprocess
 
-    subprocess.run(["git", "add", "foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "foo.py"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
     # No commit landed -- the path is still staged (diverges from HEAD).
     assert pad._bash_commit_landed("", ["foo.py"], str(repo)) is False
 
@@ -140,8 +141,8 @@ def test_directory_pathspec_is_not_landed(tmp_path):
     _init_repo(repo)
     (repo / "d").mkdir()
     (repo / "d" / "foo.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "d"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-m", "msg"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "d"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-m", "msg"], cwd=str(repo), check=True, **no_console_passthrough_kwargs())
     assert pad._bash_commit_landed("", ["d"], str(repo)) is False
     assert pad._bash_commit_landed("", ["foo.py"], str(repo / "d")) is True
 

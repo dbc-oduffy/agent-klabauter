@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit.ask_contract import halted_record_message
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.sizing_fire import resumable_plan
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
 from coordinator_core.win_portability import no_console_creationflags
@@ -21,7 +22,7 @@ REMAINING = {"R1": {"remaining": ["apply_guard_level must return a Stop-valid wa
 
 
 def _git(repo, *a):
-    subprocess.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _fixture(repo, *, halted=None, spine=SPINE, run=RUN):

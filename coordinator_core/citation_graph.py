@@ -675,7 +675,7 @@ def git_head_sha(repo_root: Path = REPO_ROOT) -> "str | None":
     specific tree state at all.
 
     Read from `.git` with no process, exactly as
-    `engine_version._engine_head_sha` does: `repo_root._walk_for_repo` finds
+    `engine_version.resolve_engine_sha` does: `repo_root._walk_for_repo` finds
     the git dir and `git_state.head_sha` follows HEAD's ref hop, falling back
     to `packed-refs`."""
     from coordinator_core.git.git_state import head_sha

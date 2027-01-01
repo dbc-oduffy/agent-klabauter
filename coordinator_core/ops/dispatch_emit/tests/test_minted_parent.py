@@ -382,3 +382,27 @@ def test_notice_unstarted_leaves_no_marker_when_the_notice_fails(repo, monkeypat
     monkeypatch.setattr(notice, "append_unstarted_notice", lambda *a: False)
     assert mp.notice_unstarted(repo, NOW) == []
     assert mp.NOTICED_FIELD not in json.loads((rdir / "run-stage.json").read_text(encoding="utf-8"))
+
+
+def _keep_list(repo, body):
+    path = repo / ".coordinator-local" / "kept-runs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+@pytest.mark.parametrize("body", ["listed", "{broken"])
+def test_a_keep_listed_run_keeps_its_parents_files_and_writes_no_marker(repo, body) -> None:
+    out, entry = _mint(repo)
+    _keep_list(repo, body if body != "listed" else json.dumps({"runs": [_run_ids(out)[0]]}))
+    before = {p: p.read_bytes() for p in (repo / "scratch").rglob("*") if p.is_file()}
+    assert mp.reap_orphans(repo, NOW + mp.REUSE_TTL_S + 1) == []
+    assert mp.reap_parent(repo, out["parent_id"]) is False
+    assert {p: p.read_bytes() for p in before} == before and entry.is_file()
+    assert all(halted_run._read(record_dir(repo, r)) is None for r in _run_ids(out))
+
+
+def test_an_unlisted_parent_is_reaped_beside_a_keep_list_naming_another_run(repo) -> None:
+    out, _ = _mint(repo)
+    _keep_list(repo, json.dumps({"runs": ["ask-nobody"]}))
+    assert mp.reap_parent(repo, out["parent_id"]) is True
+    assert not any(p.exists() for p in _residue(repo, out))

@@ -283,23 +283,28 @@ def _owned_elsewhere(name: str) -> bool:
     return low in _OWNED_ELSEWHERE_NAMES or low.startswith(_OWNED_ELSEWHERE_PREFIXES)
 
 
-def _holds_socket(d: Path, deadline: float) -> bool:
-    """True when any entry under `d` is a unix socket: a server may be listening there. An unreadable entry counts."""
+def _in_use(d: Path, newest: float, policy: Policy, deadline: float) -> str:
+    """Why `d` is no leftover cache, or "": it changed within `min_age_hours`, holds a git repository (its commits
+    may exist nowhere else), or holds a unix socket, where a server may be listening. An unreadable entry counts."""
+    if time.time() - newest < policy.min_age_hours * 3600:
+        return f"it changed in the last {policy.min_age_hours:g} hours"
     stack = [d]
     while stack:
         _check(deadline)
         try:
             with os.scandir(stack.pop()) as it:
                 for entry in it:
+                    if entry.name == ".git":
+                        return "it holds a git repository"
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(Path(entry.path))
                     elif stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode):
-                        return True
+                        return "it holds a socket"
         except FileNotFoundError:
             continue
         except OSError:
-            return True
-    return False
+            return "part of it cannot be read"
+    return ""
 
 
 def _prune_cache_total(policy: Policy, deadline: float, roots: Roots, apply: bool,
@@ -307,7 +312,7 @@ def _prune_cache_total(policy: Policy, deadline: float, roots: Roots, apply: boo
     """Bring `~/.cache` under `cache_total_cap` by deleting unrecognised top-level dirs, oldest first.
 
     The three per-tool subtrees (uv, huggingface, codex-runtimes), owned-elsewhere dirs and temp dirs are
-    never candidates, and a dir holding a socket is kept; whatever stays over the cap afterwards sets `still_over`.
+    never candidates, and a dir in use is kept; whatever stays over the cap afterwards sets `still_over`.
     """
     total = _size(roots.cache, deadline)
     if total <= policy.cache_total_cap:
@@ -337,12 +342,12 @@ def _prune_cache_total(policy: Policy, deadline: float, roots: Roots, apply: boo
         return
     current = total
     freed = 0
-    for _mtime, d in candidates:
+    for newest, d in candidates:
         if current <= policy.cache_total_cap:
             break
         _check(deadline)
-        if _holds_socket(d, deadline):
-            report.log.append(f"cache total: kept {d.name}: it holds a socket")
+        if why := _in_use(d, newest, policy, deadline):
+            report.log.append(f"cache total: kept {d.name}: {why}")
             continue
         size = _size(d, deadline)
         _remove(d, report, "cache-total-over-cap-unrecognised", size)

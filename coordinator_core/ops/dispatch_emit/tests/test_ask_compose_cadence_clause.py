@@ -1,4 +1,4 @@
-"""The ask composer's example-retrieval-repo brief line carries the UE cadence clause on a UE tier only."""
+"""The ask composer's project-rag brief line carries the UE cadence clause on a UE tier only."""
 
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ def _serve(monkeypatch, tier: str) -> None:
 
 def test_ue_tier_brief_line_and_preamble_carry_the_clause_once(tmp_path, monkeypatch):
     _serve(monkeypatch, "ue")
-    line = emit._example_retrieval_repo_brief_line(tmp_path)
-    assert line.startswith(emit._EXAMPLE_RETRIEVAL_REPO_LINE_MARK) and line.count("every window of 9 tool calls") == 1
+    line = emit._project_rag_brief_line(tmp_path)
+    assert line.startswith(emit._PROJECT_RAG_LINE_MARK) and line.count("every window of 9 tool calls") == 1
     assert "at least 2 " in line
-    assert emit._with_example_retrieval_repo_line("pre", tmp_path).count("every window of 9 tool calls") == 1
+    assert emit._with_project_rag_line("pre", tmp_path).count("every window of 9 tool calls") == 1
 
 
 def test_rag_tier_brief_line_has_no_clause(tmp_path, monkeypatch):
     _serve(monkeypatch, "rag")
-    line = emit._example_retrieval_repo_brief_line(tmp_path)
-    assert line.startswith(emit._EXAMPLE_RETRIEVAL_REPO_LINE_MARK) and "every window of" not in line
+    line = emit._project_rag_brief_line(tmp_path)
+    assert line.startswith(emit._PROJECT_RAG_LINE_MARK) and "every window of" not in line

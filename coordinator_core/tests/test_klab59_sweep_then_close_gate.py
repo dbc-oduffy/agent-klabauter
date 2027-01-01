@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import sidecar_reap
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import prune_claude_temp
 from coordinator_core.review_trail.sweep_tombstone import swept_sidecars
 from coordinator_core.session import liveness
@@ -161,7 +162,7 @@ def test_git_restore_checkout_leave_ignored_legacy_sidecar_alone(tmp_path):
     r.mkdir()
 
     def git(*a):
-        subprocess.run(["git", "-C", str(r), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+        git_setup.run(["git", "-C", str(r), "-c", "user.email=t@t", "-c", "user.name=t", *a],
                        check=True, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 

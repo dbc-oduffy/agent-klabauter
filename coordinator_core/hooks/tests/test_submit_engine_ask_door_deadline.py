@@ -100,6 +100,7 @@ def test_the_enqueue_stamp_reaches_the_hook_through_the_pool_worker_path(monkeyp
     msg = {"method": "noop", server._SUBMIT_STAMP_KEY: time.monotonic(), server._ENQUEUE_STAMP_KEY: forwarded}
     try:
         server._pool_dispatch_worker(msg, None)
+        assert server._CONNECTION_ENQUEUE_MONOTONIC is None
     finally:
         server._CONNECTION_ENQUEUE_MONOTONIC = None
         _reset_queue_wait()

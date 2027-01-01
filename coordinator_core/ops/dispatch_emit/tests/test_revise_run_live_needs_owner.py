@@ -9,6 +9,7 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_token
+from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
 from coordinator_core.warm import live_runs
 
 RUN = "ask-20261203T153551-55add3"
@@ -27,6 +28,7 @@ def _repo(tmp_path: Path) -> Path:
     (tmp_path / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
     rl.start(tmp_path, RUN)
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
+    assert stamp_plan_phase(tmp_path, RUN)
     return tmp_path
 
 

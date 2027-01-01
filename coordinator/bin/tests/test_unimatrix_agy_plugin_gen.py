@@ -66,6 +66,7 @@ def plugin(tmp_path: Path):
     (root / "skills" / "real-dir" / "SKILL.md").write_bytes(b"---\nname: real-name\ndescription: R\n---\nbody\n")
     (root / "skills" / "real-dir" / "ref.txt").write_bytes(b"ref\r\n")
     (root / "skills" / "flat.md").write_bytes(b"flat skill\n")
+    (root / "skills" / "codex-core-skills.txt").write_text("foo\nsub-bar\nreal-dir\n")
     (root / "hooks" / "scripts").mkdir(parents=True)
     (root / "hooks" / "hooks.json").write_text(json.dumps(HOOKS), encoding="utf-8")
     (root / "hooks" / "scripts" / "run.py").write_bytes(b"print(1)\r\n")
@@ -80,6 +81,41 @@ def plugin(tmp_path: Path):
 def _tree(out):
     found = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
     return dict(sorted(found.items()))
+
+
+def _include_core(plugin, *names):
+    manifest = plugin / "skills" / "codex-core-skills.txt"
+    manifest.write_text(manifest.read_text() + "".join(f"{name}\n" for name in names))
+
+
+def test_agy_resident_core_selection_and_invalid_manifest_preserve_tree(plugin, tmp_path):
+    manifest = plugin / "skills" / "codex-core-skills.txt"
+    (plugin / "commands" / "merging-to-main.md").write_text("Merge\n")
+    manifest.write_text("# installed core\nsub-bar\nmerge-to-main\n")
+    out = tmp_path / "out"
+    gen.validate_agy_core(plugin)
+    assert not out.exists()
+    gen.generate(plugin, out, "agy")
+    before = _tree(out)
+    assert {p for p in before if p.startswith("skills/")} == {
+        "skills/sub-bar/SKILL.md", "skills/merging-to-main/SKILL.md",
+        f"skills/{gen.TOOL_SURFACE_SKILL}/SKILL.md",
+    }
+    assert (plugin / "skills" / "real-dir" / "ref.txt").is_file()
+    assert (plugin / "commands" / "foo.md").is_file()
+    gen.generate(plugin, out, "agy")
+    assert _tree(out) == before
+    (plugin / "commands" / "hidden.md").write_text("---\nuser-invocable: false\n---\nHidden\n")
+    for invalid in ("", "../foo\n", "unknown\n", "hidden\n", None):
+        if invalid is None:
+            manifest.unlink()
+        else:
+            manifest.write_text(invalid)
+        with pytest.raises(ValueError, match="core skills"):
+            gen.generate(plugin, out, "agy")
+        with pytest.raises(ValueError, match="core skills"):
+            gen.validate_agy_core(plugin)
+        assert _tree(out) == before
 
 
 def _unmapped(report):
@@ -345,6 +381,7 @@ def test_commands_become_skills_and_skill_folder_matches_frontmatter_name(plugin
 @pytest.mark.parametrize("host", ["agy", "vibe"])
 def test_command_skill_is_not_replaced_by_a_same_named_source_skill_stub(plugin, tmp_path: Path, host) -> None:
     commands = ("distill", "update-docs", "workday-complete", "workweek-complete")
+    _include_core(plugin, *commands)
     for name in commands:
         (plugin / "commands" / f"{name}.md").write_text(
             f"---\ndescription: D\n---\nFirst step for {name}.\nLast step for {name}.\n", encoding="utf-8"
@@ -397,9 +434,27 @@ def test_empty_host_rules_item_names_agents_md_when_it_is_the_source(plugin, tmp
 def test_oversize_skill_is_reported_and_not_written(plugin, tmp_path: Path) -> None:
     (plugin / "skills" / "big").mkdir()
     (plugin / "skills" / "big" / "SKILL.md").write_bytes(b"---\nname: big\n---\n" + b"x" * 24001)
-    report = gen.generate(plugin, tmp_path / "out", "agy")
+    report = gen.generate(plugin, tmp_path / "out", "vibe")
     assert not (tmp_path / "out" / "skills" / "big").exists()
     assert ("oversize", "skills/big/SKILL.md") in _unmapped(report)
+
+
+def test_agy_oversize_core_skill_refuses_before_replacing_inventory(plugin, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    before = _tree(out)
+    big = plugin / "skills" / "big"
+    big.mkdir()
+    cap = gen.load_table()["agy"]["max_text_bytes"]
+    (big / "SKILL.md").write_bytes(b"---\nname: big\n---\n" + b"x" * (cap + 1))
+    gen.generate(plugin, out, "agy")
+    assert _tree(out) == before
+    _include_core(plugin, "big")
+    with pytest.raises(ValueError, match="core skills unresolved.*big"):
+        gen.validate_agy_core(plugin)
+    with pytest.raises(ValueError, match="core skills unresolved.*big"):
+        gen.generate(plugin, out, "agy")
+    assert _tree(out) == before
 
 
 @pytest.mark.parametrize("host", ["codex", "grok"])
@@ -893,6 +948,7 @@ def _skill_chain(out: Path, name: str) -> list:
 
 
 def test_oversize_command_is_split_into_a_linked_chain_that_loses_nothing(plugin, tmp_path: Path) -> None:
+    _include_core(plugin, "mise-en-place")
     source = _big_command("mise-en-place")
     (plugin / "commands" / "mise-en-place.md").write_bytes(source)
     cap = gen.load_table()["agy"]["max_text_bytes"]
@@ -907,6 +963,7 @@ def test_oversize_command_is_split_into_a_linked_chain_that_loses_nothing(plugin
 
 
 def test_oversize_command_regeneration_is_byte_identical(plugin, tmp_path: Path) -> None:
+    _include_core(plugin, "install")
     (plugin / "commands" / "install.md").write_bytes(_big_command("install", 25))
     out = tmp_path / "a"
     gen.generate(plugin, out, "agy")
@@ -935,6 +992,7 @@ def test_a_hash_line_inside_a_code_fence_is_not_a_heading_cut() -> None:
 
 
 def test_a_single_line_longer_than_the_cap_is_still_preserved(plugin, tmp_path: Path) -> None:
+    _include_core(plugin, "wide")
     cap = gen.load_table()["agy"]["max_text_bytes"]
     body = "x" * (cap * 2 + 7)
     (plugin / "commands" / "wide.md").write_bytes(f"---\ndescription: w\n---\n{body}\n".encode())
@@ -946,6 +1004,7 @@ def test_a_single_line_longer_than_the_cap_is_still_preserved(plugin, tmp_path: 
 
 
 def test_a_split_part_that_collides_with_a_skill_file_is_reported_not_overwritten(plugin, tmp_path: Path) -> None:
+    _include_core(plugin, "real-name")
     (plugin / "commands" / "real-name.md").write_bytes(_big_command("real-name", 20))
     (plugin / "skills" / "real-dir" / "part-2.md").write_bytes(b"mine\n")
     out = tmp_path / "out"
@@ -956,6 +1015,7 @@ def test_a_split_part_that_collides_with_a_skill_file_is_reported_not_overwritte
 
 
 def test_command_and_skill_with_one_name_report_the_collision_and_keep_one_copy(plugin, tmp_path: Path) -> None:
+    _include_core(plugin, "real-name")
     (plugin / "commands" / "real-name.md").write_bytes(b"---\ndescription: cmd\n---\ncommand body\n")
     out = tmp_path / "out"
     report = gen.generate(plugin, out, "agy")
@@ -1291,6 +1351,7 @@ def test_pretooluse_script_keeps_an_explicit_agy_decision(plugin, tmp_path: Path
 
 
 def test_no_projected_file_keeps_an_unexpanded_plugin_root_token(plugin, tmp_path: Path) -> None:
+    _include_core(plugin, "tok", "big-tok")
     token = b"see ${CLAUDE_PLUGIN_ROOT}/x and $CLAUDE_PLUGIN_ROOT/y\n"
     (plugin / "commands" / "tok.md").write_bytes(b"---\ndescription: T\n---\n" + token)
     (plugin / "commands" / "big-tok.md").write_bytes(_big_command("big-tok") + token)

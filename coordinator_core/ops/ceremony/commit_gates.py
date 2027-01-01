@@ -43,7 +43,9 @@ import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import AbstractSet, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    AbstractSet, Callable, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union,
+)
 
 from coordinator_core import machine_path_leak
 from coordinator_core.attribution import is_exempt_path, scan_added_lines
@@ -447,7 +449,7 @@ def files_present(root: Union[str, Path], paths: Sequence[str]) -> Set[str]:
     base = os.fspath(root)
     by_dir: Dict[str, List[Tuple[str, str]]] = {}
     for p in paths:
-        head, _, name = (p.replace("\\", "/") if os.sep == "\\" else p).rpartition("/")
+        head, _, name = (p.replace(os.sep, "/") if os.sep == "\\" else p).rpartition("/")
         by_dir.setdefault(head, []).append((p, name))
     present: Set[str] = set()
     for head, items in by_dir.items():
@@ -473,66 +475,20 @@ def declared_deletion_gate(
     declared_deletions: Sequence[str],
     known_present: Optional[Set[str]] = None,
 ) -> GateOutcome:
-    """Every IN-SCOPE staged deletion must be declared in `declared_deletions`.
+    """Refuse a path of `gate_paths` that is staged for deletion and not in `declared_deletions`.
 
     `known_present` (forward-slash keys) are paths the caller already stat-ed as files this landing;
     they skip the existence stat.
 
-    SIBLING to `deletion_block_gate`, not a replacement: its Assertion-3 needs a
-    "Step 2.67" commit-body block, a convention `ceremony.commit_v2` cannot assume
-    (it would refuse ~86% of this repo's commits). This gate checks staged reality
-    against `params.deleted_paths`, with no commit-message parsing.
+    `deletion_block_gate` needs a "Step 2.67" commit body, which `ceremony.commit_v2` cannot assume; this gate reads
+    staged reality only. A rename source is not a deletion (`_staged_deletions_and_renames_in_process`), a declared
+    path that is not staged for deletion is `commit_paths`' refusal, and a staged deletion outside `gate_paths` is
+    a sibling session's. Empty `gate_paths`: skipped. An unmerged index refuses.
 
-    Predicate: every path in `gate_paths` STAGED FOR DELETION must appear in
-    `declared_deletions`. A declared path that is NOT staged for deletion is
-    not this gate's business -- `commit_paths` already refuses `cannot read
-    <path>` for that direction. An ordinary rename (source vacates one path,
-    destination stages at another, same batch) is not staged-for-deletion
-    reality here either -- reuses `_staged_deletions_and_renames_in_process`,
-    which already separates a pure delete from a rename source via the exact
-    (mode, sha) match test, so a plain rename never reaches this gate as an
-    undeclared deletion.
-
-    Scoped to `gate_paths` exactly, via `_staged_deletions_and_renames_in_
-    process` -- never the whole index (see that function's own contract).
-    A sibling session's own staged deletion outside `gate_paths` is not
-    this caller's business and can never trip this gate.
-
-    Skip-when-empty: an empty `gate_paths` has no bounded candidate set --
-    skipped, not scored as an ambiguous pass.
-
-    Raises no exception: `_staged_deletions_and_renames_in_process`'s
-    `IndexParseError` (an unmerged, mid-merge-conflict index) is caught and
-    reported as a FAILING outcome naming the unmerged state -- a read this
-    gate cannot answer is a refusal, never a silent pass (same posture as
-    `deletion_block_gate`'s own Kept-claim read above).
-
-    CANDIDATE PRE-FILTER: `_staged_deletions_and_renames_in_process` reads the
-    WHOLE index, so it runs only for a path that is both undeclared AND absent
-    from the worktree -- a declared or still-present path cannot be an undeclared
-    deletion, and both are answered by a set lookup or a stat. The call is scoped
-    to that narrowed candidate set.
-
-    Ordering is load-bearing: `declared_deletions` membership is checked
-    BEFORE `os.path.exists`, so a correct N-path deletion commit that
-    declares every one of them short-circuits per-path on the cheap set
-    membership test and never reaches a single `stat` call, let alone the
-    index read -- reversing the order would pay N stats to learn what the
-    declaration already said.
-
-    NAMED LIMIT, not an oversight: a path staged for deletion that STILL
-    EXISTS on disk (mode/content changed at the git-index level relative to
-    HEAD, but the file itself was never removed from the worktree -- an
-    unusual git-level state, not merely "not on disk") will not be seen as
-    an undeclared deletion by this fast path, because it fails the
-    `os.path.exists` filter and is never handed to the real staged-deletion
-    check. This is safe, not merely fast: `commit_paths` reads and commits
-    exactly that file's worktree bytes for any `gate_paths` member in
-    `paths`, so nothing is silently removed in that shape -- there is no
-    deletion for the caller to have failed to declare.
-
-    Zero `git` spawns on every reachable branch: the helper is spawn-free for a
-    non-empty `gate_scope`, and the pre-filter is a set lookup plus a stat.
+    invariant: the helper reads the whole index, so it gets only paths that are undeclared AND absent from the
+    worktree, and the declaration is looked up before the stat: a fully declared deletion commit costs no stat.
+    Known limit: a path staged for deletion that still exists on disk is not reported; `commit_paths` commits its
+    worktree bytes, so nothing is removed. No `git` spawn on any branch.
     """
     # Index/HEAD keys are forward-slash; normalize once here, as commit_paths does.
     gate_paths = [p.replace("\\", "/") for p in gate_paths]
@@ -592,62 +548,15 @@ def carry_gate(
     worktree_root: Union[str, Path],
     gate_paths: Sequence[str],
 ) -> GateOutcome:
-    """Refuse a staged `state/handoffs/*.md` whose `carried_items` declare
-    undeclared state -- a sibling gate beside `deletion_block_gate` (same
-    module, same `GateOutcome` shape).
+    """Refuse a staged `state/handoffs/*.md` whose `carried_items` entries break the carry rules.
 
-    Purpose: delegates every rule to
-    `coordinator_core.ops.handoff_carry_gate.evaluate_gate` -- this function
-    does not re-implement the carry_id/disposition/disposition_detail rules,
-    it only decides WHICH staged paths to run them against and how a
-    violation reaches this pipeline's `diagnostics`.
+    `handoff_carry_gate.evaluate_gate` owns the rules; its violation lines go into `diagnostics` verbatim, prefixed
+    with the path, followed once by `_CARRY_GATE_RESTAGE_HINT`. No handoff in `gate_paths`: `skipped=True`, no read.
 
-    Scope: filtered to `gate_paths` entries matching `state/handoffs/*.md`
-    (single path segment under `state/handoffs/`). An empty filtered set
-    returns `skipped=True` without reading a single file -- this gate has
-    nothing to say about a commit that stages no handoff.
-
-    Per-path outcome:
-      - The path is ABSENT from the worktree at gate time -- a legitimate
-        skip, not a refusal, checked via `(root / path).exists()` BEFORE
-        `read_carried_items` is ever called (never via catching the
-        `OSError` that call would otherwise raise, which would conflate a
-        deliberate deletion with a genuine read failure). A path only
-        reaches this gate at all because the caller's `gate_paths` folds in
-        every EM-authored `deleted_paths` entry alongside staged content; a
-        deliberate `git rm state/handoffs/*.md` (`/distill` disposal, any
-        handoff removal) is exactly that: an entry with no file behind it
-        by design, not a read failure. Archival *swept* renames never reach
-        `gate_paths` this way, so this skip is scoped to genuine
-        EM-authored deletions only.
-      - The path EXISTS but `read_carried_items` raises `CarryGateError`
-        (unparseable frontmatter, `carried_items` not a list) or `OSError`
-        (permissions, race, or any other read failure) -- a REFUSAL, not a
-        skip, mirroring the unreadable-vs-refusal distinction one layer up
-        in `baton_assemble.apply._dispatch_handoff_carry_gate`. The
-        existence check above means this branch's `OSError` is never the
-        ordinary "file is being deleted" case -- only a genuinely
-        present-but-unreadable file reaches it.
-      - `read_carried_items` returns `[]` (absent `carried_items` key, or an
-        explicitly empty array) -- `evaluate_gate([])` is `ok=True`; this is
-        a legitimate pass here: this gate only ever fires on a staged
-        handoff, so absence of the FIELD (as opposed to absence of the
-        FILE, above) genuinely means "nothing carried".
-      - `evaluate_gate(items)` returns `ok=False` -- every violation line is
-        appended to `diagnostics` VERBATIM, prefixed only with the path,
-        never re-worded.
-
-    Any refusal appends `_CARRY_GATE_RESTAGE_HINT` once -- the pipeline
-    leaves a refused path unstaged; the operator must re-stage after fixing
-    the entries above.
-
-    Protects against a staged handoff whose `carried_items` claim state the
-    entries themselves don't actually satisfy -- git stages file bytes, it
-    has no notion of this field's semantics. Every call re-reads and
-    re-evaluates the staged file fresh; nothing persists between calls.
-    Outlet: the EM authoring the handoff fixes the flagged entries per the
-    diagnostic (`_CARRY_GATE_RESTAGE_HINT` above), re-stages, and
-    re-invokes -- a fresh sub-second gate call, no human wait.
+    Per path: absent from the worktree is a deliberate deletion and is skipped; present but unreadable
+    (`CarryGateError`, `OSError`) refuses; no `carried_items`, or an empty list, passes.
+    trap: absence is tested before the read, never by catching the read's `OSError`, which would pass an
+    unreadable handoff as a deletion.
     """
     root = Path(worktree_root)
     handoff_paths = [p for p in gate_paths if _HANDOFF_PATH_RE.match(p)]
@@ -1641,6 +1550,33 @@ def scratch_input_advisory_gate(
         return GateOutcome(passed=True, skipped=True, diagnostics=[])
 
 
+def scratch_citation_gate(
+    worktree_root: Union[str, Path],
+    gate_paths: Sequence[str],
+    read_source: Callable[[str], Optional[bytes]],
+) -> GateOutcome:
+    """Advisory only, never refuses: at most one diagnostic for the whole commit, joining the copy-call
+    advisory of each landing handoff, decision record or PM flag that cites a scratch file. A deleted
+    path is skipped; any error yields no diagnostic. No spawn."""
+    try:
+        from coordinator_core.session import scratch_citations
+
+        root = Path(worktree_root)
+        texts: List[str] = []
+        for rel in gate_paths:
+            if not scratch_citations.is_decision_record(rel):
+                continue
+            data = read_source(rel)
+            if data is None:
+                continue
+            text = scratch_citations.advisory(rel, data.decode("utf-8", "replace"), root)
+            if text:
+                texts.append(text)
+        return GateOutcome(passed=True, skipped=False, diagnostics=["\n".join(texts)] if texts else [])
+    except Exception:  # noqa: BLE001 -- an advisory never stops a commit
+        return GateOutcome(passed=True, skipped=True, diagnostics=[])
+
+
 _IMPORT_ERROR_NAMES = frozenset(
     {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
 )
@@ -1856,12 +1792,19 @@ def _literal_head_commit(root: Union[str, Path]) -> Optional[str]:
     raise _HeadReadError("HEAD does not resolve to a commit")
 
 
-def _head_py_matching(root: Union[str, Path], needles: Sequence[bytes], commit: str) -> List[str]:
-    """Paths of every `.py` file in `commit`'s tree whose bytes contain any of `needles`, from one `git grep -l`.
+_IMPORT_GAPS = (b" import", b"  ", b" \t", b" \x0c", b" \\", b"\t", b"\x0c", b"\\")
+_IN_PROCESS_READ_MAX = 32
+
+
+def _head_py_matching(
+    root: Union[str, Path], needles: Sequence[bytes], commit: str, *, pathspecs: Sequence[str] = ()
+) -> List[str]:
+    """Paths of `.py` files in `commit`'s tree (under literal `pathspecs`, if given) holding any of `needles`.
 
     Raises `_HeadReadError` when git fails (exit 1 is git's "no match" and returns `[]`) or its output is malformed."""
+    specs = [f":(literal){spec}" for spec in pathspecs] or ["*.py"]
     proc = run_git(
-        ["grep", "--threads=1", "-l", "-z", "-a", "-F", "-f", "-", commit, "--", "*.py"], cwd=str(root), binary=True,
+        ["grep", "--threads=1", "-l", "-z", "-a", "-F", "-f", "-", commit, "--", *specs], cwd=str(root), binary=True,
         input=b"\n".join(needles) + b"\n", env=_literal_object_env(),
     )
     if proc.returncode not in (0, 1) or proc.timed_out or proc.stderr:
@@ -1875,7 +1818,47 @@ def _head_py_matching(root: Union[str, Path], needles: Sequence[bytes], commit: 
         if not raw.startswith(prefix) or b"\n" in raw:
             raise _HeadReadError("`git grep -l HEAD` printed an unreadable path")
         paths.append(raw[len(prefix):].decode("utf-8", "surrogateescape"))
-    return paths
+    return [path for path in paths if path.endswith(".py")]
+
+
+def _spine_head_blobs(
+    root: Union[str, Path], common: Path, tree_sha: str, paths: Sequence[str]
+) -> Iterator[Tuple[str, str, bytes]]:
+    """`(path, sha, bytes)` of each of `paths` under `tree_sha`, read in-process."""
+    spine = read_tree_spine(root, paths, root_tree_sha=tree_sha) if paths else {}
+    if spine is None:
+        raise _HeadReadError("HEAD tree could not be enumerated")
+    for path in paths:
+        parent, _, leaf = path.rpartition("/")
+        entry = spine.get(parent, {}).get(leaf)
+        if entry is None or entry[0] in (0o40000, 0o160000):
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        obj = read_object(common, entry[1])
+        if obj is None or obj[0] != "blob":
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        yield path, entry[1], obj[1]
+
+
+def _batch_head_blobs(root: Union[str, Path], commit: str, paths: Sequence[str]) -> Iterator[Tuple[str, str, bytes]]:
+    """`(path, sha, bytes)` of each of `paths` in `commit`, from one `git cat-file --batch`."""
+    request = b"".join(f"{commit}:{path}\n".encode("utf-8", "surrogateescape") for path in paths)
+    proc = run_git(["cat-file", "--batch"], cwd=str(root), binary=True, input=request, env=_literal_object_env())
+    if proc.returncode != 0 or proc.timed_out or proc.stderr:
+        raise _HeadReadError(f"`git cat-file --batch` exited {proc.returncode}{' (timed out)' if proc.timed_out else ''}")
+    out, pos = proc.stdout_bytes, 0
+    for path in paths:
+        end = out.find(b"\n", pos)
+        header = out[pos:end].split(b" ") if end >= 0 else []
+        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        sha = header[0].decode("ascii", "replace")
+        start, stop = end + 1, end + 1 + int(header[2])
+        if not _COMMIT_SHA_RE.fullmatch(sha) or out[stop:stop + 1] != b"\n":
+            raise _HeadReadError(f"importer blob could not be read: {path}")
+        yield path, sha, out[start:stop]
+        pos = stop + 1
+    if pos != len(out):
+        raise _HeadReadError("`git cat-file --batch` printed more replies than asked")
 
 
 def _closure_advisory_deadline() -> str:
@@ -1892,11 +1875,11 @@ def _removed_names_dangling(
 ) -> Optional[str]:
     """Report each landed-tree `.py` outside `candidates` that imports a name a changed module drops at HEAD.
 
-    Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed; the importers are
-    found by one `git grep -l` over HEAD (the only spawn, none when no name is removed); importer bytes are read
-    in-process from HEAD's tree and parsed once per blob sha (unchanged files equal HEAD).
+    Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed. Importers are found
+    by module, never by removed name (one `git grep -l`, plus one over the changed package dirs), and read
+    in-process, or by one `git cat-file --batch` above `_IN_PROCESS_READ_MAX`.
     Returns an `import_closure_gate: advisory: ...` diagnostic when the check could not decide (a failed HEAD
-    read, or `_IMPORT_CLOSURE_DEADLINE_SECONDS` exceeded between importer reads or parses), else None."""
+    read, or `_IMPORT_CLOSURE_DEADLINE_SECONDS` exceeded after the search, reads or parses), else None."""
     deadline = time.monotonic() + _IMPORT_CLOSURE_DEADLINE_SECONDS
     try:
         commit = _literal_head_commit(worktree_root)
@@ -1932,40 +1915,39 @@ def _removed_names_dangling(
         if not removed:
             return None
         skip = set(candidates)
-        names_b = sorted({n.encode("utf-8") for _rel, names in removed.values() for n in names})
-        tokens = sorted({parts[-1].encode("utf-8") for parts in removed if parts})
-        # `from . import n` carries no module token; a removed package `__init__` keeps the encoding/lead-byte
-        # needles, and every importer under that package dir stays a candidate.
-        pkg_dirs = tuple(f"{'/'.join(parts)}/" for parts, (rel, _g) in removed.items() if rel.endswith("/__init__.py"))
-        needles = sorted({*names_b, *tokens})
+        modules = [
+            (parts[-1].encode("utf-8"), f"{'/'.join(parts)}/" if rel.endswith("/__init__.py") else None,
+             tuple(n.encode("utf-8") for n in names))
+            for parts, (rel, names) in removed.items() if parts
+        ]
+        needles = sorted({leaf + gap for leaf, _pkg, _names in modules for gap in _IMPORT_GAPS})
+        found = set(_head_py_matching(worktree_root, needles, commit)) if needles else set()
+        pkg_dirs = sorted({pkg for _leaf, pkg, _names in modules if pkg})
         if pkg_dirs:
-            needles.extend([b"coding", *(bytes([lead]) for lead in range(0xC2, 0xF5))])
-        grepped = [p for p in _head_py_matching(worktree_root, needles, commit) if p not in skip]
-        blob_spine = read_tree_spine(worktree_root, grepped, root_tree_sha=tree_sha) if grepped else {}
-        if blob_spine is None:
-            raise _HeadReadError("HEAD tree could not be enumerated")
+            # `from . import n` names no module; every bare relative import ends its dots in one of these.
+            dotted = [b"." + gap for gap in _IMPORT_GAPS] + [b".import"]
+            found.update(_head_py_matching(worktree_root, dotted, commit, pathspecs=pkg_dirs))
+        if time.monotonic() > deadline:
+            return _closure_advisory_deadline()
+        grepped = sorted(found - skip)
+        if len(grepped) > _IN_PROCESS_READ_MAX:
+            blobs = _batch_head_blobs(worktree_root, commit, grepped)
+        else:
+            blobs = _spine_head_blobs(worktree_root, common, tree_sha, grepped)
         importers: List[Tuple[str, str, bytes]] = []
-        for path in grepped:
+        for path, sha, source in blobs:
             if time.monotonic() > deadline:
                 return _closure_advisory_deadline()
-            parent, _, leaf = path.rpartition("/")
-            entry = blob_spine.get(parent, {}).get(leaf)
-            if entry is None or entry[0] in (0o40000, 0o160000):
-                raise _HeadReadError(f"importer blob could not be read: {path}")
-            obj = read_object(common, entry[1])
-            if obj is None or obj[0] != "blob":
-                raise _HeadReadError(f"importer blob could not be read: {path}")
-            source = obj[1]
             if b"import" not in source:
                 continue
-            # A `from <module> import <name>` names the module's leaf; only `from . import` does not, and
-            # those importers sit under the removed package's dir.
-            if not (any(t in source for t in tokens) or path.startswith(pkg_dirs)):
-                continue
             # Without a literal removed name only identifier normalization or a non-UTF-8 encoding can spell it.
-            if not any(n in source for n in names_b) and source.isascii() and b"coding" not in source:
-                continue
-            importers.append((path, entry[1], source))
+            opaque = not source.isascii() or b"coding" in source
+            if any(
+                (leaf in source or (pkg is not None and path.startswith(pkg)))
+                and (opaque or any(n in source for n in names))
+                for leaf, pkg, names in modules
+            ):
+                importers.append((path, sha, source))
     except (_HeadReadError, OSError, ValueError) as exc:
         return (f"import_closure_gate: advisory: HEAD could not be read ({exc}); names removed by this commit "
                 f"were not checked against unchanged importers")

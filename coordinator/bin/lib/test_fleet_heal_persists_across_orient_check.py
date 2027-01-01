@@ -19,7 +19,8 @@ def test_fleet_heal_persists_across_orient_check_only_read(tmp_path: Path, monke
     (wt_root / "CLAUDE.md").write_text("x", encoding="utf-8")
     coord_bin = tmp_path / "bin"
     coord_bin.mkdir()
-    (coord_bin / "coordinator-prepare-commit-msg").write_text("x", encoding="utf-8")
+    for script in ("coordinator-prepare-commit-msg", "coordinator-untrack-restore"):
+        (coord_bin / script).write_text("x", encoding="utf-8")
     monkeypatch.setattr(ghi, "_resolve_coord_bin", lambda bin_dir, name, **_: str(coord_bin))
 
     registry = {"repos.wt": str(wt_root)}

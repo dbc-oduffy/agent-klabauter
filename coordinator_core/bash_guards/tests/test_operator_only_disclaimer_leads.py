@@ -37,7 +37,7 @@ against a future regrowth that reintroduces framing ahead of the pointer.
 WHY THIS EXISTS
 
 Item 2 of the cross-repo memo
-``cross-repo/archive/2026-08-10-example-retrieval-repo-em-close-out-stamps-implemented-
+``cross-repo/archive/2026-08-10-project-rag-em-close-out-stamps-implemented-
 without-reading-the-ac-table.md``: a sibling repo's dispatched reviewers
 received a Bash guard denial naming the ``guard-unlock`` sentinel bypass and
 classified it as prompt injection. The audited finding (agent-klabauter,

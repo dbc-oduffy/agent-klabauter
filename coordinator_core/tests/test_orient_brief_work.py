@@ -515,7 +515,7 @@ def test_req_w7_absent_when_the_feature_is_off_or_the_inbox_is_missing(tmp_path,
 
 
 # ---------------------------------------------------------------------------
-# REQ-W8: example-retrieval-repo state
+# REQ-W8: project-RAG state
 # ---------------------------------------------------------------------------
 
 
@@ -529,7 +529,7 @@ def test_req_w8_rag_staleness(monkeypatch, answer, emits):
     assert bool(directives) is emits
     if emits:
         assert directives[0]["id"] == "d-rag-staleness-regen" and directives[0]["cli"] == "generate-repomap"
-        assert directives[0]["detail"].startswith(f"example-retrieval-repo state={answer[0]!r} — regenerate repomap.")
+        assert directives[0]["detail"].startswith(f"project-RAG state={answer[0]!r} — regenerate repomap.")
 
 
 def test_family_spawns_nothing_without_an_agent_worktree(tmp_path, monkeypatch):

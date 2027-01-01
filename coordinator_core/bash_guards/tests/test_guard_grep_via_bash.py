@@ -504,7 +504,7 @@ class TestClassifyCommandPreTokenizedInput:
 
 
 class TestProjectRagRecommendation:
-    """Recommend example-retrieval-repo only where the local verdict file lists the repo; never a deny."""
+    """Recommend project-rag only where the local verdict file lists the repo; never a deny."""
 
     @staticmethod
     def _repo(tmp_path, monkeypatch, served, name: str = "servedrepo", reachable: bool = True, age_s: int = 0):
@@ -534,12 +534,12 @@ class TestProjectRagRecommendation:
         record = guard.check(payload, host_is_windows=False)
         return record, (envelope_of(record) if record is not None else None)
 
-    def test_served_whole_repo_grep_recommends_example_retrieval_repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_served_whole_repo_grep_recommends_project_rag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo = self._repo(tmp_path, monkeypatch, served=True)
         record, env = self._text("grep -r foo .", repo)
         assert record is not None and record.verdict_kind == "advisory"
         text = str(env)
-        for name in ("project_semantic_search", "project_symbol", "project_referencers", "ToolSearch"):
+        for name in ("project-rag", "ToolSearch"):
             assert name in text
 
     def test_unserved_repo_gets_no_recommendation(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -560,7 +560,7 @@ class TestProjectRagRecommendation:
     def test_gnu_only_advisory_gains_the_hint_only_when_served(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo = self._repo(tmp_path, monkeypatch, served=True)
         record, env = self._text("grep -Pn TODO src/ | wc -l", repo)
-        assert "project_semantic_search" in str(env)
+        assert "project-rag" in str(env)
         repo = self._repo(tmp_path / "c", monkeypatch, served=False)
         record, env = self._text("grep -Pn TODO src/ | wc -l", repo)
         assert record is not None and "project-rag" not in str(env)
@@ -584,20 +584,4 @@ class TestProjectRagRecommendation:
         repo = self._repo(tmp_path, monkeypatch, served=True)
         record, env = self._text(cmd, repo)
         assert record is not None and record.verdict_kind == "advisory"
-        assert "project_semantic_search" in str(env)
-
-    def test_chain_at_served_repo_root_still_names_example_retrieval_repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Through the production entrypoint, `rewrite-repo-root-search` claims the command
-        before this guard; the served-repo answer must still point at example-retrieval-repo. The ported
-        `guard-recursive-grep-repo-root` may now deny this command; the example-retrieval-repo pointer must survive that deny."""
-        import json
-
-        from coordinator_core.bash_guards import dispatch
-
-        repo = self._repo(tmp_path, monkeypatch, served=True)
-        payload = _payload("grep -r foo .")
-        payload["cwd"] = str(repo)
-        out = dispatch.evaluate_payload_json(json.dumps(payload))
-        assert out is not None
-        text = json.dumps(out)
-        assert "project_semantic_search" in text
+        assert "project-rag" in str(env)

@@ -149,7 +149,7 @@ seen on disk: the joined `<content_root>/coordinator/bin` must be a real
 directory (one `is_dir()` inside the resolver), which also covers the stale
 or moved clone -- a resolved-but-gone root is treated exactly like an
 unresolvable one, never surfaced as a `FileNotFoundError` three calls later.
-The join is layout-aware through `_content_root_primitive.content_root_for`:
+The join is layout-aware through `data_root.content_root_for`:
 a private clone resolves `<content_root>/coordinator/bin`, and a flat mirror (the
 cloud install -- `bin/` directly under the root, marked by
 `.claude-plugin/plugin.json`) resolves `<content_root>/bin`. A cloud session runs
@@ -224,7 +224,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Optional
 
-from coordinator_core._content_root_primitive import content_root_for
+from coordinator_core.data_root import content_root_for
 from coordinator_core.bin_lib_binding import ensure_bin_lib_bound
 from coordinator_core.ceremony_common.cli_rejection import (
     CliExitClass,

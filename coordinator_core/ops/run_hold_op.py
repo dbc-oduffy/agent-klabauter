@@ -58,7 +58,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         rdir = record_dir(Path(root), run_id)
     except ValueError as exc:
         raise CallerFacingValidationError(f"run.hold: {exc}") from exc
-    existing = run_hold.read_hold(rdir)
+    state = run_hold.read_hold_state(rdir)
+    existing = state.hold
+    if state.kind == run_hold.UNREADABLE:
+        if params.get("clear") is not True or params.get(run_hold.CONTINUE_KEY) != run_id:
+            return {"run_id": run_id, "state": "held_by_other", "reply": run_hold.release_hint(run_id)}
+        run_hold.clear_hold(rdir)
+        return {"run_id": run_id, "state": "cleared"}
 
     if params.get("clear"):
         if existing is None:

@@ -60,7 +60,7 @@ def _codex_env(settings: Path) -> dict[str, str]:
            if not k.startswith(("CLAUDE", "CODEX")) and k not in _IDENTITY_VARS}
     _seed_content_root(settings)
     home = settings.parent / "home"
-    plugin = home / ".claude" / "plugins" / "coordinator-claude"
+    plugin = home / ".claude" / "plugins" / "agent-coordinator"
     (plugin / "snippets").mkdir(parents=True, exist_ok=True)
     (plugin / "queue-profiles").mkdir(parents=True, exist_ok=True)
     (plugin / "queue-profiles" / "bug.yaml").write_text(_FIXTURE_PROFILE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -75,6 +75,9 @@ def _repo(tmp_path: Path, branch: str = "work/box/2026-12-21") -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     init_tmp_git_repo(root)
+    # A target whose file is not on disk is declined, and a submission of declined targets alone is denied.
+    (root / "pkg").mkdir()
+    (root / "pkg" / "test_a.py").write_text("def test_one():\n    assert False\n", encoding="utf-8")
     if branch != "main":
         tmp_git(root, "checkout", "-q", "-b", branch)
     return root

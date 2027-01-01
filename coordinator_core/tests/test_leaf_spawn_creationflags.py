@@ -21,7 +21,7 @@ This module is also the GATE (per this chunk's own body: "a second helper
       as IGNORED whenever `DETACHED_PROCESS` (or `CREATE_NEW_CONSOLE`) is
       also set, so this exact combination reads as console-suppressed while
       behaving as bare `DETACHED_PROCESS` -- the precise defect
-      `auto_push._windows_detached_flags` was created to fix (measured: 6
+      `detached_spawn._windows_detached_flags` was created to fix (measured: 6
       visible `conhost.exe` windows across 3 spawns before the fix; see that
       function's own docstring).
 
@@ -34,7 +34,7 @@ This module is also the GATE (per this chunk's own body: "a second helper
       of the four is broken by construction, not just lossy.
 
   (c) the two named exclusions -- `spawn-hidden.py :: _NO_WINDOW` and
-      `auto_push.py :: _windows_detached_flags` -- never call
+      `detached_spawn.py :: _windows_detached_flags` -- never call
       `leaf_spawn_creationflags()`. Both already carry their own, deliberately
       different, hand-tuned creation-flag composition (see each site's own
       docstring); migrating either onto this shared leaf helper is exactly the
@@ -85,7 +85,7 @@ _STDIO_KWARGS = frozenset({"stdin", "stdout", "stderr", "capture_output"})
 #: `leaf_spawn_creationflags()` -- see module docstring axis (c).
 _NAMED_EXCLUSION_SITES: tuple[tuple[str, str], ...] = (
     ("coordinator/lib/spawn-hidden.py", "_NO_WINDOW"),
-    ("coordinator_core/hooks/auto_push.py", "_windows_detached_flags"),
+    ("coordinator_core/ops/ceremony/detached_spawn.py", "_windows_detached_flags"),
 )
 
 
@@ -124,7 +124,7 @@ def test_leaf_spawn_creationflags_docstring_carries_subtree_hazard_and_named_sit
     doc = leaf_spawn_creationflags.__doc__ or ""
     assert "no console" in doc.lower()
     assert "spawn-hidden.py" in doc and "_NO_WINDOW" in doc
-    assert "auto_push.py" in doc and "_windows_detached_flags" in doc
+    assert "detached_spawn.py" in doc and "_windows_detached_flags" in doc
 
 
 # --------------------------------------------------------------------------
@@ -177,8 +177,7 @@ class _BothFlagsVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        # `flags |= X; flags |= Y` compositions (auto_push's own pre-fix
-        # shape) don't form a single BinOp -- caught instead by scanning
+        # `flags |= X; flags |= Y` compositions don't form a single BinOp -- caught instead by scanning
         # the enclosing function body for both augmented-assign targets.
         self.generic_visit(node)
 
@@ -257,7 +256,7 @@ def _find_both_flags_violations(
 
 def test_no_detached_process_and_no_window_combined() -> None:
     """Gate axis (a) -- see module docstring. Standing/fast-tier: must stay
-    green now that `auto_push._windows_detached_flags` no longer composes
+    green now that `detached_spawn._windows_detached_flags` no longer composes
     both flags together (fixed 2026-08-21, see that function's own
     docstring measurement) and now that `pcore-01-hook-shim.py`'s spike no
     longer does either (fixed 2026-09-20, repo-wide scope restored)."""

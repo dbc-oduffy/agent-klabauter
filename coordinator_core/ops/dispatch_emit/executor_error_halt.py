@@ -35,6 +35,29 @@ def agent_index_of(reason: object) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+_STOP_RULE_KIND = "stop_rule"
+_FIRED_STOP_RE = re.compile(r"STOP-RULE-FIRED|^\s*stop rule fired on (?!\S+: returned nothing\s*$)")
+_FAILED_ROW_RE = re.compile(r"\bon row ([A-Za-z0-9][\w.-]*):")
+_NULL_REPLY_RE = re.compile(r"returned nothing|null reply|no reply", re.IGNORECASE)
+
+
+def true_stop_kind(halted: str, reason: object) -> str:
+    """`halted`, or the kind a `stop_rule` halt really has when its reason shows no fired stop rule.
+
+    trap: the composed script files every text halt it has no kind for as `stop_rule`, so a dead executor read as the
+    run's own stop and waited for an answer nobody could give. It also opens with `stop rule fired on <row>:` when the
+    row returned nothing. A reasonless halt keeps `stop_rule`."""
+    if halted != _STOP_RULE_KIND or not isinstance(reason, str) or not reason.strip() or _FIRED_STOP_RE.search(reason):
+        return halted
+    return "executor_null_reply" if _NULL_REPLY_RE.search(reason) else HALT_EXECUTOR_ERROR
+
+
+def failed_row_of(reason: object) -> Optional[str]:
+    """The row an executor-failure reason names (`... on row C1: ...`), else None."""
+    m = _FAILED_ROW_RE.search(reason) if isinstance(reason, str) else None
+    return m.group(1) if m else None
+
+
 def agent_output_paths(reason: object, artifact_dir: str | Path | None = None) -> Optional[tuple[Path, Path]]:
     """`(stderr.txt, stdout.jsonl)` of the agent dir the reason names, else None.
 

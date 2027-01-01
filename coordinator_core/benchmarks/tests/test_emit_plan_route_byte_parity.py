@@ -10,6 +10,7 @@ in the commit that regenerates it; any other mismatch is a change in a byte the 
 or `--restamp` reads, and the code is what moves.
 
 Volatile values are replaced by placeholders before comparing, and nothing else is touched:
+the host's settings home, engine copy and launcher interpreter,
 the pytest launcher's interpreter, the repo root, the emitting session id (full and 8-char prefix), the run-base commit sha (full
 and 12-char prefix), the receipt's `emitted_at` and host-detected `emit_host` (dropped), and the receipt's `sha256`, which is recomputed
 over the normalised script because the raw digest covers the volatile values.
@@ -29,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -61,6 +63,16 @@ _RESIDENT_DOOR_PROBE = (
     "sys.path.insert(0, repo_root)\n"
     "from coordinator_core.warm import residency\n"
     "residency.mark_resident()\n"
+    # The emitted commands and sidecar text differ per host shell; the goldens hold the POSIX ones.
+    "from coordinator_core.ops.dispatch_emit import invoke_form\n"
+    "invoke_form.host_shell = lambda os_name=None: invoke_form.POSIX\n"
+    # The runtime cap follows the CPU count: a small host splits the plan into sibling scripts and narrates its own width.
+    "from coordinator_core.ops.dispatch_emit import emit, sibling_split\n"
+    "sibling_split.runtime_cap = lambda cpus=None: 16\n"
+    "emit._runtime_cap_on_host = lambda: 16\n"
+    # A host without a provisioned interpreter renders the portable clause instead of a path.
+    "from coordinator_core.ops.dispatch_emit import interpreter_pin\n"
+    "interpreter_pin._provisioned_path = lambda: sys.executable\n"
     "from coordinator_core.ops.dispatch_emit import plan_route\n"
     "_deliver = plan_route.deliver_script\n"
     "def _saving_deliver(js):\n"
@@ -76,7 +88,7 @@ _RESIDENT_DOOR_PROBE = (
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
@@ -109,10 +121,10 @@ def _root_spellings(repo: Path) -> list[str]:
 
 # Host-dependent bytes: the runtime cap reads os.cpu_count(), the vitest clause reads a
 # machine-local registry key, the pytest launcher names the emitting interpreter, and the
-# example-retrieval-repo line appears only where example-retrieval-repo serves the temp repo, so each would pin the
+# project-rag line appears only where project-rag serves the temp repo, so each would pin the
 # golden to the box that regenerated it.
 _HOST_CAP_RES = (
-    (re.compile(r"Code lookup: example-retrieval-repo first\.[^\n]*\n\n"), ""),
+    (re.compile(r"Code lookup: project-rag first\.[^\n]*\n\n"), ""),
     (re.compile(r"(dispatched-agent calls: )\d+( on the emitting host)"), r"\1<RUNTIME_CAP>\2"),
     (re.compile(r"(runtime_cap_on_emitting_host: )\d+"), r"\1<RUNTIME_CAP>"),
     (re.compile(r"Vitest worker cap: every vitest invocation you run passes `--maxWorkers=\d+` "
@@ -123,6 +135,14 @@ _HOST_CAP_RES = (
     # engine_module_command names the engine's own checkout and interpreter, not the temp repo.
     (re.compile(r'PYTHONPATH="[^"]+" [^\s`]+((?: -P)? -m coordinator_core\.)'),
      r'PYTHONPATH="<ENGINE_ROOT>" <ENGINE_PYTHON>\1'),
+    # A delivered script names the launcher, the engine copy and the interpreter by this host's path.
+    (re.compile(r"[^\s`]+ [^\s`]+[\\/]run_engine_module\.py [^\s`]+ --home [^\s`]+"),
+     "<ENGINE_PYTHON> <ENGINE_ROOT>/coordinator_core/run_engine_module.py <ENGINE_ROOT> --home <SETTINGS_HOME>"),
+    (re.compile(r"""[^\s"'`=(]*[\\/]\.(?:agent-coordinator|coordinator-claude)-settings(?=[\\/])"""),
+     "<SETTINGS_HOME>"),
+    # The shell default names whichever settings folder this host still has.
+    (re.compile(r"(?<=:-\$HOME/)\.(?:agent-coordinator|coordinator-claude)-settings(?=\})"), ".agent-coordinator-settings"),
+    (re.compile(r"`[^\s`]+( -m pytest tests/a\.py)"), r"`<TEST_PYTHON>\1"),
 )
 
 

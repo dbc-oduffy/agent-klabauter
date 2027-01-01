@@ -466,7 +466,7 @@ def _far_seat_row(row: dict, now: float) -> Optional[dict]:
     box's row (it carries ``unimatrixRemote`` and no ``unimatrixMirror``): only that row's box is
     the holder's; a relay copy carries the relay's box."""
     name = row.get("name")
-    if not isinstance(name, str) or not any(row.get(k) for k in _FAR_ROW_KEYS):
+    if not isinstance(name, str) or not any(row.get(k) for k in _FAR_ROW_KEYS) or row.get("unimatrixCloud"):
         return None
     if row.get("status") in _ENDED_STATUSES or row.get("unimatrixSenderRole") == "none":
         return None
@@ -784,6 +784,8 @@ def claim(
 
     The write-side `peer_name` and `nominated_by` fields retain parity with the DoE writer.
     """
+    if os.environ.get("UNIMATRIX_CLOUD_DOOR_URL"):
+        raise NotHumanEnteredError("a cloud session cannot hold Group EM; nothing written")
     if entry_kind is None:
         entry_evidence = pending_evidence(session_id, prompt_id, now)
     else:

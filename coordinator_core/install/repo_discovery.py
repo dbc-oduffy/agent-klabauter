@@ -47,7 +47,7 @@ def declared_repo_keys() -> list[str]:
 
 
 def wanted_for_keys(keys: list[str]) -> dict[str, str]:
-    """Map each registry key to the repo name it expects (`repos.project_rag` -> `example_retrieval_repo`).
+    """Map each registry key to the repo name it expects (`repos.project_rag` -> `project_rag`).
 
     `general-work` also feeds `coordinator.general_work_root`.
     """

@@ -1,12 +1,11 @@
 """
 coordinator_core.hooks.nudge_em_code_dispatch — the PreToolUse(Write|Edit) verdict `op()`.
 
-The main EM writes product code by hand freely. `op()` answers only:
+The main EM writes product code by hand while the work is small. `op()` answers only:
   - a size-stage spawn of a live run that has bound no sizing, writing a product file (deny);
   - an EM write to a path a live Workflow run owns (`_em_post_fire`; terminal recovery admits);
-  - an EM scratch `.py` that runs tests against repo code behind a reported executor
-    (`guard_post_executor_verification.after_executor_deny`);
-  - every tenth code edit in a row without an engine submission (a reminder, never a deny).
+  - a run of code edits without an engine submission: a reminder, then a timed pause
+    (`edit_count_verdict`; the pause is a deny, PM ruling 2026-12-24).
 
 Consumed in-process by `write_guards.nudge_em_code_dispatch`; registers no op.
 
@@ -16,6 +15,7 @@ Tripwire: coordinator-tripwires.md § NUDGE-EM-CODE-DISPATCH
 from __future__ import annotations
 
 import os
+import time
 
 from coordinator_core import request_cwd
 from coordinator_core._hook_envelope import context_only, deny
@@ -151,13 +151,26 @@ def _engine_use(session_id: str, root: str) -> str | None:
     return None if binding is None else binding[2] or binding[1]
 
 
-def _edit_count_reminder(payload: dict, session_id: str, path: str, root: str | None) -> dict | None:
-    """Count a main-EM code edit; a context-only reminder on every CONSECUTIVE_LIMITth one since the
-    session's last engine submission, else None. Docs, data, scratch files, a session with a live run
-    and one under an engine-free skill are not counted. Any error answers None."""
+#: `deny_registry` name of the timed pause; the size-stage deny keeps its own, advisory, name.
+PAUSE_GUARD = "em-code-edit-pause"
+
+
+def is_counted_code_path(path: str) -> bool:
+    """True for a file whose edit counts: in a repo, not docs or data, not scratch."""
+    return (
+        os.path.splitext(path)[1].lower() not in _DOC_DATA_EXTENSIONS
+        and not _is_bootstrap_or_out_of_repo(path)
+        and not _is_scratch_or_tmp(path)
+    )
+
+
+def edit_count_verdict(payload: dict, session_id: str, path: str, root: str | None) -> dict | None:
+    """Count a main-EM code edit (`xs_lane_budget.count_code_edit`): a context-only reminder at REMIND_AT,
+    a deny while a pause runs, else None. Docs, data, scratch files, a session with a live run, one under
+    an engine-free skill and one the PM told to work by hand are never paused. Any error answers None."""
     if not root or not session_id:
         return None
-    if os.path.splitext(path)[1].lower() in _DOC_DATA_EXTENSIONS or _is_scratch_or_tmp(path):
+    if not is_counted_code_path(path):
         return None
     try:
         from coordinator_core.hooks import _em_post_fire
@@ -168,14 +181,27 @@ def _edit_count_reminder(payload: dict, session_id: str, path: str, root: str | 
             return None
         if engine_free_in_force(root, session_id, payload.get("transcript_path")):
             return None
-        count = xs_lane_budget.count_code_edit(root, session_id, _engine_use(session_id, root))
-        if count % xs_lane_budget.CONSECUTIVE_LIMIT:
+
+        def by_hand() -> bool:
+            return _em_post_fire.pm_directed_hand_work(session_id, root)
+
+        count, left = xs_lane_budget.count_code_edit(
+            root, session_id, _engine_use(session_id, root), time.time(), by_hand
+        )
+        if left > 0:
+            text = (
+                f"Code edits paused: {count} in a row without an engine submission. The pause ends in "
+                f"{max(1, round(left / 60))} min, or when you submit what is left: `engine-ask`."
+            )
+            return apply_guard_level(PAUSE_GUARD, deny("PreToolUse", text))
+        if count != xs_lane_budget.REMIND_AT or by_hand():
             return None
     except Exception:
         return None
     return context_only(
         "PreToolUse",
-        f"Code edits: {count} in a row without an engine submission. If much is left, `engine-ask` can take the rest.",
+        f"Code edits: {count} in a row without an engine submission; at {xs_lane_budget.PAUSE_AT} they pause for "
+        f"{xs_lane_budget.PAUSE_S / 60:.0f} min. Submit what is left: `engine-ask`.",
     )
 
 
@@ -194,8 +220,8 @@ def _judge_edit(payload: dict) -> dict | None:
     A subagent or inside-engine worker payload (`is_non_em_worker_payload`) is judged only as a
     size-stage run spawn (`_size_stage_write_deny`). For the main EM, a path a live Workflow run
     owns draws `_post_fire_deny` unless terminal engine-failure recovery is authorized; a halted or
-    landed run owns nothing. A scratch `.py` goes to `after_executor_deny`. Every other write is
-    admitted at every guard level; a code edit is counted (`_edit_count_reminder`).
+    landed run owns nothing. Scratch Python edits do not advance the count. Every other write is
+    admitted at every guard level; a code edit is counted (`edit_count_verdict`).
     """
     from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
@@ -226,8 +252,6 @@ def _judge_edit(payload: dict) -> dict | None:
         return None
 
     if _is_scratch_py(file_path):
-        from coordinator_core.bash_guards.guard_post_executor_verification import after_executor_deny
+        return None
 
-        return after_executor_deny(payload, file_path)
-
-    return None if recovering else _edit_count_reminder(payload, session_id, paths[0], root)
+    return None if recovering else edit_count_verdict(payload, session_id, paths[0], root)

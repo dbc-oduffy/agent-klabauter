@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_tree_evict, kept_work, review_edits
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import EVICTED_PARKED, plan_tree_eviction
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -25,11 +26,11 @@ BOTH_BYTES = OWN_BYTES.replace(b"line 18\n", b"line 18 peer edit\n")
 def _root(tmp_path: Path, tree: bytes) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True)
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "config", "core.autocrlf", "false"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / SHARED).write_bytes(HEAD_BYTES)
-    subprocess.run(["git", "add", SHARED], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True)
+    git_setup.run(["git", "add", SHARED], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed"], cwd=root, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     (root / SHARED).write_bytes(tree)
     return root
 
@@ -37,6 +38,7 @@ def _root(tmp_path: Path, tree: bytes) -> Path:
 def _record_own_delta(root: Path, data: bytes) -> str:
     blob = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"], cwd=root, input=data, capture_output=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.decode().strip()
     (root / REC / "withheld-own-delta.json").write_text(json.dumps({"paths": {SHARED: {"blob": blob}}}), encoding="utf-8")
     return blob

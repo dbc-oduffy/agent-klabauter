@@ -202,10 +202,7 @@ across calls" failure mode to guard against -- the process itself never
 outlives one event, and the context is fixed for that event's duration.
 
 AGENT-CREATION MUST BE BLOCKABLE -- DESIGNED FOR, NOT WIRED, IN THIS TASK.
-This marker is the same species of file as the two sentinels
-`_sentinel_creation_guard.py` already protects
-(`.coordinator-doctrine-edit-approved`,
-`.coordinator-override-worktree-guard`): the PM creates it themselves (via
+Like `.coordinator-doctrine-edit-approved`, the PM creates this marker (via
 the `!`-prefixed prompt, which bypasses PreToolUse hooks entirely), and a
 subagent must never be able to write it via Bash -- if a subagent could
 `touch` or redirect into this marker, the entire guard suite becomes

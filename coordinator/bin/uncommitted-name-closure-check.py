@@ -275,7 +275,16 @@ def main(argv: Optional[list] = None) -> int:
         ap.error("--snapshot and --base go together")
     repo = Path(a.repo).resolve()
     git = Git(repo)
-    if git.run("rev-parse", "--git-dir") is None:
+    # By path, not `import lib`: a by-path loader need not have coordinator/bin on sys.path.
+    bin_lib = str(Path(__file__).resolve().parent / "lib")
+    if bin_lib not in sys.path:
+        sys.path.insert(0, bin_lib)
+    from cc_invoke import require_colocated_engine_on_path
+
+    require_colocated_engine_on_path(__file__)
+    from coordinator_core.git.repo_root import git_dir
+
+    if git_dir(str(repo)) is None:
         print(f"not a git repo: {repo}", file=sys.stderr)
         return 2
     dirty = git.names("diff", "--name-only", "-z", "HEAD")

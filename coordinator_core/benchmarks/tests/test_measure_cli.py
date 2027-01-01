@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from coordinator_core import temp_layout
 from coordinator_core.benchmarks import measure
 from coordinator_core.telemetry import op_latency
 from pathlib import Path
@@ -136,8 +137,8 @@ def tiny_repo(tmp_path: Path) -> Path:
 
 
 def _clones(repo):
-    scratch = repo / "scratch" / "benchmark-clones"
-    return list(scratch.iterdir()) if scratch.exists() else []
+    folder = temp_layout.throwaway_dir(repo)
+    return list(folder.iterdir()) if folder.exists() else []
 
 
 @pytest.mark.spawns_process
@@ -185,7 +186,7 @@ def test_clone_mode_mints_distinct_clones_and_removes_them(tiny_repo, capsys: py
     assert payload["instrument"] == "single_invocation_tree_process_time"
     cwds = [Path(r["stdout"].strip()) for r in payload["runs"]]
     assert len(cwds) == 2 and cwds[0] != cwds[1]
-    scratch = (tiny_repo / "scratch" / "benchmark-clones").resolve()
+    scratch = temp_layout.throwaway_dir(tiny_repo).resolve()
     for cwd in cwds:
         assert scratch in cwd.resolve().parents
         assert not cwd.exists()

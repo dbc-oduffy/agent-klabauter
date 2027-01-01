@@ -86,13 +86,8 @@ def discharge_post_land_leg(
     """Stamp each open `post_land_proof` record with id `item_id` whose `recheck` names `sizing_rel`
     (or that has no `recheck`) discharged; returns the closed file names. A record that cannot be
     rewritten stays open."""
-    directory = Path(root) / OWED_LEGS_DIR
     closed: list[str] = []
-    try:
-        files = sorted(directory.glob("*.yaml"))
-    except OSError:
-        return closed
-    for path in files:
+    for path in _leg_files(root):
         record = _load_record(path)
         if record is None or record.get("kind") != POST_LAND_PROOF_KIND:
             continue
@@ -111,6 +106,13 @@ def discharge_post_land_leg(
             continue
         closed.append(path.name)
     return closed
+
+
+def _leg_files(root: Path) -> list[Path]:
+    try:
+        return sorted((Path(root) / OWED_LEGS_DIR).glob("*.yaml"))
+    except OSError:
+        return []
 
 
 def _load_record(path: Path) -> Optional[dict]:
@@ -155,14 +157,9 @@ def _plan_state(root: Path, plan: Any) -> Optional[tuple[dict, dict]]:
 
 def open_owed_legs(root: Path) -> list[dict]:
     """The persisted owed legs not yet discharged, sorted by file name."""
-    directory = Path(root) / OWED_LEGS_DIR
-    try:
-        files = sorted(directory.glob("*.yaml"))
-    except OSError:
-        return []
     states: dict[Any, Optional[tuple[dict, dict]]] = {}
     open_rows: list[dict] = []
-    for path in files:
+    for path in _leg_files(root):
         record = _load_record(path)
         if record is None:
             continue

@@ -52,9 +52,8 @@ of it (AC1's own requirement):
   real cost in the pinned number -- is VOID, not merely superseded (D2, D5).
   `coordinator/bin/coordinator-auto-push.py` -- the post-commit hook's
   target script -- is deleted (2026-08-30) and the per-commit auto-push
-  mechanism is gravestoned with no installer that could ever restore it
-  (`coordinator_core/hooks/auto_push.py`'s own docstring records the
-  deletion). This fixture no longer installs a post-commit hook at all (D5:
+  mechanism is gravestoned with no installer that could ever restore it.
+  This fixture no longer installs a post-commit hook at all (D5:
   dropped, not repointed -- there is nothing left to repoint it to), so there
   is no push, synchronous or detached, on the commit path to exclude, avoid,
   or force. `COORDINATOR_AUTO_PUSH_SYNC=1`, the fixture's local bare `origin`
@@ -227,6 +226,7 @@ from coordinator_core.benchmarks.process_time import (
     batched_process_time_ms,
     batched_process_time_quantiles,
 )
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -276,7 +276,7 @@ def _fwd(p) -> str:
 
 
 def _git(repo, *args, check=True, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,

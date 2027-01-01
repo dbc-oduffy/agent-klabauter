@@ -309,7 +309,7 @@ The one ssh spawn in this repo: `box_transport._run`, the transport behind `node
 (Unimatrix box access, from `3e4c24d918`). The remote-engine fallback rides it and adds no other
 remote mechanism. PM ruling 2026-11-04T14:58:48Z (run `ask-20261104T145244-87bdaa`), verbatim:
 
-> we can add ssh stuff if it is contained, I guess, but I don't want unlimited ssh going on.  we already have a system for remote box access with example-retrieval-repo, with unimatrix, so I don't know why we need more stuff
+> we can add ssh stuff if it is contained, I guess, but I don't want unlimited ssh going on.  we already have a system for remote box access with project-rag, with unimatrix, so I don't know why we need more stuff
 
 The spawn is `shell=False` with an argv list, so it is not shell-shaped and has no machine-readable
 register entry; this class records the ruling and its limits. The limits are enforced in code at
@@ -647,12 +647,12 @@ Shell-binary sites (gated; enumerated in the register block only once the call s
   register entry.
 
 
-## Recorded — example-retrieval-repo freshness-verdict detached reader
+## Recorded — project-rag freshness-verdict detached reader
 
 `coordinator_core/ops/rag_freshness.py::_spawn_admitted` starts detached, closed-argv,
 `shell=False` children with hidden Windows flags: the verdict-cache worker
 (`sys.executable -m coordinator_core.ops.rag_freshness --fetch <repo>`, queued by
-`default_verdict_fn` via `default_verdict_spawn_fn`) and example-retrieval-repo's own
+`default_verdict_fn` via `default_verdict_spawn_fn`) and project-rag's own
 remedy argv (`default_spawn_fn`; `refresh_from_release`, or `local_rebuild` with
 `--semantic-scope none`). The worker's body, `fetch_and_cache`, runs
 `<resolved interpreter> project_rag_cli.py freshness-verdict --cwd <repo>` with closed argv,
@@ -661,13 +661,13 @@ This is naked Python, outside shell classes (a)-(i), not a shell exemption; same
 the ceremony worker above. The verdict costs seconds against the 500ms bar, so it never runs
 on an op or hook path: the engine reads only the cached reply.
 
-The interpreter resolves through `rag_fleet_registration.detect_example_retrieval_repo`; unresolved yields
+The interpreter resolves through `rag_fleet_registration.detect_project_rag`; unresolved yields
 verdict `unknown`, nothing spawned. The CLI folder is the served one
-(`rag_freshness.py::served_rag_root`, from `<settings-home>/example-retrieval-repo/serve/CURRENT`), for both
+(`rag_freshness.py::served_rag_root`, from `<settings-home>/project-rag/serve/CURRENT`), for both
 the verdict and the remedy's program part; without a valid served folder it is the registered
 `repos.project_rag` root and the remedy argv as replied. Each spawn passes `admit_before_spawn`
 and hands its reservation to the child. Known
-not-current cases on example-retrieval-repo's side: a pull-only landing does not stamp the successful-run
+not-current cases on project-rag's side: a pull-only landing does not stamp the successful-run
 marker (d1050e Finding 2), and the cockpit TypeScript SCIP layer is empty; the CLI's verdict governs.
 
 ## Related, not a carve-out

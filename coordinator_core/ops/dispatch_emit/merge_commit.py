@@ -23,12 +23,14 @@ where they overlap; its whole worktree bytes are the losing blob. Any other dirt
 A losing blob of worktree bytes is referenced by no commit, so ``git gc`` prunes it once it ages out.
 Reply (ok): ``{ok, commit, parents, synced: {checked_out, removed, folded}}``, plus
 ``run_records_resolved: [{path, losing_blob}]`` when the engine resolved any path.
-Reply (refused): ``{ok: false, refused, detail}``, ``refused`` one of ``bad-params``, ``head-moved``,
+Reply (refused): ``{ok: false, refused, detail, reason, next}`` (``reason`` and ``next`` are the printed
+text), ``refused`` one of ``bad-params``, ``head-moved``,
 ``conflict-set-changed`` (detail ``{new, gone}``), ``resolved-missing``, ``conflict-marker``,
 ``dirty-target`` (detail ``{unfoldable, staged, hunks}``; ``hunks[path]`` lists ``{base_lines, run, head}``
 for a path whose worktree edit collides with theirs, empty for other unfoldable paths), ``unexpected-staged``, ``sync-failed``; HEAD never
 moves on a refusal and the folded worktree bytes are restored; a folded path a peer edited since is
-left as is and the refusal ``detail`` becomes ``{cause, restore_skipped}``.
+left as is and the refusal ``detail`` becomes ``{cause, restore_skipped}`` (``dirty-target`` instead adds
+``restore_skipped`` to its own ``detail``).
 The git spawn count is a per-call constant (path lists are chunked at 200), not a function of path count.
 No test step, no hooks: the reflog line is written explicitly.
 """
@@ -45,12 +47,30 @@ from typing import Iterable, Optional
 from coordinator_core.git.run import GitResult, run_git
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
+from coordinator_core.ops import refusal_brief
 
 OP_NAME = "dispatch.commit_merge"
 
 _CHUNK = 200
 _MARKER = re.compile(rb"(?m)^(?:<<<<<<<|>>>>>>>) ")
 _SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+# invariant: reason plus next, in bytes, that the CLI's printed brief holds without cutting either
+_BRIEF_ROOM = 264
+
+_NEXT_PARAMS = "pass theirs_ref, resolved_dir, conflicted, message and a full-sha expected_head"
+_NEXT_MERGE_BASE = "pass merge_base as a commit ref, or omit it"
+_NEXT_RESOLVED_DIR = "pass a resolved_dir inside the repo"
+_NEXT_REFS = "fetch, then pass theirs_ref and merge_base that name existing commits"
+_NEXT_MERGE_TREE = "pass a theirs_ref or merge_base that git merge-tree can merge with HEAD"
+_NEXT_HEAD = "redo the resolution on the new HEAD and pass it as expected_head"
+_NEXT_CONFLICTS = "resolve any new paths and pass the current conflict set as conflicted"
+_NEXT_MISSING = "write each resolved file under resolved_dir, then re-run"
+_NEXT_MARKER = "remove the conflict markers from the resolved files, then re-run"
+_NEXT_UNFOLDABLE = "let the edits' owner commit them, then re-run on the new HEAD"
+_NEXT_STAGED = "let whoever staged them commit, then re-run on the new HEAD"
+_NEXT_UNEXPECTED = "let whoever staged them commit or unstage, then re-run"
+_NEXT_SYNC = "fix the git fault named here (lock or permissions), then re-run"
+_NEXT_CAS = "if HEAD moved, redo the resolution on it; else clear the ref fault named here"
 
 
 def has_conflict_marker(data: bytes) -> bool:
@@ -63,8 +83,60 @@ def _chunks(items: list) -> Iterable[list]:
         yield items[i : i + _CHUNK]
 
 
-def _refuse(code: str, detail=None) -> dict:
-    return {"ok": False, "refused": code, "detail": detail}
+def _cost(text: str) -> int:
+    return refusal_brief.size(text) - 2
+
+
+def _listed(paths: list, room: int) -> str:
+    """``paths`` comma-joined within ``room`` bytes; when they do not all fit, the leading ones and the total count."""
+    full = ", ".join(paths)
+    if _cost(full) <= room:
+        return full
+    shown: list = []
+    for path in paths:
+        if _cost(f"{', '.join([*shown, path])} ({len(shown) + 1} of {len(paths)} shown)") > room:
+            break
+        shown.append(path)
+    return f"{', '.join(shown)} ({len(shown)} of {len(paths)} shown)" if shown else f"{len(paths)} path(s), see record"
+
+
+def _one_line(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def _room(next_action: str) -> int:
+    return _BRIEF_ROOM - _cost(next_action)
+
+
+def _named(prefix: str, paths: list, next_action: str) -> str:
+    return prefix + _listed(paths, _room(next_action) - _cost(prefix))
+
+
+def _refuse(code: str, detail, reason: str, next_action: str) -> dict:
+    """A refusal: ``detail`` is the structured fact, ``reason`` and ``next`` the printed text.
+
+    ``next_action`` holds no ``". "``: the printer cuts it there.
+    """
+    return {"ok": False, "refused": code, "detail": detail, "reason": _one_line(reason), "next": next_action}
+
+
+def _refuse_dirty(detail: dict, skipped: Optional[list] = None) -> dict:
+    if detail["staged"]:
+        paths, prefix, nxt = detail["staged"], "staged changes block the merge: ", _NEXT_STAGED
+    else:
+        paths, prefix, nxt = detail["unfoldable"], "cannot merge worktree edits: ", _NEXT_UNFOLDABLE
+    out = _refuse("dirty-target", detail, _named(prefix, paths, nxt), nxt)
+    if skipped:
+        out["detail"] = {**detail, "restore_skipped": skipped}
+        out["reason"] = _one_line(_with_skipped(prefix, paths, skipped, nxt))
+    return out
+
+
+def _with_skipped(prefix: str, paths: list, skipped: list, next_action: str) -> str:
+    note_prefix = "; not restored: "
+    room = _room(next_action) - _cost(prefix) - _cost(note_prefix)
+    note = note_prefix + _listed(skipped, room // 2)
+    return prefix + _listed(paths, _room(next_action) - _cost(prefix) - _cost(note)) + note
 
 
 def _nul_split(raw: bytes) -> list:
@@ -512,7 +584,7 @@ def _sync_shared(repo: _Repo, old: str, new: str, records: dict) -> tuple:
         return synced, status, set(), snapshot, "diff --cached old failed"
     staged_before = set(_nul_split(cached.stdout_bytes))
     left_staged = [p for p in changed if p in staged_before]
-    staged_refusal = _refuse("dirty-target", {"unfoldable": [], "staged": left_staged})
+    staged_refusal = _refuse_dirty({"unfoldable": [], "staged": left_staged}) if left_staged else None
     if left_staged:
         from coordinator_core.ops.dispatch_emit import run_record_merge
 
@@ -545,12 +617,10 @@ def _sync_shared(repo: _Repo, old: str, new: str, records: dict) -> tuple:
         if resolution is None:
             skipped = _restore_bytes(repo, snapshot, folded)
             if left_staged:
-                if skipped:
-                    staged_refusal["detail"]["restore_skipped"] = skipped
-                return synced, status, staged_before, snapshot, staged_refusal
-            return synced, status, staged_before, snapshot, _refuse(
-                "dirty-target", {"unfoldable": unfoldable, "staged": [], "hunks": hunks,
-                                 **({"restore_skipped": skipped} if skipped else {})})
+                return synced, status, staged_before, snapshot, _refuse_dirty(
+                    {"unfoldable": [], "staged": left_staged}, skipped)
+            return synced, status, staged_before, snapshot, _refuse_dirty(
+                {"unfoldable": unfoldable, "staged": [], "hunks": hunks}, skipped)
     merged, losers, before, settled = resolution or ({}, [], {}, set())
     for rel in merged:
         snapshot[rel] = [before[rel], None]
@@ -588,33 +658,44 @@ def commit_merge(root: Path, params: dict) -> dict:
     conflicted = _norm_conflicted(params.get("conflicted"))
     base_ref = params.get("merge_base")
     if base_ref is not None and (not isinstance(base_ref, str) or not base_ref or base_ref.startswith("-")):
-        return _refuse("bad-params", "merge_base must be a commit ref")
-    if (not isinstance(theirs_ref, str) or not theirs_ref or theirs_ref.startswith("-")
-            or not isinstance(message, str) or not message.strip()
-            or not isinstance(expected, str) or not _SHA.match(expected)
-            or not isinstance(resolved_dir, str) or not resolved_dir or conflicted is None):
-        return _refuse("bad-params", "theirs_ref, resolved_dir, conflicted, message and a full-sha expected_head are required")
+        why = "merge_base must be a commit ref"
+        return _refuse("bad-params", why, why, _NEXT_MERGE_BASE)
+    invalid = [name for name, ok in (
+        ("theirs_ref", isinstance(theirs_ref, str) and bool(theirs_ref) and not theirs_ref.startswith("-")),
+        ("resolved_dir", isinstance(resolved_dir, str) and bool(resolved_dir)),
+        ("conflicted", conflicted is not None),
+        ("message", isinstance(message, str) and bool(message.strip())),
+        ("expected_head", isinstance(expected, str) and bool(_SHA.match(expected))),
+    ) if not ok]
+    if invalid:
+        return _refuse("bad-params", "theirs_ref, resolved_dir, conflicted, message and a full-sha expected_head are required",
+                       f"missing or invalid params: {', '.join(invalid)}", _NEXT_PARAMS)
     resolved = Path(resolved_dir)
     resolved = (resolved if resolved.is_absolute() else root / resolved).resolve()
     try:
         resolved.relative_to(root.resolve())
     except ValueError:
-        return _refuse("bad-params", "resolved_dir is outside the repo")
+        return _refuse("bad-params", "resolved_dir is outside the repo",
+                       f"resolved_dir is outside the repo: {resolved_dir}", _NEXT_RESOLVED_DIR)
 
     repo = _Repo(root)
     refs = ["--git-common-dir", "HEAD", f"{theirs_ref}^{{commit}}"] + ([f"{base_ref}^{{commit}}"] if base_ref else [])
     heads = repo.git(["rev-parse", "--path-format=absolute", *refs])
     lines = heads.stdout.splitlines()
     if not heads.ok or len(lines) != len(refs):
-        return _refuse("bad-params", "cannot resolve HEAD, theirs_ref and merge_base")
+        refs_named = f"theirs_ref {theirs_ref}" + (f" and merge_base {base_ref}" if base_ref else "")
+        return _refuse("bad-params", "cannot resolve HEAD, theirs_ref and merge_base",
+                       f"cannot resolve HEAD with {refs_named}", _NEXT_REFS)
     git_common, old, theirs = Path(lines[0]), lines[1], lines[2]
     base = lines[3] if base_ref else None
     if old != expected:
-        return _refuse("head-moved", {"expected": expected, "actual": old})
+        return _refuse("head-moved", {"expected": expected, "actual": old},
+                       f"HEAD is {old[:12]}, not expected_head {expected[:12]}", _NEXT_HEAD)
 
     computed = _merge_tree(repo, old, theirs, base)
     if computed is None:
-        return _refuse("bad-params", "merge-tree could not compute the merge")
+        return _refuse("bad-params", "merge-tree could not compute the merge",
+                       f"git merge-tree could not merge {theirs_ref} into HEAD {old[:12]}", _NEXT_MERGE_TREE)
     tree, actual = computed
     engine, losers = {}, []
     if actual != conflicted:
@@ -622,13 +703,19 @@ def commit_merge(root: Path, params: dict) -> dict:
         gone = [p for p in conflicted if p not in actual]
         got = _resolve_committed(repo, old, theirs, extra) if extra and not gone else None
         if got is None:
-            return _refuse("conflict-set-changed", {"new": extra, "gone": gone})
+            room = _room(_NEXT_CONFLICTS) - _cost("conflict set differs; new: ; gone: ")
+            share = room // 2 if extra and gone else room
+            parts = [f"{label}: {_listed(paths, share)}" for label, paths in (("new", extra), ("gone", gone)) if paths]
+            return _refuse("conflict-set-changed", {"new": extra, "gone": gone},
+                           "conflict set differs; " + "; ".join(parts), _NEXT_CONFLICTS)
         engine, losers = got
     missing, marked = _read_resolved(resolved, conflicted)
     if missing:
-        return _refuse("resolved-missing", missing)
+        return _refuse("resolved-missing", missing,
+                       _named("no resolved file for: ", missing, _NEXT_MISSING), _NEXT_MISSING)
     if marked:
-        return _refuse("conflict-marker", marked)
+        return _refuse("conflict-marker", marked,
+                       _named("conflict markers remain in: ", marked, _NEXT_MARKER), _NEXT_MARKER)
 
     sources = {rel: resolved / rel for rel in conflicted}
     private = git_common / f"commit-merge-{os.getpid()}.resolved"
@@ -642,7 +729,7 @@ def commit_merge(root: Path, params: dict) -> dict:
     finally:
         shutil.rmtree(private, ignore_errors=True)
     if new is None:
-        return _refuse("sync-failed", failure)
+        return _refuse("sync-failed", failure, f"could not build the merge commit: {failure}", _NEXT_SYNC)
 
     records: dict = {"resolved": [], "staged_entries": b"", "contested": set(engine)}
     synced, status, staged_before, snapshot, failure = _sync_shared(repo, old, new, records)
@@ -657,7 +744,9 @@ def commit_merge(root: Path, params: dict) -> dict:
             extra = sorted(set(_nul_split(after.stdout_bytes)) - staged_before
                            - {entry["path"] for entry in records["resolved"]})
             if extra:
-                refusal = _refuse("unexpected-staged", extra)
+                refusal = _refuse("unexpected-staged", extra,
+                                  _named("paths were staged during the merge: ", extra, _NEXT_UNEXPECTED),
+                                  _NEXT_UNEXPECTED)
     if failure is None and refusal is None:
         subject = message.strip().splitlines()[0]
         moved = repo.git(["update-ref", "-m", f"commit (merge): {subject}", "HEAD", new, old])
@@ -667,11 +756,16 @@ def commit_merge(root: Path, params: dict) -> dict:
             if resolved_records:
                 reply["run_records_resolved"] = resolved_records
             return reply
-        refusal = _refuse("head-moved", moved.stderr.strip())
+        stderr = moved.stderr.strip()
+        refusal = _refuse("head-moved", stderr,
+                          f"HEAD did not move from {old[:12]}: {_one_line(stderr) or 'update-ref failed'}", _NEXT_CAS)
     skipped = _restore(repo, old, synced, status, snapshot, records["staged_entries"])
-    out = refusal or _refuse("sync-failed", failure)
+    out = refusal or _refuse("sync-failed", failure, f"could not sync the shared tree: {failure}", _NEXT_SYNC)
     if skipped:
         out["detail"] = {"cause": out.get("detail"), "restore_skipped": skipped}
+        cause = refusal_brief.fit(out["reason"], _room(out["next"]) // 2)
+        note = "; not restored: "
+        out["reason"] = cause + note + _listed(skipped, _room(out["next"]) - _cost(cause) - _cost(note))
     return out
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -53,14 +54,14 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "systemp"))
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True,
+    git_setup.run(["git", "-C", str(root), "init", "-q"], check=True, capture_output=True,
                    **no_console_creationflags())
     _put(root, "pytest.ini", "[pytest]\n")
     _put(root, "coordinator.local.md", f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n')
     _put(root, T, BODY)
     _put(root, OTHER, "def test_other():\n    assert True\n")
-    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one"],
+    git_setup.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one"],
                    check=True, capture_output=True, **no_console_creationflags())
     return root
 
@@ -198,3 +199,16 @@ def test_a_file_only_the_tested_tree_lacks_is_not_called_gone(repo):
     gone, held = "pkg/tests/test_never.py::test_x", f"{T}::test_kept"
 
     assert tlr._requested_gone({"missing_targets": [gone, held]}, repo) == [gone]
+
+
+def test_a_leg_with_parallel_workers_says_the_ids_were_not_checked(repo):
+    pytest.importorskip("xdist")
+    _put(repo, "pytest.ini", "[pytest]\naddopts = -n 1\n")
+    result = _leg(repo, f"{T}::test_gone", T)
+
+    assert result[tlr.NOT_FOUND_UNCHECKED_KEY] == [f"{T}::test_gone"]
+    assert tlr.NOT_FOUND_KEY not in result and result["tests_run"] >= 4
+
+
+def test_an_ordinary_leg_carries_no_unchecked_key(repo):
+    assert tlr.NOT_FOUND_UNCHECKED_KEY not in _leg(repo, f"{T}::test_kept", T)

@@ -39,8 +39,9 @@ def test_scratch_above_repo_root_still_exempts_repo_scratch(tmp_path: Path) -> N
 
 
 def test_no_repo_falls_back_to_absolute_path(tmp_path: Path) -> None:
-    assert leaf._is_scratch_or_tmp(str(tmp_path / "scratch" / "x"))
-    assert not leaf._is_scratch_or_tmp(str(tmp_path / "other" / "x"))
+    base = Path(tmp_path.anchor) / "no-repo-here"
+    assert leaf._is_scratch_or_tmp(str(base / "scratch" / "x"))
+    assert not leaf._is_scratch_or_tmp(str(base / "other" / "x"))
 
 
 def test_tmp_exemption_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

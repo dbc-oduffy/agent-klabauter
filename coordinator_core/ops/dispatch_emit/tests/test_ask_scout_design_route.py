@@ -55,11 +55,12 @@ def test_helper_emits_the_flag_only_for_a_known_route():
     assert expr.endswith(": '')")
 
 
+@pytest.mark.usefixtures("readable_bodies")
 def test_composed_script_carries_flag_clause_and_template():
     script = _compose()
-    flags = design_route_assemble_flags_js("_asmFields", "_q")
+    flags = design_route_assemble_flags_js("_asmFields", "_qf")
     assert flags in script
-    assert DESIGN_ROUTE_CLAUSE.replace("`", "\\`") in script
+    assert DESIGN_ROUTE_CLAUSE in script
     assert "a-large-design-ask-goes-to-the-canvas.md" in script
     assert "[--design-route <design_route> when design_route is returned]" in script
 

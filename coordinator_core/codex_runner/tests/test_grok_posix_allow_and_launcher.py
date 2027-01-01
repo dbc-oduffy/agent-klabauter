@@ -46,7 +46,7 @@ def test_general_grok_stage_bypasses_permissions(posix_home: Path, tmp_path: Pat
     for agent_type in (None, "coordinator:executor"):
         argv = workflow._family_argv("grok", tmp_path, agent_type)
         assert _mode(argv) == "bypassPermissions"
-        assert "Bash" in _allows(argv) and workflow._EXAMPLE_RETRIEVAL_REPO_ALLOW in _allows(argv)
+        assert "Bash" in _allows(argv) and workflow._PROJECT_RAG_ALLOW in _allows(argv)
 
 
 @pytest.mark.parametrize("agent_type", sorted(workflow._INVOKE_ONLY_AGENT_TYPES))

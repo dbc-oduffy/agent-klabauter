@@ -21,6 +21,15 @@ def _ctx(envelope: dict) -> str:
     return (envelope.get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
+def test_a_marked_worker_gets_no_project_rag_advice(indexed_repo, monkeypatch) -> None:
+    from coordinator_core.hooks import guard_engine_corpus_only as guard
+
+    sid = str(uuid.uuid4())
+    monkeypatch.setattr(guard, "is_marked", lambda payload: payload.get("agent_id") == "marked")
+    assert not _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="marked")))
+    assert "this repo has a code index" in _ctx(m._handler(_payload(indexed_repo, session_id=sid, agent_id="other")))
+
+
 @pytest.fixture
 def indexed_repo(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
@@ -63,20 +72,19 @@ def test_general_fires_once_per_agent(indexed_repo) -> None:
 
 def test_glob_gets_general_only(indexed_repo) -> None:
     out = _ctx(m._handler(_payload(indexed_repo, tool="Glob", pattern="_resolve_registry_key")))
-    assert "this repo has a code index" in out
-    assert "symbol_name" not in out
+    assert out == f"[coordinator] {m._GENERAL_ADVICE}"
 
 
 @pytest.mark.parametrize(
     "pattern, shape_text",
     [
-        ("_resolve_registry_key", 'project_symbol(symbol_name="_resolve_registry_key")'),
-        (r"\b_resolve_registry_key\b", 'project_symbol(symbol_name="_resolve_registry_key")'),
-        ("resolveRegistryKey", 'project_symbol(symbol_name="resolveRegistryKey")'),
-        (r"_resolve_registry_key\(", 'project_symbol_callers(symbol_name="_resolve_registry_key")'),
-        ("def _resolve_registry_key", "definition: project_symbol"),
-        (r"def\s+_resolve_registry_key", "definition: project_symbol"),
-        (r"^class\s+Foo", "definition: project_symbol"),
+        ("_resolve_registry_key", 'this-repo symbol(name="_resolve_registry_key")'),
+        (r"\b_resolve_registry_key\b", 'this-repo symbol(name="_resolve_registry_key")'),
+        ("resolveRegistryKey", 'this-repo symbol(name="resolveRegistryKey")'),
+        (r"_resolve_registry_key\(", 'this-repo relations(target="_resolve_registry_key", kind="calls", direction="in")'),
+        ("def _resolve_registry_key", "definition: this-repo symbol("),
+        (r"def\s+_resolve_registry_key", "definition: this-repo symbol("),
+        (r"^class\s+Foo", "definition: this-repo symbol("),
     ],
 )
 def test_shape_classifiers(indexed_repo, pattern, shape_text) -> None:
@@ -85,14 +93,15 @@ def test_shape_classifiers(indexed_repo, pattern, shape_text) -> None:
 
 @pytest.mark.parametrize("pattern", ["TODO", "import", "error", "foo.*bar", "a_b", "def"])
 def test_non_symbol_patterns_get_no_shape(indexed_repo, pattern) -> None:
-    assert "symbol_name" not in _ctx(m._handler(_payload(indexed_repo, pattern=pattern)))
+    out = _ctx(m._handler(_payload(indexed_repo, pattern=pattern)))
+    assert "symbol(name=" not in out and "relations(target=" not in out
 
 
 def test_shape_fires_once_per_agent(indexed_repo) -> None:
     sid = str(uuid.uuid4())
     m._handler(_payload(indexed_repo, pattern="_alpha_beta", session_id=sid))
     assert _ctx(m._handler(_payload(indexed_repo, pattern="_gamma_delta", session_id=sid))) == ""
-    assert "callers" in _ctx(m._handler(_payload(indexed_repo, pattern=r"gamma_delta\(", session_id=sid)))
+    assert "Callers of `gamma_delta`" in _ctx(m._handler(_payload(indexed_repo, pattern=r"gamma_delta\(", session_id=sid)))
 
 
 def test_search_path_resolves_index(indexed_repo, tmp_path_factory: pytest.TempPathFactory) -> None:
@@ -159,7 +168,7 @@ def test_the_door_saves_the_session_record(indexed_repo, tmp_path: Path) -> None
     assert etc.load_state(etc.state_path(str(indexed_repo), sid), transcript)["turns"] == 1
 
 
-def test_launch_record_failure_keeps_example_retrieval_repo_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_launch_record_failure_keeps_project_rag_advice(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(params):
         raise RuntimeError("x")
 
@@ -181,11 +190,11 @@ def test_advice_fits_message_register() -> None:
 @pytest.mark.parametrize(
     "pattern, shape_text",
     [
-        (r"^(def|class) ", "File outline: project_code_outline"),
-        (r"^\s*def\b", "File outline: project_code_outline"),
-        ("^timeout:", 'config key: project_symbol(symbol_name="timeout")'),
-        ('"plugin_root":', 'config key: project_symbol(symbol_name="plugin_root")'),
-        ("coordinator.dayBranch =", 'config key: project_symbol(symbol_name="coordinator.dayBranch")'),
+        (r"^(def|class) ", "File outline: this-repo outline("),
+        (r"^\s*def\b", "File outline: this-repo outline("),
+        ("^timeout:", 'config key: this-repo symbol(name="timeout")'),
+        ('"plugin_root":', 'config key: this-repo symbol(name="plugin_root")'),
+        ("coordinator.dayBranch =", 'config key: this-repo symbol(name="coordinator.dayBranch")'),
     ],
 )
 def test_outline_and_config_key_shapes(indexed_repo, pattern, shape_text) -> None:
@@ -371,8 +380,8 @@ def test_a_steady_grep_io_does_not_grow_with_the_session_dir(indexed_repo) -> No
 
 
 _SCOPE_DENY = (
-    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is box poison. Use the project index (`project_symbol`, `project_semantic_search`) for "
-    "discovery or supply a scoped file or subpath. A file-type glob does not lift this denial."
+    "[guard] DENY-GREP-TOOL-SCOPE: non-scoped Grep target ({cls}) is denied. Instead: code-index symbol or semantic search, "
+    "or a scoped file or subpath; a file-type glob does not count."
 )
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import threading
 import types
 import uuid
@@ -18,7 +17,7 @@ from coordinator_core.codex_runner import worker_attribution as wa
 from coordinator_core.hooks import track_dispatched_agents
 from coordinator_core.ops.dispatch_emit import cli_write_claim
 from coordinator_core.session import core as session_core
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 PARENT = "5e1f0000-0000-4000-8000-0000000000c2"
 THREAD = "d6e3aafe-f5e7-49cb-81f5-77c7036ed1bb"
@@ -43,7 +42,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
+    init_repo_from_template(root)
     session_core.init(PARENT, cwd=str(root))
     record = root / "scratch" / "warp" / RUN
     record.mkdir(parents=True)

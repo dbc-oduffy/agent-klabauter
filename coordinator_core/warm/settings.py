@@ -25,8 +25,8 @@ bound to the machine it was made for — a 24-core engine-authoring desktop's
 The machine-local registry is machine-local by construction, which is the
 property this setting actually needs.
 
-This module resolves; it does not decide the install-time recommendation
-(`scripts/setup.py` prompts and writes the registry key) and does not run
+This module resolves; it does not decide the install-time recommendation,
+does not write the registry key, and does not run
 the warm server or gate its idle demotion (`coordinator_core.warm.idle`
 owns that). A single read function is the entire consumer contract.
 

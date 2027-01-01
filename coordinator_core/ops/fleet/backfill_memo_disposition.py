@@ -205,7 +205,7 @@ BACKFILL_TABLE: dict[str, dict[str, str]] = {
     "2026-07-26-example-cockpit-repo-em-content-hash-not-load-bearing-c9-reset-goal-filter.md": {
         "actioned_note": "terminal-ack: reply to our own memo; ask of us was a deprioritisation",
     },
-    "2026-07-26-example-retrieval-repo-em-workstate-store-projection-confirmed-dormant-exception.md": {
+    "2026-07-26-project-rag-em-workstate-store-projection-confirmed-dormant-exception.md": {
         "actioned_note": "terminal-ack: confirms our rule; follow-up is rag-resident",
     },
 }

@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
 from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_KEYS, measured_rev_record_path
 from coordinator_core.win_portability import no_console_creationflags
@@ -25,7 +26,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, **no_console_creationflags())
 
 
 @pytest.fixture

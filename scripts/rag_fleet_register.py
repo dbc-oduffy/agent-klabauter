@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Detached worker: register every fleet repo with example-retrieval-repo, start its index, install extractors.
+"""Detached worker: register every fleet repo with project-rag, start its index, install the
+symbol extractor into each target interpreter that lacks it.
 
 Usage: rag_fleet_register.py <plan.json>
 
 The plan is `coordinator_core.install.rag_fleet_registration.registration_plan(...)` plus
-`status_path` and `log_path`. Every example-retrieval-repo call goes through example-retrieval-repo's own CLI under its
+`status_path` and `log_path`. Every project-rag call goes through project-rag's own CLI under its
 pinned interpreter; this worker never writes rag's store. Progress lands in the readiness JSON at
 `status_path` (verdict: indexing | ready | not_ready). Only a box whose plan says `index_host`
-indexes; any other pulls published bundles. Bulk background work, started only by setup.py.
+indexes; any other pulls published bundles. Bulk background work, started by repo induction.
 """
 
 from __future__ import annotations
@@ -60,7 +61,8 @@ def _end_child(proc) -> None:
         pass
 
 
-def _run(argv: list[str], log, cwd: str | None = None, owner: str | None = None) -> int:
+def _run(argv: list[str], log, cwd: str | None = None, owner: str | None = None,
+         env: dict[str, str] | None = None) -> int:
     """Run `argv` as a child recorded under `owner` (so a reap finds it); whatever it leaves running is killed."""
     from coordinator_core.ops import engine_children
 
@@ -69,7 +71,7 @@ def _run(argv: list[str], log, cwd: str | None = None, owner: str | None = None)
     try:
         proc = engine_children.spawn_recorded(
             argv, owner, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            cwd=cwd, keep_tree=True, **_NO_CONSOLE,
+            cwd=cwd, keep_tree=True, env=env, **_NO_CONSOLE,
         )
         try:
             return proc.wait(timeout=RUN_TIMEOUT_S)
@@ -159,7 +161,7 @@ def _owner_repo(root: str) -> str | None:
 
 
 def pull_argv(plan: dict, root: str, owner_repo: str) -> list[str]:
-    """`pull-repo-bundle` argv for `root` under the plan's pinned example-retrieval-repo interpreter."""
+    """`pull-repo-bundle` argv for `root` under the plan's pinned project-rag interpreter."""
     return [plan["interpreter"], str(Path(plan["rag_root"]) / "project_rag_cli.py"), "pull-repo-bundle",
             "--project-root", root, "--repo", owner_repo, "--no-scratch"]
 
@@ -206,6 +208,39 @@ def _install_term_handler():
             signal.signal(sig, old)
 
     return restore
+
+
+def has_symbol_extract(interpreter: str) -> bool:
+    """Whether `interpreter` itself can find `symbol_extract`; unprobeable counts as lacking it.
+
+    `-E` and the dropped '' path entry keep an inherited PYTHONPATH and the working directory
+    from answering for the interpreter; user site-packages stays visible.
+    """
+    probe = (
+        "import sys;sys.path[:]=[p for p in sys.path if p];import importlib.util as u;"
+        "sys.exit(0 if u.find_spec('symbol_extract') else 1)"
+    )
+    try:
+        return subprocess.run(
+            [interpreter, "-E", "-c", probe], stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=PROBE_TIMEOUT_S, **_NO_CONSOLE,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def install_extractor(argvs: list[list[str]], log, owner: str | None = None) -> dict:
+    """Run each install whose interpreter (`argv[0]`) lacks the package; `rc` is the first failure."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    result: dict = {"rc": 0, "targets": {}}
+    for argv in argvs:
+        if has_symbol_extract(argv[0]):
+            result["targets"][argv[0]] = {"state": "present"}
+            continue
+        rc = _run(argv, log, owner=owner, env=env)
+        result["targets"][argv[0]] = {"state": "installed" if rc == 0 else "failed", "rc": rc}
+        result["rc"] = result["rc"] or rc
+    return result
 
 
 def run(plan: dict) -> dict:
@@ -270,11 +305,11 @@ def _run_locked(plan: dict, owner: str) -> dict:
                 rc = _pull_only(plan, entry, log, owner)
             entry.update(rc=rc, elapsed_s=round(time.monotonic() - started, 1))
             write_status(status, status_path)
-        extractor = plan.get("extractor_argv")
+        extractor = plan.get("extractor_argvs")
         if extractor:
             status["phase"] = "extractor"
             write_status(status, status_path)
-            status["extractor"] = {"rc": _run(extractor, log, owner=owner)}
+            status["extractor"] = install_extractor(extractor, log, owner=owner)
         status["phase"] = "done"
         write_status(status, status_path)
     return status

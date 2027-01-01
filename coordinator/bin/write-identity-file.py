@@ -17,7 +17,7 @@ Usage:
     write-identity-file --claude-home <path> [--operator-name NAME]
                          [--engagement-posture POSTURE]
 
-At least one of --operator-name / --engagement-posture must be given. Both
+At least one of --operator-name / --engagement-posture / --launch-handbrake must be given. Both
 install.md call sites collapse to one invocation each (or, if both fields are
 known at once, a single call setting both).
 
@@ -64,6 +64,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--claude-home", required=True, metavar="PATH")
     parser.add_argument("--operator-name", default=None, metavar="NAME")
     parser.add_argument("--engagement-posture", default=None, metavar="POSTURE")
+    parser.add_argument("--launch-handbrake", default=None, choices=("yes", "no"),
+                        help="yes: the coordinator launchers start every host in its bypass mode")
     args = parser.parse_args(argv)
 
     fields: dict[str, str] = {}
@@ -71,11 +73,13 @@ def main(argv: list[str]) -> int:
         fields["operator_name"] = args.operator_name
     if args.engagement_posture is not None:
         fields["engagement_posture"] = args.engagement_posture
+    if args.launch_handbrake is not None:
+        fields["launch_handbrake"] = args.launch_handbrake
 
     if not fields:
         print(
             "write-identity-file: at least one of --operator-name / "
-            "--engagement-posture is required",
+            "--engagement-posture / --launch-handbrake is required",
             file=sys.stderr,
         )
         return 1

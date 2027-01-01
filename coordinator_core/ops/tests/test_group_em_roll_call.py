@@ -333,6 +333,79 @@ def test_forward_failure_is_a_reason_not_a_raise(home, boxes, monkeypatch):
     assert _reply("rc-2", origin_box="boxz")["forward_reason"] == "forward_unsupported_transport"
 
 
+def _registered_far_box(monkeypatch):
+    from coordinator_core.group_em import box_registry
+
+    row = {"box_id": "boxz", "transport": {"kind": "ssh", "host": "boxz", "invoke": "/old/coordinator-invoke"}}
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [{"box_id": "boxa"}, row])
+
+
+def test_a_stale_registry_row_falls_back_to_the_verified_member_route(home, boxes, monkeypatch):
+    # rc-pm-4ccfe73d0422: the row for `machine-a` named a removed settings folder and the wrong login shell.
+    from coordinator_core.group_em import box_transport
+
+    _registered_far_box(monkeypatch)
+    relayed = []
+    monkeypatch.setattr(
+        box_transport, "invoke_remote", lambda *a, **k: {"ok": False, "state": "unknown", "reason": "ssh_exit_1"}
+    )
+    monkeypatch.setattr(ops, "_member_route", lambda names: ({"box_id": "machine-a", "transport": {"relay_key": "k"}}, ""))
+    monkeypatch.setattr(
+        box_transport, "relay_roll_call_reply",
+        lambda box, params, **k: relayed.append((box["box_id"], params["session_key"]))
+        or {"ok": True, "reply": {"ok": True, "result": "stored", "late": False}},
+    )
+    assert _reply("rc-1", key="b1:s1", origin_box="boxz") == {"ok": True, "result": "stored", "late": False}
+    assert relayed == [("machine-a", "b1:s1")]
+
+
+def test_a_registry_row_that_answers_is_never_sent_a_second_way(home, boxes, monkeypatch):
+    from coordinator_core.group_em import box_transport
+
+    _registered_far_box(monkeypatch)
+    monkeypatch.setattr(
+        box_transport, "invoke_remote", lambda *a, **k: {"ok": True, "reply": {"ok": False, "reason": "not_an_addressee"}}
+    )
+    monkeypatch.setattr(ops, "_member_route", lambda names: pytest.fail("a judged reply needs no second route"))
+    assert _reply("rc-1", origin_box="boxz") == {"ok": False, "reason": "not_an_addressee"}
+
+
+@pytest.mark.parametrize("listed, used, skipped", [
+    ({"boxz"}, "boxz", ["box-0ld"]), (set(), "box-0ld", None), ({"box-0ld", "boxz"}, "box-0ld", None),
+])
+def test_a_row_the_member_list_names_goes_before_an_unlisted_one_for_the_same_host(
+    home, boxes, monkeypatch, listed, used, skipped
+):
+    from coordinator_core.group_em import box_registry, box_transport, member_box
+
+    rows = [{"box_id": i, "transport": {"kind": "ssh", "host": "boxz", "invoke": "/i"}} for i in ("box-0ld", "boxz")]
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [{"box_id": "boxa"}, *rows])
+    monkeypatch.setattr(member_box, "listed_ids", lambda *a, **k: listed)
+    sent = []
+    monkeypatch.setattr(
+        box_transport, "invoke_remote",
+        lambda box, *a, **k: sent.append(box["box_id"]) or {"ok": True, "reply": {"ok": True, "result": "stored"}},
+    )
+    out = _reply("rc-1", key="b1:s1", origin_box="boxz")
+    assert sent == [used] and out["ok"] is True and out.get("registry_rows_skipped") == skipped
+
+
+def test_a_failed_forward_carries_the_far_sides_error_text(home, boxes, monkeypatch):
+    from coordinator_core.group_em import box_transport
+
+    _registered_far_box(monkeypatch)
+    stderr = "\x1b[31;1mcoordinator-invoke.exe:\x1b[0m\n  cannot find the path specified.\n"
+    monkeypatch.setattr(
+        box_transport, "invoke_remote",
+        lambda *a, **k: {"ok": False, "state": "unknown", "reason": "ssh_exit_1", "stderr": stderr},
+    )
+    monkeypatch.setattr(ops, "_member_route", lambda names: (None, ""))
+    out = _reply("rc-1", origin_box="boxz")
+    assert out["forward_reason"] == "forward_failed:ssh_exit_1" and out["stored_locally"] is True
+    assert out["forward_error"] == "coordinator-invoke.exe: cannot find the path specified."
+    assert out["forward_error"] in out["message"]
+
+
 def test_forward_with_no_invoke_path_stores_the_reply_locally(home, boxes, monkeypatch):
     from coordinator_core.group_em import box_transport
 

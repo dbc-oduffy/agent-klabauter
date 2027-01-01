@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_tree_check, halt_tree_evict, kept_work
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.halted_record_eviction import (
     EVICTED_PARKED,
     landable_blobs,
@@ -26,7 +27,7 @@ GREEN = {"status": "pass", "status_after": "pass", "tests_run": 3, "failing": []
 def _root(tmp_path: Path) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q"], cwd=root, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -158,7 +159,7 @@ _NEW_BYTES = b"def test_new():\n    assert True\n"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

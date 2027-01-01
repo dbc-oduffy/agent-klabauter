@@ -14,6 +14,7 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_engine_assemble import _FULL, _compose
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_engine_assemble import _SMART as _REPORTED
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -92,7 +93,7 @@ def _home(tmp_path: Path) -> Path:
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, creationflags=_NO_WINDOW)
+    init_repo_from_template(repo)
     return repo
 
 

@@ -55,6 +55,25 @@ def test_tool_exists_and_is_executable_python():
     compile(_TOOL.read_text(encoding="utf-8"), str(_TOOL), "exec")
 
 
+def test_resolve_registry_key_reads_the_registry_without_spawning(tool, monkeypatch, tmp_path):
+    reader = Path(__file__).resolve().parents[2] / "templates" / "bin" / "_machine_local.py"
+    (tmp_path / "bin").mkdir()
+    shutil.copy2(reader, tmp_path / "bin" / reader.name)
+    (tmp_path / "machine-local").mkdir()
+    (tmp_path / "machine-local" / "registry.toml").write_text('"demo.key" = "stored"\n', encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+
+    def boom(*a, **k):
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+
+    assert tool._resolve_registry_key("demo.key") == ("stored", None)
+    value, reason = tool._resolve_registry_key("demo.unset")
+    assert value is None and reason.startswith("registry key 'demo.unset' unresolved")
+
+
 def test_bad_ceremony_name_rejected(tool):
     result = tool.run("Bad Name", Path("."))
     assert result.startswith("publish-repo-bundle: skipped -- invalid --ceremony name")
@@ -94,13 +113,13 @@ def test_installed_cli_found_on_path(tool, monkeypatch, tmp_path):
     assert tool._installed_cli().resolve() == exe.resolve()
 
 
-def test_registry_key_unresolved_skips_where_example_retrieval_repo_is_absent(tool, monkeypatch, tmp_path):
+def test_registry_key_unresolved_skips_where_project_rag_is_absent(tool, monkeypatch, tmp_path):
     monkeypatch.setattr(tool, "_resolve_registry_key", lambda key: (None, "registry key unset"))
     result = tool.run("handoff", tmp_path)
     assert result == "publish-repo-bundle: skipped -- registry key unset"
 
 
-def test_registry_key_unresolved_is_a_defect_where_example_retrieval_repo_is_registered(tool, monkeypatch, tmp_path):
+def test_registry_key_unresolved_is_a_defect_where_project_rag_is_registered(tool, monkeypatch, tmp_path):
     registry = {"repos.project_rag": str(tmp_path)}
     monkeypatch.setattr(
         tool, "_resolve_registry_key", lambda key: (registry.get(key), None if key in registry else "unset")

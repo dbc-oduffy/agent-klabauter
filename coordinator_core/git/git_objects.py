@@ -54,7 +54,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 from coordinator_core.bounded_io import run_bounded
 from coordinator_core.git import call_io_scope, object_store_lock, pack_deletion_pause
@@ -1729,6 +1729,30 @@ def _read_object(common_dir: Path, sha: str) -> Optional[tuple[str, bytes]]:
     result = _under_read_wall("object-read", common_dir, sha, lambda: _read_uncached(common_dir, sha))
     _object_cache_put(key, result)
     return result
+
+
+def read_objects(common_dir: Path, shas: "Iterable[str]") -> "dict[str, Optional[tuple[str, bytes]]]":
+    """`_read_object` for many shas with one worker per wall instead of one per object: each worker reads
+    until half its wall is spent, the next takes over the rest. Raises `PackReadDeadline` as a single read does."""
+    todo = list(dict.fromkeys(sha.lower() for sha in shas))
+    out: "dict[str, Optional[tuple[str, bytes]]]" = {}
+
+    def work(chunk: "list[str]", until: float) -> "dict[str, Optional[tuple[str, bytes]]]":
+        got: "dict[str, Optional[tuple[str, bytes]]]" = {}
+        for sha in chunk:
+            got[sha] = _read_object(common_dir, sha)
+            if _pack_clock() >= until:
+                break
+        return got
+
+    while len(out) < len(todo):
+        chunk = todo[len(out):]
+        until = _pack_clock() + _sized_wall(common_dir) / 2
+        budget = _READ_BUDGET.get()
+        if budget is not None:
+            until = min(until, (_pack_clock() + budget) / 2)
+        out.update(_under_read_wall("object-batch", common_dir, chunk[0], lambda: work(chunk, until)))
+    return out
 
 
 def _read_uncached(common_dir: Path, sha: str) -> Optional[tuple[str, bytes]]:

@@ -127,8 +127,8 @@ def _oracle_derive_key(repo_base: str) -> str:
     "repo_base",
     [
         "agent-klabauter",
-        "DoE-claude",
-        "example_retrieval_repo-ue-addon",
+        "coordinator-content-repo",
+        "project_rag-ue-addon",
         "My.Weird--Repo!!Name",
         "_leading_underscore",
         "trailing_underscore_",
@@ -147,13 +147,13 @@ def test_derive_repo_key_matches_oracle_shell_pipeline(repo_base):
 
 def _all_missing_env() -> fr._Env:
     env = fr._Env()
-    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.brew_ok = False
+    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.rg_ok = env.brew_ok = False
     return env
 
 
 def _all_present_env() -> fr._Env:
     env = fr._Env()
-    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.brew_ok = True
+    env.bash_ok = env.python_ok = env.node_ok = env.uv_ok = env.rg_ok = env.brew_ok = True
     return env
 
 
@@ -168,6 +168,7 @@ def test_build_plan_all_missing_lists_every_install_step(monkeypatch):
     assert "brew install python@3.12  (Python 3.11+ required)" in steps
     assert "brew install node" in steps
     assert "brew install uv" in steps
+    assert "brew install ripgrep" in steps
     assert not any("lfs" in s for s in steps)
     assert steps[-1] == "tell you to /reload-plugins"
     assert "seed machine-local registry  (post-toolchain, C1b, Step 3)" in steps
@@ -409,9 +410,8 @@ def test_bash_version_ok_matches_live_bash_on_path():
 def test_run_post_toolchain_never_calls_ensure_venv(tmp_path, monkeypatch):
     """Step 4b (ensure-coordinator-venv) is retired outright from this
     module (docs/plans/2026-08-18-retire-coordinator-venv.md chunk C4,
-    AC5): `ensure_coordinator_venv` is reachable only via the explicit
-    `--allow-venv-fallback` opt-in elsewhere in the install chain
-    (`scripts/setup.py`, `substrate.py`'s Step C10a-3) — first-run.py's own
+    AC5): `ensure_coordinator_venv` is reachable only via an explicit
+    opt-in elsewhere — first-run.py's own
     CLI carries no such flag, so a failing (or even present) implementation
     of `ensure_coordinator_venv` must never be reached from here, and the
     chain completes successfully regardless of it."""

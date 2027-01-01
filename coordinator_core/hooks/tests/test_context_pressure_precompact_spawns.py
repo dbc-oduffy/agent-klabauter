@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.hooks import context_pressure_precompact as cpp
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 # _git builds the fixture repo with real git processes.
@@ -15,7 +16,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=repo, check=True, capture_output=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

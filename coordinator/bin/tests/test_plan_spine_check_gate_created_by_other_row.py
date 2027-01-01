@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
 
@@ -38,10 +39,10 @@ def repo(tmp_path):
     ls_files._tracked_files_cached.cache_clear()
     git = ["git", "-C", str(tmp_path)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
+    git_setup.run([*git, "init", "-q"], check=True, creationflags=flags)
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/old_gate.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run([*git, "add", "scripts/old_gate.py"], check=True, creationflags=flags)
+    git_setup.run([*git, "add", "scripts/old_gate.py"], check=True, creationflags=flags)
     yield tmp_path
     ls_files._tracked_files_cached.cache_clear()
 

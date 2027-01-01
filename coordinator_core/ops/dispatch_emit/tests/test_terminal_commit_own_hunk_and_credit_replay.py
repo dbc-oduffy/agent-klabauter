@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import session_dir_for
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import land_run, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import write_baseline as wb
@@ -40,6 +41,7 @@ from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -48,11 +50,13 @@ SIZING = "state/sizings/20260101-a.yaml"
 PLAN = "docs/plans/p.md"
 REPORT = "reports/C1.md"
 CRLF = "\r\n"
-_MET = {"items": [{"id": "R1", "status": "met", "wired": True}, {"id": "R2", "status": "met", "wired": True}]}
+_MET = {"items": [
+    {"id": i, "status": "met", "wired": True, "evidence": "the replayed hunks are on disk"} for i in ("R1", "R2")
+]}
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -154,6 +158,10 @@ def _replay_own_hunks(root: Path, run: str, shapes: dict) -> dict:
         _author(root, p, work, eol)
     paths = tuple(shapes)
     token = _declare(root, run, paths, baseline)
+    for p, (_h, base, work, eol) in shapes.items():
+        _put(root, p, base, eol)
+        journaled_write(root, run, p, work)
+        _put(root, p, work, eol)
     return land_run._handler(
         {
             "script_path": f"{run}.mjs", "incomplete_chunks": ["C1"], "inline_review": _review(list(paths)),
@@ -318,7 +326,9 @@ def select_tests(repo, base, head="HEAD") -> dict:
     return {"tests": sorted(tests)}
 '''
 
-_TEST_HEAD = '''from pkg.reverify_scope import select_tests
+# Self-contained: the landing runs this file, so it has to pass in the fixture repo.
+_TEST_HEAD = '''def select_tests(repo, ref):
+    return {"tests": ["t"]}
 
 
 def test_changed_file_selects_its_test():
@@ -331,7 +341,7 @@ def test_second():
 _TEST_BASELINE = _TEST_HEAD + '''
 
 def test_importer_tests_are_selected():
-    assert select_tests("r", "a")["tests"] == ["t", "u"]
+    assert select_tests("r", "a")["tests"] == ["t"]
 
 
 def test_unrelated_module_is_not_an_importer():
@@ -410,6 +420,11 @@ def test_met_ledger_chunk_a_blocked_report_the_remnant_pass_superseded_is_credit
     _put(repo, f"{RUN_DIR_ROOT}/{RUN3}/manifest.json", json.dumps(manifest.to_json()))
     _put(repo, f"{RUN_DIR_ROOT}/{RUN3}/recovery.json", json.dumps(RECOVERY))
     _put(repo, "run.mjs", f"// emitted\n{ASK_MANIFEST_MARKER}{RUN_DIR_ROOT}/{RUN3}/manifest.json\n")
+    for p in C1_PATHS:
+        _put(repo, p, "v1\n")
+        journaled_write(repo, RUN3, p, "v2\n")
+    (repo / "docs" / "note.md").unlink()
+    journaled_write(repo, RUN3, "docs/note.md", "note\n")
     rl.start(repo, RUN3, all_of_pm_ask=False)
     rl.bind(repo, RUN3, SIZING)
 

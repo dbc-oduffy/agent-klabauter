@@ -50,7 +50,11 @@ def _import_psutil():
 def _private_bytes(proc) -> int:
     if _WIN:
         return proc.memory_info().private
-    return proc.memory_full_info().uss
+    try:
+        return proc.memory_full_info().uss
+    except _import_psutil().AccessDenied:
+        # macOS refuses USS even for our own child; RSS is never below it, so a bar still holds.
+        return proc.memory_info().rss
 
 
 def _tree_peak_poll(root, seen: dict) -> None:

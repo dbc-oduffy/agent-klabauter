@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from coordinator_core.ops.plan_landing_batons import (
     landing_sha,
     ship_landed_plan_batons,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.tests.test_handoff_correct_body import _AUTHOR_SESSION, _make_git_repo
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -194,7 +196,7 @@ def test_resolve_reports_uncommitted_paths(
     repo = _make_git_repo(tmp_path)
 
     def git(*args: str) -> bytes:
-        return subprocess.check_output(["git", *args], cwd=repo, **no_console_creationflags())
+        return git_setup.check_output(["git", *args], cwd=repo, **no_console_creationflags())
 
     plan = repo / PLAN
     if scenario == "linked-plans":
@@ -303,7 +305,8 @@ def test_landing_sha_falls_back_to_head(tmp_path: Path) -> None:
 
     repo = _make_git_repo(tmp_path)
     head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=True
+        ["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
     assert landing_sha(repo, _plan(repo)) == head

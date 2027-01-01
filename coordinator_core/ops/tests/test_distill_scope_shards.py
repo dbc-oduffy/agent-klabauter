@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.distill.log_store import CANONICAL_LOG_RELPATH, SHARD_DIR_RELPATH
 from coordinator_core.ops import distill_scope as ds
+from coordinator_core.ops.dispatch_emit.own_edit_journal import JOURNAL_FILE
 
 _RUN = "2020-01-01-00h00"
 
@@ -36,6 +37,7 @@ def repo(tmp_path: Path) -> Path:
     _write(root, CANONICAL_LOG_RELPATH, _log("archive/specs/other.md"))
     _write(root, "state/warp/warp-open/run.json", "{}")
     _write(root, "state/warp/warp-open/run-outcome.json", "{}")
+    _write(root, f"state/warp/warp-open/{JOURNAL_FILE}", "")
     return root
 
 

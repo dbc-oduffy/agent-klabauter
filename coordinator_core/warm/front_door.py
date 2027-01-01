@@ -1634,6 +1634,9 @@ def main() -> int:
     """
     import sys as _sys
 
+    from coordinator_core.warm import starter_watch
+
+    starter_watch.end_with_starter()
     root = current_engine_clone()
     if breadcrumb.publish_marker_blocks_boot(breadcrumb.svc_dir(root)):
         print(

@@ -213,7 +213,6 @@ def resume_command_for(run_id: str) -> str:
 
 
 SUBMIT_OP = "engine_ask.submit"
-REVISE_OP = "workflow.revise"
 UNSIZED_HEAD = "unsized halt"
 _ASK_RECORDS = (("relayed-ask.md", "relayed"), ("ask.md", "pm"))
 
@@ -250,8 +249,8 @@ def _fire_and_worker(stage: dict) -> tuple:
 
 def unsized_recovery_for(root, run_id: str, plan_rel: Optional[str] = None) -> str:
     """The advisory line for a halted run with no sizing: `resume_paused` cannot run, so it names a fresh
-    `engine_ask.submit` carrying the run's recorded ask (source, sender, record path and sha256), or
-    `workflow.revise` `bind_plan` when an approved plan exists. Advisory only: it resubmits nothing."""
+    `engine_ask.submit` carrying the run's recorded ask (source, sender, record path and sha256) and
+    the approved plan to name in it when one exists. Advisory only: it resubmits nothing."""
     base = Path(root)
     stage = _read_stage(base, run_id)
     fire, worker = _fire_and_worker(stage)
@@ -266,8 +265,7 @@ def unsized_recovery_for(root, run_id: str, plan_rel: Optional[str] = None) -> s
         parts.append(f"fire_id={fire or 'unrecorded'} worker={worker or 'unrecorded'}.")
     if isinstance(plan_rel, str) and plan_rel:
         parts.append(
-            f"Approved plan exists: coordinator-invoke {REVISE_OP} "
-            f"'{_shell_json({'run_id': run_id, 'bind_plan': plan_rel})}'."
+            f"Approved plan exists: {plan_rel}. Name it in the resubmitted ask; `bind_plan` takes a minted-only run."
         )
     record = _ask_record(base, run_id)
     if record is None:
@@ -290,7 +288,13 @@ def recovery_command_for(
     run holds a sizing and its halt kind is resumable, else `unsized_recovery_for`; never `resume_paused` for an
     unsized run, nor for a halt `halted_run.halt_recovery_is_refire` routes to a refire (the verdict
     `dispatch.run_terminality` gives): that is the marker's own `next_action` call when it names one, else the
-    kind's refire."""
+    kind's refire. A research run's exit `next_action` call is its recovery, sized or not."""
+    from coordinator_core.ops.dispatch_emit.returned_halt import research_run_id
+
+    if research_run_id(run_id) and isinstance(next_action, dict) and next_action.get("kind") == "exit":
+        call = next_action.get("call")
+        if isinstance(call, str) and call.strip():
+            return call
     if isinstance(sizing_rel, str) and sizing_rel:
         if _sizing_missing(root, sizing_rel):
             return halted_run.missing_sizing_route(Path(root), run_id, sizing_rel)
@@ -1002,7 +1006,7 @@ def resume_paused(params: dict, root) -> dict:
     script = record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE
     if not script.is_file():
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
-    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as ledger, run_token
 
     try:
         takeover = ledger.route_takeover_available(base, run_id)
@@ -1010,7 +1014,11 @@ def resume_paused(params: dict, root) -> dict:
         return _err(f"{RESUME_PAUSED_OP}: {exc}")
     resumer = _record_resumer_as_driver(base, run_id, params.get("session_id"))
     fire_args = {"repoRoot": base.as_posix()}
-    token = _carried_token(base, run_id, sizing, resumer)
+    try:
+        token = _carried_token(base, run_id, sizing, resumer)
+    except run_token.TokenUnreadable as exc:
+        _restore_record_files(record_dir(base, run_id), files_before)
+        return _err(f"{RESUME_PAUSED_OP}: run {run_id}: {exc}")
     if not token:
         _restore_record_files(record_dir(base, run_id), files_before)
         return _err(
@@ -1044,8 +1052,8 @@ def resume_paused(params: dict, root) -> dict:
         )
     halted_run.stamp_resume_requested(record_dir(base, run_id))
     if (halted_run.read_strict(record_dir(base, run_id)) or {}).get("halted") == "wall_timeout":
-        halted_run.mark_resumed(record_dir(base, run_id))  # a wall halt refuses the script's first stamp until resumed
-    return {**reply, **route}
+        halted_run.mark_resumed(record_dir(base, run_id), keep_request=True)  # a wall halt refuses the script's first stamp until resumed
+    return halt_resume_record.hand_out({**reply, **route}, record_dir(base, run_id), resumer)
 
 
 _IDENTITY_FIELDS = ("fire_id", "worker", "stage", "run_stage_sha256")
@@ -1243,7 +1251,8 @@ def _native_resume_fields(script_path: str, fire_args: dict, run_id: str) -> dic
 
 def _carried_token(base: Path, run_id: str, sizing_rel: str, resumer: str = "") -> Optional[str]:
     """The run's live escrowed token, else one minted (carrying the prior record's digests) and escrowed;
-    None when no token can be written, which leaves the resumed run to refuse its commit stage.
+    None when no token can be written, which leaves the resumed run to refuse its commit stage. Raises
+    `run_token.TokenUnreadable`, nothing changed, when the token record stalls.
 
     Trap: the composed script reads its token only from `args.runToken`, so the caller must launch it with
     the returned `fire_args`; the escrow alone never reaches it. An escrow whose live record names a session
@@ -1251,7 +1260,8 @@ def _carried_token(base: Path, run_id: str, sizing_rel: str, resumer: str = "") 
     from coordinator_core.ops.dispatch_emit import run_token
 
     script_rel = (record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(base).as_posix()
-    live = run_token._read_rec(base, run_id) or {}
+    with run_token._patient():
+        live = run_token._read_rec(base, run_id) or {}
     bound = live.get("session_id")
     if resumer and isinstance(bound, str) and bound and bound != resumer:
         run_token._unlink_both(base, run_id, escrow=True)

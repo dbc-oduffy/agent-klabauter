@@ -59,7 +59,7 @@ def test_claude_env_without_row_is_refused(home, monkeypatch):
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 def test_dead_pid_is_refused(home, monkeypatch):
-    child = subprocess.Popen([sys.executable, '-c', 'pass'])
+    child = subprocess.Popen([sys.executable, '-c', 'pass'], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     host = psutil.Process(child.pid)
     _register(monkeypatch, home, host=host)
     child.wait()

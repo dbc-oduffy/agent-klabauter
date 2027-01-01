@@ -41,8 +41,8 @@ MERGE_HEAD, upstream ahead/behind — is per-WORKTREE state (linked worktrees
 each carry their own index, private gitdir, and upstream tracking config),
 never the shared git COMMON dir; matches `coverage.gate`'s and `merge.
 quiet_activity_gate`'s own `show_top` rationale in `op_scopes.py`. The one
-exception is `push-failures.log` itself, which the writer (`hooks/auto_push.
-py`) keys off the git COMMON dir via `resolve_git_common_dir` — this op
+exception is `push-failures.log` itself, which the writer (`git/push_policy.py`
+`log_failure`) keys off the git COMMON dir via `resolve_git_common_dir` — this op
 resolves that path the same way, independent of the `show_top` scope key
 that governs `repo_root` injection.
 
@@ -109,7 +109,7 @@ _HALF_APPLIED_OVERLAP_RATIO = 0.5
 #: the staged content is genuinely this session's WIP, not the merge's.
 _HALF_APPLIED_MAX_UNSTAGED_OVERLAP = 0
 
-#: Matches the auto_push.py writer's bracketed-UTC-stamp line prefix,
+#: Matches the `git/push_policy.py` writer's bracketed-UTC-stamp line prefix,
 #: mirroring `workday_surface_auto_push_failure_stats._TS_RE` (kept as a
 #: private duplicate rather than a cross-module import — this op only needs
 #: the newest raw line, not that module's 24h-window aggregation).

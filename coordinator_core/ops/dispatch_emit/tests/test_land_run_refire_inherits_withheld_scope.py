@@ -73,6 +73,10 @@ def _resume() -> dict:
     return {"run_id": PRED, "sizing": SIZING, "run_artifacts": {"withheld": {INHERITED: HALT_REASON}}}
 
 
+def _head_files(root) -> list:
+    return prod._git(["ls-tree", "-r", "--name-only", "HEAD"], root).split()
+
+
 def test_refire_lands_the_path_its_predecessor_withheld(repo) -> None:  # noqa: F811
     _stage(repo)
     _predecessor_halt(repo, PRED, {INHERITED: HALT_REASON})
@@ -80,7 +84,7 @@ def test_refire_lands_the_path_its_predecessor_withheld(repo) -> None:  # noqa: 
     out = prod._land(repo, resume_ledger=_resume())
 
     assert out["committed"] is True, out
-    assert {OWN, INHERITED} <= set(prod._tree(repo))
+    assert {OWN, INHERITED} <= set(prod._tree(repo, out["sha"]))
     assert out["shipped_claims"]["unbacked"] == []
 
 
@@ -90,18 +94,18 @@ def test_the_same_landing_without_a_resume_lands_and_records_the_path_dropped_fo
     out = prod._land(repo)
 
     assert out["committed"] is True and out.get("refused") is None, out
-    assert OWN in prod._tree(repo) and INHERITED not in prod._tree(repo)
+    assert OWN in prod._tree(repo, out["sha"]) and INHERITED not in _head_files(repo)
     assert out["shipped_claims"]["dropped_foreign"] == [INHERITED], out
 
 
 def test_refire_lands_a_reviewer_applied_path(repo, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     _stage(repo)
-    monkeypatch.setattr(land_run, "inherited_scope", lambda root, resume: {INHERITED: ORIGIN_REVIEWER_APPLIED})
+    monkeypatch.setattr(land_run, "inherited_scope", lambda *_a, **_k: {INHERITED: ORIGIN_REVIEWER_APPLIED})
 
     out = prod._land(repo, resume_ledger={"run_id": PRED, "sizing": SIZING})
 
     assert out["committed"] is True, out
-    assert INHERITED in prod._tree(repo)
+    assert INHERITED in prod._tree(repo, out["sha"])
 
 
 def test_a_path_a_different_halted_run_holds_lands_without_it_and_records_provenance(repo) -> None:  # noqa: F811
@@ -114,7 +118,7 @@ def test_a_path_a_different_halted_run_holds_lands_without_it_and_records_proven
     out = prod._land(repo, resume_ledger=_resume())
 
     assert out["committed"] is True and out.get("refused") is None, out
-    assert OWN in prod._tree(repo) and INHERITED not in prod._tree(repo)
+    assert OWN in prod._tree(repo, out["sha"]) and INHERITED not in _head_files(repo)
     reasons = {e["reason"] for e in out["provenance"]}
     assert reasons == {"peer-hunks-co-declared", SHIPPED_CLAIM_REFUSED}, out["provenance"]
     assert any(e["reason"] == "peer-hunks-co-declared" and e["path"] == INHERITED for e in out["provenance"]), out

@@ -8,6 +8,7 @@ manifest, never chosen here.
 from __future__ import annotations
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 import asyncio
 import os
@@ -27,7 +28,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     )

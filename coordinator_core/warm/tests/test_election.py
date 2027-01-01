@@ -61,11 +61,45 @@ def test_pipe_name_deterministic_for_same_inputs() -> None:
     assert a == b
 
 
-def test_pipe_name_defaults_engine_clone_to_repo_root_and_resolves_own_sid() -> None:
+_MADE_UP_OWNER = "S-1-5-21-7-8-9-1009"
+
+
+def _settings_home_with_owner(monkeypatch: pytest.MonkeyPatch, tmp_path, owner):
+    """Point the settings home at ``tmp_path``, holding an owner record unless ``owner`` is None."""
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    if owner is not None:
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin" / election.OWNER_SID_RECORD_NAME).write_bytes(owner.encode("ascii"))
+
+
+def test_pipe_name_defaults_engine_clone_to_repo_root_and_names_the_recorded_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _settings_home_with_owner(monkeypatch, tmp_path, _MADE_UP_OWNER)
     name = election.pipe_name("tok1")
+    assert name == election.pipe_name("tok1", engine_clone=election._default_engine_clone())
     assert name.startswith(r"\\.\pipe\coordinator-core.")
     parts = name[len(r"\\.\pipe\coordinator-core."):].split(".")
-    assert parts[0] == election.current_user_sid()
+    assert parts[0] == _MADE_UP_OWNER
+
+
+def test_require_engine_owner_refuses_a_user_who_is_not_the_recorded_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _settings_home_with_owner(monkeypatch, tmp_path, _MADE_UP_OWNER)
+    with pytest.raises(election.NotEngineOwner) as excinfo:
+        election.require_engine_owner(tmp_path)
+    assert excinfo.value.owner_sid == _MADE_UP_OWNER
+    assert not isinstance(excinfo.value, election.ElectionError)
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["own-record", "no-record"])
+def test_require_engine_owner_admits_the_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, recorded: bool
+) -> None:
+    own = election.current_user_sid()
+    _settings_home_with_owner(monkeypatch, tmp_path, own if recorded else None)
+    assert election.require_engine_owner(tmp_path) == own
 
 
 def test_current_user_sid_shape() -> None:
@@ -168,7 +202,7 @@ def test_pipe_sddl_grants_only_the_server_logon_sid_read_write() -> None:
     sddl = election._pipe_sddl("S-1-5-21-1-2-3-1001", "S-1-5-5-0-342518")
     assert sddl == (
         "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1-2-3-1001)"
-        "(A;;FRFW;;;S-1-5-5-0-342518)"
+        "(A;;0x12019b;;;S-1-5-5-0-342518)"
     )
     assert not re.search(r";(WD|AU|BU|IU|RC|WR);|S-1-1-0", sddl)
 
@@ -179,16 +213,57 @@ def test_pipe_sddl_without_a_logon_sid_adds_no_extra_ace() -> None:
     )
 
 
-def test_current_logon_sid_reads_the_process_token_and_feeds_the_pipe_dacl(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_pipe_dacl_holds_the_logon_sid_and_no_sandbox_principal(monkeypatch: pytest.MonkeyPatch) -> None:
     logon = election.current_logon_sid()
     assert logon is not None and re.fullmatch(r"S-1-5-5-\d+-\d+", logon)
-    seen = []
+    made_up = "S-1-5-21-1-2-3-1006"
+    monkeypatch.setattr(election, "sandbox_principal_sids", lambda: (made_up,))
+    built = []
     real = election._pipe_sddl
-    monkeypatch.setattr(
-        election, "_pipe_sddl", lambda sid, logon_sid=None: seen.append(logon_sid) or real(sid, logon_sid)
-    )
-    election._build_security_attributes(election.current_user_sid())
-    assert seen == [logon]
+
+    def _spy(*args, **kwargs):
+        built.append(real(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(election, "_pipe_sddl", _spy)
+    own = election.current_user_sid()
+    election._build_security_attributes(own)
+    assert built == [f"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{own})(A;;0x12019b;;;{logon})"]
+
+
+def test_require_engine_owner_refuses_the_owner_under_a_restricted_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    own = election.current_user_sid()
+    _settings_home_with_owner(monkeypatch, tmp_path, own)
+    monkeypatch.setattr(election, "process_token_is_restricted", lambda: True)
+    with pytest.raises(election.RestrictedEngineToken) as excinfo:
+        election.require_engine_owner(tmp_path)
+    assert isinstance(excinfo.value, election.NotEngineOwner)
+    assert "restricted" in str(excinfo.value) and own in str(excinfo.value)
+
+
+def test_a_program_installed_in_another_settings_home_reads_that_homes_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import sys
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "callers-own"))
+    home = tmp_path / ".agent-coordinator-settings"
+    for folder in ("bin", "unimatrix"):
+        (home / folder).mkdir(parents=True)
+    record = home / "bin" / election.OWNER_SID_RECORD_NAME
+    record.write_text(_MADE_UP_OWNER + "\n", encoding="ascii")
+    for program, want in (
+        (home / "bin" / "tool.py", _MADE_UP_OWNER),
+        (home / "unimatrix" / "tool.py", _MADE_UP_OWNER),
+        (tmp_path / "elsewhere" / "bin" / "tool.py", election.current_user_sid()),
+    ):
+        monkeypatch.setattr(sys.modules["__main__"], "__file__", str(program), raising=False)
+        assert election.engine_owner_sid(tmp_path / "clone") == want
+        from coordinator_core.warm import client
+
+        assert client._cli_owner_sid(tmp_path / "clone") == want
 
 
 def test_sandbox_principal_sids_resolves_names_and_skips_unresolvable(monkeypatch: pytest.MonkeyPatch) -> None:

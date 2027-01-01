@@ -176,9 +176,9 @@ def _harvested_relative_paths(
     # rewrite (e.g. "archive/specs/2026-07/foo-plan.md") — the row's path
     # component is stale relative to the file's current location, so a path
     # join silently fails to match and manufactures false harvest-debt for the
-    # whole month-foldered cohort (cross-repo memo 2026-08-06-example-retrieval-repo-em-
+    # whole month-foldered cohort (cross-repo memo 2026-08-06-project-rag-em-
     # distill-fate-coverage-and-legacy-log-reader.md, ask 2: ~130-spec gap on
-    # example-retrieval-repo's corpus). A basename join survives the rewrite.
+    # project-rag's corpus). A basename join survives the rewrite.
     #
     # Collision handling: basenames are NOT unique across different
     # date-prefixed archive/specs subdirectories (same spec name reused, or

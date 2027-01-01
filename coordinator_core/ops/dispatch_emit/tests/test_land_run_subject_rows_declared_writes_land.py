@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import co_declared_settle, land_run, landing_integrity, peer_hunk_gate, run_token
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -49,7 +50,7 @@ MET = {"status": "met", "observation": "obs", "sidecar": "j.md"}
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 

@@ -1137,7 +1137,7 @@ def _resolve_receiver_path(receiver_em_id: str) -> tuple[str | None, bool]:
     misleading (the repo may in fact be registered; the registry *read*
     just failed). `diagnostic_already_printed` closes that gap.
 
-    Ambiguous-slug branch (2026-07-29, example-retrieval-repo-em memo): `invocation_ok`
+    Ambiguous-slug branch (2026-07-29, project-rag-em memo): `invocation_ok`
     is two-state, and an ambiguous repo slug is a THIRD situation it collapsed
     into "read FAILED" — machine-local raises `AmbiguousRepoMatch` at
     `EXIT_OPERATIONAL` (2), the same code as a version-guard trip or malformed
@@ -1255,11 +1255,11 @@ def _apply_sender_repo(args: argparse.Namespace) -> int | None:
 # `_resolve_receiver_path`, which run this scan strictly after those checks).
 #
 # Operators keep active repos co-located (e.g. `/Users/example-operator/X/` holds
-# coordinator-content-repo, example-retrieval-repo, agent-klabauter, example-cockpit-repo,
+# coordinator-content-repo, project-rag, agent-klabauter, example-cockpit-repo,
 # example-market-data-repo as sibling git repos) — when the registry itself is
 # unreadable, a same-named sibling directory next to the sender's own repo
 # root is a reasonable fallback guess, PROVIDED it is exact (never
-# prefix/substring — `example-retrieval-repo` and `example-retrieval-repo-ue-addon` both exist and
+# prefix/substring — `project-rag` and `project-rag-ue-addon` both exist and
 # must never collide) and verified (a real git repo showing coordinator-
 # receiver evidence, not merely a coincidentally-named directory). Zero or
 # multiple verified matches is a hard fail-loud, never a guess — delivering a
@@ -1272,7 +1272,7 @@ def _normalize_repo_name(name: str) -> str:
     Lowercases, strips whitespace, and removes every '-'/'_' run entirely.
     Equality on this folded form is the fallback scan's ONLY match test —
     deliberately NOT prefix/substring — so co-located sibling directories that
-    share a prefix (`example-retrieval-repo` vs `example-retrieval-repo-ue-addon`) never collide.
+    share a prefix (`project-rag` vs `project-rag-ue-addon`) never collide.
     """
     return re.sub(r"[-_]+", "", name.strip().lower())
 

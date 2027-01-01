@@ -76,6 +76,7 @@ def test_log_filename_matches_hang_restart() -> None:
     assert client._HANG_RESTART_LOG_FILENAME == hang_restart.HANG_RESTART_LOG_FILENAME
 
 
+@pytest.mark.deliberate_wall_clock(reason="the server is in its back-off; the next call must not wait for it")
 def test_unanswered_call_inside_backoff_sends_the_next_read_only_call_cold_direct(engine) -> None:
     svc, opened = engine
     _seed_restart(svc, 10.0)

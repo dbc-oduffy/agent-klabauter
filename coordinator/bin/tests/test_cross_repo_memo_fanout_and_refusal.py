@@ -25,7 +25,7 @@ def test_split_receivers_dedupes_and_single_is_unchanged(cli):
 
 
 def test_fanout_topic_is_per_receiver_slug(cli):
-    assert cli._fanout_topic("t", "Example_Retrieval_Repo-EM") == "t--example-retrieval-repo-em"
+    assert cli._fanout_topic("t", "Project_Rag-EM") == "t--project-rag-em"
 
 
 def test_draft_fanout_invokes_one_draft_per_receiver(cli, monkeypatch):

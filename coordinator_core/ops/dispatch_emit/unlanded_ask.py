@@ -26,6 +26,9 @@ is reminded under cause `landed-not-closed`, never refired
 (`landed_work`, shared with `stranded_wait`). Before that, a halted run whose every own-delta blob is HEAD's blob
 is recorded landed (`halt_auto_close`, action `auto-closed`) when no row of its plan is still open; a refused close is not retried at the same HEAD.
 
+A run whose falsifier job died with its box or process is picked up first (`_pick_up_dead_falsifiers`), landed or not:
+started again once, then recorded indeterminate.
+
 State lives under `.coordinator-local/unlanded-ask/`: `runs.json` (stat-cached run summaries) and `state.json`
 (per-sizing refire stamps, gate waits, settled runs, landed ask stems, notice stamps). File reads only, except one
 bounded `git log` per tick when HEAD or the set of notified stems changed (`_settle_landed_stems`), and at most
@@ -48,6 +51,7 @@ Negative-spec:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -60,9 +64,12 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git.run import run_git
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, run_hold
+from coordinator_core.ops.dispatch_emit import (
+    auto_resume_gate, falsifier_job, halt_pauses, halted_run, research_resume, run_hold,
+)
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_FILE as _STATE_FILE
+from coordinator_core.warm import idle_watch
 
 SOURCE = "unlanded-ask"
 
@@ -81,8 +88,8 @@ EVAL_BUDGET = 64
 #: A run ended longer ago than this refires oldest first, one outstanding per repo.
 OLD_AFTER_S = 24 * 3600.0
 
-#: Group EM message lines per tick, of which at most `OLD_LINES_PER_TICK` name a run past `OLD_AFTER_S`.
-GEM_LINES_PER_TICK = 20
+#: Lines of the one Group EM message a repo sends per tick.
+GEM_LINES_PER_TICK = 40
 OLD_LINES_PER_TICK = 3
 
 #: Seconds after a notice's last send before it is due again.
@@ -105,6 +112,7 @@ _STOP_MARKERS = frozenset({"closed", "superseded", "landed"})
 _STOP_SIZINGS = frozenset({"shipped", "declined", "superseded", "closed", "retracted", "landed"})
 _ABANDONED = "abandoned"
 _STOP_OUTCOMES = frozenset({"landed", "shipped", "closed", "superseded", _ABANDONED})
+_SETTLEMENT_NOTICES = frozenset({"superseded", "landed", "shipped"})
 _ENGINE_SESSIONS = frozenset({"pending-oracle", "stranded-wait", SOURCE})
 _STAMP = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}")
 _SIZING_STATUS = re.compile(r"^status:\s*([A-Za-z_-]+)", re.MULTILINE)
@@ -124,16 +132,25 @@ TICK_CPU_BUDGET_S = 0.2
 REGISTRY_TTL_S = 90.0
 
 #: Notice causes of a run the engine never refires; a run holding one is not re-evaluated by the candidate sweep.
-_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded", "restart-capped"})
+_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded", "restart-capped", "resumed-once", "plan-moved-since-halt", "sizing-done-by-another-run",
+                               "research-needs-em", auto_resume_gate.OLD_CAUSE})
 
 #: Notice cause of a hand-landed halted run whose plan is not shown complete: neither closed nor refired by the engine.
 LANDED_ROWS_UNCLEAR_CAUSE = "landed-rows-unclear"
+_CLOSE_NOTICES = frozenset({"landed-not-closed", LANDED_ROWS_UNCLEAR_CAUSE, auto_resume_gate.LANDED_CAUSE})
+_NO_RESUME = _CLOSE_NOTICES | _SETTLEMENT_NOTICES
 
 #: Notice cause of a halt on a diverged land ref whose refire is withheld until the ref is reconciled.
 DIVERGED_REF_CAUSE = "diverged-ref"
 
 #: invariant: a held run is never settled, since a cleared hold makes it eligible again.
 HELD = "held"
+
+#: The one list of runs from before the switch-on: `{rows, sent: {owner: epoch}, tried, open}`.
+_BACKLOG_FILE = "auto-resume-backlog.json"
+#: The same for runs made and never started; a list of its own, since a box may have sent the first one long ago.
+_UNSTARTED_FILE = "auto-resume-unstarted.json"
+_backlog_done: set = set()
 
 #: invariant: an unreadable `held.json` is never settled and never absent: the run keeps eligibility, launches
 #: nothing, and the next sweep re-reads it.
@@ -144,6 +161,14 @@ SILENT_REFIRE_CAUSE = "refire-silent"
 WITHDRAWN_REFIRE_CAUSE = "refire-withdrawn"
 RESTART_CAPPED_CAUSE = "restart-capped"
 SAME_HALT_REFIRE_CAP = 3
+RESUMED_ONCE_CAUSE = "resumed-once"
+#: Causes whose owner gets one notice and no reminder.
+#: Notice causes of a halted research run with no sizing that the engine does not re-run.
+RESEARCH_NEEDS_EM_CAUSE = "research-needs-em"
+RESEARCH_NO_RESET_CAUSE = "research-no-reset"
+RESEARCH_REFUSED_CAUSE = "research-refused"
+_TOLD_ONCE = (RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE, RESUMED_ONCE_CAUSE, RESEARCH_NEEDS_EM_CAUSE,
+              RESEARCH_NO_RESET_CAUSE, RESEARCH_REFUSED_CAUSE, *auto_resume_gate.OWNER_TEXT)
 
 #: Seconds a queued refire may go without a successor run before it is reported.
 SUCCESSOR_DEADLINE_S = 3600.0
@@ -157,9 +182,11 @@ _DIVERGED_HALT = re.compile(r"land-ref-diverged|land-ref-behind-upstream|\d+ ahe
 _cpu_clock = time.process_time
 
 
-def _is_abandoned(kind: object) -> bool:
-    """True for the halt kind `abandoned` and every `abandoned_*` variant (`abandoned_at_minted`): a durable abandon."""
-    return isinstance(kind, str) and (kind == _ABANDONED or kind.startswith(_ABANDONED + "_"))
+def _is_abandoned(kind: object, reason: object) -> bool:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    return halted_run.abandon_is_final(kind, reason)
+
 
 _last_tick: dict = {}
 _repos: dict = {}
@@ -167,6 +194,10 @@ _sizing_cache: dict = {}
 _entry_cache: dict = {}
 _refire_entries: dict = {}
 _cursor: dict = {}
+#: `(repo, run_id) -> ended` of each candidate this process has examined at that ending.
+_examined: dict = {}
+#: Repos whose last tick had time for one run of the rotation only; their next tick starts with a new halt.
+_early_due: set = set()
 _baton_memo: dict = {}
 _land_verdicts: dict = {}
 _sizing_tick: dict = {}
@@ -178,6 +209,8 @@ _close_refused: set = set()
 def reset() -> None:
     """Drop every in-memory cache and tick stamp; the next tick reloads state from disk."""
     _cursor.clear()
+    _examined.clear()
+    _early_due.clear()
     _baton_memo.clear()
     _land_verdicts.clear()
     _sizing_tick.clear()
@@ -190,6 +223,7 @@ def reset() -> None:
     _entry_cache.clear()
     _refire_entries.clear()
     _landed_cache.clear()
+    _backlog_done.clear()
     _sizing_landed_cache.clear()
     _close_refused.clear()
     new_landed_window()
@@ -336,6 +370,8 @@ def _summarise(state_dir: Path, scratch_dir: Path) -> dict:
         "wr": stage.get("warp_run").strip() if isinstance(stage.get("warp_run"), str) else None,
         "fire": stage.get("fire_id"),
     }
+    if _read_json(state_dir / falsifier_job.JOB_FILE).get("state") == "running":
+        summary["fj"] = True
     return summary
 
 
@@ -345,6 +381,8 @@ def _scan(repo: _Repo, now: float) -> None:
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
     bases = ((str(repo.root / RECORD_DIR_ROOT), "m"), (str(repo.root / RUN_DIR_ROOT), "sm"))
+    for base, _ in bases:
+        idle_watch.note_path(base)
     sig = tuple(_mtime_ns(base) for base, _ in bases)
     seen: dict = {}
     if repo.dir_sig == sig:
@@ -356,9 +394,12 @@ def _scan(repo: _Repo, now: float) -> None:
                 and now - float(cached.get("act") or 0.0) >= _YOUNG_S
                 and zlib.crc32(name.encode("utf-8")) % COLD_SCAN_EVERY != repo.scan_turn % COLD_SCAN_EVERY
             ):
+                for base, _ in bases:
+                    idle_watch.note_path(os.path.join(base, name))
                 seen[name] = {"m": cached.get("m", 0), "sm": cached.get("sm", 0)}
                 continue
             for base, slot in bases:
+                idle_watch.note_path(os.path.join(base, name))
                 mtime = _mtime_ns(os.path.join(base, name))
                 if mtime:
                     seen.setdefault(name, {})[slot] = mtime
@@ -370,6 +411,7 @@ def _scan(repo: _Repo, now: float) -> None:
                         try:
                             if not entry.is_dir() or not safe_id(entry.name):
                                 continue
+                            idle_watch.note_path(entry.path)
                             seen.setdefault(entry.name, {})[slot] = entry.stat().st_mtime_ns
                         except OSError:
                             continue
@@ -395,8 +437,10 @@ def _scan(repo: _Repo, now: float) -> None:
             todo.append(name)
         elif cached.get("st") not in _TERMINAL_STAGES and now - float(cached.get("act") or 0.0) < _YOUNG_S:
             stage_path = repo.root / RECORD_DIR_ROOT / name / _STAGE_FILE
+            idle_watch.note_path(stage_path)
             if not stage_path.exists():
                 stage_path = repo.root / RUN_DIR_ROOT / name / _STAGE_FILE
+                idle_watch.note_path(stage_path)
             if _mtime_ns(stage_path) != cached.get("rs"):
                 todo.append(name)
     todo.sort(key=lambda n: (_stamp_of(n), n), reverse=True)
@@ -411,7 +455,7 @@ def _scan(repo: _Repo, now: float) -> None:
 def _ended_kind(summary: dict) -> Optional[str]:
     """`halted` for a run ended by a halt, `quiet` for a non-terminal run-stage, None for a landed, stopped or
     stage-less run. Quietness is the caller's age test."""
-    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS or _is_abandoned(summary.get("hk")):
+    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS or _is_abandoned(summary.get("hk"), summary.get("hr")):
         return None
     if summary.get("st") in _LANDED_STAGES:
         return None
@@ -668,10 +712,12 @@ def _gate_entries(root: Path, plan_rel: Optional[str], *, cleared: bool = False)
 
 
 def _spooled(root: Path, *, include_minted: bool = False) -> tuple:
-    """Return spooled sizings, whether any entry is ours, and predecessors with a published recovery."""
+    """Return spooled sizings (a research re-run as its `research:<origin>` key), whether any entry is ours, and
+    predecessors with a published recovery."""
     from coordinator_core.ask_spool import record as spool
 
     directory = spool.spool_dir(str(root))
+    idle_watch.note_path(directory)
     try:
         names = os.listdir(directory)
     except OSError:
@@ -686,6 +732,7 @@ def _spooled(root: Path, *, include_minted: bool = False) -> tuple:
         if not minted and not name.endswith((spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX)):
             continue
         path = os.path.join(directory, name)
+        idle_watch.note_path(path)
         try:
             sig = os.stat(path).st_mtime_ns
         except OSError:
@@ -699,7 +746,10 @@ def _spooled(root: Path, *, include_minted: bool = False) -> tuple:
                 our_entry = str(header.get("reason") or "").startswith(SOURCE + ":")
                 our_entry = our_entry or str(body.get("tool_use_id") or "").startswith(SOURCE + "-")
                 predecessor = args.get("resume_run_id") if header.get("recovery_event") else None
-                held = (sig, _norm(str(args.get("sizing") or "")), our_entry, predecessor)
+                queued = _norm(str(args.get("sizing") or ""))
+                if not queued and args.get("research_rerun"):
+                    queued = _research_key((header.get("recovery_event") or {}).get("research_origin"))
+                held = (sig, queued, our_entry, predecessor)
             except (OSError, ValueError, AttributeError):
                 held = (sig, "", False, None)
             _entry_cache[path] = held
@@ -769,6 +819,23 @@ def _head(root: Path) -> Optional[str]:
 
 _STEM_TAG = re.compile(r"(?:^|-)([0-9a-f]{6})(?=-|$)")
 _HEX6 = re.compile(r"(?<![0-9a-f])[0-9a-f]{6}(?![0-9a-f])")
+
+
+def _note_head(root: Path) -> None:
+    """Record, for `idle_watch`, the files `_head` reads: HEAD, the ref it names, and `packed-refs`."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
+
+    try:
+        head_file = resolve_git_dir(root) / "HEAD"
+        common = resolve_git_common_dir(root)
+        idle_watch.note_path(head_file)
+        text = head_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        idle_watch.note_unknown()
+        return
+    if text.startswith("ref:"):
+        idle_watch.note_path(common / text[len("ref:"):].strip())
+        idle_watch.note_path(common / "packed-refs")
 
 
 def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None) -> Optional[list]:
@@ -859,7 +926,10 @@ def _settle_landed_stems(repo: _Repo) -> None:
                 tags.setdefault(tag, set()).add(stem)
             if isinstance(entry, dict) and isinstance(entry.get("ended"), (int, float)) and not isinstance(entry.get("ended"), bool):
                 ended_of[stem] = min(float(entry["ended"]), ended_of.get(stem, float("inf")))
+    _note_head(repo.root)
     head = _head(repo.root)
+    if not head:
+        idle_watch.note_unknown()
     if not tags or not head:
         return
     scan = {"head": head, "stems": sorted(s for group in tags.values() for s in group)}
@@ -883,6 +953,7 @@ def _settle_landed_stems(repo: _Repo) -> None:
             seen = {r[0] for r in rows}
             rows = None if since_prev is None else rows + [r for r in since_prev if r[0] not in seen]
     if rows is None:
+        idle_watch.note_unknown()
         return
     for sha, subject, body in rows:
         if "checkpoint" in subject.lower() or subject.lstrip().lower().startswith("warp: record halted"):
@@ -992,9 +1063,9 @@ def _auto_close(root: Path, run_id: str, plan: Optional[str]) -> Optional[dict]:
         return None
 
 
-def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
-    """The stop state a re-read of the run's own records finds that the cached summary lacks, else None."""
-    from coordinator_core.ops.dispatch_emit import run_artifacts, run_cancel
+def _recorded_stop(root: Path, run_id: str, summary: dict, *, close_notice: bool = False) -> Optional[str]:
+    """Re-read the run's own terminal records before giving advice or considering a restart."""
+    from coordinator_core.ops.dispatch_emit import pause_resume, run_artifacts, run_cancel
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     try:
@@ -1008,14 +1079,27 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
         return str(marker["status"])
     if marker.get("halted") == run_cancel.CANCELLED or summary.get("hk") == run_cancel.CANCELLED:
         return run_cancel.CANCELLED
-    if _is_abandoned(marker.get("halted")) or _is_abandoned(summary.get("hk")):
+    if _is_abandoned(marker.get("halted"), marker.get("reason")) or _is_abandoned(summary.get("hk"), summary.get("hr")):
         return _ABANDONED
+    kind = marker.get("halted")
+    if isinstance(kind, str) and kind.startswith(_ABANDONED) and not pause_resume.died_since_cutoff(root, marker):
+        return _ABANDONED
+    if close_notice:
+        # A landed outcome can be the reason for asking the owner to close an open halt.
+        return None
     stage = _read_json(rd / _STAGE_FILE).get("stage")
     if stage in _LANDED_STAGES:
         return "landed"
     state = run_artifacts.read_tracked_outcome(root, run_id).get("state")
     if state in _STOP_OUTCOMES:
         return str(state)
+    return None
+
+
+def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
+    stop = _recorded_stop(root, run_id, summary)
+    if stop:
+        return stop
     hold = _hold_state(root, run_id)
     if hold.kind == run_hold.ACTIVE:
         return HELD
@@ -1095,10 +1179,12 @@ def _record_held(repo: _Repo, stem: str, run_id: str, hold, now: float, via: Opt
 
 def _own_refire_entries(directory: str, suffix: str) -> list:
     """`(name, fields)` of each `suffix` spool entry under `directory` that is a recovery entry this module queued;
-    `fields` holds `run_id`, `sizing`, `fire_indeterminate` and `withdraw_reason`. An entry is read once per file
+    `fields` holds `run_id`, `sizing`, `origin` (a research re-run, which has no sizing), `fire_indeterminate` and
+    `withdraw_reason`. An entry is read once per file
     stat; an unreadable one is skipped and read again next time."""
     from coordinator_core.ask_spool import record as spool
 
+    idle_watch.note_path(directory)
     try:
         with os.scandir(directory) as it:
             found = [(e.name, e.path) for e in it if e.name.endswith(suffix)]
@@ -1108,6 +1194,7 @@ def _own_refire_entries(directory: str, suffix: str) -> list:
     fresh: dict = {}
     out = []
     for name, path in found:
+        idle_watch.note_path(path)
         try:
             st = os.stat(path)
             sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
@@ -1118,6 +1205,7 @@ def _own_refire_entries(directory: str, suffix: str) -> list:
                 own = header.get("recovery_event") and str(header.get("reason") or "").startswith(SOURCE + ":")
                 known = (sig, {
                     "run_id": args.get("resume_run_id"), "sizing": args.get("sizing"),
+                    "origin": header["recovery_event"].get("research_origin") if args.get("research_rerun") else None,
                     "fire_indeterminate": header.get("fire_indeterminate"),
                     "withdraw_reason": header.get("withdraw_reason"),
                 } if own else None)
@@ -1141,9 +1229,11 @@ def _cancel_held_refires(repo: _Repo, root: Path, now: float) -> list:
     cancelled = []
     for name, entry in _own_refire_entries(str(spool.spool_dir(str(root))), spool.PENDING_SUFFIX):
         run_id, sizing = entry["run_id"], entry["sizing"]
+        idle_watch.note_unknown()
         if not isinstance(run_id, str) or entry["fire_indeterminate"]:
             continue
-        hold = _run_hold(root, run_id)
+        origin = entry["origin"]
+        hold = _run_hold(root, run_id) or (_run_hold(root, origin) if origin else None)
         if hold is None:
             continue
         try:
@@ -1158,7 +1248,9 @@ def _cancel_held_refires(repo: _Repo, root: Path, now: float) -> list:
                 continue
         except (OSError, ValueError):
             continue
-        stem = Path(_norm(sizing)).stem if isinstance(sizing, str) and sizing else run_id
+        stem = Path(_norm(sizing)).stem if isinstance(sizing, str) and sizing else (
+            _research_key(origin) or run_id
+        )
         repo.sizings.setdefault(stem, {})["refire_cancelled_held"] = {
             "run": run_id, "spool_id": spool_id, "reason": reason[:400], "at": now,
         }
@@ -1176,6 +1268,10 @@ def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: li
             continue
         run_id = entry["run"]
         summary = repo.runs.get(run_id) or {}
+        if summary and not summary.get("sz") and research_resume.candidate(repo.root, run_id):
+            del repo.notified[key]
+            repo.touch_state()
+            continue
         if not summary or summary.get("sz") or _ended_kind(summary) != "halted" or not _own_halt(summary):
             continue
         sizing = entry.get("recovered_sizing")
@@ -1214,21 +1310,49 @@ def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: li
         repo.touch_state()
 
 
+def _notice_current(repo: _Repo, key: str) -> bool:
+    """An old failure can still matter. Drop advice only on evidence that its own run ended."""
+    entry = repo.notified[key]
+    if entry.get("cause") in _SETTLEMENT_NOTICES and not entry.get("rem"):
+        return True
+    run = entry["run"]
+    close_notice = entry.get("cause") in _CLOSE_NOTICES
+    if close_notice and entry.get("call"):
+        # Older queues appended a restart call even to a request to close the run.
+        entry["call"] = None
+        entry["line"] = entry["base"] = (
+            f"Run {run} has landed work and an open halt. Check the remaining rows and close the run."
+        )
+        repo.touch_state()
+    try:
+        stop = _recorded_stop(repo.root, run, repo.runs.get(run) or {}, close_notice=close_notice)
+    except (OSError, TypeError, ValueError, RecursionError):
+        return True
+    if stop is None:
+        return True
+    del repo.notified[key]
+    repo.touch_state()
+    return False
+
+
 def _notify(repo: _Repo, now: float) -> list:
     """Hand each unsent notice to its recipient and stamp the recipient that took it. The submitter gets a halt
     notice and a wake, the chain owner a wake; no other session is ever woken (a non-owner session, even one in the run's repo, is never a
     recipient). invariant: the Group EM gets a line only once the submitter and chain-owner wakes were tried and neither took one. invariant: a "holding for" reminder (`hold`) never reaches the box-wide Group EM; with its owner unreachable it stays pending and is retried each tick. Returns the actions."""
+    from coordinator_core.agent_pipe import unreached
     from coordinator_core.ask_spool import notice
     from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
+    from coordinator_core.ops.workflow_fire import completion
 
     actions: list = []
     pending_gem = []
-    old_taken = 0
     wakes = old_wakes = 0
     started = _cpu_clock()
     for key, entry in sorted(repo.notified.items(), key=lambda kv: (_last_sent(kv[1]), kv[1].get("ended", 0.0))):
         if entry.get("cause") == "budget-spent" or now <= entry.get("send_after", 0):
             continue
+        if _cpu_clock() - started >= TICK_CPU_BUDGET_S:
+            break
         if not _own_halt(repo.runs.get(entry.get("run"))):
             del repo.notified[key]
             repo.touch_state()
@@ -1238,6 +1362,8 @@ def _notify(repo: _Repo, now: float) -> list:
             if not session or entry.get("rem"):
                 entry["sub"] = -1.0
                 repo.touch_state()
+            elif not _notice_current(repo, key):
+                continue
             elif notice.append_halt_notice(str(repo.root), session, entry["run"], entry["halted"], entry["line"]):
                 entry["sub"] = now
                 repo.touch_state()
@@ -1251,6 +1377,10 @@ def _notify(repo: _Repo, now: float) -> list:
             if not target:
                 entry[stamp] = -1.0
                 repo.touch_state()
+            elif unreached.state(str(target)) == unreached.GONE:  # asks nobody, so no budget: its lines go out as one message
+                if not entry.get("hold") or completion.recipient_ended(str(target)):
+                    entry[stamp] = -1.0
+                    repo.touch_state()
             # trap: each wake routes through the bridge's session-registry snapshot; unbudgeted, 20 wakes x 17 repos
             # held the warm GIL for seconds and timed out peers' ops. An unsent leg stays None and goes next tick.
             elif (
@@ -1258,15 +1388,19 @@ def _notify(repo: _Repo, now: float) -> list:
                 and not (old and old_wakes >= OLD_LINES_PER_TICK)
                 and _cpu_clock() - started < TICK_CPU_BUDGET_S
             ):
+                if not _notice_current(repo, key):
+                    break
                 wakes += 1
                 old_wakes += 1 if old else 0
                 sent = _wake(str(target), entry)
+                if sent is False and entry.get("hold") and not completion.recipient_ended(str(target)):
+                    sent = None  # nobody else gets a reminder, so it waits for its owner's return
                 if sent is not None:
                     entry[stamp] = now if sent else -1.0
                     if sent and stamp == "own_at":
                         entry["holder"] = target
                     repo.touch_state()
-        if entry.get("gem") is None:
+        if key in repo.notified and entry.get("gem") is None:
             em_legs = [entry.get("wake")] + ([entry.get("own_at")] if entry.get("own") else [])
             if any(v is None for v in em_legs):
                 continue
@@ -1281,9 +1415,9 @@ def _notify(repo: _Repo, now: float) -> list:
                 continue
             if entry.get("hold"):
                 continue
-            if len(pending_gem) < GEM_LINES_PER_TICK and not (old and old_taken >= OLD_LINES_PER_TICK):
-                old_taken += 1 if old else 0
+            if len(pending_gem) < GEM_LINES_PER_TICK:
                 pending_gem.append(key)
+    pending_gem = [key for key in pending_gem if _notice_current(repo, key)]
     if pending_gem and send_live_gem(repo.root, "\n".join(repo.notified[k]["line"] for k in pending_gem)):
         for key in pending_gem:
             repo.notified[key]["gem"] = now
@@ -1294,16 +1428,24 @@ def _notify(repo: _Repo, now: float) -> list:
 
 def _wake(target: str, entry: dict) -> Optional[bool]:
     """One bridge mailbox message to `target` naming the run and its resume call. True when delivered, False when the
-    session has ended (nothing to wake), None when delivery failed and the next tick retries. Never raises."""
+    session has ended or cannot be reached (`unreached.GONE`), None when a later tick retries. Never raises."""
     try:
-        from coordinator_core.agent_pipe import bridge
+        from coordinator_core.agent_pipe import bridge, unreached
         from coordinator_core.ops.workflow_fire import completion, notify
 
         if completion.recipient_ended(target):
             return False
+        known = unreached.state(target)
+        if known:
+            return False if known == unreached.GONE else None
         line = str(entry["line"])
-        text = line if "Resume:" in line else f"{line}\nResume: {entry.get('call')}"
-        return True if bridge.route(bridge.make_message(notify.FROM_IDENTITY, target, text)).status in _WAKE_OK else None
+        informational = entry.get("cause") in _NO_RESUME
+        text = line if informational or "Resume:" in line else f"{line}\nResume: {entry.get('call')}"
+        delivery = bridge.route(bridge.make_message(notify.FROM_IDENTITY, target, text))
+        if delivery.status in _WAKE_OK:
+            unreached.record(target, delivery.status, None)
+            return True
+        return False if unreached.record(target, delivery.status, delivery.reason) == unreached.GONE else None
     except Exception:  # noqa: BLE001 -- the ledger entry is the truth; an undelivered wake is retried next tick
         return None
 
@@ -1344,7 +1486,9 @@ def _submitter(repo: _Repo, run_id: str) -> Optional[str]:
         return summary["ses"]
     sizing = summary.get("sz")
     if not sizing:
-        return None
+        # A re-run is emitted by the engine; its owner is the first run's submitter.
+        origin = research_resume.origin_of(repo.root, run_id)
+        return (repo.runs.get(origin) or {}).get("ses") if origin and origin != run_id else None
     mine = (_stamp_of(run_id), run_id)
     earlier = [
         (_stamp_of(rid), rid, s["ses"]) for rid, s in repo.runs.items()
@@ -1398,11 +1542,22 @@ def _abandon_call(run_id: str) -> str:
     return f"""coordinator-invoke dispatch.minted_run '{{"run_id":"{run_id}","action":"abandon"}}'"""
 
 
-def _resume_call(sizing: Optional[str], run_id: str, kind: Optional[str] = None) -> str:
+def _research_key(origin: object) -> str:
+    """The `state.json` and spool key of every re-run of one research run; empty without an origin."""
+    return f"research:{origin}" if isinstance(origin, str) and origin else ""
+
+
+def _rerun_call(run_id: str) -> str:
+    return f"""coordinator-invoke research.rerun_emit '{json.dumps({"run_id": run_id})}'"""
+
+
+def _resume_call(sizing: Optional[str], run_id: str, kind: Optional[str] = None, rerun: bool = False) -> str:
     """The `Resume:` clause of a notice. A run bound to no sizing names re-submit or the abandon close; a paused
     kind that waits on a human answer names the revise call that answers it; every other run resumes by itself."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
 
+    if not sizing and rerun:
+        return f"{_rerun_call(run_id)}, or close it for good with {_abandon_call(run_id)}"
     if not sizing:
         return f"re-submit the ask, or close it for good with {_abandon_call(run_id)}"
     if kind and CAUSE_CLEARED.get(kind) == "human-answer-recorded":
@@ -1439,13 +1594,15 @@ def _enqueue_notice(
         return
     submitter = _submitter(repo, run_id)
     owner = _chain_owner(repo.root, summary.get("sz"))
+    rerun = not summary.get("sz") and research_resume.candidate(repo.root, run_id) is not None
     repo.notified[key] = {
         "run": run_id, "cause": cause, "halted": halted, "line": line, "ses": submitter,
         "own": owner if owner != submitter else None, "wake": None, "own_at": None,
         "ended": _ended_at(summary), "sub": None, "gem": None, "since": since or _ended_at(summary),
         "call": (
-            "none needed; the queued successor fire resumes it" if cause == "refired"
-            else _resume_call(None if cause == "no-sizing" else summary.get("sz"), run_id, summary.get("hk"))
+            None if cause in _NO_RESUME
+            else "none needed; the queued successor fire resumes it" if cause == "refired"
+            else _resume_call(None if cause == "no-sizing" else summary.get("sz"), run_id, summary.get("hk"), rerun)
         ),
         "rem": 0,
     }
@@ -1454,8 +1611,9 @@ def _enqueue_notice(
 
 def _record_wait_status(repo: _Repo, key: str, kind: str, sizing: Optional[str], cause: str, owner: str, evidence: str) -> None:
     status = {"halt_kind": kind, "sizing_rel": sizing, "cause": cause, "owner": owner, "evidence": evidence}
-    if repo.notified[key].get("status") != status:
-        repo.notified[key]["status"] = status
+    entry = repo.notified.get(key)  # absent for a halt another box wrote: no notice was recorded
+    if entry is not None and entry.get("status") != status:
+        entry["status"] = status
         repo.touch_state()
 
 
@@ -1537,7 +1695,8 @@ def _rearm(repo: _Repo, entry: dict, now: float) -> None:
         state = "has not read its last reminder" if unread else ("is gone" if session else "was not recorded")
         holder = f"[holding for session {session or 'unknown'}, which {state}] "
     waited = _ago(now - float(entry.get("since") or entry.get("ended") or now))
-    entry["line"] = f"{holder}Reminder {count}, unresolved for {waited}: {base} Resume: {entry.get('call')}"
+    suffix = "" if entry.get("cause") in _NO_RESUME else f" Resume: {entry.get('call')}"
+    entry["line"] = f"{holder}Reminder {count}, unresolved for {waited}: {base}{suffix}"
     entry["rem"] = count
     entry["hold"] = not to_submitter
     entry.pop("holder", None)
@@ -1563,7 +1722,8 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
     if cause == "no-sizing":
         return not sizing or _sizing_info(main, sizing) is None
     info = _sizing_info(main, sizing) if sizing else None
-    if info is None:
+    # A research re-run has no sizing, and its unanswered queue entry is still a live cause.
+    if info is None and (sizing or cause != SILENT_REFIRE_CAUSE):
         return False
     if cause == "pause":
         return True
@@ -1702,14 +1862,20 @@ def _limit_reset_at(main: Path, run_id: str) -> Optional[float]:
     return rejected_resets_at(reason)
 
 
-def _count_same_halt(repo: _Repo, sstate: dict, run_id: str, summary: dict) -> int:
-    """Consecutive runs of the sizing (this one included) that halted for the same reason, digits ignored. Halts on
+def _count_same_halt(repo: _Repo, sstate: dict, run_id: str, summary: dict, *, kind_only: bool = False) -> int:
+    """Consecutive runs of the sizing (this one included) that halted for the same reason, numbers and ids ignored. Halts on
     red or unrun tests all count as one reason: the kind and the test names vary from run to run."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
 
     kind = summary.get("hk")
     retest = CAUSE_CLEARED.get(kind) == "retest-green"
-    signature = "retest-green" if retest else re.sub(r"\d+", "#", f"{kind}|{summary.get('hr')}")[:240]
+    if retest:
+        signature = "retest-green"
+    elif kind_only:
+        # A research stage words its `decision_required` anew each run.
+        signature = f"research|{kind}"
+    else:
+        signature = re.sub(r"\b[0-9a-f]{6,}\b|\d+", "#", f"{kind}|{summary.get('hr')}")[:240]
     streak = sstate.get("halt_streak")
     if not isinstance(streak, dict) or streak.get("sig") != signature:
         streak = {"sig": signature, "count": 1, "run": run_id}
@@ -1722,43 +1888,72 @@ def _count_same_halt(repo: _Repo, sstate: dict, run_id: str, summary: dict) -> i
 
 
 def _report_restart_capped(
-    repo: _Repo, stem: str, run_id: str, halted: str, text: str, sizing: str, sstate: dict, summary: dict, main: Path,
+    repo: _Repo, stem: str, run_id: str, halted: str, text: str, sizing: Optional[str], sstate: dict, summary: dict,
+    main: Path,
 ) -> None:
-    """Record the sizing paused for its repeated halt and notice its owner once (submitter, chain owner, then the
+    """Record the sizing (with no `sizing`, the research run) paused for its repeated halt and notice its owner once (submitter, chain owner, then the
     live EM or Group EM through the notice routes)."""
     key = f"{stem}|{run_id}|{RESTART_CAPPED_CAUSE}"
     count = (sstate.get("halt_streak") or {}).get("count")
+    subject = "the sizing" if sizing else "the research run"
     line = (
-        f"ask {stem} run {run_id} ended without landing ({text}); the sizing halted for this same reason {count} runs in "
+        f"ask {stem} run {run_id} ended without landing ({text}); {subject} halted for this same reason {count} runs in "
         f"a row, so the engine stops restarting it. Instead: fix the cause, then resume it."
     )
     _enqueue_notice(repo, key, stem, run_id, RESTART_CAPPED_CAUSE, "unlanded_ask_restart_capped", line, summary)
-    entry = repo.notified[key]
+    entry = repo.notified.get(key) or {}
     owner = entry.get("own") or entry.get("ses") or "EM"
     _record_wait_status(repo, key, halted, sizing, f"restart cap: {count} runs halted the same way; {text}"[:300], owner,
                         (record_dir_of(main, run_id) / _HALTED_FILE).as_posix())
 
 
-def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, summary: dict, now: float) -> None:
+def _launched_and_halted_again(root: Path, run_id: str, summary: dict, queued_at: float) -> bool:
+    """True when the resume queued at `queued_at` really launched `run_id` (a bound line of its refire log) and the run's
+    halt marker was written after that launch."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    launched = halt_resume_record._latest_logged_launcher(record_dir(root, run_id)) or {}
+    at = launched.get("launched_at")
+    return isinstance(at, (int, float)) and queued_at <= at < float(summary.get("hat") or 0.0)
+
+
+def _report_silent_refire(
+    repo: _Repo, stem: str, run_id: str, sstate: dict, summary: dict, now: float, rerun: Optional[str] = None,
+) -> None:
     """Notice, once per attempt, a refire queued for `run_id` that has produced no successor run `SUCCESSOR_DEADLINE_S`
     after it was queued: the run is still the newest of its sizing, so no successor fire id exists."""
     published = sstate.get("published")
     queued_at = float(sstate.get("last_refire_at") or 0.0)
     if not (isinstance(published, list) and published and published[0] == run_id and queued_at):
         return
+    if _launched_and_halted_again(repo.root, run_id, summary, queued_at):
+        halted_at = float(summary.get("hat") or 0.0)
+        if halted_at < (auto_resume_gate.since() or 0.0):
+            return  # over before the switch-on: `_tell_backlog` is the one place that names such runs
+        resumed, halted = (datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%MZ") for t in (queued_at, halted_at))
+        line = (
+            f"ask {stem} run {run_id} halted again on {halted} after the engine resumed it once on {resumed}, so the "
+            "engine does not resume it a second time. Instead: fix the cause, then resume it."
+        )
+        _enqueue_notice(repo, f"{stem}|{run_id}|{RESUMED_ONCE_CAUSE}", stem, run_id, RESUMED_ONCE_CAUSE,
+                        "unlanded_ask_resumed_once", line, summary)
+        return
     attempt = int(sstate.get("attempts") or 0)
     withdrawn = halt_pauses.withdrawn_refire(repo.root, run_id, queued_at)
     if withdrawn:
         if now - queued_at > WITHDRAWN_NOTICE_MAX_AGE_S:
             return
-        line = f"ask {stem} run {run_id}: the engine's queued re-run (attempt {attempt}) ended: {withdrawn}. Instead: resume the run or re-ask."
+        remedy = f"run {rerun} yourself" if rerun else "resume the run or re-ask"
+        line = f"ask {stem} run {run_id}: the engine's queued re-run (attempt {attempt}) ended: {withdrawn}. Instead: {remedy}."
         _enqueue_notice(repo, f"{stem}|{run_id}|{WITHDRAWN_REFIRE_CAUSE}|{attempt}", stem, run_id, WITHDRAWN_REFIRE_CAUSE, "unlanded_ask_refire_withdrawn", line, summary)
         return
     if now - queued_at < SUCCESSOR_DEADLINE_S:
         return
     line = (
         f"ask {stem} run {run_id}: the engine re-runs it (attempt {attempt}, queued {int(now - queued_at)}s ago) and no "
-        f"successor fire id exists. Instead: read the spool entry and the bridge for that sizing to find what stalled it."
+        f"successor fire id exists. Instead: read the spool entry and the bridge for that "
+        f"{'run' if rerun else 'sizing'} to find what stalled it."
     )
     _enqueue_notice(repo, f"{stem}|{run_id}|{SILENT_REFIRE_CAUSE}|{attempt}", stem, run_id, SILENT_REFIRE_CAUSE, "unlanded_ask_silent_refire", line, summary)
 
@@ -1784,6 +1979,163 @@ def _successor_live(repo: _Repo, main: Path, run_id: str, summary: dict, now: fl
         if _live_token(main, rid, other, now, tokens) or run_stage_live(main, rid) or run_owner_holds(main, rid):
             return True
     return False
+
+
+def sizing_overtaken(root: Path, run_id: str) -> Optional[str]:
+    """Another run of `run_id`'s sizing that landed or is live, else None. A run minted to resume `run_id` is not another.
+
+    Reads the scanned run summaries, then the stage record of each run of that sizing; spawns nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
+
+    main = main_worktree_root(Path(root))
+    known = _repos.get(str(main))
+    runs = dict(known.runs if known is not None else _read_json(main / STATE_DIR / _RUNS_FILE).get("runs") or {})
+    try:
+        sizing = (runs.get(run_id) or {}).get("sz") or _norm((halted_run._read(record_dir(main, run_id)) or {}).get("sizing_rel") or "")
+    except ValueError:
+        return None
+    if not sizing:
+        return None
+    name = Path(sizing).name
+    for rid, other in runs.items():
+        if rid == run_id or not other.get("sz") or Path(other["sz"]).name != name:
+            continue
+        if (_read_json(record_dir(main, rid) / "run.json")).get("resumed_from") == run_id:
+            continue
+        stage = (read_run_stage(main, rid) or {}).get("stage") or other.get("st")
+        if stage in _LANDED_STAGES or other.get("hs") == "landed":
+            return rid
+        if _ended_kind(other) is not None and (run_stage_live(main, rid) or run_owner_holds(main, rid)):
+            from coordinator_core.ask_spool.drain import own_unstarted_restart
+
+            if not own_unstarted_restart(main, rid, (run_id,)):
+                return rid
+    return None
+
+
+def _backlog_rows(repo: _Repo, main: Path, newest: dict) -> list:
+    """The halted runs of this box that stopped between `LISTED_SINCE` and the switch-on and still have work to do."""
+    rows = []
+    for run_id in newest.values():
+        summary = repo.runs[run_id]
+        if (
+            _ended_kind(summary) != "halted" or repo.settled.get(run_id) or not _own_halt(summary)
+            or float(summary.get("hat") or 0.0) < auto_resume_gate.LISTED_SINCE
+        ):
+            continue
+        stopped = auto_resume_gate.stopped_at(main, run_id)
+        if stopped is None or stopped < auto_resume_gate.LISTED_SINCE or not auto_resume_gate.too_old(main, run_id):
+            continue
+        sizing = summary.get("sz")
+        info = _sizing_info(main, sizing) if sizing else None
+        if (
+            info is None or info["status"] in _STOP_SIZINGS or not _ran_here(main, run_id) or _fresh_stop(main, run_id, summary)
+            or sizing_overtaken(main, run_id) or _refire_refused_as_landed(main, run_id)
+        ):
+            continue
+        rows.append({"run": run_id, "plan": info.get("plan") or "none", "stopped": stopped, "sizing": info["rel"],
+                     "owner": _submitter(repo, run_id)})
+    return sorted(rows, key=lambda row: -row["stopped"])
+
+
+def _unstarted_rows(repo: _Repo, main: Path, newest: dict) -> list:
+    """The runs made in this box between `LISTED_SINCE` and the switch-on that nobody started and only their age bars."""
+    from coordinator_core.ask_spool import drain, notice
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    rows = []
+    now = time.time()
+    tokens: list = []
+
+    def held() -> list:
+        if not tokens:
+            tokens.append(run_token.held_records(main))
+        return tokens[0]
+
+    for run_id in newest.values():
+        summary = repo.runs[run_id]
+        if summary.get("st") != "minted" or summary.get("hm") or repo.settled.get(run_id):
+            continue
+        made = auto_resume_gate.stopped_at(main, run_id)
+        if made is None or made < auto_resume_gate.LISTED_SINCE:
+            continue
+        info = _sizing_info(main, summary["sz"]) if summary.get("sz") else None
+        if (
+            info is None or info["status"] in _STOP_SIZINGS or not _ran_here(main, run_id) or _fresh_stop(main, run_id, summary)
+            or sizing_overtaken(main, run_id)
+            or not drain._never_launched_candidate(main, run_id, read_run_stage(main, run_id) or {})
+        ):
+            continue
+        why = drain.why_not_started(main, run_id, now, held)
+        # trap: engines before 4.12.4 made a resume, took their own mint for the end of its reason and turned its start down untold.
+        void = str(why).endswith(notice.RECOVERY_WITNESS_VOID) and auto_resume_gate.too_old(main, run_id)
+        if why != auto_resume_gate.OLD_CAUSE and not void:
+            continue
+        rows.append({"run": run_id, "plan": info.get("plan") or "none", "stopped": made, "sizing": info["rel"],
+                     "owner": _submitter(repo, run_id), "kind": "made",
+                     "note": " | the engine made it to resume a halted run and, by a fault of its own, did not start it" if void else ""})
+    return sorted(rows, key=lambda row: -row["stopped"])
+
+
+def _backlog_text(main: Path, rows: list) -> str:
+    made = rows[0].get("kind") == "made"
+    lines = [
+        f"{len(rows)} runs in {main} were made before this box began to start runs by itself, and nobody started them; the "
+        "engine starts none of them. Runs made from now on are started. Start: only what is still needed, with the call in its line."
+        if made else
+        f"{len(rows)} halted runs in {main} stopped before this box began to resume runs by itself; the engine starts none of "
+        "them. Runs that halt from now on resume by themselves. Resume: only what is still needed, with the call in its line."
+    ]
+    for row in rows:
+        when = datetime.fromtimestamp(row["stopped"], timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+        call = json.dumps({"sizing": row["sizing"]}, separators=(",", ":"))
+        lines.append(f"- {row['run']} | plan {row['plan']} | {row.get('kind', 'stopped')} {when} | coordinator-invoke engine_ask.submit '{call}'{row.get('note', '')}")
+    return "\n".join(lines)
+
+
+def _tell_backlog(repo: _Repo, main: Path, newest: dict, now: float, name: str = _BACKLOG_FILE) -> None:
+    """Send the runs from before the switch-on once: one list to each owner session that is live, and one per repo to the
+    Group EM for the owners that are gone. The list is fixed on disk before the first send; an undelivered part is tried
+    again after `REMIND_EVERY_S`."""
+    from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
+
+    path = repo.dir / name
+    if (str(main), name) in _backlog_done or not auto_resume_gate.list_due(now):
+        return
+    held = _read_json(path)
+    if not isinstance(held.get("rows"), list):
+        held = {"rows": (_backlog_rows if name == _BACKLOG_FILE else _unstarted_rows)(repo, main, newest), "sent": {}, "tried": 0.0}
+    elif now - float(held.get("tried") or 0.0) < REMIND_EVERY_S and held.get("open"):
+        return
+    sent = held["sent"]
+    gone = []
+    open_parts = 0
+    by_owner: dict = {}
+    for row in held["rows"]:
+        by_owner.setdefault(row.get("owner") or "", []).append(row)
+    held.update(tried=now, open=True)
+    atomic_write_bytes(path, json.dumps(held).encode("utf-8"), preserve_mode=False)
+    for owner, rows in by_owner.items():
+        if owner in sent:
+            continue
+        told = _wake(owner, {"line": _backlog_text(main, rows)}) if owner else False
+        if told:
+            sent[owner] = now
+        elif told is None:
+            open_parts += 1
+        else:
+            gone.extend(rows)
+    if gone:
+        if send_live_gem(main, _backlog_text(main, sorted(gone, key=lambda row: -row["stopped"]))):
+            sent.update({row.get("owner") or "": now for row in gone})
+        else:
+            open_parts += 1
+    held["open"] = bool(open_parts)
+    atomic_write_bytes(path, json.dumps(held).encode("utf-8"), preserve_mode=False)
+    if not open_parts:
+        _backlog_done.add((str(main), name))
 
 
 def _started_successor(root: Path, run_id: str, summary: dict) -> Optional[str]:
@@ -1821,9 +2173,11 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
 
     due = sorted(
-        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") not in (RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE)),
+        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") not in _TOLD_ONCE),
         key=lambda kv: _last_reminder_check(kv[1]),
     )
+    if due:
+        idle_watch.note_unknown()
     for key, entry in due[:EVAL_BUDGET]:
         run_id = entry["run"]
         summary = repo.runs.get(run_id)
@@ -1881,6 +2235,7 @@ def tick(root: Path, now: Optional[float] = None) -> list:
     try:
         return _tick(Path(root), moment)
     except Exception:  # noqa: BLE001 -- the idle tick must survive a sweep failure; the next tick retries
+        idle_watch.note_unknown()
         return []
 
 
@@ -1902,6 +2257,145 @@ def _tick(root: Path, now: float) -> list:
         _land_verdicts.clear()
 
 
+def _examine_order(key: str, cands: list, now: float) -> tuple:
+    """`(order, walk)`: the oldest-first rotation from the cursor gives the first run; runs that ended recently and are
+    not yet examined follow, newest first; `walk` is the rotation without them.
+
+    invariant: the rotation's first run stays first, so a stream of new halts never stops the rotation. After a tick that
+    had time for that run only, the new ones go first once."""
+    resume = _cursor.pop(key, None)
+    at = next((i for i, c in enumerate(cands) if c[1] == resume), 0)
+    turn = cands[at:] + cands[:at]
+    early = [
+        c for c in reversed(cands)
+        if c is not turn[0] and now - c[0] <= OLD_AFTER_S and _examined.get((key, c[1])) != c[0]
+    ]
+    fresh = {c[1] for c in early}
+    walk = [c for c in turn if c[1] not in fresh]
+    due = key in _early_due
+    _early_due.discard(key)
+    return (early + walk if due else walk[:1] + early + walk[1:]), walk
+
+
+def _research_rerun(
+    repo: _Repo, main: Path, run_id: str, origin: str, summary: dict, halted: str, text: str, now: float, *,
+    old_slot_taken: bool, spooled: set, recovering: set, actions: list,
+) -> bool:
+    """Publish the re-run of a halted research run with no sizing, or tell its owner why not; True when published."""
+    from coordinator_core.ops.dispatch_emit import pending_oracle, stranded_wait
+
+    # Trap: ids of one second end in random hex, so only the receipts order the runs of an origin.
+    # The id test comes first: a repo holds some ten thousand halted runs, and `is_newer` reads the disk.
+    if any(
+        other.get("hm") and rid.startswith(research_resume.RUN_ID_PREFIX)
+        and research_resume.is_newer(main, rid, run_id) and research_resume.origin_of(main, rid) == origin
+        for rid, other in repo.runs.items()
+    ):
+        repo.settled[run_id] = "research-rerun-replaced"
+        repo.touch_state()
+        return False
+    key = _research_key(origin)
+    sstate = repo.sizings.setdefault(key, {})
+    state = _hold_state(main, origin)
+    if state.kind == run_hold.ACTIVE:
+        if _record_held(repo, key, run_id, state.hold, now, via=origin):
+            actions.append({"action": "held", "run_id": run_id, "sizing": None})
+        return False
+    if state.kind == run_hold.UNREADABLE:
+        if _record_hold_unreadable(repo, key, run_id, state.detail, now, via=origin):
+            actions.append({"action": HOLD_UNREADABLE, "run_id": run_id, "sizing": None})
+        return False
+    for stale in ("held", "hold_unreadable"):
+        if sstate.get(stale, {}).get("run") == run_id:
+            del sstate[stale]
+            repo.touch_state()
+
+    call = _rerun_call(run_id)
+    ended = f"ask {origin} run {run_id} ended without landing ({text})"
+
+    def tell(cause: str, line: str) -> None:
+        notice_key = f"{origin}|{run_id}|{cause}"
+        _enqueue_notice(repo, notice_key, origin, run_id, cause, "unlanded_ask_" + cause.replace("-", "_"), line, summary)
+
+    why = research_resume.needs_em(_read_json(record_dir_of(main, run_id) / _HALTED_FILE))
+    if why:
+        tell(RESEARCH_NEEDS_EM_CAUSE, f"{ended}; {why}, so the engine does not re-run it. Instead: decide it, then run {call}.")
+        return False
+    _report_silent_refire(repo, origin, run_id, sstate, summary, now, rerun=call)
+    if key in spooled:
+        return False
+    old = now - _ended_at(summary) > OLD_AFTER_S
+    if (old and old_slot_taken) or now - float(sstate.get("last_refire_at") or 0.0) < stranded_wait.REFIRE_COOLDOWN_S:
+        return False
+    reset_at = _limit_reset_at(main, run_id)
+    if halted == "usage_limit" and reset_at is None:
+        tell(RESEARCH_NO_RESET_CAUSE,
+             f"{ended}; no usage-limit reset time is recorded, so the engine does not re-run it. Instead: run {call}.")
+        return False
+    if reset_at is not None and now < reset_at:
+        return False
+    if _count_same_halt(repo, sstate, run_id, summary, kind_only=True) >= SAME_HALT_REFIRE_CAP:
+        _report_restart_capped(repo, origin, run_id, halted, text, None, sstate, summary, main)
+        actions.append({"action": "restart-capped", "run_id": run_id, "sizing": None})
+        return False
+    if not research_resume.ran_here(main, run_id):
+        return False
+    witness = {"kind": "run_ended", "ref": run_id}
+    bar = auto_resume_gate.barred(main, run_id, witness)
+    if bar:
+        tell(bar, f"{ended}; {auto_resume_gate.OWNER_TEXT[bar]}. Instead: run {call}, or close it.")
+        return False
+    if sstate.get("published") == [run_id, witness] or research_resume.later_rerun(main, origin, run_id):
+        return False
+    # The publisher asks this too; asked here so a held checkout does not recompute the call every tick.
+    if auto_resume_gate.held(main, run_id, origin):
+        return False
+    halted_at = summary.get("hat")
+    refused = sstate.get("rerun_refused") or {}
+    if refused.get("run") == run_id and refused.get("halted_at") == halted_at:
+        return False
+
+    def refuse(reason: str, what: str) -> None:
+        sstate["rerun_refused"] = {"run": run_id, "halted_at": halted_at, "reason": reason[:400]}
+        repo.notified.pop(f"{origin}|{run_id}|{RESEARCH_REFUSED_CAUSE}", None)
+        repo.touch_state()
+        tell(RESEARCH_REFUSED_CAUSE,
+             f"{ended}; {what}: {reason[:_REASON_MAX]}. Instead: fix that, then run {call}.")
+
+    try:
+        research_resume.recompute(main, run_id)
+    except research_resume.RerunRefused as exc:
+        if exc.transient:
+            sstate["last_refire_at"] = now  # retried after the cooldown
+            repo.touch_state()
+        else:
+            refuse(exc.reason, "research.rerun_emit refused its re-run")
+        return False
+    attempt = int(sstate.get("attempts") or 0) + 1
+    event = {"repo": str(main.resolve()), "research_origin": origin, "clearing_witness": witness}
+    reason = f"unlanded-ask: {halted}: {text}"[:400]
+    made = pending_oracle.spool_research_rerun(main, run_id, origin, reason=reason, recovery_event=event)
+    if not made:
+        # Only a `SpoolRefusal` is a decision; a plain False is retried after the cooldown.
+        if isinstance(made, pending_oracle.SpoolRefusal):
+            refuse(made.reason, "the engine did not queue its re-run")
+        else:
+            sstate["last_refire_at"] = now
+            repo.touch_state()
+        return False
+    sstate.update(attempts=attempt, last_refire_at=now, published=[run_id, witness])
+    sstate.pop("rerun_refused", None)
+    repo.touch_state()
+    for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
+        del repo.notified[stale]
+    tell("refired", f"{ended}; the engine re-runs it (attempt {attempt}). A successor fire is pending.")
+    repo.notified.get(f"{origin}|{run_id}|refired", {})["gem"] = -1.0
+    spooled.add(key)
+    recovering.add(run_id)
+    actions.append({"action": "refire", "run_id": run_id, "sizing": None, "attempt": attempt})
+    return True
+
+
 def _tick_body(root: Path, now: float) -> list:
     from coordinator_core.ops.dispatch_emit import pause_resume, pending_oracle, run_token, stage_wait, stranded_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
@@ -1912,6 +2406,7 @@ def _tick_body(root: Path, now: float) -> list:
     key = str(main)
     last = _last_tick.get(key)
     if last is not None and 0 <= now - last < TICK_INTERVAL_S:
+        idle_watch.note_due(last + TICK_INTERVAL_S)
         return []
     _last_tick[key] = now
     repo = _repos.get(key)
@@ -1922,9 +2417,15 @@ def _tick_body(root: Path, now: float) -> list:
     _scan(repo, now)
     if repo.runs:
         pause_resume.stamp_retest_since(main, now)
+    actions.extend(_pick_up_dead_falsifiers(repo, main, now))
     _settle_landed_stems(repo)
     newest, earlier = _group(repo)
 
+    try:
+        for name in (_BACKLOG_FILE, _UNSTARTED_FILE):
+            _tell_backlog(repo, main, newest, now, name)
+    except Exception:  # noqa: BLE001 -- a list that cannot go out never stops the tick
+        logging.getLogger(__name__).warning("auto-resume backlog list failed for %s", main, exc_info=True)
     cands = []
     for gkey, run_id in newest.items():
         summary = repo.runs[run_id]
@@ -1932,15 +2433,13 @@ def _tick_body(root: Path, now: float) -> list:
         if kind is None or repo.settled.get(run_id):
             continue
         if kind == "quiet" and not summary.get("fire") and now - float(summary.get("act") or 0.0) <= _quiet_after():
+            idle_watch.note_due(float(summary.get("act") or 0.0) + _quiet_after())
             continue
         if any(e.get("run") == run_id and e.get("cause") in _NO_REFIRE_CAUSES for e in repo.notified.values()):
             continue
         cands.append((_ended_at(summary), run_id, gkey, kind))
     cands.sort()
-    resume = _cursor.pop(key, None)
-    if resume is not None:
-        at = next((i for i, c in enumerate(cands) if c[1] == resume), 0)
-        cands = cands[at:] + cands[:at]
+    order, walk = _examine_order(key, cands, now)
     spent_from = _cpu_clock()
 
     for cancelled in _cancel_held_refires(repo, main, now):
@@ -1951,26 +2450,39 @@ def _tick_body(root: Path, now: float) -> list:
     _remind(repo, main, now, flags, tokens)
     old_taken = False
     evaluated = 0
-    for ended, run_id, gkey, kind in cands:
+    walked: set = set()
+    for ended, run_id, gkey, kind in order:
         if evaluated >= EVAL_BUDGET or _cpu_clock() - spent_from >= TICK_CPU_BUDGET_S:
-            _cursor[key] = run_id
+            # A run of the walk before one taken early, else the rotation restarts there.
+            waiting = next((c[1] for c in (*walk, *order) if c[1] not in walked), None)
+            if waiting is not None:
+                _cursor[key] = waiting
+            if evaluated == 1 and order[0] is walk[0]:
+                _early_due.add(key)
+            idle_watch.note_unknown()
             break
+        walked.add(run_id)
+        _examined[(key, run_id)] = ended
         summary = repo.runs[run_id]
         sizing = summary.get("sz")
         stem = Path(sizing).stem if sizing else run_id
         sstate = repo.sizings.setdefault(stem, {}) if sizing else {}
         halted, text = _kind_text(summary, kind, now)
         missing_key = next((
-            key for key in (f"{stem}|{run_id}|no-sizing", f"{run_id}|{run_id}|no-sizing") if key in repo.notified
+            k for k in (f"{stem}|{run_id}|no-sizing", f"{run_id}|{run_id}|no-sizing") if k in repo.notified
         ), None)
+        origin = research_resume.candidate(main, run_id) if not sizing and kind == "halted" else None
         if missing_key is not None:
-            if not sizing or _sizing_info(main, sizing) is None:
+            idle_watch.note_unknown()
+            if not origin and (not sizing or _sizing_info(main, sizing) is None):
                 continue
             del repo.notified[missing_key]
             repo.touch_state()
         gate_wait = sstate.get("gate")
         if sizing and gate_wait and gate_wait.get("run") == run_id:
             plan = gate_wait.get("plan")
+            if plan:
+                idle_watch.note_path(main / plan)
             sig = _plan_sig(main, plan)
             if sig and sig == gate_wait.get("sig"):
                 if "gates" not in gate_wait:
@@ -1980,6 +2492,7 @@ def _tick_body(root: Path, now: float) -> list:
                         repo.touch_state()
                 continue
         evaluated += 1
+        idle_watch.note_unknown()
         stop = _fresh_stop(main, run_id, summary)
         if stop == HELD:
             if _record_held(repo, stem, run_id, _run_hold(main, run_id), now):
@@ -2048,7 +2561,7 @@ def _tick_body(root: Path, now: float) -> list:
             line = f"ask {stem} run {run_id} ended without landing ({text}); it is held by an {held[1]}."
             notice_key = f"{stem}|{run_id}|{held[0]}"
             _enqueue_notice(repo, notice_key, stem, run_id, held[0], f"unlanded_ask_{held[0].replace('-', '_')}", line, summary, held[2])
-            repo.notified[notice_key]["send_after"] = held[2] + REMIND_EVERY_S
+            repo.notified.get(notice_key, {})["send_after"] = held[2] + REMIND_EVERY_S
             _record_wait_status(repo, notice_key, halted, sizing, held[1], held[3], held[4])
             continue
         if kind == "halted":
@@ -2057,6 +2570,16 @@ def _tick_body(root: Path, now: float) -> list:
                 continue
             if settled:
                 continue
+        if origin:
+            old = now - ended > OLD_AFTER_S
+            if _research_rerun(
+                repo, main, run_id, origin, summary, halted, text, now,
+                old_slot_taken=old and (old_taken or ours_outstanding), spooled=sizings_spooled,
+                recovering=recovering, actions=actions,
+            ):
+                old_taken = old_taken or old
+                ours_outstanding = ours_outstanding or old
+            continue
         if not sizing or _sizing_info(main, sizing) is None:
             line = (
                 f"ask {stem} run {run_id} ended without landing ({text}) and names no readable sizing. "
@@ -2161,7 +2684,7 @@ def _tick_body(root: Path, now: float) -> list:
             else:
                 owner = "dispatch"
                 if pause_cause == "human-answer-recorded":
-                    owner = repo.notified[notice_key].get("own") or summary.get("ses") or "EM"
+                    owner = repo.notified.get(notice_key, {}).get("own") or summary.get("ses") or "EM"
                 evidence = (record_dir(main, run_id) / _HALTED_FILE).as_posix()
                 _record_wait_status(repo, notice_key, pause_kind, sizing, pause_cause, owner, evidence)
             continue
@@ -2183,7 +2706,7 @@ def _tick_body(root: Path, now: float) -> list:
                 "no successor fire started."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refused", stem, run_id, "refused", "unlanded_ask_refused", line, summary)
-            repo.notified[f"{stem}|{run_id}|refused"]["call"] = _resume_call(None, run_id)
+            repo.notified.get(f"{stem}|{run_id}|refused", {})["call"] = _resume_call(None, run_id)
             continue
         reset_at = _limit_reset_at(main, run_id)
         if reset_at is not None and now < reset_at:
@@ -2193,6 +2716,19 @@ def _tick_body(root: Path, now: float) -> list:
             actions.append({"action": "restart-capped", "run_id": run_id, "sizing": sizing})
             continue
         if not _ran_here(main, run_id):
+            continue
+        bar = auto_resume_gate.barred(main, run_id, witness)
+        if bar in (auto_resume_gate.OLD_CAUSE, auto_resume_gate.LOGIN_CAUSE):
+            continue
+        if bar:
+            if bar == auto_resume_gate.LANDED_CAUSE:
+                line = f"Run {run_id} landed before the failure was recorded. Check the remaining rows and close the run."
+            else:
+                line = (
+                    f"ask {stem} run {run_id} ended without landing ({text}); {auto_resume_gate.OWNER_TEXT[bar]}. "
+                    "Instead: resume it yourself, or close it."
+                )
+            _enqueue_notice(repo, f"{stem}|{run_id}|{bar}", stem, run_id, bar, "unlanded_ask_" + bar.replace("-", "_"), line, summary)
             continue
         attempt = int(sstate.get("attempts") or 0) + 1
         witness = witness or ({"kind": "external_gate_cleared", "ref": info["plan"], "run_id": run_id,
@@ -2219,7 +2755,7 @@ def _tick_body(root: Path, now: float) -> list:
                 "A successor fire is pending."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
-            repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
+            repo.notified.get(f"{stem}|{run_id}|refired", {})["gem"] = -1.0
             sizings_spooled.add(sizing)
             recovering.add(run_id)
             old_taken = old_taken or old
@@ -2230,7 +2766,7 @@ def _tick_body(root: Path, now: float) -> list:
             line = (
                 f"ask {stem} run {run_id} ended without landing ({text}); its work is landed at HEAD, but its plan is not "
                 "shown complete, so the engine neither closes nor refires it. "
-                "Instead: close the run, or re-ask for the open rows."
+                "Check the open rows before you close the run."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|{LANDED_ROWS_UNCLEAR_CAUSE}", stem, run_id, LANDED_ROWS_UNCLEAR_CAUSE,
                             "unlanded_ask_landed_rows_unclear", line, summary)
@@ -2243,12 +2779,67 @@ def _tick_body(root: Path, now: float) -> list:
             entry["rem"] = 1
         obsolete_refire = cause == "refired" and (entry.get("rem") or run_id not in recovering)
         stopped = repo.settled.get(run_id) or (summary is not None and _ended_kind(summary) is None)
-        if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent", "landed", "shipped")):
+        if obsolete_refire or (stopped and cause != "budget-spent" and cause not in _NO_RESUME):
             del repo.notified[notice_key]
             repo.touch_state()
     _reconcile_unlinked_notices(repo, now, flags, tokens, sizings_spooled)
     actions += _notify(repo, now) if repo.notified else []
+    _note_settled(repo, now, actions)
     repo.save()
+    return actions
+
+
+def _note_settled(repo: _Repo, now: float, actions: list) -> None:
+    """Record what the next pass depends on once this one only read: a pass that acted or changed state, or holds a
+    notice with unsent legs, a due reminder or an unrecovered sizing, runs again; otherwise only time can change it."""
+    if actions or repo._dirty_state or repo._dirty_runs:
+        idle_watch.note_unknown()
+        return
+    for entry in repo.notified.values():
+        if not isinstance(entry, dict):
+            idle_watch.note_unknown()
+            return
+        cause = entry.get("cause")
+        if cause == "budget-spent":
+            continue
+        if cause == "no-sizing":
+            idle_watch.note_unknown()
+            return
+        send_after = float(entry.get("send_after") or 0.0)
+        if now <= send_after:
+            idle_watch.note_due(send_after + 1.0)
+            continue
+        unsent = (
+            entry.get("sub") is None or entry.get("wake") is None or entry.get("gem") is None
+            or (entry.get("own") and entry.get("own_at") is None)
+        )
+        if unsent:
+            idle_watch.note_unknown()
+            return
+        if cause == "refired" or cause in _TOLD_ONCE:
+            continue
+        if _due(entry, now):
+            idle_watch.note_unknown()
+            return
+        last = _last_reminder_check(entry)
+        if last > 0.0:
+            idle_watch.note_due(last + REMIND_EVERY_S)
+
+
+def _pick_up_dead_falsifiers(repo: _Repo, main: Path, now: float) -> list:
+    """`falsifier_job.restart_dead` for each run of this box whose job file says running and whom nobody holds."""
+    actions: list = []
+    for run_id in [r for r, summary in repo.runs.items() if summary.get("fj")]:
+        # A process that ends changes no file: look again next tick.
+        idle_watch.note_due(now + TICK_INTERVAL_S)
+        if not _ran_here(main, run_id) or _hold_state(main, run_id).kind != run_hold.ABSENT:
+            continue
+        try:
+            job = falsifier_job.restart_dead(main, record_dir_of(main, run_id))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if job is not None:
+            actions.append({"action": "falsifier-gave-up" if job.get("died_twice") else "falsifier-restarted", "run_id": run_id})
     return actions
 
 
@@ -2315,10 +2906,13 @@ def _reconcile_refused_refires(repo: _Repo, root: Path, active: set) -> dict:
     for name, entry in _own_refire_entries(str(spool.spool_dir(str(root))), spool.WITHDRAWN_SUFFIX):
         run_id, sizing = entry["run_id"], entry["sizing"]
         reason = str(entry["withdraw_reason"] or "").strip()
-        if not isinstance(run_id, str) or not isinstance(sizing, str) or not reason:
+        if isinstance(sizing, str):
+            queued, stem = _norm(sizing), Path(_norm(sizing)).stem
+        else:
+            queued = stem = _research_key(entry["origin"])
+        if not isinstance(run_id, str) or not stem or not reason:
             continue
-        stem = Path(_norm(sizing)).stem
-        if _norm(sizing) in active:
+        if queued in active:
             if repo.sizings.get(stem, {}).pop("refire_refused", None) is not None:
                 repo.touch_state()
             continue

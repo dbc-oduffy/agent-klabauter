@@ -16,6 +16,7 @@ import yaml
 
 from coordinator_core.frontmatter.schema_validate import parse_frontmatter
 from coordinator_core.ops import coordinator_complete_entry as m
+from coordinator_core.ops.ceremony.wsc_disposition import SINGLE_SESSION
 
 _RUN = "ask-20261118T114303-f7e559"
 
@@ -44,7 +45,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _write_entry(*extra: str) -> dict:
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
-        rc = m.main(["--sid", "session-abcdef", "--disposition", "single-session", *extra])
+        rc = m.main(["--sid", "session-abcdef", "--disposition", SINGLE_SESSION, *extra])
     assert rc == 0, err.getvalue()
     text = Path(out.getvalue().strip().splitlines()[-1]).read_text(encoding="utf-8")
     return parse_frontmatter(text)["frontmatter"]["loe"]

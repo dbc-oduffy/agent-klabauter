@@ -14,6 +14,10 @@ no ceiling — engine runs are never capped by default — and rows past a named
 denies. `targets` names no suite tier and carries no Tier-U decision: verification runs through the
 targeted test runner, so no grant record is ever written here.
 
+A submission whose every named target is declined is denied, listing each declined row and its reason; no
+run token is minted. Like every deny here, the op resolves it at the guard-level point, so at `log` level the
+caller gets a clipped one-line advisory and the call runs unrewritten.
+
 Negative spec: never launches a process — the harness runs the rewritten call. Never writes a Tier-U grant.
 Never denies a Workflow call that does not name the stub. Never runs on main, the default branch or a
 detached HEAD.
@@ -22,9 +26,10 @@ detached HEAD.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.bug_blitz.contract import (
     SCRATCH_ROOT,
@@ -71,7 +76,7 @@ def is_submission(payload: Mapping[str, Any]) -> bool:
 
 
 def _refuse(text: str) -> dict:
-    return deny("PreToolUse", f"{text}\nInstead: Submit shape: Workflow({{name: \"{SUBMIT_NAME}\", {_ARGS_SHAPE}}}).")
+    return deny("PreToolUse", f"{text}\nInstead: Submit shape: `Workflow({{name: \"{SUBMIT_NAME}\", {_ARGS_SHAPE}}})`.")
 
 
 def _check_args(args: Any) -> tuple[Optional[dict], Optional[str]]:
@@ -165,6 +170,33 @@ def _default_parse(spec: TargetSpec) -> ParseResult:
     return parse_targets(spec)
 
 
+def _open_surfaces(root: Path) -> Iterator[str]:
+    """The surface file of each open backlog row, read one row at a time; "" for a row whose surface cannot be read."""
+    for path in sorted((root / QUEUE_DIR).glob("*.yaml")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            yield ""
+            continue
+        if re.search(r"^status:[ \t]*['\"]?open\b", text, re.MULTILINE):
+            surface = re.search(r"^surface:[ \t]*['\"]?([^\s:'\"]+)", text, re.MULTILINE)
+            yield surface.group(1) if surface else ""
+
+
+def _runner_refusal(root: Path, files: Iterable[str]) -> Optional[str]:
+    """Why every row of this submission would end `no-runner`, else None."""
+    from coordinator_core.bug_blitz.targeted_run import runnerless
+
+    without = runnerless(root, files)
+    if not without:
+        return None
+    more = f" and {len(without) - 1} more" if len(without) > 1 else ""
+    return (
+        f"No test runner in {root.as_posix()} for {without[0]}{more}: every row would fail its verify step. "
+        "Python needs an interpreter with pytest; JS/TS needs vitest under pnpm, npm or yarn, or jest under pnpm."
+    )
+
+
 def _default_mint(root: Path, run_id: str, tests: tuple, *, target_ref: str) -> list[str]:
     from coordinator_core.bug_blitz.mint import mint_tf_rows
 
@@ -205,7 +237,7 @@ def _default_emit(params: dict, repo_root: Path, *, tagged_row_ids: frozenset[st
     from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 
     with isolation_triage_skipped():
-        return _dispatch_emit(params, repo_root, _tagged_row_ids=tagged_row_ids)
+        return _dispatch_emit(params, repo_root, _tagged_row_ids=tagged_row_ids, _targeted_runner=True)
 
 
 def _profile_dir() -> str:
@@ -343,6 +375,20 @@ def _not_run_line(accounts: list) -> str:
     return f"{len(rest)} of {len(accounts)} targets not run: {named}."
 
 
+def _all_declined_text(accounts: list, decisions_rel: str) -> str:
+    """The refusal for a submission whose every named target was declined, else "" (no accounts, or any
+    target admitted, carried or dropped)."""
+    if not accounts or any(a.disposition != "declined" for a in accounts):
+        return ""
+    listed = "\n".join(dict.fromkeys(f"- {a.row_id} ({a.reason})" for a in accounts))
+    # Trap: the guard-level advisory clips this text, so the full list's path goes in the first line.
+    return (
+        f"No target was run: every named target ({len(accounts)}) was declined (all of them: {decisions_rel}).\n"
+        f"{listed}\n"
+        "Instead: fix what each reason names, then submit again. The rows stay in the backlog."
+    )
+
+
 def _write_decisions(
     run_dir: Path,
     parsed: Optional[ParseResult],
@@ -463,19 +509,21 @@ def _find_unfired_mint(root: Path, session_id: str, key: str) -> Optional[tuple[
 
 def _reuse_envelope(root: Path, stamp: str, script: Path, session_id: str) -> dict:
     """The fire rewrite for an existing unfired run: its script, a fresh token that keeps the run's earlier
-    ones admitted, and nothing minted."""
+    ones admitted, and nothing minted. A deny when that run's token record could not be read: its runner may be alive."""
     fire_args = {
         "run_stamp": stamp,
         "script_path": str(script),
         "profile_dir": _profile_dir(),
         "repo_root": root.as_posix(),
     }
-    try:
-        from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit import run_token
 
+    try:
         fire_args["run_token"] = run_token.mint(
             root, stamp, str(script), session_id=session_id or None, kind="grind", carry_prior=True
         )
+    except run_token.TokenUnreadable as exc:
+        return deny("PreToolUse", f"run-token-unreadable: {exc}")
     except (OSError, ValueError):
         pass
     envelope = rewrite_input(
@@ -733,6 +781,9 @@ def _evaluate_body(
             parsed = (parse or _default_parse)(spec)
             if not parsed.tests:
                 raise ValueError("no failing test parsed")
+            no_runner = _runner_refusal(root, [t.file for t in parsed.tests])
+            if no_runner:
+                return _refuse(no_runner)
             minted = (mint or _default_mint)(root, stamp, parsed.tests, target_ref=target_raw)
             if rulings:
                 applied, unmatched = _apply_rulings(root, stamp, [f"{QUEUE_DIR}/{m}.yaml" for m in minted], rulings)
@@ -748,6 +799,10 @@ def _evaluate_body(
                 "A bare-string ruling names no row on a backlog target and was applied to none; "
                 "give rulings as a list of {match, ruling}."
             )
+    if spec.kind == "backlog":
+        no_runner = _runner_refusal(root, _open_surfaces(root))
+        if no_runner:
+            return _refuse(no_runner)
     if rulings and spec.kind == "backlog":
         try:
             from coordinator_core.bug_blitz.rulings import open_row_paths
@@ -793,12 +848,6 @@ def _evaluate_body(
         detail = result.get("findings") if isinstance(result, dict) else result
         return _refuse(f"The engine emitted no run: {detail}")
 
-    try:
-        from coordinator_core.ops.dispatch_emit.ask_fanout_contract import mint_run_parent
-
-        mint_run_parent(root, stamp, label="bug-blitz")
-    except (OSError, ValueError):
-        pass  # best-effort: a missing parent record only leaves workflow.revise refusing this run id
     selection = _read_selection(Path(script))
     depth = int(continuation.get("depth") or 0) + 1 if continuation is not None else 0
     record = _carry_record(
@@ -819,7 +868,18 @@ def _evaluate_body(
         )
     except OSError as exc:
         return _refuse(f"decisions.json not written: {exc}")
+    decisions_rel = (Path(blitz_script_rel(stamp)).parent / DECISIONS_FILE).as_posix()
+    nothing_to_run = _all_declined_text(accounts, decisions_rel)
+    if nothing_to_run:
+        rulings_line = _rulings_line(applied, unmatched, bool(rulings))
+        return deny("PreToolUse", "\n".join(part for part in (nothing_to_run, rulings_line) if part))
 
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_fanout_contract import mint_run_parent
+
+        mint_run_parent(root, stamp, label="bug-blitz")
+    except (OSError, ValueError):
+        pass  # best-effort: a missing parent record only leaves workflow.revise refusing this run id
     fire_args = {
         "run_stamp": stamp,
         "script_path": str(script),

@@ -277,7 +277,7 @@ def test_every_live_session_on_four_boxes_is_addressed_or_excluded_with_a_reason
     ])
     _snapshot(tmp_path, "gipsy", [
         _sess("gip-grok-1", "grok-example-stats-repo-gipsy"),
-        _sess("gip-grok-2", "grok-example-retrieval-repo-gipsy"),
+        _sess("gip-grok-2", "grok-project-rag-gipsy"),
         _sess("peer-grok-77", "grok-face"),
         {**_sess("gip-leg", "leg"), "role": "worker_leg"},
         {**_sess("gip-anon", None)},

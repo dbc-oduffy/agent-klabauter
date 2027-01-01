@@ -2,16 +2,19 @@
 
 This is not an apply_patch implementation. Only unique exact hunks are
 reconstructed; native fuzzy matching remains the native tool's responsibility.
-Unknown bodies still receive path guards and a truthful coverage advisory.
+Unknown bodies still receive path guards.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 MAX_PREIMAGE = 256 * 1024
 MAX_PATCH = 1024 * 1024
 MAX_TARGETS = 32
+
+_log = logging.getLogger(__name__)
 
 
 def _target(path: str, cwd: str) -> str:
@@ -21,6 +24,19 @@ def _target(path: str, cwd: str) -> str:
     if not target.is_absolute() and cwd:
         target = Path(cwd) / target
     return str(target)
+
+
+def patch_targets(payload: dict[str, Any]) -> list[str]:
+    """Absolute path of every file an apply_patch call names, a move's source and destination both, each once.
+
+    Reads header lines only, so no target or size limit applies: a body line always starts with a space, `+`, `-` or `@`."""
+    args, cwd = payload.get("tool_input"), str(payload.get("cwd") or "")
+    patch = args.get("command") if isinstance(args, dict) else None
+    if not isinstance(patch, str):
+        return []
+    heads = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
+    named = (_target(line.split(": ", 1)[1].strip(), cwd) for line in patch.splitlines() if line.startswith(heads))
+    return [path for path in dict.fromkeys(named) if Path(path).is_absolute()]
 
 
 def _preimage(path: str, cwd: str) -> str | None:
@@ -77,26 +93,28 @@ def _updated(before: str | None, lines: list[str]) -> str | None:
 
 
 def patch_events(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Project every native patch target, returning events and coverage warnings."""
+    """Project every native patch target, returning events and notes on what was not checked.
+
+    trap: a model takes a note that does not begin with `Allowed` for a refusal and stops."""
     args = payload.get("tool_input") or {}
     patch = args.get("command") if isinstance(args, dict) else None
     if not isinstance(patch, str) or len(patch) > MAX_PATCH:
-        return [], ["Patch guard could not inspect absent/oversize native patch (1 MiB limit)."]
+        return [], ["Allowed. The patch is empty or over 1 MiB, so the write guards did not read it; send smaller patches."]
     lines = patch.splitlines()
     if not lines or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
-        return [], ["Patch guard could not project native patch framing."]
+        return [], ["Allowed. The write guards could not read this patch, so its files were not checked."]
     events: list[dict[str, Any]] = []
     warnings: list[str] = []
     index = 1
     while index < len(lines) - 1:
         if len(events) >= MAX_TARGETS:
-            warnings.append("Patch guard target limit (32) reached; remaining targets were not inspected.")
+            warnings.append("Allowed. The write guards checked the first 32 files only; send at most 32 files in one patch.")
             break
         header = lines[index]
         kind = next((kind for kind in ("Add", "Update", "Delete")
                      if header.startswith(f"*** {kind} File: ")), None)
         if kind is None:
-            warnings.append("Patch guard encountered an unrecognized file header.")
+            warnings.append("Allowed. The write guards do not know one file header; that file and those after it were not checked.")
             break
         path = header.split(": ", 1)[1]
         path = _target(path, str(payload.get("cwd") or ""))
@@ -111,7 +129,7 @@ def patch_events(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[st
             body.append(lines[index])
             index += 1
         if not payload.get("cwd") and any(not Path(p).is_absolute() for p in (path, destination) if p):
-            warnings.append("Patch guard requires caller cwd for relative targets; daemon cwd was not used.")
+            warnings.append("Allowed. A relative path came without a working directory, so it was not checked; use absolute paths.")
             continue
         base = {k: v for k, v in payload.items() if k != "tool_input"}
         base["origin_tool_name"] = "apply_patch"
@@ -132,7 +150,8 @@ def patch_events(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[st
                 target["content"] = after
             events.append(dict(base, tool_name="Write", tool_input=target))
         if after is None:
-            warnings.append(f"Patch guard checked target path {path!r}; prospective body is unavailable ({kind.lower()} or ambiguous hunks).")
+            # Every append and every delete lands here, and there is nothing the model could do about it.
+            _log.info("apply_patch: path %r checked, its new text could not be worked out (%s)", path, kind.lower())
     _share_projections(events)
     return events, warnings
 

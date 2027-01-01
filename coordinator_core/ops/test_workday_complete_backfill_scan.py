@@ -36,6 +36,7 @@ from coordinator_core.ops.workday_complete_backfill_scan import (
     main,
     scan,
 )
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 # Declared, not excused: this file's `main()` calls genuinely shell out to
@@ -63,7 +64,7 @@ if hasattr(time, "tzset"):
 
 
 def _git(repo: Path, *args: str, env: Optional[dict] = None) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -93,7 +94,7 @@ def _commit_on(repo: Path, day: str, msg: str, fname: Optional[str] = None, time
     env = dict(os.environ)
     env["GIT_AUTHOR_DATE"] = f"{day}T{time_}"
     env["GIT_COMMITTER_DATE"] = f"{day}T{time_}"
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), "commit", "-q", "-m", msg],
         capture_output=True,
         text=True,
@@ -106,7 +107,7 @@ def _commit_on(repo: Path, day: str, msg: str, fname: Optional[str] = None, time
 
 
 def _branch_commit_from(repo: Path, branch: str, start_sha: str, day: str, time_: str, msg: str, fname: str) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), "checkout", "-b", branch, start_sha, "-q"],
         capture_output=True,
         text=True,
@@ -120,7 +121,7 @@ def _branch_commit_from(repo: Path, branch: str, start_sha: str, day: str, time_
     env = dict(os.environ)
     env["GIT_AUTHOR_DATE"] = f"{day}T{time_}"
     env["GIT_COMMITTER_DATE"] = f"{day}T{time_}"
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", "-C", str(repo), "commit", "-q", "-m", msg],
         capture_output=True,
         text=True,

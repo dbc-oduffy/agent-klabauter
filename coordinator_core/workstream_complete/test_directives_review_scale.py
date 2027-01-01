@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import coordinator_core.workstream_complete as wsc
+from coordinator_core.testing import git_setup
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.ceremony.wsc_disposition import (
     LEGACY_PREDECESSOR_CONSUMED,
@@ -288,7 +289,7 @@ def test_unresolved_reason_names_the_unresolved_inputs():
 # ---------------------------------------------------------------------------
 # `baton_count` — 2026-08-04 sizing (`state/sizings/2026-08-04-mise-run-
 # record-should-carry-baton-count.yaml`), source memo
-# `cross-repo/inbox/2026-08-04-example-retrieval-repo-em-brightline-partition-
+# `cross-repo/inbox/2026-08-04-project-rag-em-brightline-partition-
 # mandatory-does-not-halt.md`. `None` (every existing caller's implicit
 # default) must leave every row selection above byte-identical; a resolved
 # `>= 2` is a MULTIPLIER on the row-4 brightline, never a forced partition,
@@ -405,7 +406,7 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _run_git(args: list[str], cwd: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, **_NO_CONSOLE)
+    git_setup.run(["git", *args], cwd=cwd, check=True, capture_output=True, **_NO_CONSOLE)
 
 
 #: The repo's own `init` commit is backdated to a fixed point well in the
@@ -431,10 +432,11 @@ def _init_git_repo(root: Path) -> None:
     _run_git(["init", "-q"], str(root))
     _run_git(["config", "user.email", "t@example.com"], str(root))
     _run_git(["config", "user.name", "t"], str(root))
-    (root / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
+    # `root` may be a managed_temp_dir, whose `.owner.json` stamp is not session work.
+    (root / ".git" / "info" / "exclude").write_text(".coordinator-local/\n.owner.json\n", encoding="utf-8")
     (root / "a.py").write_text("x = 1\n", encoding="utf-8")
     _run_git(["add", "a.py"], str(root))
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"],
         cwd=str(root),
         check=True,
@@ -1006,7 +1008,7 @@ pytestmark = [
 def _commit(root: Path, filename: str, content: str, message: str) -> str:
     (root / filename).write_text(content, encoding="utf-8")
     _run_git(["add", filename], str(root))
-    subprocess.run(
+    git_setup.run(
         ["git", "commit", "-q", "-m", message],
         cwd=str(root),
         check=True,
@@ -1386,8 +1388,8 @@ def test_measure_session_review_scale_inputs_still_misattributes_untouch_claimed
 
 # ---------------------------------------------------------------------------
 # 2026-08-20 — the doc-only close stops routing through a PM waiver.
-# Source: cross-repo/inbox/2026-08-20-example-retrieval-repo-em-review-gate-doc-only-em-
-# discretion.md (example-retrieval-repo-em, PM-endorsed). The reported defect: one
+# Source: cross-repo/inbox/2026-08-20-project-rag-em-review-gate-doc-only-em-
+# discretion.md (project-rag-em, PM-endorsed). The reported defect: one
 # `workstream-complete-assemble` invocation produced two contradictory
 # verdicts over the same 16 commits — `review-brightline-gate` printed
 # `loc=0 VERDICT=single-reviewer-ok` (prose filtered out) while

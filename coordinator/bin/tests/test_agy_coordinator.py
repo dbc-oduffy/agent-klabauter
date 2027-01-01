@@ -19,6 +19,12 @@ ac = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ac)
 
 
+@pytest.fixture(autouse=True)
+def _handbrake(monkeypatch):
+    """The cases here fix the handbrake answer; `test_launch_defaults.py` covers both answers."""
+    monkeypatch.setattr(ac, "_handbrake_off", lambda: True)
+
+
 def test_interactive_argv_skips_permissions_and_sets_em_defaults():
     from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, resolve
 
@@ -165,7 +171,7 @@ def test_exec_agy_windows_names_stdio(monkeypatch):
     assert ac.exec_agy(["agy", "x"]) == 7
     argv, kw = calls[0]
     assert argv == ["agy", "x"]
-    assert kw == {"stdin": ac.sys.stdin, "stdout": ac.sys.stdout, "stderr": ac.sys.stderr}
+    assert kw == {"stdin": ac.sys.stdin, "stdout": ac.sys.stdout, "stderr": ac.sys.stderr, "creationflags": 0}
 
 
 def test_coordinator_agy_alias_delegates():

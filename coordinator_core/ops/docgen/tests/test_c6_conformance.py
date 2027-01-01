@@ -402,8 +402,8 @@ def _build_specs() -> dict[str, dict]:
     }
 
     specs["research-synthesis"] = {
-        "cli": ["--type", "research-synthesis", "--title", TITLE],
-        "values": {"title": TITLE, "created": REDACT_INPUT},
+        "cli": ["--type", "research-synthesis", "--title", TITLE, "--question", "Does it conform?"],
+        "values": {"title": TITLE, "created": REDACT_INPUT, "question": "Does it conform?"},
     }
 
     specs["run-report"] = {
@@ -458,7 +458,7 @@ def _build_specs() -> dict[str, dict]:
     }
 
     _plan_stem = "2026-07-21-conformance"
-    _plan_path = f"docs/plans/{_plan_stem}.md"
+    _plan_path = f"docs/plans/2026-07/{_plan_stem}.md"  # the oracle names the month folder
     for sidecar_type in ("review", "prior-art-check", "plan-coverage-check", "docs-check"):
         specs[sidecar_type] = {
             "cli": ["--type", sidecar_type, "--plan", _plan_stem],

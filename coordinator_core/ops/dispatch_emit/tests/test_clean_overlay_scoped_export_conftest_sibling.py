@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -34,7 +35,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -77,7 +78,7 @@ def test_a_scoped_mirror_holds_the_root_file_a_conftest_loads_by_path_and_pytest
 
     with cov.clean_export(root, "run1", [], argv=[TEST]) as dest:
         assert (dest / "drive_root_write_guard.py").is_file()
-        assert not (dest / "unrelated_root.py").exists()
+        assert dest == root
         ran = _pytest_in(dest)
 
     assert ran.returncode == 0, ran.stdout + ran.stderr

@@ -142,7 +142,7 @@ CORRECTED 2026-08-29 -- THE POST-COMMIT GIT HOOK IS NOT A PUBLISHER ON THIS
 PATH, and this docstring claimed it was. `commit_paths` is zero-spawn by
 construction: it writes the objects and moves the ref in-process and never
 invokes the `git` binary, so git never runs `.git/hooks/post-commit` and
-`coordinator_core.hooks.auto_push` is never reached from here. That was true
+no hook push is reached from here. That was true
 the moment C4 repointed this module off `run_commit_pipeline` (which DID spawn
 git, and therefore did fire the hook); the sentence naming the hook survived
 the repoint and became false without anything failing. Every commit this module
@@ -312,6 +312,7 @@ from typing import (
 
 from functools import partial
 
+from coordinator_core.git.machine_local_paths import machine_local_paths
 from coordinator_core.git.path_canon import canonical_repo_relative_path_refusal
 from coordinator_core.git.commit import (
     CommitRefused,
@@ -1244,7 +1245,11 @@ def compute_offer(session_id: str, cwd: Optional[str] = None) -> SafeCommitOffer
 
     # A path under `.git/` (a session's own scratch, e.g. review-targets.txt) can land in the
     # touch-list but never in a tree: commit_paths refuses it and a remote's fsck rejects the push.
-    safe_paths = sorted(p for p in safe_paths if canonical_repo_relative_path_refusal(p) is None)
+    # commit_paths refuses a machine-local path the same way.
+    never_tracked = set(machine_local_paths(safe_paths))
+    safe_paths = sorted(
+        p for p in safe_paths if p not in never_tracked and canonical_repo_relative_path_refusal(p) is None
+    )
 
     offer: SafeCommitOffer = {
         "session_id": session_id,

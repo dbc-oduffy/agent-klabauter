@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing import git_setup
+
 _BIN = Path(__file__).resolve().parents[1]
 _NC = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -27,7 +29,7 @@ check = _load("output-tree-layout-check")
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True, creationflags=_NC)
+    git_setup.run(["git", "-C", str(root), *args], capture_output=True, check=True, creationflags=_NC)
 
 
 def _write(root: Path, rel: str, text: str = "x\n") -> None:

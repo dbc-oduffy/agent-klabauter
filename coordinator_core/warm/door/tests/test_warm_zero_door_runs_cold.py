@@ -3,7 +3,7 @@
 Spec: docs/plans/2026-10-23-coordinator-warm-0-exe-forwarder-cold-9f9bff.md § C1.
 
 Drives a locally built `door.exe` installed as `coordinator-invoke.exe` with the
-Example-retrieval-repo-d1 argv shape (`ceremony.commit_v2 --repo R --params-file -`, payload on
+project-rag-d1 argv shape (`ceremony.commit_v2 --repo R --params-file -`, payload on
 stdin, variable set only in the child env). A `ReplyingServer` listens on the pipe the
 door would dial: a request reaching it means the gate failed. The cold child reports the
 execution-route env it inherited, and that value feeds `_timeout_error_envelope`, so the
@@ -129,7 +129,7 @@ def test_warm_zero_runs_a_mutating_op_cold_without_dialling_the_pipe(tmp_path: P
 
 
 @WINDOWS_ONLY
-def test_the_example_retrieval_repo_repro_shape_runs_cold_with_warm_zero(tmp_path: Path) -> None:
+def test_the_project_rag_repro_shape_runs_cold_with_warm_zero(tmp_path: Path) -> None:
     root = make_stub_engine_root(tmp_path)
     door = _install_invoke_door(root)
 

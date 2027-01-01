@@ -31,7 +31,7 @@ class RepoSeries(BaseModel):
             "assume pre-normalization: normalizing to lower(owner)/lower(repo) for "
             "join, dedup, or storage keying is conformant. See DR-022. This "
             "owner-qualified string is the canonical cross-entity join anchor. "
-            "Cockpit strips the owner prefix at render."
+            "The cockpit strips the owner prefix at render."
         ),
     )
     points: list[DailyPoint]

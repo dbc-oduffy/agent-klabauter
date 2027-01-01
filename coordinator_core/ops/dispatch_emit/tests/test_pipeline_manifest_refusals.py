@@ -169,6 +169,16 @@ def test_template_path_escaping_manifest_dir(tmp_path):
     assert any("outside.md" in r and "outside" in r for r in reasons)
 
 
+def test_absolute_scratch_dir_is_admitted_only_under_the_run_root(tmp_path):
+    run_root = tmp_path.as_posix()
+    manifest = load_manifest(_build(tmp_path, [_stage("s")]), "p")
+    validate(manifest, _inputs(scratch_dir=f"{run_root}/scratch/r", run_root=run_root))
+    for scratch in (f"{run_root}/../elsewhere", f"{run_root}-sibling/r", "C:/elsewhere/r"):  # abs-path-ok: foreign-drive refusal fixture
+        with pytest.raises(PipelineEmitRefused) as info:
+            validate(manifest, _inputs(scratch_dir=scratch, run_root=run_root))
+        assert any("scratch_dir" in reason for reason in info.value.reasons), scratch
+
+
 def test_output_outside_scratch_dir(tmp_path):
     reasons = _refusal(tmp_path, [_stage("s", output="elsewhere/out.json")])
     assert any("elsewhere/out.json" in r for r in reasons)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -12,6 +14,7 @@ import pytest
 from coordinator_core import ipc
 from coordinator_core.group_em import box_registry, box_transport
 from coordinator_core.group_em import capacity_admit as ca
+from coordinator_core.group_em import capacity_release
 from coordinator_core.ops import _registry_map
 from coordinator_core.session import core
 
@@ -130,6 +133,64 @@ def test_the_registered_transport_host_name_resolves_to_the_same_box(home: Path)
     by_host = _call({"box_id": "far-lan", "run": "go-none"})
     assert by_id["box_id"] == by_host["box_id"] == "box-far"
     assert by_id["reason"] == by_host["reason"] == "already_absent"
+
+
+def _reaped_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc.wait()
+    return proc.pid
+
+
+def _post_start(home: Path, run: str, sid: str, pids: list, **extra) -> None:
+    path = home / "state" / "group-em" / "box" / "admission.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = {"ts": time.time(), "phase": "START", "session_id": sid, "run": run, "pids": pids, "box_id": "local",
+            **extra}
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def test_the_slot_bound_start_executor_ends_but_may_not_withdraw_through_dispatch(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = box_registry.local_box_id(home)
+    path = _put(home, _row("go-a", local, requester_sid="placer"))
+    _post_start(home, "go-a", "exec", [_reaped_pid()], slot_id="go-a")
+    monkeypatch.setattr(core, "attributable_session_id", lambda cwd=None: "exec")
+    before = path.read_bytes()
+    refused = _call({"box_id": local, "run": "go-a", "event": "withdraw"})
+    assert refused["ok"] is False and refused["reason"] == "not_authorized"
+    assert path.read_bytes() == before
+    out = _call({"box_id": local, "run": "go-a", "event": "end"})
+    assert out["ok"] is True and out["released"] is True and out["reason"] == "ended"
+    assert path.read_text() == ""
+
+
+def test_a_start_without_the_slot_binding_does_not_let_a_stranger_end(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = box_registry.local_box_id(home)
+    path = _put(home, _row("go-a", local, requester_sid="placer"))
+    _post_start(home, "go-a", "exec", [_reaped_pid()])
+    monkeypatch.setattr(core, "attributable_session_id", lambda cwd=None: "exec")
+    before = path.read_bytes()
+    out = _call({"box_id": local, "run": "go-a", "event": "end"})
+    assert out["ok"] is False and out["reason"] == "owner_mismatch"
+    assert path.read_bytes() == before
+
+
+def test_the_transport_host_fqdn_and_the_local_hostname_resolve_through_dispatch(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box_registry.register(FAR_ROOT, {"os": "Linux"}, directory=home / "state" / "group-em", box_id="box-far",
+                          transport={"kind": "ssh", "host": "far.lan.example.net"})
+    assert _call({"box_id": "far.lan.example.net", "run": "go-none"})["box_id"] == "box-far"
+    local = box_registry.local_box_id(home)
+    _put(home, _row("go-a", local, owner_sid="me"))
+    monkeypatch.setattr(capacity_release.socket, "gethostname", lambda: "mybox.lan.example.net")
+    out = _call({"box_id": "mybox.lan.example.net", "run": "go-a"})
+    assert out["released"] is True and out["box_id"] == local
+    assert _call({"box_id": "stranger.example.net", "run": "go-a"})["reason"] == "unknown_box"
 
 
 def test_the_op_is_registered_and_not_remote_safe(home: Path) -> None:

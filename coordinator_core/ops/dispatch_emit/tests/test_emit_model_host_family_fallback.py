@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.ops.dispatch_emit import emit
 from coordinator_core.ops.dispatch_emit.em_family import CLAUDE_EMITTABLE
+from coordinator_core.ops.dispatch_emit.small_ask_lane import bind_s_plan_author_selection
 
 REVIEW_TYPES = (
     "coordinator:code-reviewer",
@@ -67,3 +69,18 @@ def test_real_resolution_path_emits_only_claude_models_for_every_pinned_type(mon
 def test_claude_host_fallback_leaves_a_model_no_family_names_untouched(monkeypatch):
     _env(monkeypatch, {"CLAUDECODE": "1"})
     assert emit.resolve_agent_model("coordinator:workflow-maker", "opus-model") == "opus-model"
+
+
+@pytest.mark.parametrize("family,mid,top", [("agy", "gemini-helium", "gemini-4-carbon"), ("grok", "grok-4.7-build-fast", "grok-4.7")])
+def test_approved_plan_alias_is_scoped_and_still_requires_cheaper_admission(monkeypatch, family, mid, top):
+    _env(monkeypatch, {})
+    monkeypatch.setattr(model_tiers, "agent_tiers", lambda: {"plan-author": 3})
+    monkeypatch.setattr(emit._em_family, "em_family", lambda repo_root: family)
+    role = "coordinator:plan-author"
+    assert emit.resolve_agent_model(role, "sonnet", cheaper_ok=True) == top
+    with bind_s_plan_author_selection(True):
+        assert emit.resolve_agent_model(role, "sonnet", cheaper_ok=True) == mid
+        assert emit.resolve_agent_model(role) == top
+        with pytest.raises(emit.MalformedAgentOverrideError):
+            emit.resolve_agent_model(role, "sonnet")
+    assert emit.resolve_agent_model(role, "sonnet", cheaper_ok=True) == top

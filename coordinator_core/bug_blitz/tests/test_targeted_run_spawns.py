@@ -9,6 +9,7 @@ import jsonschema
 import pytest
 
 from coordinator_core.bug_blitz import foreign_edits, targeted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.bug_blitz.contract import EXIT_CODES, record_schema_path
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
@@ -49,8 +50,8 @@ def test_select_js_covering_tests_from_git_index(tmp_path: Path) -> None:
     (root / "src" / "foo.ts").write_text("")
     (root / "src" / "foo.test.ts").write_text("")
     (root / "src" / "bar.spec.tsx").write_text("")
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_creationflags())
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_creationflags())
+    git_setup.run(["git", "add", "-A"], cwd=root, check=True, **no_console_creationflags())
     row = _row(root, "src/bar.spec.tsx")
     selected, _ = targeted_run.select(root, row, ["src/foo.ts"])
     assert selected == ["src/bar.spec.tsx", "src/foo.test.ts"]
@@ -64,7 +65,7 @@ def _ext_row(root):
 
 
 def _git(root, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=root, check=True, capture_output=True, **no_console_creationflags(),
     )

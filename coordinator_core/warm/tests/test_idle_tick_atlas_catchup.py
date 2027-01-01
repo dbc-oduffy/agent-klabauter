@@ -27,7 +27,8 @@ def ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(idle, "demote_if_idle", lambda **kwargs: None)
     monkeypatch.setattr(atlas_catchup, "_next_tick", {})
     repo = tmp_path / "served"
-    repo.mkdir()
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     monkeypatch.setattr(server._ServerContext, "served_repos", lambda self: [repo])
     yield server._ServerContext(
         name="pipe-catchup", sid="sid-catchup", version_state=_FakeVersionState(), engine_root=tmp_path

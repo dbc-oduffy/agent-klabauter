@@ -1,13 +1,12 @@
-"""A UE repo's composed run docs-checks the plan and the diff before review, each leg gated on example-retrieval-repo use."""
+"""A UE repo's composed run docs-checks the plan and the diff before review, each leg gated on project-rag use."""
 
 from __future__ import annotations
-
 
 import re
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import agent_route, ask_compose, leg_register, ue_route_source
+from coordinator_core.ops.dispatch_emit import agent_route, ask_compose, leg_register, prompt_fragments, ue_route_source
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose, _presized
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_agent_routing import (
     _named_fragment,
@@ -42,7 +41,7 @@ def _checker_prompt_span(script, label):
 
 
 def _health_repo(tmp_path, monkeypatch, lanes, mapped=True):
-    """A non-UE repo whose example-retrieval-repo home (under COORDINATOR_SETTINGS_HOME) carries `lanes`."""
+    """A non-UE repo whose project-rag home (under COORDINATOR_SETTINGS_HOME) carries `lanes`."""
     import json
 
     repo = tmp_path / "work" / "demo"
@@ -182,8 +181,12 @@ def _staged_diff_docs_bodies(tmp_path):
     return script, {n: t for n, t in sink.items() if "Docs-check this run's diff" in t}
 
 
-def test_the_staged_diff_docs_check_prompt_ends_in_a_complete_sentence_naming_the_review_paths(tmp_path):
-    script, bodies = _staged_diff_docs_bodies(tmp_path)
+def test_the_staged_diff_docs_check_prompt_ends_in_a_complete_sentence_naming_the_review_paths(tmp_path, monkeypatch):
+    # this body stages only through the hoisting pass, which the module's autouse fixture turns off
+    with monkeypatch.context() as mp:
+        mp.setattr(prompt_fragments, "HOIST_ENABLED", True)
+        _, bodies = _staged_diff_docs_bodies(tmp_path)
+    script, _ = _staged_diff_docs_bodies(tmp_path)
     assert bodies
     for text in bodies.values():
         assert text.rstrip().endswith(".")

@@ -134,10 +134,10 @@ def test_a_named_but_unreadable_base_export_is_never_remeasured(world, monkeypat
     assert out["base_unmeasured"] is True
 
 
-def test_a_red_outside_the_write_set_is_never_measured(world, monkeypatch) -> None:
+def test_a_red_outside_the_write_set_is_measured_too(world, monkeypatch) -> None:
     calls = _measure_stub(monkeypatch, red=["tests/test_elsewhere.py::test_x"])
     out = _call(world, failing=["tests/test_elsewhere.py::test_x"], failing_at_base=[])
-    assert out["pre_existing"] == [] and calls == []
+    assert out["pre_existing"] == ["tests/test_elsewhere.py::test_x"] and len(calls) == 1
 
 
 def test_a_base_that_is_not_a_full_sha_is_unmeasurable(world, monkeypatch) -> None:

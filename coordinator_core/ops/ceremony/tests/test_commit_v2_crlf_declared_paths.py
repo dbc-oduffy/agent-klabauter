@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import commit as git_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -17,7 +18,7 @@ _NAMES = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]
 
 
 def _git(args, cwd) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout

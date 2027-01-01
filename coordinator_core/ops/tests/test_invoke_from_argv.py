@@ -57,6 +57,7 @@ from unittest import mock
 import pytest
 
 from coordinator_core.ops import invoke_from_argv
+from coordinator_core._settings_home import settings_home
 from coordinator_core.ops.invoke_from_argv import _invoke_from_argv, _run_entrypoint
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -75,6 +76,7 @@ def _cli_env(**overrides: str) -> dict:
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{_PROJECT_ROOT}{os.pathsep}{existing_pp}" if existing_pp else _PROJECT_ROOT
     env.setdefault("COORDINATOR_WARM", "0")
+    env.setdefault("COORDINATOR_SETTINGS_HOME", str(settings_home()))
     env.update(overrides)
     return env
 
@@ -401,7 +403,7 @@ def test_entrypoint_lock_is_uncontended_across_pool_workers() -> None:
 # (g) `params.entrypoint` set: the served CLI reads the CALLER's session
 #     identity out of `os.environ`, never the warm server owner's.
 #
-#     The defect (cross-repo/inbox/2026-08-30-example-retrieval-repo-em-prepare-commit-
+#     The defect (cross-repo/inbox/2026-08-30-project-rag-em-prepare-commit-
 #     msg-stamps-warm-engine-owner-session-id.md, reproduced in this repo
 #     2026-08-30): every `coordinator/bin/*.py` CLI resolves its session id by
 #     reading `SESSION_ENV_PRECEDENCE` out of `os.environ` — the

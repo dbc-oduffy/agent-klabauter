@@ -97,6 +97,7 @@ def _repo_with_sizing(tmp_path, sizing_text, *, plan_sizing=Path(record_path("."
     (tmp_path / PLAN_PATH).write_text(
         f"---\ntitle: t\nsizing_object: {plan_sizing}\n---\nbody\n", encoding="utf-8"
     )
+    Path(record_path(str(tmp_path), "sizings", "s.yaml")).parent.mkdir(parents=True, exist_ok=True)
     if sizing_text is not None:
         Path(record_path(str(tmp_path), "sizings", "s.yaml")).write_text(sizing_text, encoding="utf-8")
 

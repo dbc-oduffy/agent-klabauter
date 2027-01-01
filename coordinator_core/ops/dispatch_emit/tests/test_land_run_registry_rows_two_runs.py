@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import run_landing
 from coordinator_core.git import git_objects
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
@@ -55,6 +56,7 @@ def _sibling(root):
 
 
 def _setup(root, monkeypatch, worktree, own_baseline, sibling_baseline):
+    monkeypatch.setattr(run_landing, "_registry_refusal", lambda *a, **k: None)
     for path in FILES:
         prod._write(root, path, HEAD)
     prod._git(["add", *FILES], root)

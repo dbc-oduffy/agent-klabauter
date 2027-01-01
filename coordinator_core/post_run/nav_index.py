@@ -2,7 +2,7 @@
 
 Purpose: after a distill or lessons run, every wiki directory that holds a touched page gets a
 current `_index.md` (breadcrumb, H1, parent-page line, subdirectories, then direct pages), in the
-format example-retrieval-repo's `wiki-index` generator emits, so a later `wiki-index --check` stays green.
+format project-rag's `wiki-index` generator emits, so a later `wiki-index --check` stays green.
 Git-free: one `os.scandir` walk per root (names only), reads only the pages it lists. Output is
 sorted and LF-only; an `_index.md` whose rebuilt bytes equal the disk is not rewritten.
 

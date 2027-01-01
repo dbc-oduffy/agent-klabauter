@@ -170,7 +170,7 @@ def test_importing_the_op_installs_the_provider_and_it_resolves(repo, monkeypatc
         "assert sf._fleet_mode_provider is None;"
         "import inspect;"
         "src = inspect.getsource(op._gate_sizing_at_emit);"
-        "assert src.index('ask_gate import gate') < src.index('load_sizing_effective(root');"
+        "assert src.index('ask_gate import') < src.index('load_sizing_effective(root');"
         "from coordinator_core.ops.dispatch_emit.ask_gate import gate;"
         "assert sf._fleet_mode_provider is not None;"
         "print(sf._fleet_interaction_mode())"

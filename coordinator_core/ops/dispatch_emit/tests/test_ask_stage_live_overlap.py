@@ -72,12 +72,41 @@ def test_stalled_footprint_read_degrades_and_stages(repo, monkeypatch: pytest.Mo
     monkeypatch.setattr(live_run_index, "claim", lambda *a, **k: None)
     monkeypatch.setattr(live_run_writes, "live_footprints", lambda *a, **k: gate.wait(10))
     monkeypatch.setattr(ask_stage, "LIVE_OVERLAP_DEADLINE_S", 0.05)
+    monkeypatch.setattr(ask_stage, "LIVE_OVERLAP_RETRY_DEADLINE_S", 0.05)
     try:
         with caplog.at_level("WARNING"):
             assert stage(repo, run_id="mine", plan_rel=PLAN_REL).rows
     finally:
         gate.set()
     assert "check skipped" in caplog.text
+    notes = warp_live._ask_record_dir(repo, "mine") / "notes.jsonl"
+    skipped = [json.loads(line) for line in notes.read_text(encoding="utf-8").splitlines()]
+    assert [n["run"] for n in skipped if n.get("overlap_check_skipped")] == ["mine"]
+
+
+def test_footprint_read_answering_in_the_further_wait_still_parks(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from coordinator_core.ops.dispatch_emit import ask_stage, live_run_index, live_run_writes
+
+    _live_peer(repo, "peer", ["pkg/b.py"])
+    run_token.mint(repo, "mine", SCRIPT, session_id=None)
+    gate = threading.Event()
+    calls: list = []
+    real = live_run_writes.live_footprints
+
+    def slow(*a, **k):
+        calls.append(1)
+        gate.wait(0.3)
+        return real(*a, **k)
+
+    monkeypatch.setattr(live_run_index, "claim", lambda *a, **k: None)
+    monkeypatch.setattr(live_run_writes, "live_footprints", slow)
+    monkeypatch.setattr(ask_stage, "LIVE_OVERLAP_DEADLINE_S", 0.1)
+    monkeypatch.setattr(ask_stage, "LIVE_OVERLAP_RETRY_DEADLINE_S", 10.0)
+    with pytest.raises(StageWaiting, match=r"stage-wait.*peer"):
+        stage(repo, run_id="mine", plan_rel=PLAN_REL)
+    assert calls == [1]
 
 
 def test_fast_footprint_read_still_refuses_under_deadline(repo, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,6 +10,8 @@ from coordinator_core.ops.dispatch_emit import family_availability as fa
 from coordinator_core.ops.dispatch_emit import family_credit
 from coordinator_core.ops.dispatch_emit import family_invoke as fi
 from coordinator_core.ops.dispatch_emit import family_invoke_record as fir
+from coordinator_core.usage import run_record
+from coordinator_core.usage.price_table import estimate_usd
 
 
 @pytest.fixture(autouse=True)
@@ -146,22 +148,49 @@ def test_the_model_is_null_when_the_cli_reported_none(tmp_path):
     assert fi._vendor_model(tmp_path / "absent", "agy") is None
 
 
-def _fake_codex(monkeypatch, tmp_path, seen):
+_THREAD = "01a1b826-0012-72a0-a4d0-eae0ae828f4c"
+_PARENT = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+_USAGE_RUN = "usage-run-20260101T000000-abc123"
+_PID = 4321
+_REPLY = [
+    {"type": "thread.started", "thread_id": _THREAD},
+    {"type": "turn.started"},
+    {"type": "turn.completed", "usage": {"input_tokens": 15568, "cached_input_tokens": 5000,
+                                         "cache_write_input_tokens": 0, "output_tokens": 150,
+                                         "reasoning_output_tokens": 0}},
+]
+
+
+def _fake_codex(monkeypatch, tmp_path, seen, events=None, returncode=0, session_model=None):
+    """Fake the codex spawn. `session_model` writes the session-start record the child's hook would."""
     from coordinator_core.codex_runner import resolve, workflow
     from coordinator_core.warm import sandboxed_spawn
 
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("COORDINATOR_LOCK_ROOT", str(tmp_path / "locks"))
     monkeypatch.setattr(sandboxed_spawn, "caller_is_sandboxed", lambda: False)
     monkeypatch.setattr(workflow, "_environment", lambda: {"PATH": "p"})
     monkeypatch.setattr(resolve, "preflight_auth", lambda **kw: None)
     monkeypatch.setattr(resolve, "resolve_codex", lambda **kw: ["codex"])
     monkeypatch.setattr("coordinator_core.codex_runner.codex_spawn_env.check_pwsh_launchable", lambda env: None)
 
-    def admitted(argv, prompt, *, env, repo_root, stdout, stderr, **kw):
+    def admitted(argv, prompt, *, env, repo_root, stdout, stderr, parent_session_id, **kw):
         seen.update(argv=argv, env=dict(env), prompt=prompt)
-        stdout.write(b'{"type":"thread.started","model":"gpt-x"}\n')
+        lines = events or [{"type": "thread.started", "model": "gpt-x"}]
+        stdout.write("".join(json.dumps(e) + "\n" for e in lines).encode())
         stderr.write(b"codex-err")
         (repo_root / "a.txt").write_text("by codex", encoding="utf-8")
-        return types.SimpleNamespace(returncode=0)
+        if session_model:
+            directory = settings / "host-sessions" / "codex"
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"{_THREAD}.json").write_text(json.dumps({
+                "schema_version": 1, "provider": "codex", "session_id": _THREAD, "pid": _PID,
+                "parent_session_id": parent_session_id, "role": env.get("COORDINATOR_AGENT_ROLE"),
+                "session_start_model": session_model,
+                "session_start_model_evidence": {"source": "session_start_payload", "session_source": "startup"},
+            }), encoding="utf-8")
+        return types.SimpleNamespace(pid=_PID, returncode=returncode)
 
     monkeypatch.setattr(workflow, "_run_admitted", admitted)
 
@@ -444,3 +473,76 @@ def test_non_payment_failures_do_not_mark_the_family(tmp_path, monkeypatch):
     assert _invoke(tmp_path, _failing("port 4020 closed\n"), family="grok")["cli_failure"]["kind"] == "exit"
     assert _invoke(tmp_path, _failing(_AUTH_LINE + "\n"), family="grok")["cli_failure"]["kind"] == "auth"
     assert not fa.is_unavailable("grok")
+
+
+def _main_codex(tmp_path, monkeypatch, capsys, **fake):
+    """`fi.main --family codex` on the recorded reply; `(exit code, printed result)`."""
+    monkeypatch.delenv("COORDINATOR_SESSION_ID")
+    monkeypatch.setattr(fi.sys, "platform", "linux")
+    _setup(tmp_path)
+    d = tmp_path / "state" / "warp" / _USAGE_RUN
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "run-stage.json").write_text(json.dumps({"session_id": _PARENT}), encoding="utf-8")
+    _fake_codex(monkeypatch, tmp_path, {}, events=_REPLY, **fake)
+    code = fi.main(["--root", str(tmp_path), "--run-id", _USAGE_RUN, "--row", "C1", "--family", "codex",
+                    "--stage", "write", "--prompt", "brief.md", "--writes", "a.txt"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def _usage_total(tmp_path):
+    run_record.record(tmp_path, _USAGE_RUN, figures_as_of="manual")
+    return json.loads((tmp_path / "state" / "warp" / _USAGE_RUN / "usage.json").read_text(encoding="utf-8"))["run_total"]
+
+
+_REPLY_TOKENS = {"input_tokens": 10568, "cache_read_input_tokens": 5000,
+                 "cache_creation_input_tokens": 0, "output_tokens": 150}
+
+
+def test_a_codex_stage_puts_its_workers_tokens_and_usd_in_the_runs_usage(tmp_path, monkeypatch, capsys):
+    code, _ = _main_codex(tmp_path, monkeypatch, capsys, session_model="gpt-6-luna")
+    total = _usage_total(tmp_path)
+    assert code == 0
+    assert {k: total[k] for k in _REPLY_TOKENS} == _REPLY_TOKENS and total["unpriced_tokens"] == 0
+    assert total["usd"] == pytest.approx(estimate_usd("gpt-6-luna", _REPLY_TOKENS)) and total["usd"] > 0
+
+
+@pytest.mark.parametrize("session_model", ["vendor-unlisted-model", None])
+def test_an_unpriced_codex_worker_shows_unpriced_never_zero(tmp_path, monkeypatch, capsys, session_model):
+    _main_codex(tmp_path, monkeypatch, capsys, session_model=session_model)
+    total = _usage_total(tmp_path)
+    assert total["usd"] is None
+    assert total["unpriced_tokens"] == total["total_tokens"] == sum(_REPLY_TOKENS.values())
+
+
+def test_a_failed_codex_exit_still_counts_its_tokens(tmp_path, monkeypatch, capsys):
+    code, out = _main_codex(tmp_path, monkeypatch, capsys, session_model="gpt-6-luna", returncode=2)
+    assert code == 1 and out["exit_code"] == 2
+    assert _usage_total(tmp_path)["output_tokens"] == 150
+
+
+def test_a_failing_usage_publish_changes_neither_the_result_nor_the_record(tmp_path, monkeypatch, capsys):
+    from coordinator_core.codex_runner import workflow
+
+    def boom(*a, **kw):
+        raise OSError("ledger gone")
+
+    monkeypatch.setattr(workflow, "_save_process", boom)
+    code, out = _main_codex(tmp_path, monkeypatch, capsys, session_model="gpt-6-luna")
+    rec = fir.read(tmp_path, _USAGE_RUN, "C1")[0]
+    assert code == 0 and out["family_authored"] is True and out["verdict"] == "OK" and "blocked_reason" not in out
+    assert rec["exit_code"] == 0 and rec["error"] is None
+    assert fir.raw_stderr_path(tmp_path, _USAGE_RUN, "C1", "write").read_bytes() == b"codex-err"
+
+
+def test_a_vendor_family_worker_is_keyed_to_the_run_for_usage(tmp_path, monkeypatch):
+    from coordinator_core.codex_runner import workflow
+
+    seen = {}
+    monkeypatch.setattr(workflow, "run_agent", lambda prompt, options, **kw: seen.update(kw))
+    token = fi._USAGE_KEY.set((_USAGE_RUN, "C1:write"))
+    try:
+        fi._agent_runner("p", backend="grok", repo_root=tmp_path, artifact_dir=tmp_path, parent_session_id=_PARENT)
+    finally:
+        fi._USAGE_KEY.reset(token)
+    assert (seen["fire_id"], seen["request_id"], seen["_usage_run_id"]) == (_USAGE_RUN, "C1:write", _USAGE_RUN)
+    assert "run_id" not in seen

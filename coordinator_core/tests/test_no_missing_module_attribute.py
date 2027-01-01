@@ -22,7 +22,8 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
 @pytest.mark.cadence
 def test_every_module_attribute_read_resolves_in_the_committed_tree():
     head = subprocess.run(
-        ["git", "-C", str(_REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ["git", "-C", str(_REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
     examined, violations = find_commit_module_attr_violations(_REPO, head)
     assert examined > 0

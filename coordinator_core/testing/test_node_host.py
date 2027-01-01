@@ -143,6 +143,12 @@ def _error_line(stderr: str) -> tuple[str, str] | None:
     return found.groups() if found else None
 
 
+@pytest.fixture(autouse=True)
+def _no_node_options(monkeypatch) -> None:
+    """The box's own NODE_OPTIONS would turn the host off."""
+    monkeypatch.delenv("NODE_OPTIONS", raising=False)
+
+
 @pytest.fixture(scope="module")
 def shared() -> Iterator[NodeHost]:
     served = NodeHost(NODE)
@@ -358,6 +364,13 @@ def test_open_is_a_real_process_when_the_host_is_off(mode, shared, monkeypatch) 
     with shared.open([NODE, "-e", "console.log(1)"], **_PIPES) as child:
         assert isinstance(child, node_host._POPEN)
         assert child.communicate(timeout=30)[0] == "1\n"
+
+
+def test_open_is_a_real_process_under_node_options(shared, monkeypatch) -> None:
+    monkeypatch.setenv("NODE_OPTIONS", "--no-warnings")
+    with shared.open([NODE, "-e", "console.log(process.env.NODE_OPTIONS)"], **_PIPES) as child:
+        assert isinstance(child, node_host._POPEN)
+        assert child.communicate(timeout=30)[0] == "--no-warnings\n"
 
 
 def test_host_is_one_per_process() -> None:

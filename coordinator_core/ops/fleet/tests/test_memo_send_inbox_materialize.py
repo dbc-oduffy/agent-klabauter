@@ -96,7 +96,7 @@ def test_cc_receiver_behind_tracking_gets_its_own_worktree_file(tmp_path, monkey
         str(_make_claude_home(tmp_path, {"project_rag": to_repo, "example_cockpit_repo": cc_repo})),
     )
     _advance_tracking_past_local(tmp_path, cc_repo, _DAY)
-    _write_draft_with_cc(sender, "cc-behind", to="example-retrieval-repo-em", cc="example-cockpit-repo-em")
+    _write_draft_with_cc(sender, "cc-behind", to="project-rag-em", cc="example-cockpit-repo-em")
 
     result = _memo_send({"dry_run": False, "topic": "cc-behind"}, repo_root=sender)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Mapping, Optional
 
-SIGNAL_ENV = "COORDINATOR_COCKPIT"
+SIGNAL_ENV = "COORDINATOR_OPTICON"
 _TRUTHY = frozenset({"1", "true"})
 
 

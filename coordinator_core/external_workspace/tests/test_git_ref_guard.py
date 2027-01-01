@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import machine_resolver as mr
+from coordinator_core.testing import git_setup
 from coordinator_core.external_workspace import git_ref_guard as g
 from coordinator_core.external_workspace import vcs_guard_contract as c
 
@@ -23,7 +24,7 @@ _MARK = "external_workspace.rehydrate"
 
 
 def _git(args, cwd=None, env=None):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, creationflags=_NO_WINDOW
     )
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import CLAIM_PARAM
-from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, ledger_halt_start
 import pytest
+
+pytestmark = pytest.mark.usefixtures("readable_bodies")
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
@@ -34,7 +36,7 @@ def test_remaining_prompt_has_no_manifest_union_fallback(monkeypatch: pytest.Mon
 
 def test_halt_next_action_names_the_claim_param(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    start = script.index("halted: 'ledger-check'")
+    start = ledger_halt_start(script)
     text = script[start : script.index("}; }", start)]
     assert f"{CLAIM_PARAM}: true" in text
     assert "are not open register rows" in text

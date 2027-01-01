@@ -1,5 +1,5 @@
 """
-coordinator_core.ops.foreign_symbols — lazy-import seam over example-retrieval-repo's
+coordinator_core.ops.foreign_symbols — lazy-import seam over project-rag's
 packaged ``symbol_extract``, emitting ``cartography.symbols``'s existing
 per-file envelope for non-Python languages (TypeScript, C++, Markdown).
 
@@ -400,14 +400,14 @@ def _is_name_invariant_drop(diagnostic: Dict[str, Any]) -> bool:
     """Decide whether ``diagnostic`` records a symbol-name-invariant drop.
 
     Field-only discriminator for upstream's ``ExtractionResult.__post_init__``
-    validating choke point (disclosed by example-retrieval-repo-em, memo
-    ``cross-repo/inbox/2026-08-11-example-retrieval-repo-em-symbol-name-invariant-now-drops-rows.md``):
+    validating choke point (disclosed by project-rag-em, memo
+    ``cross-repo/inbox/2026-08-11-project-rag-em-symbol-name-invariant-now-drops-rows.md``):
     a ``Symbol`` whose ``name`` carries a line terminator or exceeds 1024
     chars is DROPPED from ``symbols`` and an ``error``-level diagnostic is
     appended recording the drop, carrying a non-None ``file``.
 
     Floor: ``ExtractionDiagnostic.code`` is guaranteed present by the pinned
-    ``example-retrieval-repo-symbol-extract`` wheel
+    ``project-rag-symbol-extract`` wheel
     (``60b109cc85b7f1fedc552c178214601040793111``, ``pyproject.toml``), and
     upstream's ``code`` vocabulary — ``grammar_unavailable``, ``parse_failure``,
     ``unreadable_file``, ``symbol_name_invariant`` (their ``DIAGNOSTIC_CODE_*``
@@ -468,7 +468,7 @@ def classify_foreign_symbol_coverage(result: Dict[str, Any], census: Dict[str, i
       so they can never diverge. That helper is now a pure, field-only EXACT
       comparison of the diagnostic's carried ``"language"`` against the
       candidate language — the prose ``message`` is never consulted. The
-      fields are guaranteed by the pinned ``example-retrieval-repo-symbol-extract`` wheel
+      fields are guaranteed by the pinned ``project-rag-symbol-extract`` wheel
       (``60b109cc85b7f1fedc552c178214601040793111``, ``pyproject.toml``;
       memo reply 7e6559f1; debt record
       ``state/debt-backlog/2026-08-11-foreign-symbols-substring-language-match-aw.yaml``).

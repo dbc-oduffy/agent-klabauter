@@ -141,7 +141,7 @@ _VALID_DELIVERIES = ("paste", "inject")
 # --plugin-dir production resolution path per coordinator-content-repo's own CLAUDE.md), a
 # plugin_root-relative resolution silently lands on a nonexistent/wrong-layout
 # path and all 14 example-game-repo/game-dev conditional consumers vanish with no error.
-_SIBLING_PLUGIN_MARKER = "../../example-game-workbench-repo/"
+_SIBLING_PLUGIN_MARKER = "../../claude-unreal-holodeck/"
 
 
 def _sibling_plugin_file_exists_path(cond_path: str) -> Optional[Path]:

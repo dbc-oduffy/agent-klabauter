@@ -5,7 +5,6 @@ envelope, the run records, and an exact spawn count (the submission starts no pr
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -73,31 +72,49 @@ def _run_dirs(root: Path) -> list[Path]:
     return sorted(p for p in (root / RUN_DIR_ROOT).iterdir() if p.is_dir())
 
 
-def _assert_rewrite(env: dict, *, launcher: bool = False, deferred: bool = False) -> dict:
-    """`launcher` (multi-ask, afab5e2bc1) and `deferred` (a plain raw ask: premint + deferred emit, 4625b1ff61)
-    rewrites carry `scriptPath` only; the script embeds what the run needs. A sizing rewrite carries `args`."""
+def _assert_rewrite(env: dict, *, launcher: bool = False) -> dict:
+    """`launcher` (multi-ask) rewrites carry `scriptPath` only; the script embeds what the run needs.
+    A raw ask's and a sizing's rewrite also carry `args`."""
     hso = env["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow", env
     updated = hso["updatedInput"]
-    assert Path(updated["scriptPath"]).is_file()
-    if launcher or deferred:
+    script = Path(updated["scriptPath"])
+    assert script.is_file() and not script.name.startswith("minted-notice-"), updated
+    if launcher:
         assert set(updated) == {"scriptPath"}, updated
     else:
         assert updated.get("args")
     return updated
 
 
-def _run_deferred_emit(updated: dict, repo: Path) -> dict:
-    """The emit a premint-deferred script's relay runs: `dispatch.emit` on the params file the script names."""
+def _assert_notice(env: dict) -> None:
+    """A deferred emit's rewrite names the notice script and nothing else."""
+    hso = env["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow", env
+    updated = hso["updatedInput"]
     script = Path(updated["scriptPath"])
-    assert script.name.startswith("defer-")
-    literal = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)
-    params = json.loads(Path(json.loads(literal)).read_text(encoding="utf-8"))
-    assert params["preminted_run_id"]
-    result = mod._default_emit(params, repo)
-    assert result["run_id"] == params["preminted_run_id"], result
-    assert run_token._record_path(repo, result["run_id"]).is_file()  # the premint marker is the hook's one record
-    return result
+    assert set(updated) == {"scriptPath"} and script.is_file(), updated
+    assert script.name.startswith("minted-notice-"), updated
+
+
+def _child_emit(root: Path, args: list) -> Path:
+    """Run the handed-off child's emit in this process; the run script it wrote."""
+    from coordinator_core.ops.dispatch_emit import detached_emit
+
+    _root, run_id, holder, spill, _birth = args
+    fired: list = []
+    code = detached_emit.run(
+        root, run_id, int(holder), Path(spill), wait_cap_s=0.0, fire=lambda *a, **k: fired.append(k["script"]),
+    )
+    assert code == 0 and len(fired) == 1, (code, fired)
+    assert Path(fired[0]).is_file() and Path(fired[0]).name == f"{run_id}.workflow.mjs", fired
+    return Path(fired[0])
+
+
+def _one_run_id(root: Path) -> str:
+    (run_dir,) = _run_dirs(root)
+    assert run_token._record_path(root, run_dir.name).is_file()
+    return run_dir.name
 
 
 def _all_git_run(spawns) -> None:
@@ -105,17 +122,28 @@ def _all_git_run(spawns) -> None:
 
 
 def test_sizing_submission_through_the_real_emit(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.ceremony import detached_spawn
+
     _put_sizing(repo)
+    handed: list = []
+    monkeypatch.setattr(detached_spawn, "spawn_detached", lambda cwd, script, args, **kw: handed.append(args) or True)
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = mod.evaluate(_payload(repo, {"sizing": REL}))
 
-    _assert_rewrite(env)
+    _assert_notice(env)
+    assert len(handed) == 1 and handed[0][2] == "0"
     (run_dir,) = _run_dirs(repo)
+    assert handed[0][1] == run_dir.name and run_dir.name in env["hookSpecificOutput"]["additionalContext"]
     assert (run_dir / "submission.json").is_file()
     tokens = [p for p in repo.rglob("*") if p.is_file() and REL in p.read_text(encoding="utf-8", errors="ignore")]
     assert tokens, "no record names the sizing in repo-relative form"
     assert len(spawns) == _budget("sizing_submission"), [s.argv for s in spawns]
     _all_git_run(spawns)
+    # trap: the spawn counter's exit undoes every monkeypatch, the fixture's host and blitz included.
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
+    _child_emit(repo, handed[0])
 
 
 def test_raw_ask_submission_through_the_real_emit(repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,10 +153,9 @@ def test_raw_ask_submission_through_the_real_emit(repo, monkeypatch: pytest.Monk
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = mod.evaluate(_payload(repo, {"ask": "add the widget", "source": "pm"}))
         hook_spawns = len(spawns)
-        updated = _assert_rewrite(env, deferred=True)
-        assert not (repo / RUN_DIR_ROOT).exists() or not _run_dirs(repo)  # the hook emitted no run
-        run_id = _run_deferred_emit(updated, repo)["run_id"]
 
+    _assert_rewrite(env)
+    run_id = _one_run_id(repo)
     assert (record_dir(repo, run_id) / ASK_TEXT_FILE).read_text(encoding="utf-8") == "add the widget"
     assert hook_spawns == _budget("raw_ask_submission"), [s.argv for s in spawns]
     _all_git_run(spawns)
@@ -146,16 +173,20 @@ def test_asks_submission_through_the_real_fanout_and_emit(repo, monkeypatch: pyt
     count = 4
     asks = [{"ask": f"job {i}", "label": f"job-{i}", "writes": [f"pkg/m{i}.py"]} for i in range(count)]
 
+    handed: list = []
+    monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append(run_id) or True)
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = mod.evaluate(_payload(repo, {"asks": asks}))
 
-    updated = _assert_rewrite(env, launcher=True)
-    assert updated["scriptPath"].endswith(".launcher.workflow.mjs")
+    _assert_notice(env)
+    assert len(handed) == count and len(set(handed)) == count
+    assert all(run_id in env["hookSpecificOutput"]["additionalContext"] for run_id in handed)
     (parent_dir,) = (p for p in (repo / "scratch" / "warp").glob("ask-parent-*") if p.is_dir())
     record = contract.ParentRecord.from_json(
         json.loads((parent_dir / "parent.json").read_text(encoding="utf-8"))
     )
     assert len(record.runs) == count
+    assert sorted(handed) == sorted(r.run_id for r in record.runs)
     assert len(spawns) == _budget("asks_submission"), [s.argv for s in spawns]
     _all_git_run(spawns)
 
@@ -164,8 +195,9 @@ def test_relayed_ask_submission_writes_relayed_ask_beside_no_ask_md(repo, monkey
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = mod.evaluate(_payload(repo, {"ask": "RELAYED-MARK add the widget", "source": "relayed"}))
         hook_spawns = len(spawns)
-        run_id = _run_deferred_emit(_assert_rewrite(env, deferred=True), repo)["run_id"]
 
+    _assert_rewrite(env)
+    run_id = _one_run_id(repo)
     records = record_dir(repo, run_id)
     assert (records / RELAYED_ASK_FILE).read_text(encoding="utf-8") == "RELAYED-MARK add the widget"
     assert not (records / ASK_TEXT_FILE).exists()
@@ -175,7 +207,8 @@ def test_relayed_ask_submission_writes_relayed_ask_beside_no_ask_md(repo, monkey
 
 def test_ask_with_inline_brief_reaches_the_real_emit(repo) -> None:
     env = mod.evaluate(_payload(repo, {"ask": "add the widget", "source": "pm", "brief": "BRIEF-MARK prefer small"}))
-    run_id = _run_deferred_emit(_assert_rewrite(env, deferred=True), repo)["run_id"]
+    _assert_rewrite(env)
+    run_id = _one_run_id(repo)
     assert any(
         "BRIEF-MARK" in p.read_text(encoding="utf-8", errors="ignore")
         for p in repo.rglob("*")

@@ -83,6 +83,7 @@ def _watch_cycles(router: "pr.Router", entered=None):
     return entered
 
 
+@pytest.mark.deliberate_wall_clock(reason="a discovery cycle is running; the send must not wait for its end")
 def test_send_is_served_during_a_discovery_cycle_over_thousands_of_records(root):
     _seed_sessions(root / "sessions", RECORDS)
     _live_session(root / "sessions", "target-machine-a", str(root / "target.sock"))

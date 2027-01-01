@@ -97,8 +97,7 @@ Negative-spec:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, Mapping, Optional, Union
+from typing import Callable, Dict, FrozenSet, Mapping, NamedTuple, Optional, Union
 
 from coordinator_core.session import autonomous_sentinel
 from coordinator_core.session.fleet_mode import read_fleet_mode
@@ -140,8 +139,7 @@ INTERACTION_MODE_VALUES: FrozenSet[str] = frozenset(INTERACTION_MODES)
 ValueType = Union[type, FrozenSet[str]]
 
 
-@dataclass(frozen=True)
-class ModeKey:
+class ModeKey(NamedTuple):
     """One ``MODE_KEYS`` entry.
 
     ``session_pair``: a callable taking ``session_id`` and returning that

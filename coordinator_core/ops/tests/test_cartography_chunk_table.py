@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.ops.cartography_chunk_table  # noqa: F401 — fires @register_op
+from coordinator_core.testing import git_setup
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.cartography_chunk_table import (
@@ -31,17 +32,17 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 def git_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "init", "-q"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "config", "user.name", "T"], cwd=root, check=True, **no_console_passthrough_kwargs())
 
     (root / "systemA").mkdir()
     (root / "systemA" / "big.py").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
     (root / "systemA" / "small.py").write_text("a\nb\n", encoding="utf-8")
     (root / "systemA" / "binary.py").write_bytes(b"\xff\xfe\x00\x01not-utf8\n")
 
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=root, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True, **no_console_passthrough_kwargs())
     return root
 
 
@@ -119,8 +120,8 @@ def test_none_loc_file_never_oversized(git_repo):
 def test_oversized_is_sorted(git_repo):
     (git_repo / "systemA" / "zzz_big.py").write_text("a\nb\nc\nd\ne\nf\n", encoding="utf-8")
     (git_repo / "systemA" / "aaa_big.py").write_text("a\nb\nc\nd\ne\nf\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
-    subprocess.run(["git", "commit", "-q", "-m", "more"], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", "-A"], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "commit", "-q", "-m", "more"], cwd=git_repo, check=True, **no_console_passthrough_kwargs())
 
     artifact = build_chunk_table_artifact(
         git_repo, run_id="run1", systems=_SYSTEMS, chunk_size=10, oversized_threshold=5

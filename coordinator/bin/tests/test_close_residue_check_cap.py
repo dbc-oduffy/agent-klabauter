@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = pytest.mark.complete
 
@@ -22,7 +23,7 @@ _spec.loader.exec_module(crc)
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    git_setup.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
 
 
 def test_a_dirty_tree_over_the_cap_prints_the_cap_and_names_the_omitted_count(tmp_path: Path) -> None:

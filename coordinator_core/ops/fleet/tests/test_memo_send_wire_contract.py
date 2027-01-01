@@ -49,12 +49,13 @@ def test_delivery_path_equals_wire_target(sender_and_receiver) -> None:
     tree = subprocess.run(
         ["git", "-C", str(receiver_repo), "ls-tree", "--name-only", f"{sha}:cross-repo/inbox"],
         capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     delivered = [n for n in tree.stdout.split() if n != ".gitkeep"]
     assert len(delivered) == 1
     today = delivered[0][: len("YYYY-MM-DD")]
     target = resolve_delivery_target(
-        "example-retrieval-repo-em", sender_worktree=sender_repo,
+        "project-rag-em", sender_worktree=sender_repo,
         from_id="agent-klabauter-engine", topic="wire-topic", today=today,
     )
     assert isinstance(target, DeliveryTarget)

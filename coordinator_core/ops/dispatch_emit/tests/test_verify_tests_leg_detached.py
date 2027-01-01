@@ -43,7 +43,7 @@ def test_no_js_race_bound_wraps_the_verify_tests_call():
     import inspect
 
     src = inspect.getsource(ask_compose)
-    at = src.index("_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}")
+    at = src.index("_VERIFY_TEST_RESULT_VAR} = await _relayRetryOnce('verify-tests', () => {verify_tests_call}")
     window = src[at - 400 : at + 400]
     assert "Promise.race" not in window and "VERIFY_WALL_BUDGET_S" not in window and "bounded_js" not in window
     assert "await _runTests()" in src

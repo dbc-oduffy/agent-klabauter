@@ -52,6 +52,7 @@ FULL_VALUES: dict = {
     "authoring_session": "sid-example",
     "workstream": "example-workstream",
     "spinoff_marker_who": "example-em",
+    "question": "What does the example ask?",
 }
 
 

@@ -38,7 +38,7 @@ CLASS = "advisory-rewrite"
 MATCHERS = COMMAND_TOOL_NAMES
 LEG_ID = "rewrite-repo-root-search"
 
-ADVISORY = "use `git grep` (tracked files only) or the Grep tool; for content lookups use the project index (project_semantic_search)"
+ADVISORY = "use `git grep` (tracked files only) or the Grep tool; for content lookups search the project index"
 REWRITE_NOTE = "Repo-root search rewritten to `git grep` (tracked files only); for content lookups use the project index (project_semantic_search), for untracked paths the Grep tool."
 
 _PRE_FILTER_RE = re.compile(r"\b(?:find|rg|grep|egrep|fgrep)\b")
@@ -249,7 +249,7 @@ def check(payload: Dict[str, Any]) -> Any:
 
 
 def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any:
-    from coordinator_core.bash_guards._rewrite_support import _example_retrieval_repo_hint
+    from coordinator_core.bash_guards._rewrite_support import _project_rag_hint
     from coordinator_core.bash_guards.block_drive_root_new_dir_bash_write import _effective_cwd
     from coordinator_core.guard_messages.alternative_record import (
         AdaptableOffer,
@@ -280,13 +280,13 @@ def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any
         last = e
     if not (rewrote or advised):
         return None
-    rag_hint = _example_retrieval_repo_hint(payload) if payload.get("cwd") else ""
+    rag_hint = _project_rag_hint(payload) if payload.get("cwd") else ""
     if rag_hint:
         text = f"{rag_hint} Repo-root search walks untracked scratch and data trees."
         return AlternativeRecord(
             verdict_kind="advisory",
             summary=text,
-            members=(AdaptableOffer(template="project-rag project_semantic_search ...", what_to_adapt="the query"),),
+            members=(AdaptableOffer(template="project-rag semantic search ...", what_to_adapt="the query"),),
             guard_name=LEG_ID,
             em_text=text,
         )
@@ -307,7 +307,7 @@ def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any
     return AlternativeRecord(
         verdict_kind="advisory",
         summary=text,
-        members=(AdaptableOffer(template="git grep -n <pattern> -- <subdir> (tracked files; no Grep tool needed), or project-rag project_semantic_search", what_to_adapt="the query"),),
+        members=(AdaptableOffer(template="git grep -n <pattern> -- <subdir> (tracked files; no Grep tool needed), or project-rag semantic search", what_to_adapt="the query"),),
         guard_name=LEG_ID,
         em_text=text,
     )

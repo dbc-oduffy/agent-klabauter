@@ -1,6 +1,6 @@
-"""Run-scoped example-retrieval-repo MCP isolation: validate the spec, build per-backend argv, write the stage receipt.
+"""Run-scoped project-rag MCP isolation: validate the spec, build per-backend argv, write the stage receipt.
 
-A run's isolation spec names one private loopback example-retrieval-repo listener. Codex also keeps the managed
+A run's isolation spec names one private loopback project-rag listener. Codex also keeps the managed
 hook transport. The stage receipt records the applied arguments.
 """
 from __future__ import annotations
@@ -16,12 +16,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from coordinator_core.install.host_install_codex import expected_url
-from coordinator_core.install.host_targets import MCP_SERVER_NAME
-from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_SERVER_NAME
+from coordinator_core.install.project_rag_mcp_timeout import PROJECT_RAG_SERVER_NAME
 from coordinator_core.ops.workflow_fire.worker_mcp_config import fenced_entry
+from coordinator_core.rag_servers import LOOKUP_SERVERS, RAG_SERVER
 
 FIELD = "mcp_isolation"
-_KEYS = frozenset({"example_retrieval_repo_url"})
+_KEYS = frozenset({"project_rag_url"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 RECEIPT_NAME = "mcp-isolation.json"
 MCP_STARTUP_TIMEOUT_SEC = 120
@@ -41,7 +41,7 @@ def _port(url: str) -> int | None:
 
 
 def validate(value: Any) -> dict[str, str] | None:
-    """``None`` for ``None``; else ``{"example_retrieval_repo_url": url}``.
+    """``None`` for ``None``; else ``{"project_rag_url": url}``.
 
     Raises ``ValueError`` naming ``mcp_isolation`` when ``value`` is not a dict, carries an unknown
     key, names a non-http(s) or non-loopback url, or names the shared listener's port on any
@@ -50,36 +50,36 @@ def validate(value: Any) -> dict[str, str] | None:
     if value is None:
         return None
     if not isinstance(value, dict):
-        raise ValueError(f"{FIELD} must be an object with example_retrieval_repo_url")
+        raise ValueError(f"{FIELD} must be an object with project_rag_url")
     unknown = sorted(set(value) - _KEYS)
     if unknown:
         raise ValueError(f"{FIELD} has unknown keys {unknown}; allowed: {sorted(_KEYS)}")
-    url = value.get("example_retrieval_repo_url")
+    url = value.get("project_rag_url")
     if not isinstance(url, str) or not url.strip():
-        raise ValueError(f"{FIELD}.example_retrieval_repo_url must be a non-empty string")
+        raise ValueError(f"{FIELD}.project_rag_url must be a non-empty string")
     url = url.strip()
     try:
         parts = urlsplit(url)
         port = _port(url)
         shared_ports = {_port(expected_url(os.environ)), _port(expected_url({}))}
     except ValueError as exc:
-        raise ValueError(f"{FIELD}.example_retrieval_repo_url is not a valid url: {exc}") from exc
+        raise ValueError(f"{FIELD}.project_rag_url is not a valid url: {exc}") from exc
     if parts.scheme not in ("http", "https"):
-        raise ValueError(f"{FIELD}.example_retrieval_repo_url must be an http(s) url")
+        raise ValueError(f"{FIELD}.project_rag_url must be an http(s) url")
     if (parts.hostname or "").lower() not in _LOOPBACK_HOSTS:
-        raise ValueError(f"{FIELD}.example_retrieval_repo_url must name a loopback host (127.0.0.1, localhost, ::1)")
+        raise ValueError(f"{FIELD}.project_rag_url must name a loopback host (127.0.0.1, localhost, ::1)")
     if port is not None and port in shared_ports:
-        raise ValueError(f"{FIELD}.example_retrieval_repo_url names the shared example-retrieval-repo listener (port {port})")
-    return {"example_retrieval_repo_url": url}
+        raise ValueError(f"{FIELD}.project_rag_url names the shared project-rag listener (port {port})")
+    return {"project_rag_url": url}
 
 
 def claude_argv(spec: dict[str, str], agent_dir: Path) -> list[str]:
-    """Write ``agent_dir/mcp.json`` naming only example-retrieval-repo at the private url; return the strict-config argv."""
-    entry = fenced_entry(EXAMPLE_RETRIEVAL_REPO_SERVER_NAME, {"type": "http", "url": spec["example_retrieval_repo_url"]})
+    """Write ``agent_dir/mcp.json`` naming only project-rag at the private url; return the strict-config argv."""
+    entry = fenced_entry(PROJECT_RAG_SERVER_NAME, {"type": "http", "url": spec["project_rag_url"]})
     path = Path(agent_dir) / "mcp.json"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"mcpServers": {EXAMPLE_RETRIEVAL_REPO_SERVER_NAME: entry}}, handle, indent=2)
+        json.dump({"mcpServers": {PROJECT_RAG_SERVER_NAME: entry}}, handle, indent=2)
     return ["--strict-mcp-config", "--mcp-config", str(path)]
 
 
@@ -101,38 +101,43 @@ def server_argv(name: str, url: str) -> list[str]:
     return ["-c", f"mcp_servers.{name}.url=" + json.dumps(url), *required_argv(name)]
 
 
-def declared_url(env: Mapping[str, str]) -> str | None:
-    """The http url the worker's effective Codex config declares for project-rag, else ``None``.
+def declared_urls(env: Mapping[str, str]) -> dict[str, str]:
+    """``{server: http url}`` for each code-index lookup server the worker's effective Codex config declares.
 
-    Reads ``config.toml`` under the child's ``CODEX_HOME`` (default ``~/.codex``). ``None`` when the file is
-    unreadable, the server is absent, disabled, not url-transport, or its url is not http(s).
+    Reads ``config.toml`` under the child's ``CODEX_HOME`` (default ``~/.codex``). Leaves out a server that is
+    absent, disabled, not url-transport, or whose url is not http(s); empty when the file is unreadable.
     """
     home = env.get("CODEX_HOME")
     base = Path(home) if home else Path(env.get("HOME") or env.get("USERPROFILE") or Path.home()) / ".codex"
     try:
-        entry = tomllib.loads((base / "config.toml").read_text(encoding="utf-8"))["mcp_servers"][MCP_SERVER_NAME]
+        servers = tomllib.loads((base / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]
     except (OSError, ValueError, KeyError, TypeError):
-        return None
-    url = entry.get("url") if isinstance(entry, dict) else None
-    if not isinstance(url, str) or "command" in entry or entry.get("enabled") is False:
-        return None
-    return url if urlsplit(url).scheme in ("http", "https") else None
+        return {}
+    urls = {}
+    for name in (RAG_SERVER, *LOOKUP_SERVERS):
+        entry = servers.get(name) if isinstance(servers, dict) else None
+        url = entry.get("url") if isinstance(entry, dict) else None
+        if not isinstance(url, str) or "command" in entry or entry.get("enabled") is False:
+            continue
+        if urlsplit(url).scheme in ("http", "https"):
+            urls[name] = url
+    return urls
 
 
 def ordinary_argv(env: Mapping[str, str], *, probe_deadline_s: float = ORDINARY_PROBE_DEADLINE_S) -> tuple[list[str], str | None]:
-    """``(argv, note)`` for an ordinary worker: required-marking pairs once the declared server answers.
+    """``(argv, note)`` for an ordinary worker: required-marking pairs once every declared server answers.
 
-    ``([], None)`` when the config declares no example-retrieval-repo url. ``([], note)`` when it is declared but does not
+    ``([], None)`` when the config declares no code-index url. ``([], note)`` when one is declared but does not
     answer within ``probe_deadline_s``: the worker launches as before and ``note`` says why it runs without it.
     """
-    url = declared_url(env)
-    if url is None:
+    urls = declared_urls(env)
+    if not urls:
         return [], None
     try:
-        wait_ready({MCP_SERVER_NAME: url}, deadline_s=probe_deadline_s)
+        wait_ready(urls, deadline_s=probe_deadline_s)
     except McpServerUnavailable as exc:
-        return [], f"{exc}; the worker launched without waiting for it and may run without example-retrieval-repo"
-    return required_argv(MCP_SERVER_NAME), None
+        return [], f"{exc}; the worker launched without waiting for it and may run without project-rag"
+    return [arg for name in urls for arg in required_argv(name)], None
 
 
 def _codex_hook_argv(config: Path) -> list[str]:
@@ -157,7 +162,7 @@ def _codex_hook_argv(config: Path) -> list[str]:
 
 
 def codex_argv(spec: dict[str, str] | None, *, config: Path | None = None) -> list[str]:
-    """Clear MCP servers, restore the managed hooks, and optionally add the private example-retrieval-repo URL.
+    """Clear MCP servers, restore the managed hooks, and optionally add the private project-rag URL.
 
     Blank first: overriding only ``.url`` would merge into a foreign user entry and leave its other keys live.
     """
@@ -165,7 +170,7 @@ def codex_argv(spec: dict[str, str] | None, *, config: Path | None = None) -> li
     if config is not None:
         argv.extend(_codex_hook_argv(config))
     if spec is not None:
-        argv.extend(server_argv(MCP_SERVER_NAME, spec["example_retrieval_repo_url"]))
+        argv.extend(server_argv(RAG_SERVER, spec["project_rag_url"]))
     return argv
 
 
@@ -174,8 +179,8 @@ class McpServerUnavailable(RuntimeError):
 
 
 def required_servers(url: str) -> dict[str, str]:
-    """Map each required server to its url: the one example-retrieval-repo server."""
-    return {MCP_SERVER_NAME: url}
+    """Map each required server to its url: the one project-rag server."""
+    return {RAG_SERVER: url}
 
 
 def assert_declared(argv: list[str], servers: Mapping[str, str]) -> None:
@@ -231,7 +236,7 @@ def write_receipt(agent_dir: Path, backend: str, spec: dict[str, str], argv_tail
     path = Path(agent_dir) / RECEIPT_NAME
     receipt = {
         "backend": backend,
-        "example_retrieval_repo_url": spec["example_retrieval_repo_url"],
+        "project_rag_url": spec["project_rag_url"],
         "applied": list(argv_tail),
         "shared_url_refused": expected_url(os.environ),
     }

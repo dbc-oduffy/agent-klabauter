@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.testing import git_setup
 
 _CLI_PATH = Path(__file__).resolve().parents[4] / "coordinator" / "bin" / "coordinator-doc-new.py"
 _SIZING_REL = "state/sizings/2026-10-01-fixture.yaml"
@@ -40,7 +41,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-q", str(tmp_path)], capture_output=True, **no_console_creationflags())
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
     monkeypatch.delenv("DELIVERABLE_ID", raising=False)

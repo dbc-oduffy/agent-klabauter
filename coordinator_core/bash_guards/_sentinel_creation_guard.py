@@ -6,13 +6,10 @@ parsing.
 
 WHY THIS EXISTS. `block_approval_sentinel_creation.py` protects
 `.coordinator-doctrine-edit-approved` from Bash-level creation/overwrite.
-`block_worktree_sentinel_creation.py` protects a second sentinel,
-`.coordinator-override-worktree-guard`, from the identical class of shell
-shape (redirection, `touch`/`cp`/`mv`/`install`/`ln`/`tee`, `sed -i`,
-`python -c`). Both guards are "a sentinel file's mere ABSENCE gates a
-capability, so its CREATION must be un-forgeable" -- the exact same
-detection problem with a different target basename. Factoring it here means
-a third such guard is a target-basename plus a deny-message away, not a
+The detector recognizes redirection, `touch`/`cp`/`mv`/`install`/`ln`/`tee`,
+`sed -i` and `python -c`. The absence of the sentinel gates a capability.
+Factoring the detector here lets callers supply their own basename and
+refusal message without a
 fresh from-scratch reimplementation of quoting/redirection/chaining
 handling that would need its own from-scratch verification.
 
@@ -106,10 +103,7 @@ compare specifically to catch a write through a link whose OWN name is not
 the sentinel but which points at it. This module cannot mirror that without
 a structural departure from its own design, not a one-line fix:
 
-  - `evaluate()`/`_is_target()` take no `cwd` at all today -- every concrete
-    guard built on this module (`block_approval_sentinel_creation.py`,
-    `block_worktree_sentinel_creation.py`,
-    `block_disarm_marker_sentinel_creation.py`) calls `evaluate(cmd)` on
+  - `evaluate()`/`_is_target()` take no `cwd`. The approval guard calls `evaluate(cmd)` on
     command TEXT alone. Adding real symlink resolution would mean plumbing
     `payload["cwd"]` through every one of those `check()` functions AND
     every method in this class that calls `_is_target` (`_redirect_target_

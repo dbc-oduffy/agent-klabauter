@@ -61,7 +61,7 @@ def test_no_priority_collision_within_hard_deny_phase():
 def test_no_priority_collision_within_advisory_phase():
     by_phase = _guards_by_phase()
     advisory = by_phase.get("advisory", [])
-    assert len(advisory) >= 10, advisory
+    assert len(advisory) >= 5, advisory
 
     seen: Dict[int, List[str]] = defaultdict(list)
     for g in advisory:

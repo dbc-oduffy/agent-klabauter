@@ -309,7 +309,7 @@ def test_ac2_v_flat_layout_root_resolves_its_bin_without_a_subprocess(tmp_path, 
     empty_bin = tmp_path / "empty-bin"
     empty_bin.mkdir()
     fake_home = tmp_path / "flat-fake-home"
-    flat_root = fake_home / ".claude" / "plugins" / "coordinator-claude"
+    flat_root = fake_home / ".claude" / "plugins" / "agent-coordinator"
     (flat_root / ".claude-plugin").mkdir(parents=True)
     (flat_root / ".claude-plugin" / "plugin.json").write_text("{}")
     (flat_root / "agents").mkdir()

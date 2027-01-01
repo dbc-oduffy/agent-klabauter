@@ -175,6 +175,71 @@ def test_method_lint_alone_ignores_the_agent_type(tmp_path: Path) -> None:
     assert g.evaluate_method_lint(_agent("import the meshes", ""), repo_root=tmp_path) == {}
 
 
+_WRITE_BRIEF = "Edit coordinator_core/hooks/foo.py so the guard advises, then add a test."
+_FRICTION = Path(".coordinator-local") / "engine-friction.jsonl"
+
+
+def _rows(root):
+    path = root / _FRICTION
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_em_agent_brief_writing_a_repo_file_draws_engine_ask_advisory_and_one_friction_row(tmp_path: Path) -> None:
+    out = g.evaluate({**_agent(_WRITE_BRIEF, "coordinator:executor"), "session_id": "s1"}, repo_root=tmp_path)
+    hso = _hso(out)
+    assert hso.get("permissionDecision") != "deny"
+    assert "engine-ask" in hso["additionalContext"]
+    assert "hand-work is recorded" in hso["additionalContext"]
+    rows = _rows(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "engine-friction" and rows[0]["session_id"] == "s1"
+
+
+def test_hand_work_advisory_is_never_a_deny_at_strict_level(tmp_path: Path) -> None:
+    _table(tmp_path, "strict")
+    hso = _hso(g.evaluate(_agent(_WRITE_BRIEF, "coordinator:executor"), repo_root=tmp_path))
+    assert hso.get("permissionDecision") != "deny"
+    assert "engine-ask" in hso["additionalContext"]
+
+
+def test_hand_work_advisory_composes_with_method_advisory(tmp_path: Path) -> None:
+    _table(tmp_path, "warn")
+    brief = f"{_BRIEF}. Edit src/a.py afterwards."
+    ctx = _hso(g.evaluate(_agent(brief, "coordinator:executor"), repo_root=tmp_path))["additionalContext"]
+    assert "ue_build_job.py" in ctx and "engine-ask" in ctx
+    assert len(_rows(tmp_path)) == 1
+
+
+def test_subagent_session_draws_no_hand_work_advisory(tmp_path: Path) -> None:
+    payload = {**_agent(_WRITE_BRIEF, "coordinator:executor"), "agent_id": "a1"}
+    assert g.evaluate(payload, repo_root=tmp_path) == {}
+    assert _rows(tmp_path) == []
+
+
+def test_brief_that_writes_nothing_draws_no_hand_work_advisory(tmp_path: Path) -> None:
+    out = g.evaluate(_agent("Read foo.py and report what it does.", "coordinator:executor"), repo_root=tmp_path)
+    assert out == {}
+    assert _rows(tmp_path) == []
+
+
+def test_read_only_agent_type_draws_no_hand_work_advisory(tmp_path: Path) -> None:
+    assert g.evaluate(_agent(_WRITE_BRIEF, "Explore"), repo_root=tmp_path) == {}
+    assert _rows(tmp_path) == []
+
+
+def test_friction_write_failure_still_yields_advisory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(g, "_record_friction", lambda *a: (_ for _ in ()).throw(OSError("disk")))
+    hso = _hso(g.evaluate(_agent(_WRITE_BRIEF, "coordinator:executor"), repo_root=tmp_path))
+    assert "engine-ask" in hso["additionalContext"]
+
+
+def test_registered_handler_emits_the_hand_work_advisory(tmp_path: Path) -> None:
+    out = g._handler({**_agent(_WRITE_BRIEF, "coordinator:executor"), "env": {}}, repo_root=tmp_path)
+    assert "engine-ask" in _hso(out)["additionalContext"]
+
+
 def test_handler_delegates(tmp_path: Path) -> None:
     _table(tmp_path, "warn")
     out = g._handler({**_agent(_BRIEF), "env": {}}, repo_root=tmp_path)

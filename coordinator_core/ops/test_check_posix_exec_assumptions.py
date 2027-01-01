@@ -32,6 +32,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from coordinator_core.ops import check_posix_exec_assumptions  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.check_posix_exec_assumptions import (  # noqa: E402
     ALL_CLASSES,
     CLASSES,
@@ -78,7 +79,7 @@ _FIXTURE_COMMENT = "# posix-exec-" + "fixture"
 
 
 def _git(root, *args) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root)] + list(args),
         capture_output=True,
         text=True,
@@ -2083,7 +2084,7 @@ def test_migrated_m8_snapshot_entries_are_still_excluded_after_migration(tmp_pat
     entries were deleted from EXEMPTIONS in favour of one prefix. The class
     they named must still be invisible -- migrating a carve-out must not
     quietly re-expose what it covered."""
-    repo = _repo_with_preserved_tree(tmp_path, "DoE-claude", _DOE_PREFIX)
+    repo = _repo_with_preserved_tree(tmp_path, "coordinator-content-repo", _DOE_PREFIX)
     for name in (
         "block_subagent_commit.py",
         "block_subagent_destructive_action.py",
@@ -2126,7 +2127,7 @@ def _repo_with_mirrored_bin(tmp_path: Path, dir_name: str) -> Path:
 
 
 def test_doe_scan_skips_the_mirrored_agent_klabauter_bin_but_still_sees_its_own_code(tmp_path: Path) -> None:
-    repo = _repo_with_mirrored_bin(tmp_path, "DoE-claude")
+    repo = _repo_with_mirrored_bin(tmp_path, "coordinator-content-repo")
 
     result = scan(repo)
 
@@ -2302,7 +2303,7 @@ def test_no_per_file_exemption_is_subsumed_by_a_prefix() -> None:
 
 # ---------------------------------------------------------------------------
 # FILE-based prefix exclusion (`state/posix-exec-exempt-prefixes.json`,
-# 2026-08-03, example-retrieval-repo thread): the same EXEMPT_PREFIXES admission test,
+# 2026-08-03, project-rag thread): the same EXEMPT_PREFIXES admission test,
 # granted per-repo from a file instead of an in-code dict this module's own
 # maintainer must edit.
 # ---------------------------------------------------------------------------
@@ -2459,7 +2460,7 @@ def test_check_no_stale_exempt_prefixes_flags_stale_file_based_prefix(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# --json CLI mode (2026-08-03, example-retrieval-repo thread): machine-readable output
+# --json CLI mode (2026-08-03, project-rag thread): machine-readable output
 # for CI tooling that would otherwise have to text-scrape stdout.
 # ---------------------------------------------------------------------------
 

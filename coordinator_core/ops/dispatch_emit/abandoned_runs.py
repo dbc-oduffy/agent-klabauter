@@ -251,7 +251,7 @@ def _already_reaped(root: Path, run_id: str, newest: Optional[float], changed: s
         tracked = run_artifacts.read_tracked_outcome(root, run_id)
         if tracked.get("state") in ("abandoned", STATUS_CLOSED):
             return not _superseded(root, run_id)
-        if tracked.get("state") == STATUS_HALTED and tracked.get(REAPED_AT_FIELD):
+        if tracked.get("state") == STATUS_HALTED and tracked.get(REAPED_AT_FIELD) and not _superseded(root, run_id):
             try:
                 return newest is None or newest <= (root / outcome).stat().st_mtime
             except OSError:
@@ -463,15 +463,53 @@ def _standing_halt_kind(root: Path, run_id: str) -> Optional[str]:
     return kind
 
 
+def write_dead_outcome(root: Path, run_id: str, reaped_at: Optional[str] = None) -> Optional[str]:
+    """The tracked outcome of a run nothing executes: ``abandoned`` when its EM abandoned it or a
+    release ended it (``halted_run.abandon_is_final``), else ``halted``.
+
+    invariant: `abandoned` stops every restart (`unlanded_ask._fresh_stop`); a run the engine found dead is unfinished work."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    if halted_run.marker_is_terminal(root / RECORD_DIR_ROOT / run_id):
+        return run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
+    at = reaped_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return run_artifacts.write_tracked_outcome(root, run_id, STATUS_HALTED, halt_kind=HALTED_KIND, **{REAPED_AT_FIELD: at})
+
+
 #: `run_holds_paths` bases a run may be settled on: a positively dead owner, or a run that never started.
 #: An `owner-unknown` verdict is doubt and never settles.
 _SETTLE_BASES = frozenset({"owner-dead", "never-started"})
 
 
-def mark_abandoned_if_stopped(root: Path, run_id: str, sizing_rel: Optional[str] = None) -> bool:
+def end_released(root: Path, run_id: str, op: str, session_id: Optional[str]) -> bool:
+    """End a run the engine already marked dead, because release op ``op`` freed what it held; True when written.
+
+    invariant: a released run never restarts, or it would take back what was just released. Its kept work stays."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rec = root / RECORD_DIR_ROOT / run_id
+    try:
+        marker = halted_run.read_strict(rec)
+        if (
+            not marker or marker.get("status") != STATUS_HALTED or marker.get("halted") != HALTED_KIND
+            or halted_run.payload_is_terminal(marker) or halted_run.fire_live(root, run_id)
+        ):
+            return False
+        reason = halted_run.released_reason(op, session_id, marker.get("reason"))
+        halted_run._write(rec, {**marker, "reason": reason})
+    except Exception:  # noqa: BLE001 -- doubt leaves the run untouched
+        return False
+    write_dead_outcome(root, run_id)
+    return True
+
+
+def mark_abandoned_if_stopped(
+    root: Path, run_id: str, sizing_rel: Optional[str] = None, *, op: str = "release", session_id: Optional[str] = None,
+) -> bool:
     """Write the ``abandoned`` halted marker and tracked outcome for a run with no ``halted.json`` and no
     terminal state that nothing executes: `run_holds_paths` must read ``owner-dead`` or ``never-started``
     (an unknown owner is left untouched), and no live owner session, live stage or live headless fire.
+    The marker names release ``op`` and ``session_id`` and is final: only a release settles a run this way.
     Returns True when written; False leaves the run untouched. In-process reads and two small writes; no spawn."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
@@ -486,12 +524,12 @@ def mark_abandoned_if_stopped(root: Path, run_id: str, sizing_rel: Optional[str]
             return False
         sizing = sizing_rel or _run_sizing(rec)
         if not halted_run.record_unrecorded_halt(
-            rec, {"halted": HALTED_KIND, "sizing_rel": sizing, "reason": "run stopped and its token released with no halt record"}
+            rec, {"halted": HALTED_KIND, "sizing_rel": sizing, "reason": halted_run.released_reason(op, session_id, "run stopped with no halt record")}
         ):
             return False
     except Exception:  # noqa: BLE001
         return False
-    run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
+    write_dead_outcome(root, run_id)
     return True
 
 
@@ -737,7 +775,7 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
             else:
                 if not _write_reap_halt_marker(root, run_id, sizing_of.get(run_id)):
                     base["skipped"].append({"run_id": run_id, "reason": "halt-marker-write-failed"})
-                outcome = run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
+                outcome = write_dead_outcome(root, run_id, reaped_at)
             if outcome and outcome not in paths:
                 paths.append(outcome)
             kept_files = [p for p in run_dir_files(root, run_id) if is_cross_box_record(p) and p not in paths]

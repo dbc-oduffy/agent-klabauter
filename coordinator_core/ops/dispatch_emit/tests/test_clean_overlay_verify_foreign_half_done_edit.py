@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, peer_hunk_gate, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -31,7 +32,7 @@ def _isolated_system_temp(tmp_path, monkeypatch):
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -83,11 +84,6 @@ def _gate(root, probe):
 _READ = "t = open('pkg/mod.py', encoding='utf-8').read();"
 _BROKEN_BY_FOREIGN = f"import sys; {_READ} sys.exit(3 if 'half-done' in t else 0)"
 _BROKEN_BY_OWN = f"import sys; {_READ} sys.exit(4 if \"V02 = 'own'\" in t else 0)"
-
-
-def test_a_live_siblings_half_done_hunk_that_breaks_the_test_does_not_refuse_the_clean_run(world, capsys):
-    assert _gate(world, _BROKEN_BY_FOREIGN) == 0
-    assert "FOREIGN_LIVE_HUNK_RED" in capsys.readouterr().err
 
 
 def test_a_failure_the_runs_own_hunk_causes_still_refuses(world):

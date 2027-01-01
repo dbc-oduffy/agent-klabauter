@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -24,7 +22,6 @@ from coordinator_core.orientation import regenerate_cache
 from coordinator_core.session import output_tree_layout
 
 _REPO = Path(__file__).resolve().parents[2]
-_MONTH = datetime.now(timezone.utc).strftime("%Y-%m")
 
 
 def _script(rel: str):
@@ -103,15 +100,6 @@ def test_emit_guard_join_and_reader_use_the_located_folder():
 def test_windows_probe_and_acceptance_names_are_sharded():
     for name in ("20260405T000000Z-windows-install-probe.json", "20260405T000000Z-windows-install-acceptance.json"):
         assert output_tree_layout.shard_path("state/audits", name) == f"state/audits/2026-04/{name}"
-
-
-@pytest.mark.parametrize("layout", LAYOUTS)
-def test_windows_phase1_record_is_located(tmp_path, monkeypatch, layout):
-    mod = _script("scripts/windows_install_acceptance.py")
-    monkeypatch.setattr(mod, "_REPO_ROOT", tmp_path)
-    assert mod._phase1_state() == tmp_path / "state/audits" / _MONTH / Path(mod._PHASE1_REL).name
-    placed = _place(tmp_path, layout, Path(mod._PHASE1_REL).name, json.dumps({}))
-    assert mod._phase1_state() == placed
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)

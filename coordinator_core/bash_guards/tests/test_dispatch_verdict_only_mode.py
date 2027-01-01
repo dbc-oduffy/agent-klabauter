@@ -12,13 +12,14 @@ import pytest
 
 from coordinator_core.bash_guards.dispatch import evaluate_payload_json
 
-_ADVISORY_CMD = "cat > a.txt <<'EOF'\nhi\nEOF"
+_ADVISORY_CMD = "cat > a.txt <<'EOF'\nhi\nEOF\nrmdir ."
 _DENY_CMD = "git reset --hard"
 _SESSION = "s-verdict-only"
 _ENV = "COORDINATOR_GUARD_VERDICT_ONLY"
 
-# Per-call telemetry is the one row a verdict-only run may still write.
-_TELEMETRY_PARTS = ("agent-process-ledger", "destructive-guard-fail-open.log")
+# A verdict-only run may still write per-call telemetry and the run-pointer cache, which any reader
+# rebuilds from the token records on first read (`ops.dispatch_emit.run_pointers.held`).
+_TELEMETRY_PARTS = ("agent-process-ledger", "destructive-guard-fail-open.log", "coordinator-warp-run-pointers")
 
 
 def _payload(repo: Path, cmd: str) -> str:
@@ -49,7 +50,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _run(world: Path, cmd: str, **kwargs: Any) -> Any:
-    return evaluate_payload_json(_payload(world / "repo", cmd), **kwargs)
+    return evaluate_payload_json(_payload(world / "repo", cmd), host_is_windows=True, **kwargs)
 
 
 def test_signature_spells_out_verdict_only_for_feature_detection() -> None:
@@ -79,6 +80,7 @@ def test_verdict_only_writes_nothing_and_returns_the_recording_envelope(
     if cmd == _DENY_CMD:
         assert any(name.endswith("deny-fire-counts.jsonl") for name in written), written
     else:
+        assert "The shell cwd" in quiet["hookSpecificOutput"]["additionalContext"]
         assert any(name.endswith("advisory-fire-counts.jsonl") for name in written), written
         assert any(name.endswith("touch-record.jsonl") for name in written), written
 

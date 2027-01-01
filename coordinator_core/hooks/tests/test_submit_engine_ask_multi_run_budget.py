@@ -12,7 +12,7 @@ from coordinator_core.ask_spool import record
 from coordinator_core.benchmarks import fixture_settings_home
 from coordinator_core.benchmarks import submit_engine_ask_process_budget as B
 from coordinator_core.hooks import submit_engine_ask as hook
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -31,13 +31,15 @@ class _Unavailable(Exception):
 
 
 @pytest.fixture(scope="module")
-def burst(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
+def burst(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, dict]]:
     parent = tmp_path_factory.mktemp("three-run-burst")
     repo = parent / "repo"
     repo.mkdir()
     with fixture_settings_home(parent):
         B.build_fixture(repo, B.LAUNCH_STARTS)
-        return repo, B.measure_multi_run_launch(repo, B.LAUNCH_STARTS, runs=0)
+        res = B.measure_multi_run_launch(repo, B.LAUNCH_STARTS, runs=0)
+    yield repo, res
+    B._teardown_after_detached_children(parent)
 
 
 def test_every_submission_is_allowed_and_none_is_spooled(burst) -> None:
@@ -52,10 +54,11 @@ def test_no_spool_envelope_is_written(burst) -> None:
     assert record.list_pending(str(repo)) == []
 
 
-def test_no_leg_passes_the_bar_and_no_process_is_spawned(burst) -> None:
+def test_no_leg_passes_the_bar_and_each_submission_spawns_only_its_emit_child(burst) -> None:
     _repo, res = burst
     assert res["legs_over_bar"] == []
-    assert res["spawns"] == 0
+    assert res["spawns_per_submission"] == [1] * (B.LAUNCH_STARTS + 1), res["spawn_argv"]
+    assert all("detached_emit.py" in " ".join(map(str, argv)) for argv in res["spawn_argv"]), res["spawn_argv"]
 
 
 def test_a_hook_that_loses_the_engine_is_reported_spooled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -128,6 +131,7 @@ def _boot_ctx(guard_pool, dispatch_pool, explode: bool = False) -> SimpleNamespa
         return _ensure
 
     ctx = SimpleNamespace(_ensure_guard_pool=ensure(guard_pool), _ensure_dispatch_pool=ensure(dispatch_pool))
+    ctx._kick_spool_drain_at_warm = lambda: None
     ctx._prewarm_pool = lambda guard, n=warm_server._HEAL_PREWARM_WORKERS: warm_server._ServerContext._prewarm_pool(ctx, guard, n)
     ctx._boot_prewarm_run = lambda: warm_server._ServerContext._boot_prewarm_run(ctx)
     return ctx

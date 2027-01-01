@@ -34,7 +34,7 @@ Negative-spec:
     the wrapped `self_description` payload, untouched by this module.
 
 `observed_at` is always the `EmitContext.resolve`-produced `Z`-suffixed UTC string; rag's
-provenance validator normalizes `Z` -> `+00:00` before parsing (see example-retrieval-repo
+provenance validator normalizes `Z` -> `+00:00` before parsing (see project-rag
 `core/workstate_store/provenance.py`) — do not assume other ISO-8601 offset shapes are
 exercised by this module's tests.
 # Noting the exact observed_at shape this module relies on.

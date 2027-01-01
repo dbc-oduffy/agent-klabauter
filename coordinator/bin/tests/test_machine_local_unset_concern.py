@@ -20,7 +20,7 @@ _REGISTRY = "schema = 1\nconcerns = ['project_rag']\n"
 _WITH_PROVENANCE = """\
 schema = 1
 
-[example_retrieval_repo]
+[project_rag]
 overnight_584_root = '/x'
 other = 'keep'
 
@@ -38,7 +38,7 @@ source = 'cli:--concern'
 _NO_PROVENANCE = """\
 schema = 1
 
-[example_retrieval_repo]
+[project_rag]
 overnight_584_root = '/x'
 other = 'keep'
 """
@@ -54,7 +54,7 @@ def _run(reg: Path, *argv: str) -> subprocess.CompletedProcess:
 
 def _seed(reg: Path, concern_body: str) -> Path:
     (reg / "registry.toml").write_text(_REGISTRY, encoding="utf-8")
-    path = reg / "example_retrieval_repo.local.toml"
+    path = reg / "project_rag.local.toml"
     path.write_text(concern_body, encoding="utf-8")
     return path
 
@@ -62,21 +62,21 @@ def _seed(reg: Path, concern_body: str) -> Path:
 @pytest.mark.parametrize("extra", [(), ("--concern", "project_rag")])
 def test_unset_removes_concern_key_without_provenance_row(tmp_path, extra):
     path = _seed(tmp_path, _NO_PROVENANCE)
-    assert _run(tmp_path, "has", "example_retrieval_repo.overnight_584_root").returncode == 0
+    assert _run(tmp_path, "has", "project_rag.overnight_584_root").returncode == 0
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.overnight_584_root", *extra)
+    proc = _run(tmp_path, "unset", "project_rag.overnight_584_root", *extra)
 
     assert proc.returncode == 0, proc.stderr
     assert str(path) in proc.stdout
-    assert _run(tmp_path, "has", "example_retrieval_repo.overnight_584_root").returncode == 1
-    assert _run(tmp_path, "get", "example_retrieval_repo.other").stdout.strip() == "keep"
+    assert _run(tmp_path, "has", "project_rag.overnight_584_root").returncode == 1
+    assert _run(tmp_path, "get", "project_rag.other").stdout.strip() == "keep"
 
 
 @pytest.mark.parametrize("extra", [(), ("--concern", "project_rag")])
 def test_unset_removes_concern_key_and_its_provenance_row(tmp_path, extra):
     path = _seed(tmp_path, _WITH_PROVENANCE)
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.overnight_584_root", *extra)
+    proc = _run(tmp_path, "unset", "project_rag.overnight_584_root", *extra)
 
     assert proc.returncode == 0, proc.stderr
     parsed = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -84,13 +84,13 @@ def test_unset_removes_concern_key_and_its_provenance_row(tmp_path, extra):
     assert "overnight_584_root" not in parsed["provenance"]
     assert parsed["project_rag"]["other"] == "keep"
     assert "other" in parsed["provenance"]
-    assert _run(tmp_path, "has", "example_retrieval_repo.overnight_584_root").returncode == 1
+    assert _run(tmp_path, "has", "project_rag.overnight_584_root").returncode == 1
 
 
 def test_unset_dry_run_leaves_concern_file_untouched(tmp_path):
     path = _seed(tmp_path, _NO_PROVENANCE)
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.overnight_584_root", "--dry-run")
+    proc = _run(tmp_path, "unset", "project_rag.overnight_584_root", "--dry-run")
 
     assert proc.returncode == 0
     assert path.read_text(encoding="utf-8") == _NO_PROVENANCE
@@ -99,7 +99,7 @@ def test_unset_dry_run_leaves_concern_file_untouched(tmp_path):
 def test_unset_of_absent_concern_key_names_reason_and_path(tmp_path):
     path = _seed(tmp_path, _NO_PROVENANCE)
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.nope", "--concern", "project_rag")
+    proc = _run(tmp_path, "unset", "project_rag.nope", "--concern", "project_rag")
 
     assert proc.returncode == 1
     assert "nothing removed" in proc.stderr and str(path) in proc.stderr
@@ -108,20 +108,20 @@ def test_unset_of_absent_concern_key_names_reason_and_path(tmp_path):
 def test_unset_concern_with_missing_file_names_path(tmp_path):
     (tmp_path / "registry.toml").write_text(_REGISTRY, encoding="utf-8")
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.x", "--concern", "project_rag")
+    proc = _run(tmp_path, "unset", "project_rag.x", "--concern", "project_rag")
 
     assert proc.returncode == 1
-    assert "does not exist" in proc.stderr and "example_retrieval_repo.local.toml" in proc.stderr
+    assert "does not exist" in proc.stderr and "project_rag.local.toml" in proc.stderr
 
 
 def test_unset_concern_malformed_file_refuses_with_path(tmp_path):
-    path = _seed(tmp_path, "[example_retrieval_repo\nbroken")
+    path = _seed(tmp_path, "[project_rag\nbroken")
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.x", "--concern", "project_rag")
+    proc = _run(tmp_path, "unset", "project_rag.x", "--concern", "project_rag")
 
     assert proc.returncode == 2
     assert "malformed" in proc.stderr and str(path) in proc.stderr
-    assert path.read_text(encoding="utf-8") == "[example_retrieval_repo\nbroken"
+    assert path.read_text(encoding="utf-8") == "[project_rag\nbroken"
 
 
 def test_unset_concern_namespace_mismatch_refuses_with_path(tmp_path):
@@ -130,16 +130,16 @@ def test_unset_concern_namespace_mismatch_refuses_with_path(tmp_path):
     proc = _run(tmp_path, "unset", "other.key", "--concern", "project_rag")
 
     assert proc.returncode == 2
-    assert "example_retrieval_repo.local.toml" in proc.stderr and "not under concern namespace" in proc.stderr
+    assert "project_rag.local.toml" in proc.stderr and "not under concern namespace" in proc.stderr
 
 
 def test_unset_concern_keeps_a_cowriter_value_it_cannot_serialize(tmp_path):
-    path = _seed(tmp_path, "schema = 1\n\n[example_retrieval_repo]\nk = 'v'\nlst = ['a', 'b']\n")
+    path = _seed(tmp_path, "schema = 1\n\n[project_rag]\nk = 'v'\nlst = ['a', 'b']\n")
 
-    proc = _run(tmp_path, "unset", "example_retrieval_repo.k")
+    proc = _run(tmp_path, "unset", "project_rag.k")
 
     assert proc.returncode == 0, proc.stderr
-    assert path.read_text(encoding="utf-8") == "schema = 1\n\n[example_retrieval_repo]\nlst = ['a', 'b']\n"
+    assert path.read_text(encoding="utf-8") == "schema = 1\n\n[project_rag]\nlst = ['a', 'b']\n"
 
 
 def test_unset_falls_through_to_registry_local_when_concern_does_not_hold_key(tmp_path):

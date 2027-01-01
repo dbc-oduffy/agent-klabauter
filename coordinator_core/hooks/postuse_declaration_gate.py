@@ -9,6 +9,7 @@ from types import ModuleType
 from typing import Optional
 
 from coordinator_core._hook_envelope import no_advisory, payload_of, post_advisory
+from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.injector_budget import INJECTOR_CAP_BYTES
 from coordinator_core.ipc import register_op
 from coordinator_core.warm.caller_context import resolve_caller_context
@@ -87,9 +88,10 @@ def check(file_path: str, cwd: Optional[str] = None, plugin_root: Optional[str] 
     gate = _load_script(plugin_root, "declaration_gate.py", "_declaration_gate")
     if gate is None:
         return None
-    repo_root = gate._repo_root(_anchor_dir(path, cwd))
-    if repo_root is None:
+    top = show_toplevel(str(_anchor_dir(path, cwd)))
+    if top is None:
         return None
+    repo_root = Path(top)
     abs_path = path if path.is_absolute() else repo_root / path
     if not abs_path.is_file():
         return None
@@ -98,7 +100,9 @@ def check(file_path: str, cwd: Optional[str] = None, plugin_root: Optional[str] 
             return None
     except ValueError:
         return None
-    findings, _errors = gate.scan(repo_root, [abs_path], "HEAD")
+    # external-constraint: an installed plugin may be older than this engine and have no `after_edit`.
+    after_edit = getattr(gate, "after_edit", None)
+    findings = after_edit(repo_root, abs_path) if after_edit else gate.scan(repo_root, [abs_path], "HEAD")[0]
     lines = []
     for f in findings:
         line = gate._render(f)

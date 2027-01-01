@@ -58,5 +58,5 @@ def test_guard_fails_on_a_planted_placeholder_message():
 
 
 def test_guard_ignores_docstrings_comments_and_non_emitter_data():
-    clean = f'"""{PLACEHOLDER} doc"""\n# {PLACEHOLDER}\nDATA = {{"description": "{PLACEHOLDER}"}}\nprint("example-retrieval-repo ok")\n'
+    clean = f'"""{PLACEHOLDER} doc"""\n# {PLACEHOLDER}\nDATA = {{"description": "{PLACEHOLDER}"}}\nprint("project-rag ok")\n'
     assert placeholder_messages(clean) == []

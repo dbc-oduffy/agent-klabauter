@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.emit import compose_script
+from coordinator_core.testing import git_setup
 from .conftest import REVIEW_KW
 from .test_seam_leg_executes_declared_paths import _test_row_waves
 from .test_seam_wave_boundary import ABSENT_EDGES, CLEAN_REPLY, P2, _NODE, _row, _run_script
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root, *args) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
+    git_setup.run(["git", *args], cwd=root, check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

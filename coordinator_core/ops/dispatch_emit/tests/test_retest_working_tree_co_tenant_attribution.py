@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_export as le
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import landing_integrity as li
 from coordinator_core.ops.dispatch_emit import landing_retest, live_run_index, retest_targeted, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
@@ -24,7 +25,7 @@ PEER_TEST = "peer_test.py"
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
+    git_setup.run(["git", "-C", str(root), *args], check=True, capture_output=True, creationflags=_NO_WINDOW)
 
 
 @pytest.fixture

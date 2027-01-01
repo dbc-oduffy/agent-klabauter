@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.bash_guards import block_subagent_commit as guard
+from coordinator_core.testing import git_setup
 from coordinator_core.guard_messages.testing import envelope_of
 from coordinator_core.bash_guards.tests.test_block_subagent_commit_run_token import _COMMIT_AGENT, _SCRIPT
 from coordinator_core.ops.dispatch_emit import ask_compose, land_run, run_token
@@ -27,7 +28,7 @@ HALTED_BY = {"halted": "ledger-check", "detail": "row R1 open"}
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout

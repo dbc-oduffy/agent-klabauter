@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_gate import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.reply_sidecar import read_reply
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL, _plan
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo, *args):
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags()
     )
 

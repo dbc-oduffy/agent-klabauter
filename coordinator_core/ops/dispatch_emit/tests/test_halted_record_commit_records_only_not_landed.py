@@ -71,6 +71,8 @@ def test_a_declared_deletion_that_landed_is_not_missing(repo):
 
 
 def test_land_run_halt_land_answers_not_landed_too(repo):
+    # This route drops ignored records, so the records must be committable for it to commit at all.
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     _records_only_scene(repo)
 
     out = land_run_halt.land(repo, repo, {

@@ -9,7 +9,7 @@ Coordinator treats those pins as COST AND ROLE INVARIANTS ("executors are
 always Sonnet -- not up for debate"), not defaults: 21 agents pin
 `model: sonnet`, 3 pin `model: haiku`, 27 pin `effort: low`. Measured live:
 a `coordinator:executor` dispatch ran as Opus this way. See
-cross-repo/inbox/2026-08-11-example-retrieval-repo-em-agent-model-pin-silently-overridable.md.
+cross-repo/inbox/2026-08-11-project-rag-em-agent-model-pin-silently-overridable.md.
 
 OWN CONCERN, OWN FILE. Enumeration (is `subagent_type` a known type at
 all?) and pin-enforcement (does a KNOWN type's dispatch respect its OWN
@@ -117,7 +117,7 @@ Two entrypoints, matching the sibling module's own convention:
         and unused in practice since `block_unenumerated_agent_type`'s own
         seam already delegates in-process).
 
-Spec backlink: cross-repo/inbox/2026-08-11-example-retrieval-repo-em-agent-model-pin-silently-overridable.md
+Spec backlink: cross-repo/inbox/2026-08-11-project-rag-em-agent-model-pin-silently-overridable.md
 """
 
 from __future__ import annotations

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.claude_md_budget import HARD_LIMIT_BYTES
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.ceremony import commit_v2
 
 pytestmark = [
@@ -40,7 +41,7 @@ _OLD_MODULE = "coordinator_core/ops/oldop.py"
 
 
 def _git(args, cwd) -> str:
-    result = subprocess.run(
+    result = git_setup.run(
         ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

@@ -13,6 +13,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_gate
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RECORD_DIR_ROOT,
@@ -48,7 +49,7 @@ SPINE = (
 
 
 def _git(repo, *a):
-    subprocess.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", *a], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
 
 
 def _plan_text() -> str:

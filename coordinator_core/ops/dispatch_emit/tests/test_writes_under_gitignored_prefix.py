@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import emit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.emit import compose_script
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
 
@@ -19,7 +20,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _repo(tmp_path):
-    subprocess.run(
+    git_setup.run(
         ["git", "init", "-q", str(tmp_path)],
         check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

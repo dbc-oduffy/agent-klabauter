@@ -726,8 +726,8 @@ def _posix_memory_mb() -> tuple:
                 key, _, rest = line.partition(":")
                 value_kb = rest.strip().split()[0]
                 info[key] = int(value_kb)
-        total_mb = info.get("MemTotal", 0) // 1024
-        avail_mb = info.get("MemAvailable", 0) // 1024
+        total_mb = info["MemTotal"] // 1024
+        avail_mb = info["MemAvailable"] // 1024
         used_mb = total_mb - avail_mb
         return (int(used_mb), int(avail_mb), int(total_mb))
     except Exception:

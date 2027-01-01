@@ -15,8 +15,8 @@ fan-in-write-path.priority-map.md, named a file that was never written).
 
 CLASS is hard-deny: the guard runs in the hard-deny phase, ahead of every advisory, and
 the envelope `op()` returns is passed through unchanged. The main EM's hand write draws
-nothing unless a live run owns the path, the scratch `.py` check fires, or it is the tenth
-code edit in a row without an engine submission (a reminder). MATCHERS is
+nothing unless a live run owns the path, the scratch `.py` check fires, or it is one of a run
+of code edits without an engine submission (a reminder, then a timed pause). MATCHERS is
 `Write|Edit|MultiEdit` only — NOT `NotebookEdit` — taken from the live `hooks.json`
 registration for `nudge-em-code-dispatch.py` (idx 3).
 

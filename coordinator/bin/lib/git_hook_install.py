@@ -96,11 +96,12 @@ from coordinator_core.py_probe_sh import baked_python_lines
 from coordinator_core.launchable import resolve_launchable
 from coordinator_core.content_root import POINTER_NAME as _CONTENT_ROOT_POINTER
 from coordinator_core.content_root import _LEGACY_POINTER as _LEGACY_ROOT_POINTER
+from coordinator_core.install.hook_plane_verdict import coordinator_cache_segment
 from coordinator_core.machine_resolver import merged_flat_registry as _merged_flat_registry
 
 GENERATES = []
 
-_MARKETPLACE_SUFFIX = ".claude/plugins/coordinator-claude/coordinator/bin"
+_MARKETPLACE_SUFFIX = ".claude/plugins/agent-coordinator/coordinator/bin"
 
 # invariant: shim bodies emit `_SETTINGS_HOME_SH_DEF` before any `$_ash` use; the rule is
 # override, else `$HOME/.agent-coordinator-settings`, else the legacy directory while only it exists.
@@ -229,6 +230,10 @@ def _registry_value(bin_dir: str, key: str, registry: Optional[Mapping[str, obje
         return _ml_get(_resolve_machine_local_bin(bin_dir), key)
     val = registry.get(key)
     s = ("" if val is None else str(val)).strip()
+    if s.startswith("${"):
+        from coordinator_core.machine_resolver import expand_keyref
+
+        s = expand_keyref(s, registry.get)
     return s or None
 
 
@@ -246,7 +251,7 @@ def _resolve_coord_bin(
     Post-2026-07 executable-surface migration (doctrine-repo commit b644d5a9), the
     coordinator-claude *executables* (`coordinator-auto-push`,
     `coordinator-prepare-commit-msg`, ...) live under the engine repo's
-    `coordinator/bin/`, while `plugin.mirrors.coordinator-claude.source_path`
+    `coordinator/bin/`, while `plugin.mirrors.agent-coordinator.source_path`
     (the doctrine repo) still correctly means "where is coordinator-claude SOURCE" —
     it is consumed by the OSS-publish target resolution and must NOT be
     repointed at the engine repo. Executable resolution is a genuinely separate
@@ -264,7 +269,7 @@ def _resolve_coord_bin(
     finds the survivor, so every rung fell through to the marketplace
     backstop even though a perfectly good `.py` helper sat right there.
 
-    Rung 1: `<bin_dir>/machine-local get plugin.mirrors.coordinator-claude.source_path`
+    Rung 1: `<bin_dir>/machine-local get plugin.mirrors.agent-coordinator.source_path`
             (or `machine-local` on PATH) → `<source_path>/bin/<script_name>`.
     Rung 2: content-root pointer, durable-first — settings-home
             (`$HOME/.agent-coordinator-settings/machine-local/.coordinator-content-root`, DR-072),
@@ -288,7 +293,7 @@ def _resolve_coord_bin(
             which defaults to the published mirror by ruling — see this
             function's own docstring, DR-326 axis note, below.
     Rung 5: marketplace path
-            `$HOME/.claude/plugins/coordinator-claude/coordinator/bin` —
+            `$HOME/.claude/plugins/agent-coordinator/coordinator/bin` —
             unconditional backstop, no isfile probe (matches prior behavior;
             this is the last resort, not a candidate to skip past).
 
@@ -329,7 +334,7 @@ def _resolve_coord_bin(
     home = os.path.expanduser("~")
 
     coord_src = _registry_value(
-        bin_dir, "plugin.mirrors.coordinator-claude.source_path", registry
+        bin_dir, "plugin.mirrors.agent-coordinator.source_path", registry
     )
     if coord_src:
         cand_bin = os.path.join(coord_src, "bin")
@@ -337,7 +342,7 @@ def _resolve_coord_bin(
             return cand_bin
         if not os.path.isdir(coord_src):
             print(
-                "[git_hook_install] WARNING: plugin.mirrors.coordinator-claude."
+                "[git_hook_install] WARNING: plugin.mirrors.agent-coordinator."
                 f"source_path='{coord_src}' is not a directory; using fallback",
                 file=sys.stderr,
             )
@@ -533,7 +538,12 @@ def _resolve_klabauter_bin_sh(script_name: str) -> Optional[str]:
 # Gen 22: prepare-commit-msg is advisory. A forwarder or interpreter that exits
 # non-zero no longer aborts the commit, and the index git names reaches the
 # hook as an argument because the warm engine does not inherit git's environment.
-_HOOK_GEN_STAMP = 22
+#
+# Gen 23: the plugin-cache rung reads only the agent-coordinator market and
+# compares versions as numbers; a gen-22 body reads the retired market.
+#
+# Gen 24: that rung reads the marketplace the box registered, by the same version order.
+_HOOK_GEN_STAMP = 24
 
 
 def _hook_gen_stamp_line() -> str:
@@ -585,10 +595,22 @@ _NATIVE_PROBE_DEF = (
 _INDEX_ARG_SH = '${GIT_INDEX_FILE:+"--git-index-file=$GIT_INDEX_FILE"}'
 
 
-_CACHE_ROOT_PROBE = (
-    '_cb=""; for _d in "$HOME"/.claude/plugins/cache/coordinator-claude/coordinator/*/bin; '
-    'do [ -d "$_d" ] && _cb="$_d"; done\n'
-)
+# Highest version wins, compared as numbers (0.1.10 beats 0.1.9). Builtins only: no spawn on the commit path.
+def _cache_root_probe() -> str:
+    segment = coordinator_cache_segment(os.path.join(os.path.expanduser("~"), ".claude"))
+    return (
+        '_cb=""; _ca=0; _ci=0; _cp=0\n'
+        f'for _d in "$HOME"/.claude/plugins/cache/{segment}/coordinator/*/bin; do\n'
+        '[ -d "$_d" ] || continue\n'
+        '_v="${_d%/bin}"; _v="${_v##*/}"\n'
+        'case "$_v" in ""|*[!0-9.]*|.*|*.|*..*|*.*.*.*) continue ;; esac\n'
+        '_a="${_v%%.*}"; _r="${_v#"$_a"}"; _r="${_r#.}"; _i="${_r%%.*}"; '
+        '_p="${_r#"$_i"}"; _p="${_p#.}"; _i="${_i:-0}"; _p="${_p:-0}"\n'
+        'if [ "$_a" -gt "$_ca" ] || { [ "$_a" -eq "$_ca" ] && { [ "$_i" -gt "$_ci" ] || '
+        '{ [ "$_i" -eq "$_ci" ] && [ "$_p" -ge "$_cp" ]; }; }; }; then '
+        '_cb="$_d"; _ca="$_a"; _ci="$_i"; _cp="$_p"; fi\n'
+        'done\n'
+    )
 
 
 def _shim_body(
@@ -799,7 +821,7 @@ def _shim_body(
         f'_native "$_fwd" && {forward}\n'
         f'SCRIPT="{settings_home_script}"\n'
         '_s0="$SCRIPT"\n'
-        + _CACHE_ROOT_PROBE
+        + _cache_root_probe()
         + f'_have_py "$SCRIPT" || SCRIPT="$_cb/{script_name}"\n'
         f'_have_py "$SCRIPT" || SCRIPT="$_cb/{script_name}.py"\n'
         f'_have_py "$SCRIPT" || SCRIPT="{coord_bin_sh}/{script_name}"\n'
@@ -824,7 +846,7 @@ def _shim_body(
         # copy of its text, so the test cannot drift from the rung it audits.
         f'[ "$SCRIPT" = "$_s0" ] || echo "[coordinator] NOTICE: {script_name} hook '
         'resolved via fallback $SCRIPT, not settings-home — install has drifted; '
-        'run scripts/setup.py" 1>&2\n'
+        'run agent-klabauter install" 1>&2\n'
         # Every rung above tests $SCRIPT with `[ -f ]` under git's MSYS `sh`,
         # which resolves a POSIX-absolute path like /c/Users/... happily. The
         # invoke line then hands that same string to a NATIVE python.exe, which
@@ -912,7 +934,7 @@ def _append_block(
         + baked_python_lines("_PY") + "\n"
         f'_T="{settings_home_script}"\n'
         '_t0="$_T"\n'
-        + _CACHE_ROOT_PROBE
+        + _cache_root_probe()
         + f'_have_py "$_T" || _T="$_cb/{script_name}"; '
         f'_have_py "$_T" || _T="$_cb/{script_name}.py"; '
         f'_have_py "$_T" || _T="{coord_bin_sh}/{script_name}"; '
@@ -936,7 +958,7 @@ def _append_block(
         # `_have_py` so a total miss emits only the WARNING above, never both.
         f'_have_py "$_T" && [ "$_T" != "$_t0" ] && echo "[coordinator] NOTICE: '
         f'{script_name} hook resolved via fallback $_T, not settings-home — install '
-        'has drifted; run scripts/setup.py" 1>&2; '
+        'has drifted; run agent-klabauter install" 1>&2; '
         'case "$_T" in /?/*) _td="${_T#/}"; '
         '_T="${_td%%/*}:/${_td#*/}" ;; esac; '
         f'[ -n "$_PY" ] && _have_py "$_T" && {invoke_expr}; fi; }}'

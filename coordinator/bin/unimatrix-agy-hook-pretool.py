@@ -4,9 +4,9 @@
 Order: unimatrix-host-guard.py (loaded as a sibling; `--engine-root <path>` selects the engine) answers
 first and its answer is returned as is: the hook never rewrites a command. A peer reply (a run_command that is exactly this interpreter and the installed
 unimatrix-send.py beside this hook, plain arguments, no shell operator or expansion; mirrors the Codex
-unimatrix.rules send rule) answers "allow". A no-verdict answer (guard unrunnable, bad payload, worker
-exception, expired wall) is an allow whose reason keeps "guard did not run": an "ask" has no approver in
-a subagent conversation and reads as a hook failure (DR-402: irreversible denies stay with the backstop).
+unimatrix.rules send rule) answers "allow". A missing guard answer gets one bounded backstop check.
+Without a refusal, the allow keeps "guard did not run". An "ask" has no approver in a subagent
+conversation and reads as a hook failure (DR-402).
 
 A pending CLI leg is served by the PreInvocation spool below. agy fails closed on a non-zero exit,
 invalid JSON, or a reply without `decision`, so every path emits one JSON object with `decision`.
@@ -45,10 +45,9 @@ FAIL_OPEN_REASON = "coordinator: guard did not run, allowing"
 PASS = {"decision": "allow", "reason": FAIL_OPEN_REASON}
 CONV_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 HEADLESS_EM_NOTE = (
-    "Headless EM grant: the prompt is a PM ask; do it yourself. Engine-ask is opt-in: write "
-    "{\"ask\": <prompt verbatim>, \"ask_source\": \"pm\"} to .coordinator-local/em-submit.json, run "
-    "coordinator-invoke engine_ask.submit --params-file <that file>, then coordinator-invoke "
-    "workflow.fire_wait with its fire_id."
+    "Headless EM grant: the prompt is a PM ask. Before reading code: write {\"ask\": <prompt verbatim>, "
+    "\"ask_source\": \"pm\"} to .coordinator-local/em-submit.json, run coordinator-invoke engine_ask.submit "
+    "--params-file <it>, then workflow.fire_wait. By hand only if the PM says so or a halt is terminal."
 )
 
 
@@ -210,13 +209,27 @@ def load_sibling(name):
     return mod
 
 
+def _miss(raw, engine_root, cause) -> dict:
+    """The wrapper wall says nothing about which guards ran."""
+    try:
+        answer, _ = load_sibling("unimatrix-host-guard")._degrade(
+            "agy", cause, HOOK_WALL_SECS, stdin_text=raw, engine_root=engine_root)
+        if answer.get("decision") == "deny":
+            return answer
+    except Exception:
+        pass
+    return dict(PASS)
+
+
 def run_guard(raw, engine_root) -> dict:
-    """The host guard's agy answer for the raw payload text; the fail-open allow when it cannot run."""
+    """The host guard's agy answer for the raw payload text."""
     try:
         answer, _state = load_sibling("unimatrix-host-guard").guard("agy", raw, engine_root)
     except Exception:
-        return dict(PASS)
-    return answer if isinstance(answer, dict) and isinstance(answer.get("decision"), str) else dict(PASS)
+        return _miss(raw, engine_root, "run_error")
+    if isinstance(answer, dict) and isinstance(answer.get("decision"), str):
+        return answer
+    return _miss(raw, engine_root, "invalid_answer")
 
 
 SEND_SCRIPT = HERE / "unimatrix-send.py"
@@ -718,7 +731,7 @@ def claim_headless_em_note(payload, engine_root=None, *, proven_em=None) -> str 
         if not proven_em or engine_free_turn(payload, conv, engine_root):
             return None
         marker.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         os.close(fd)
         return HEADLESS_EM_NOTE
     except Exception:
@@ -863,32 +876,23 @@ def _pre_invocation_main() -> int:
 
 
 def _answer(argv, result) -> None:
-    """Worker body: the decision into `result["out"]`; any failure is the fail-open allow."""
+    """Save this request for the outer deadline before invoking the guard."""
     try:
-        raw = sys.stdin.read()
+        raw = result["raw"] = sys.stdin.read()
         payload = json.loads(raw)
         if isinstance(payload, dict):
             log_hook(payload.get("conversationId"), "PreToolUse")
-        result["out"] = decide(payload, agy_ancestor_pid(), engine_root_arg(argv), raw)
+        result["root"] = engine_root_arg(argv)
+        result["out"] = decide(payload, agy_ancestor_pid(), result["root"], raw)
     except Exception:
-        result["out"] = dict(PASS)
-
-
-def _wall_expired() -> dict:
-    """The fail-open allow for a hook that outran HOOK_WALL_SECS, after one hook_wall degrade row."""
-    try:
-        load_sibling("unimatrix-host-guard")._record_degrade("agy", "hook_wall", HOOK_WALL_SECS, None)
-    except Exception:
-        pass
-    return {"decision": "allow",
-            "reason": "coordinator: guard did not run, allowing (did not finish within the hook wall; engine cold or unreachable)"}
+        result["out"] = _miss(result.get("raw"), result.get("root"), "run_error")
 
 
 def main(argv=None):
     """One JSON object with `decision` on stdout and exit 0, whatever stdin or the checks do.
 
-    decide() runs on a daemon thread joined at HOOK_WALL_SECS; a slow or stuck engine answers the
-    advisory ask and the process exits hard, so no worker can hold it past agy's hook timeout."""
+    decide() runs on a daemon thread joined at HOOK_WALL_SECS. After a timeout the bounded
+    fallback answers and the process exits hard so a stuck worker cannot hold it open."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:2] == ["--event", "PreInvocation"]:
         return _pre_invocation_main()
@@ -899,7 +903,7 @@ def main(argv=None):
     worker.start()
     worker.join(HOOK_WALL_SECS)
     expired = worker.is_alive()
-    out = _wall_expired() if expired else result.get("out", dict(PASS))
+    out = _miss(result.get("raw"), result.get("root"), "hook_wall") if expired else result.get("out", dict(PASS))
     print(json.dumps(out))
     sys.stdout.flush()
     sys.stderr.flush()

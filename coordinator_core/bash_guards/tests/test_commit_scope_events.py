@@ -24,6 +24,7 @@ import subprocess
 from datetime import datetime, timezone
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 from pathlib import Path
 
 from coordinator_core.bash_guards import dispatch_checks
@@ -55,10 +56,10 @@ def _init_repo(tmp_path):
         ["config", "user.email", "t@example.com"],
         ["config", "user.name", "t"],
     ):
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+        git_setup.run(["git", *args], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
     (repo / "README.md").write_text("init\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, capture_output=True,
         **no_console_creationflags(),
     )
@@ -89,7 +90,7 @@ def _init_session(repo, sid=SID):
 
 def _stage(repo, name, content="x"):
     (repo / name).write_text(content, encoding="utf-8")
-    subprocess.run(["git", "add", name], cwd=repo, check=True, **no_console_passthrough_kwargs())
+    git_setup.run(["git", "add", name], cwd=repo, check=True, **no_console_passthrough_kwargs())
 
 
 def _verdict(cmd, repo):

@@ -130,9 +130,9 @@ def run_gate(tree_root: Path, source_root: Path | None, tests_only: bool, kwargs
     counters = _Counters(tree_root)
     start = time.process_time()
     with _counting(counters):
-        examined, violations = ic.find_import_closure_violations(
-            tree_root, source_root, tests_only=tests_only, **kwargs
-        )
+        if "tests_only" in inspect.signature(ic.find_import_closure_violations).parameters:
+            kwargs = {**kwargs, "tests_only": tests_only}
+        examined, violations = ic.find_import_closure_violations(tree_root, source_root, **kwargs)
     return {
         "process_ms": round((time.process_time() - start) * 1000.0, 1),
         "spawns": counters.spawns,
@@ -157,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     if not tree.is_dir():
         print(f"import_closure_gate_profile: not a directory: {tree}", file=sys.stderr)
         return 1
+    if args.tests_only and "tests_only" not in inspect.signature(ic.find_import_closure_violations).parameters:
+        print("import_closure_gate_profile: the gate does not accept --tests-only", file=sys.stderr)
+        return 1
 
     row: dict = {"tree": os.fspath(tree), "mode": "full"}
     kwargs: dict = {}
@@ -177,4 +180,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    from coordinator_core.benchmarks import declare_benchmark_origin
+
+    declare_benchmark_origin()
     sys.exit(main())

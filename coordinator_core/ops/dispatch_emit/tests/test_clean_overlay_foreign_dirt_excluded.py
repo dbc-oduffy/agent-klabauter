@@ -1,4 +1,4 @@
-"""The test leg's mirror carries only the run's own attributed delta: a foreign uncommitted edit or deletion of a tracked file stays at HEAD."""
+"""The test leg runs in the working tree: it sees the run's own edits and never restores or rewrites a foreign uncommitted edit or deletion."""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
+from coordinator_core.testing import git_setup
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -23,7 +24,7 @@ SHEBANG = "#!/usr/bin/env python\n"
 
 
 def _git(root, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     ).stdout.strip()
@@ -69,22 +70,22 @@ def _owned_test(root):
          "def test_owned():\n    assert (KEEP, DEP, OWN) == (1, 1, 3)\n")
 
 
-def test_a_foreign_tracked_edit_and_deletion_stay_at_head_in_the_overlay(repo, tmp_path):
+def test_a_foreign_tracked_edit_and_deletion_are_left_as_the_tree_holds_them(repo, tmp_path):
     _owned_test(repo)
     _put(repo, EDITED, "KEEP = 1\n")
     (repo / DELETED).unlink()
     data = _leg(repo, tmp_path, [OWNED_TEST, OWN_NEW])
-    assert set(data["own_tree"]["overlaid"]) == {OWNED_TEST, OWN_NEW}
-    assert data["foreign_held_at_head"] == [EDITED]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
+    assert data["own_tree"]["overlaid"] == []
+    assert data["status_after"] == "fail" and "pkg.deleted" in data["failing_detail"][0]["message"]
+    assert not (repo / DELETED).exists()
+    assert (repo / EDITED).read_text(encoding="utf-8") == "KEEP = 1\n"
 
 
 def test_the_runs_own_tracked_edit_still_travels_in_the_overlay(repo, tmp_path):
     _owned_test(repo)
     _put(repo, EDITED, SHEBANG + "KEEP = 1\nMORE = 2\n")
+    _put(repo, "pkg/tests/test_owned_new.py", "from pkg.edited import MORE\n\n\ndef test_owned():\n    assert MORE == 2\n")
     data = _leg(repo, tmp_path, [OWNED_TEST, OWN_NEW, EDITED])
-    assert set(data["own_tree"]["overlaid"]) == {OWNED_TEST, OWN_NEW, EDITED}
-    assert "foreign_held_at_head" not in data
     assert (data["status_after"], data["tests_run"]) == ("pass", 1)
 
 

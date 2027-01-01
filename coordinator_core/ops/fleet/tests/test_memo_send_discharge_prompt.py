@@ -49,7 +49,7 @@ def _draft(sender: Path, topic: str, *, discharges: bool = False) -> None:
         "---\n"
         'title: "A reply"\n'
         'from: "agent-klabauter-engine"\n'
-        'to: "example-retrieval-repo-em"\n'
+        'to: "project-rag-em"\n'
         "created: 2026-09-11\n"
         "status: draft\n"
         "delivery_mode: receiver-repo\n"

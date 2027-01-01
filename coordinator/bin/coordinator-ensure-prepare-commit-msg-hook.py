@@ -9,9 +9,8 @@ lib/git_hook_install.py; this is the thin entrypoint. The INSTALLED
 the polyglot coordinator-prepare-commit-msg directly) so it fires on a Windows box
 that has sh + python but no bash — the case the bash predecessor silently no-op'd on.
 
-Invoked fleet-wide by `coordinator-ensure-hooks-fleet` at /workday-start Step -0.45
-and by scripts/cloud_setup.py's cloud pre-boot install, and directly from
-/repo-setup § 3f.5.6.
+Invoked fleet-wide by `coordinator-ensure-hooks-fleet` at /workday-start Step -0.45,
+and directly from /repo-setup § 3f.5.6.
 Idempotent; always exits 0 — must never block a session start.
 
 Spec backlink: docs/plans/2026-07-19-debash-coordinator-windows.md § git-hook-installers-port

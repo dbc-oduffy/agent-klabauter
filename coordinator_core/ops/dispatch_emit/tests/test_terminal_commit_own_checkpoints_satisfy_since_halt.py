@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import terminal_commit as tc
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RUN_DIR_ROOT,
     UNCHANGED_SINCE_HALT_REASON,
@@ -29,11 +30,11 @@ from pathlib import Path
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
-MET = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+MET = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]}
 
 
 def _git(root, *a):
-    out = subprocess.run(
+    out = git_setup.run(
         ["git", *a], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return out.stdout.strip()
@@ -143,7 +144,7 @@ def _terminal(root, token, resume):
         {
             "script_path": SCRIPT2, "run_id": RUN2, "run_token": token, "incomplete_chunks": [],
             "inline_review": _REVIEWED, "session_id": _SID, "resume_ledger": resume,
-            "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True}]},
+            "ledger_verdict": {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "verified"}]},
         },
         repo_root=root / ".git",
     )

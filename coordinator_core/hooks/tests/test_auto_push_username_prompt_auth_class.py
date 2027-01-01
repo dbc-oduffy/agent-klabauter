@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.hooks import auto_push
+from coordinator_core.git import push_policy
 
 pytestmark = pytest.mark.cadence
 
@@ -18,7 +18,7 @@ pytestmark = pytest.mark.cadence
     ],
 )
 def test_credential_prompt_failure_is_auth(stderr: str) -> None:
-    assert auto_push.classify_error(stderr) == "auth"
+    assert push_policy.classify_error(stderr) == "auth"
 
 
 def test_timeout_message_still_classifies_as_timeout() -> None:
@@ -26,7 +26,7 @@ def test_timeout_message_still_classifies_as_timeout() -> None:
         "fatal: push exceeded 60s and was killed\n"
         "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
     )
-    assert auto_push.classify_error(stderr) == "timeout"
+    assert push_policy.classify_error(stderr) == "timeout"
 
 
 def test_spawn_error_still_classifies_as_spawn_error() -> None:
@@ -34,8 +34,8 @@ def test_spawn_error_still_classifies_as_spawn_error() -> None:
         "fatal: git push failed to spawn: FileNotFoundError: x\n"
         "fatal: could not read Username for 'https://github.com'"
     )
-    assert auto_push.classify_error(stderr) == "spawn-error"
+    assert push_policy.classify_error(stderr) == "spawn-error"
 
 
 def test_unrelated_stderr_stays_unknown() -> None:
-    assert auto_push.classify_error("fatal: something else entirely") == "unknown"
+    assert push_policy.classify_error("fatal: something else entirely") == "unknown"

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "measure-hot-op-process-time.py"
 
@@ -133,7 +134,7 @@ def _git(root: Path, *args: str) -> str:
     env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     import os
 
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, env={**os.environ, **env}
     )
     return done.stdout.strip()

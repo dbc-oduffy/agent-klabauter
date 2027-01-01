@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.architecture_survey import commit as cm
+from coordinator_core.testing import git_setup
 
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -22,7 +23,7 @@ class _Budget:
 
 
 def _g(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=repo, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout

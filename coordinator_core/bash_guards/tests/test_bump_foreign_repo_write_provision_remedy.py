@@ -11,6 +11,7 @@ import pytest
 from coordinator_core.bash_guards import bump_foreign_repo_write as guard
 from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RISK
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
+    _repo_template,  # noqa: F401 -- autouse fixture `repos`/`_init_repo` copy from
     _clean_bump_env,  # noqa: F401 -- autoused fixture
     _commit_advisory_off,  # noqa: F401 -- autoused fixture
     _posix,

@@ -21,13 +21,14 @@ _BIN_DIR = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BIN_DIR.parent.parent))
 
 from coordinator_core.win_portability import no_console_creationflags  # noqa: E402
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.fleet.memo_send import _memo_send  # noqa: E402
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: pathlib.Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git"] + list(args), cwd=str(repo), capture_output=True, check=check,
         **no_console_creationflags(),
     )
@@ -83,7 +84,7 @@ def _write_draft(sender_repo: pathlib.Path, topic: str, *, to: str) -> pathlib.P
     draft_path.write_text(
         "---\n"
         'title: "A test memo"\n'
-        'from: "example-retrieval-repo-em"\n'
+        'from: "project-rag-em"\n'
         f'to: "{to}"\n'
         "created: 2026-09-23\n"
         "status: draft\n"

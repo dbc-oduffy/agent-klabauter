@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import merge_owner
+from coordinator_core.testing import git_setup
 from coordinator_core.git.git_dir import resolve_git_dir
 from coordinator_core.ops import merge_branch_into_workstream as mbw
 from coordinator_core.ops.dispatch_emit import land_run_halt
@@ -25,7 +26,7 @@ REFIRE = {
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout
 

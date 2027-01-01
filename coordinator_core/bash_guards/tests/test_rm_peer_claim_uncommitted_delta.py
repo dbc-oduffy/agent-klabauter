@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
 
 from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.session import core
@@ -49,7 +50,7 @@ pytestmark = [
 
 
 def _git(root: str, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=root, check=True, capture_output=True, **no_console_creationflags()
     )
 

@@ -464,8 +464,8 @@ def next_action_parts(
         # resolve_terminal_commit`'s `applies <stem>` trailer match expects,
         # § `_find_sidecar_by_stem`); `slices` comes from the prep stage's
         # own `.slices.length` (the same value `review.slices` above uses),
-        # never from the integration result. Example-retrieval-repo EM memo
-        # 2026-09-28-example-retrieval-repo-em-terminal-commit-inline-review-trailer-none.
+        # never from the integration result. project-rag EM memo
+        # 2026-09-28-project-rag-em-terminal-commit-inline-review-trailer-none.
         #
         # Zero-integration-stage path (2026-09-28 PM order, step b' -- no
         # `_reviewIntegration` binding exists at all): `inline_review` points

@@ -2,14 +2,14 @@
 
 ## What this repository contains
 
-`coordinator_core` is executable Python that runs on a developer machine or in CI. Calls run
-locally. An optional warm engine, offered at install (on by default for non-interactive
-installs), keeps a server resident during sessions. It listens on a local socket or named pipe
-and on loopback (127.0.0.1) HTTP, never on a network interface.
+One native program for each system, `agent-klabauter`, its documents, and the Python files of the engine before it. The
+program's own source is not here. Calls run on your machine. A server starts with
+the first call of the installed program and stays for a day after the last one. It listens on a local socket or named pipe
+and on loopback (127.0.0.1) HTTP, not on a network interface.
 
-That said, it is not inert configuration either. It reads and writes files, shells out to
-`git`, resolves paths from environment and machine-local settings, and is invoked from
-commit hooks and agent sessions. Treat it as ordinary local-execution software.
+It is ordinary software that runs with your rights: it reads and writes files, starts `git`, tests and agent programs, takes paths from
+the environment and from settings of the machine, and is called by commit hooks and agent sessions. It also looks for new releases and
+installs them; [`PRIVACY.md`](PRIVACY.md) describes what it connects to.
 
 ## Supported versions
 
@@ -34,7 +34,7 @@ process.
 ## In scope
 
 - Path traversal or arbitrary file write through op parameters.
-- Command injection through any `git` or subprocess call site.
+- Command injection wherever it starts `git` or another program.
 - Secret or credential leakage into artifacts, logs, or published output.
 - Privilege or trust-boundary escapes in the guard, hook, and sandbox surfaces.
 

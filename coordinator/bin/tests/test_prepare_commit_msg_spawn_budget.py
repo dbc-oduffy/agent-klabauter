@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pytest
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -58,7 +59,7 @@ def _load_module() -> ModuleType:
 
 
 def _git(args, cwd):
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import git_objects
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_prep as rp
 from coordinator_core.ops import warp_run_deliverable
 from coordinator_core.ops.dispatch_emit import measured_rev, own_hunk_candidate, run_token, run_withhold
@@ -40,7 +41,7 @@ class _Found(dict):
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout
 
@@ -205,23 +206,24 @@ def test_withholding_the_refused_file_lets_the_rest_of_the_run_be_reviewed(repo:
     _stage_three_hunks(repo)
     (repo / OTHER).write_text("x = 2\n", encoding="utf-8", newline="\n")
     monkeypatch.setattr(own_hunk_candidate, "candidate", lambda *a, **kw: {"refused": own_hunk_candidate.COARSE})
-    assert "refused" in _sibling_error_cause(_prep(repo))
+    assert [e["path"] for e in _prep(repo)["left_out"]] == [SHARED]
 
     _withhold_shared(repo)
     reply = _prep(repo)
 
-    assert not reply.get("error"), reply
+    assert not reply.get("error") and "left_out" not in reply, reply
     assert [path for review_slice in reply["slices"] for path in review_slice["files"]] == [OTHER], reply
 
 
-def test_a_run_that_withheld_every_path_is_refused_by_that_cause(repo: Path) -> None:
+def test_a_run_that_withheld_every_path_gets_the_empty_diff_verdict(repo: Path) -> None:
     _stage_three_hunks(repo)
     _withhold_shared(repo)
 
     reply = _prep(repo)
 
-    assert not reply.get("slices"), reply
-    assert "every path is withheld from the run" in (reply.get("error") or ""), reply
+    assert not reply.get("slices") and not reply.get("error"), reply
+    assert reply["verdict"] == rp.EMPTY_DIFF_VERDICT, reply
+    assert reply["review_skip"] == {"kind": rp.EMPTY_DIFF_VERDICT, "paths": [SHARED]}, reply
 
 
 def test_a_sibling_declared_file_in_the_measured_set_is_not_the_runs_to_review(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,3 +244,32 @@ def test_a_sibling_declared_file_in_the_measured_set_is_not_the_runs_to_review(r
 
     assert not reply.get("error"), reply
     assert [path for review_slice in reply["slices"] for path in review_slice["files"]] == [OTHER], reply
+
+
+def test_a_file_that_cannot_be_attributed_leaves_review_alone_and_is_recorded(
+    repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import landing_remedy
+
+    own = "pkg/own_only.py"
+    _declare(repo, RUN, own)
+    _stage_three_hunks(repo)
+    (repo / own).write_text("y = 1\n", encoding="utf-8")
+    real = own_hunk_candidate.candidate
+    monkeypatch.setattr(own_hunk_candidate, "candidate", lambda *a, **kw: {"refused": own_hunk_candidate.COARSE})
+
+    reply = _prep(repo)
+
+    assert not reply.get("error"), reply
+    assert [p for s in reply["slices"] for p in s["files"]] == [own], reply
+    (entry,) = reply["left_out"]
+    assert entry["path"] == SHARED and "refused" in entry["reason"] and {SIB_A, SIB_B} <= set(entry["owners"])
+    held = landing_remedy.review_left_out_withholds(repo, [RUN], {"prep": {"slice_files": [own]}})
+    assert list(held) == [SHARED] and SIB_A in held[SHARED]
+    assert landing_remedy.review_left_out_withholds(repo, [RUN], {"prep": {"slice_files": [own, SHARED]}}) == {}
+
+    monkeypatch.setattr(own_hunk_candidate, "candidate", real)
+    again = _prep(repo)
+
+    assert "left_out" not in again and SHARED in [p for s in again["slices"] for p in s["files"]], again
+    assert landing_remedy.review_left_out_withholds(repo, [RUN], {}) == {}

@@ -219,6 +219,78 @@ def test_prune_repo_output_names_deleted_paths_and_bytes(tmp_path, monkeypatch):
     assert out["deleted"] == [{"path": "scratch/a", "bytes": 42}]
 
 
+@pytest.mark.parametrize("configured", [True, False])
+def test_hygiene_ages_throwaway_copies_by_maker_and_mirror_lock(tmp_path, monkeypatch, configured):
+    from coordinator_core import run_scratch
+    from coordinator_core.locked_write import _plat_try_lock, _plat_unlock
+    from coordinator_core.ops.fleet.scratch_hygiene import run_hygiene
+    from coordinator_core.ops.fleet.tests._scratch_hygiene_fixture import age
+
+    repo = tmp_path / REPO_NAME
+    (repo / "scratch").mkdir(parents=True)
+    if configured:
+        (tmp_path / "scratch-root").mkdir()
+        monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path / "scratch-root"))
+        folder = tmp_path / "scratch-root" / "throwaway.noindex" / REPO_NAME
+    else:
+        monkeypatch.delenv(run_scratch.SCRATCH_PIN_ENV, raising=False)
+        monkeypatch.setattr(run_scratch, "configured", lambda key: None)
+        folder = repo / "scratch" / "throwaway.noindex" / REPO_NAME
+    bench = repo / "scratch" / "benchmark-clones"
+    live = folder / f"ab-{os.getpid()}-abcdef"
+    bench_live = bench / f"ab-{os.getpid()}-abcdef"
+    dead = folder / "ab-999999999-abcdef"
+    bench_dead = bench / "ab-999999999-abcdef"
+    mirror = folder / "warm-idle-mirror"
+    held, free, basetemp = mirror / "held", mirror / "free", folder / "pytest" / "run"
+    for d in (live, bench_live, dead, bench_dead, held, free, basetemp):
+        d.mkdir(parents=True)
+        (d / "f").write_bytes(b"x")
+    for key in (held, free):
+        key.with_name(key.name + ".lock").write_bytes(b"")
+    age(repo / "scratch")
+    age(folder)
+
+    fd = os.open(mirror / "held.lock", os.O_RDWR)
+    try:
+        assert _plat_try_lock(fd)
+        out = run_hygiene({"repo_root": str(repo), "cadence": "workday_start", "apply": True, "budget_secs": 30})
+        _plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+    assert out["exit_code"] == 0
+    for kept in (live, bench_live, held, mirror / "held.lock", basetemp, folder, bench):
+        assert kept.exists(), kept
+    for gone in (dead, bench_dead, free):
+        assert not gone.exists(), gone
+
+
+def test_apply_keeps_a_mirror_locked_after_planning(tmp_path, monkeypatch):
+    from coordinator_core import run_scratch
+    from coordinator_core.locked_write import _plat_try_lock, _plat_unlock
+
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(tmp_path / "scratch-root"))
+    repo = tmp_path / REPO_NAME
+    repo.mkdir()
+    key = tmp_path / "scratch-root" / "throwaway.noindex" / REPO_NAME / "warm-idle-mirror" / "k"
+    key.mkdir(parents=True)
+    key.with_name("k.lock").write_bytes(b"")
+    plan = [purge_record(REPO_NAME, key, "would-delete", repo_root=repo)]
+
+    fd = os.open(key.with_name("k.lock"), os.O_RDWR)
+    try:
+        assert _plat_try_lock(fd)
+        out = apply_purge(repo, plan, recheck=_always_delete)
+        _plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+    assert (out[0]["action"], out[0]["reason"]) == ("skipped-live", "mirror-lock-held")
+    assert key.exists()
+    assert apply_purge(repo, plan, recheck=_always_delete)[0]["action"] == "deleted"
+
+
 def test_missing_entry_reported_deleted(fx):
     gone = fx.scratch / "never-existed"
     out = apply_purge(fx.repo_root, [purge_record(REPO_NAME, gone, "would-delete", repo_root=fx.repo_root)], recheck=_always_delete)

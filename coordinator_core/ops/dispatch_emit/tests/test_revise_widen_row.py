@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from coordinator_core.authoring_leaks import run_owner
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import in_run_widen, run_add_writes
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.session import core as session_core
@@ -73,7 +74,7 @@ CLOSED_ROW = f"""- id: C3
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         check=True, capture_output=True, text=True, **no_console_creationflags(),
     )

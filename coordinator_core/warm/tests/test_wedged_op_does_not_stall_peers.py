@@ -94,11 +94,13 @@ def test_timed_out_running_op_error_data_names_its_dump(tmp_path: Path, monkeypa
     monkeypatch.setattr(server, "_withdrawal_deadline_secs", lambda *_a, **_k: 0.3)
     _RELEASE.clear()
     ctx = _ctx(tmp_path, 2 + server._LIGHT_RESERVE_WORKERS)
+    stuck = ctx._dispatch_pool
     try:
         out = ctx._pool_dispatch(_msg("dispatch.ask_stage"), dispatch_key="k-1")
     finally:
         _RELEASE.set()
-        ctx._dispatch_pool.shutdown(wait=False, cancel_futures=True)
+        stuck.shutdown(wait=False, cancel_futures=True)
+    assert ctx._dispatch_pool is None, "the pool of the overdue op still takes new ops"
     data = out["error"]["data"]
     assert data.get("stall_dump") or data.get("stall_dump_absent_reason")
     if "stall_dump" in data:
@@ -145,6 +147,7 @@ def test_hook_class_op_runs_in_the_guard_pool_and_heavy_op_in_the_main_pool(tmp_
 
 def test_recycling_the_stalled_heavy_pool_leaves_an_in_flight_guard_op_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "STALL_DUMP_SECS", 0.01)
+    monkeypatch.setattr(server, "_POOL_RESULT_DEADLINE_SECS", 0.01)
     monkeypatch.setattr(server, "DISPATCH_PROCESS_POOL_SIZE", 1)
     ctx = _isolated_ctx(tmp_path)
     ctx._stall_dir = tmp_path / "stall"

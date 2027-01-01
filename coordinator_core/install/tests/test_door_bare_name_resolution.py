@@ -1,9 +1,7 @@
 """Which file the bare name selects, pinned as logic rather than as a machine.
 
-`test_door_bare_name_ordering.py` pins the INSTALLER: that `install_warm_door`'s
-`claim_bare_name` is sequenced after the `.ps1`-emitting `install_bin_forwarders`,
-as a static AST property of `scripts/setup.py`. It cannot see the environment the
-installed door actually lives in, and PATH is not owned by this repo.
+The environment the installed door lives in is not something an install step
+settles: PATH is not owned by this repo.
 
 WHY THE MACHINE IS NOT TESTED HERE, stated so a successor does not "fix" it by
 reaching for the real home. A first version of this module asserted against the

@@ -19,7 +19,7 @@ def _rec(**kw):
 
 def test_kinds_and_slot():
     assert c.KINDS == ("primary", "agent_worktree", "engine_snapshot", "em_duplicate")
-    assert c.REUSE_SLOT_RELPATH == ("scratch", "checkout-reuse")
+    assert c.REUSE_SLOT_RELPATH == ("scratch", "checkout-reuse.noindex")
 
 
 def test_slot_outside_reaper_scratch():
@@ -55,9 +55,16 @@ def test_unknown_kind_refused():
         _rec(kind="bogus")
 
 
+@pytest.mark.parametrize("prefix", ["measure-", "lrhl", "rp-dirty"])
+def test_clipped_clone_prefixes_resolve(prefix):
+    from coordinator_core.benchmarks.isolated_clone import _short_clone_prefix
+
+    assert c.caller_for_dirname(_short_clone_prefix(prefix) + "123-abcdef") is not None
+
+
 def test_caller_prefixes():
     assert c.CALLER_PREFIXES["ccp-"] == "clean_clone_proof"
     assert c.caller_for_dirname("ccp-abc123") == "clean_clone_proof"
-    assert c.caller_for_dirname("lgrp-m-xyz") == "land_gate_reach_profile"
+    assert c.caller_for_dirname("lrhl-m-xyz") == "land_run_leg_budget_profile"
     assert c.caller_for_dirname("random-dir") is None
     assert c.MIRROR_CALLER == "clean_overlay_verify"

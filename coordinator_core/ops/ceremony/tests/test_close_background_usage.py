@@ -84,7 +84,7 @@ def test_second_run_does_not_rescan(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path)
     cb._record_usage(ctx)
     first = _usage(ctx)
-    monkeypatch.setattr("coordinator_core.usage.agent_usage.scan_run", lambda _d: pytest.fail("rescanned"))
+    monkeypatch.setattr("coordinator_core.usage.agent_usage.scan_own", lambda *_a: pytest.fail("rescanned"))
     cb._record_usage(ctx)
     assert _usage(ctx) == first
 
@@ -112,10 +112,24 @@ def test_populated_usage_adds_nothing_to_the_close_commit_detail(tmp_path, monke
     assert "usage not recorded" not in detail and "usage scan failed" not in detail
 
 
-def test_scan_failure_with_absent_record_dir_is_named_in_the_note(tmp_path, monkeypatch):
-    ctx = _ctx(tmp_path, record_dir=False)
-    note = cb._record_usage_failure(ctx, ctx.root / RECORD_DIR_ROOT / RUN / "usage.json", "x", RuntimeError("boom"))
-    assert note.startswith("usage scan failed: RuntimeError")
+def test_recorder_that_raises_is_named_in_the_note(tmp_path, monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("coordinator_core.usage.run_record.record", boom)
+    assert cb._record_usage(_ctx(tmp_path)) == "usage scan failed: RuntimeError"
+
+
+def test_close_replaces_halt_figures(tmp_path, monkeypatch):
+    _session(tmp_path, monkeypatch, settled=True)
+    ctx = _ctx(tmp_path)
+    cb._record_usage(ctx)
+    path = ctx.root / RECORD_DIR_ROOT / RUN / "usage.json"
+    body = _usage(ctx)
+    path.write_text(json.dumps({**body, "figures_as_of": "halt", "run_total": {**body["run_total"], "usd": 99}}),
+                    encoding="utf-8")
+    cb._record_usage(ctx)
+    assert _usage(ctx)["figures_as_of"] == "close" and _usage(ctx)["run_total"] == body["run_total"]
 
 
 def test_other_runs_transcript_is_not_matched(tmp_path, monkeypatch):
@@ -136,9 +150,11 @@ def _ledger(tmp_path: Path, monkeypatch, records: list) -> None:
     monkeypatch.setattr(host_usage, "settings_home", lambda: home)
 
 
-def _rec(child: str, provider: str, request: str, uncached: int = 700, cached: int = 300) -> dict:
+def _rec(child: str, provider: str, request: str, uncached: int = 700, cached: int = 300,
+         run_id: str = RUN) -> dict:
     return {"type": "coordinator_usage", "timestamp": "2026-11-14T12:00:00+00:00", "payload": {
         "session_id": child, "parent_session_id": SID, "request_id": request, "provider": provider,
+        **({"run_id": run_id} if run_id else {}),
         "model": "gpt-5.5", "usage_format": "coordinator-canonical-v1",
         "usage": {"input_tokens": uncached, "output_tokens": 50, "cache_read_input_tokens": cached,
                   "cache_creation_input_tokens": 0}}}
@@ -178,6 +194,15 @@ def test_claude_worker_in_both_sources_counts_once(tmp_path, monkeypatch):
     assert sorted(a["agent_id"] for a in body["agents"]) == ["a1", "c-1"]
 
 
+def test_ledger_record_without_a_run_id_is_not_counted(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    _ledger(tmp_path, monkeypatch, [_rec("c-1", "codex", "r1"), _rec("c-2", "codex", "r2", run_id="")])
+    ctx = _ctx(tmp_path)
+    cb._record_usage(ctx)
+    body = _usage(ctx)
+    assert [a["agent_id"] for a in body["agents"]] == ["c-1"] and body["unattributed_agents"] == 1
+
+
 def test_workflow_suffixed_run_id_reaches_the_bare_run_dir(tmp_path, monkeypatch):
     _session(tmp_path, monkeypatch, settled=True)
     ctx = _ctx(tmp_path)
@@ -191,10 +216,10 @@ def test_injected_scan_exception_records_reason(tmp_path, monkeypatch):
     _session(tmp_path, monkeypatch, settled=True)
     ctx = _ctx(tmp_path)
 
-    def boom(_d):
+    def boom(*_a):
         raise RuntimeError("scan blew up")
 
-    monkeypatch.setattr("coordinator_core.usage.agent_usage.scan_run", boom)
+    monkeypatch.setattr("coordinator_core.usage.agent_usage.scan_own", boom)
     cb._record_usage(ctx)
     body = _usage(ctx)
     assert body["usage_reason"].startswith("usage scan failed")
@@ -217,6 +242,7 @@ def test_stale_empty_run_total_is_rewritten(tmp_path, monkeypatch):
     path.write_text(json.dumps({"as_of": "terminal-commit", "unsettled": [], "run_total": {}}), encoding="utf-8")
     cb._record_usage(ctx)
     assert defects(_usage(ctx)) == []
+    assert _usage(ctx)["figures_as_of"] == "close"
 
 
 def test_empty_figures_after_merge_record_a_reason(tmp_path, monkeypatch):
@@ -226,13 +252,3 @@ def test_empty_figures_after_merge_record_a_reason(tmp_path, monkeypatch):
     cb._record_usage(ctx)
     body = _usage(ctx)
     assert body["usage_reason"].startswith("usage empty:")
-
-
-def test_usage_window_is_bounded_by_the_run_stamp_and_the_close_time():
-    from datetime import datetime, timezone
-
-    before = datetime.now(timezone.utc)
-    start, end = cb._usage_window(RUN)
-    assert start == datetime(2026, 11, 13, tzinfo=timezone.utc)
-    assert before <= end <= datetime.now(timezone.utc)
-    assert cb._usage_window("warp-usage-nostamp") is None

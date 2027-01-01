@@ -87,7 +87,9 @@ def test_other_keys_under_temp_still_set(ml, reg, monkeypatch):
     assert "leak-probe" in _bytes(reg).decode()
 
 
-def test_a_throwaway_value_into_a_throwaway_registry_still_sets(ml, reg):
+def test_a_throwaway_value_into_a_throwaway_registry_still_sets(ml, reg, tmp_path, monkeypatch):
+    # A runner may put --basetemp outside TMPDIR, so tmp_path is not temp-rooted on its own.
+    monkeypatch.setattr(ml.tempfile, "gettempdir", lambda: str(tmp_path))
     assert ml._is_throwaway_path(str(reg))
     assert _set(ml, _KEY, _system_temp_value()) == 0
     assert "leak-probe" in _bytes(reg).decode()

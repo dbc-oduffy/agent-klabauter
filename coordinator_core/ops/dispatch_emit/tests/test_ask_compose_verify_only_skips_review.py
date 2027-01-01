@@ -30,7 +30,10 @@ def test_review_block_gated_on_declared_paths(monkeypatch: pytest.MonkeyPatch) -
     assert "const _noReviewPaths = !_reviewPaths.length;" in script
     assert "!!((_manifest?.rows ?? []).length &&" not in script
     # e312728c2c (phase reuse) added the `!_reviewReused` guard to the review block.
-    assert "if (!_halted && !_reviewReused && !_noReviewPaths && ((_gate.arm !== 'xs' && !_xsTail) || _codeReviewOwed)) {\n  phase('Review wave');" in script
+    block = script.split("if (!_halted && !_reviewReused && !_noReviewPaths && ((_gate.arm !== 'xs' && !_xsTail) || _codeReviewOwed)) {\n", 1)[1]
+    assert script.count("  phase('Review wave');") == 1
+    # The check for a missing brief is declared first; no line before the wave closes the block.
+    assert "\n  }\n" not in block.split("  phase('Review wave');", 1)[0]
 
 
 def test_no_path_run_logs_and_empties_wave(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,8 +1,8 @@
-"""UE code edits in one agent transcript that carry no example-retrieval-repo citation. Pure, one streamed pass, no spawn.
+"""UE code edits in one agent transcript that carry no project-rag citation. Pure, one streamed pass, no spawn.
 
 An edit is a file-tool call (or a Bash write-shaped command) on a UE path whose result was not an
 error. It is cited when the agent's own output names the path on a line with a `[rag: ...]`
-citation that the agent's own successful `mcp__project-rag__` calls back.
+citation that the agent's own successful code-index calls back.
 """
 
 from __future__ import annotations
@@ -14,14 +14,15 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ops.dispatch_emit import docs_check_citations, rag_use
+from coordinator_core.rag_servers import SERVERS, TOOL_PREFIXES
 
-NO_EXAMPLE_RETRIEVAL_REPO_CALL = "no_example_retrieval_repo_call"
-EXAMPLE_RETRIEVAL_REPO_FAILED = "example_retrieval_repo_failed"
+NO_PROJECT_RAG_CALL = "no_project_rag_call"
+PROJECT_RAG_FAILED = "project_rag_failed"
 UNBACKED_CITATION = "unbacked_citation"
 NO_CITATION = "no_citation"
 TRANSCRIPT_UNREADABLE = "transcript_unreadable"
 
-_RAG_PREFIX = "mcp__project-rag__"
+_RAW_RAG = re.compile("mcp__(?:" + "|".join(SERVERS) + ")__")
 _FILE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 _RAW_UE_HINTS = ("source/", "source\\\\", "control/plugin", "control\\\\plugin", ".cpp", ".h", ".uasset")
 _RAW_ERR = re.compile(r'"is_error"\s*:\s*true')
@@ -109,9 +110,9 @@ def _names_path(line: str, rel: str, root_prefixes: list[str], unique_base: bool
 
 
 def uncited_edits(transcript: Path, root: str | Path) -> list[dict]:
-    """`[{path, reason}]` for each UE path the agent of `transcript` edited without a backed example-retrieval-repo citation.
+    """`[{path, reason}]` for each UE path the agent of `transcript` edited without a backed project-rag citation.
 
-    Reasons: `no_example_retrieval_repo_call`, `example_retrieval_repo_failed` (every call failed), `unbacked_citation`,
+    Reasons: `no_project_rag_call`, `project_rag_failed` (every call failed), `unbacked_citation`,
     `no_citation`. A transcript that cannot be read is `[{path: "", reason: "transcript_unreadable"}]`.
     """
     roots = _root_forms(root)
@@ -123,7 +124,8 @@ def uncited_edits(transcript: Path, root: str | Path) -> list[dict]:
     try:
         with open(transcript, encoding="utf-8", errors="replace") as fh:
             for raw in fh:
-                relevant = "[rag:" in raw or _RAG_PREFIX in raw or ('"is_error"' in raw and _RAW_ERR.search(raw) is not None)
+                relevant = ("[rag:" in raw or ("mcp__" in raw and _RAW_RAG.search(raw) is not None)
+                            or ('"is_error"' in raw and _RAW_ERR.search(raw) is not None))
                 if not relevant and '"tool_use"' in raw:
                     low = raw.lower()
                     relevant = any(h in low for h in _RAW_UE_HINTS)
@@ -158,7 +160,7 @@ def uncited_edits(transcript: Path, root: str | Path) -> list[dict]:
                     inp = inp if isinstance(inp, dict) else {}
                     seq += 1
                     uid = str(block.get("id") or f"anon-{seq}")
-                    if name.startswith(_RAG_PREFIX):
+                    if name.startswith(TOOL_PREFIXES):
                         rag_calls[uid] = (name, json.dumps(inp, ensure_ascii=False))
                     elif name.endswith("StructuredOutput"):
                         texts.extend(_strings(inp))
@@ -191,9 +193,9 @@ def uncited_edits(transcript: Path, root: str | Path) -> list[dict]:
     out: list[dict] = []
     for rel in paths:
         if not rag_calls:
-            reason = NO_EXAMPLE_RETRIEVAL_REPO_CALL
+            reason = NO_PROJECT_RAG_CALL
         elif not good_calls:
-            reason = EXAMPLE_RETRIEVAL_REPO_FAILED
+            reason = PROJECT_RAG_FAILED
         else:
             unique_base = bases.count(posixpath.basename(rel)) == 1
             mine = [(ln, cs) for ln, cs in cite_lines if _names_path(ln, rel, roots, unique_base)]

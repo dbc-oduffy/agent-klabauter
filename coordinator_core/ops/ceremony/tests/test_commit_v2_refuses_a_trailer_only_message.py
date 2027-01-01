@@ -8,7 +8,7 @@ message, or a message that was itself only a trailer line (e.g.
 "Session-Id: <uuid>"), used to sail through unrefused: `apply_missing_
 trailers` appended more trailers on top and the resulting commit's message
 was ONLY trailers -- no subject for `git log --oneline`, blame, bisect, or
-chunk-id registration to read (measured: example-retrieval-repo commit a268182b).
+chunk-id registration to read (measured: project-rag commit a268182b).
 
 These pin the refusal at the handler boundary: checked on the message AS
 SUPPLIED, never on the message after trailers are appended (an already-

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.introspect import verify_shipped as vs_module
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.introspect.verify_shipped import verify_shipped
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
@@ -50,8 +51,8 @@ def repo_with_origin(tmp_path):
     """
     bare = tmp_path / "bare_origin.git"
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True, **no_console_creationflags())
     _git(work, "config", "user.email", "test@example.com")
     _git(work, "config", "user.name", "Test")
     _git(work, "remote", "add", "origin", str(bare))

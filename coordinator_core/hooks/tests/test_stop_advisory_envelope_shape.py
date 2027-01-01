@@ -1,4 +1,4 @@
-"""Pins the Stop-valid advisory envelope for the three Stop-path advisory hooks.
+"""Pins the Stop-valid advisory envelope for Stop advisories.
 
 Stop/SubagentStop drop hookSpecificOutput, so each hook's advisory must carry the
 top-level reason/systemMessage shape; non-Stop post_advisory output stays PostToolUse.
@@ -10,7 +10,6 @@ import asyncio
 import importlib
 
 from coordinator_core import _hook_envelope
-from coordinator_core.hooks import guard_manufactured_blocker as gmb
 from coordinator_core.hooks import guard_turn_intent as gti
 import pytest
 
@@ -21,17 +20,6 @@ def _assert_stop_valid(envelope: dict, needle: str) -> None:
     assert "hookSpecificOutput" not in envelope, envelope
     assert "decision" not in envelope, envelope
     assert needle in envelope.get("systemMessage", ""), envelope
-
-
-def test_manufactured_blocker_declarative_stall_advisory_is_stop_valid() -> None:
-    envelope = gmb._emit_declarative_stall_verdict("Now proceeding with the next batch.")
-    _assert_stop_valid(envelope, gmb._DECLARATIVE_STALL_CORRECTION_TEXT[:20])
-
-
-def test_manufactured_blocker_decidability_advisory_is_stop_valid(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gmb, "_fails_decidability", lambda _c, _t: True)
-    envelope = gmb._emit_decidability_verdict("cand", "text")
-    _assert_stop_valid(envelope, gmb._DECIDABILITY_CORRECTION_TEXT[:20])
 
 
 def test_turn_intent_go_ask_advisory_is_stop_valid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,7 +36,6 @@ def test_stop_dispatch_aggregate_advisory_is_stop_valid(monkeypatch: pytest.Monk
     for name in (
         "_runtime_tripwire_em_check_handler",
         "_watchdog_undischarged_next_move_handler",
-        "_guard_terminal_review_handler",
         "_guard_drive_root_new_dir_handler",
         "_stop_em_report_altitude_handler",
         "_nudge_harness_directive_dispatch_handler",
@@ -58,7 +45,7 @@ def test_stop_dispatch_aggregate_advisory_is_stop_valid(monkeypatch: pytest.Monk
         monkeypatch.setattr(mod, name, lambda _p: mod.no_advisory(), raising=True)
     monkeypatch.setattr(
         mod,
-        "_guard_manufactured_blocker_handler",
+        "_deferred_release_stop_handler",
         lambda _p: mod.post_advisory("ALPHA-LEG-TEXT"),
         raising=True,
     )

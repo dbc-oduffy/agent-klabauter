@@ -39,6 +39,8 @@ def test_871cca_shape_empty_message_nodes_are_indeterminate_with_the_invocation_
         assert node in out["foreign_red"]
         assert node not in out["unattributed"]
     assert _blockers(out, [PLAIN, MOD]) == []
+    assert sorted(out["failing_output"]) == sorted([PLAIN, MOD])
+    assert all(out["failing_output"].values())
 
 
 def test_4675fc_shape_a_bare_failed_node_with_a_setup_error_carries_that_text(world) -> None:
@@ -57,6 +59,7 @@ def test_a_node_with_a_real_assertion_longrepr_stays_a_failing_test(world) -> No
     assert list(out["test_verdict_indeterminate"]) == [MOD]
     assert PLAIN not in out["foreign_red"]
     assert _blockers(out, [PLAIN, MOD]) == [PLAIN]
+    assert list(out["failing_output"]) == [MOD]
 
 
 def test_a_caller_that_supplied_no_failure_text_classes_nothing_indeterminate(world) -> None:

@@ -60,5 +60,5 @@ def test_no_atlas_writes_nothing_and_spawns_nothing(tmp_path, no_spawn):
 
 
 def test_no_atlas_settle_commit_writes_nothing(tmp_path):
-    ac.settle_commit(tmp_path, [_PAGE], "a" * 40, "b" * 40)
+    ac.settle_commit(tmp_path, {_PAGE: 1}, "a" * 40, "b" * 40)
     assert not (tmp_path / ".coordinator-local").exists()

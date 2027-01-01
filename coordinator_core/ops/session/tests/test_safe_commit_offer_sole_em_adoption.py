@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.session import safe_commit_offer
+from coordinator_core.testing import git_setup
 from coordinator_core.session import core
 from coordinator_core.tests.git_seed import seeded_repo
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ SID = "sole-em"
 
 
 def _git(repo, *args):
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
@@ -33,6 +34,7 @@ def _git(repo, *args):
 
 def _fixture(tmp_path, monkeypatch, live) -> Path:
     repo = seeded_repo(tmp_path, readme="x")
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     (repo / "state" / "warp" / "old-run").mkdir(parents=True)
     (repo / "state" / "warp" / "old-run" / "a.md").write_text("old")
     _git(repo, "add", "-A")
@@ -145,6 +147,7 @@ def test_dry_run_reports_adoption_without_committing(tmp_path: Path, monkeypatch
 
 def test_clean_unclaimed_set_spawns_no_ls_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = seeded_repo(tmp_path, readme="x")
+    (repo / ".git" / "info" / "exclude").write_text(".coordinator-local/\n", encoding="utf-8")
     core.init(SID, cwd=str(repo))
     monkeypatch.setattr(safe_commit_offer, "live_session_ids", lambda cwd=None: frozenset({SID}))
     seen = []

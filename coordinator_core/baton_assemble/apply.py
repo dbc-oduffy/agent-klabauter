@@ -110,6 +110,7 @@ from coordinator_core.frontmatter.primitives import (
     split_frontmatter,
 )
 from coordinator_core.session.output_tree_layout import locate
+from coordinator_core.session.record_homes import home_rel
 from coordinator_core.telemetry.composition_record import (
     flush_composition_record,
     make_fleet_budget,
@@ -278,7 +279,7 @@ def _dispatch_session_claim_cli(args: list[str], repo_root: Path) -> dict[str, A
 
 def _unfilled_live_handoff_reasons(repo_root: Path, basename: str) -> list[str]:
     """Why the live handoff `basename` is still a scaffold; empty when it is filled or not on disk."""
-    rel = locate(str(repo_root), f"state/handoffs/{basename}")
+    rel = locate(str(repo_root), f"{home_rel('handoffs')}/{basename}")
     return _unfilled_scaffold_reasons(repo_root, rel) if (repo_root / rel).is_file() else []
 
 
@@ -2823,6 +2824,18 @@ def _scoped_commit(repo_root: Path, artifact_rel_path: str, kind: str, basename:
     return apply_base.scoped_commit(repo_root, artifact_rel_path, message, _run_git)
 
 
+def _scratch_citation_advisory(root: Path, artifact_rel_path: str) -> Optional[str]:
+    """The scratch-citation advisory for the artifact as it sits on disk; None when
+    it cites nothing or cannot be read."""
+    from coordinator_core.session import scratch_citations
+
+    try:
+        text = (root / artifact_rel_path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return scratch_citations.advisory(artifact_rel_path, text, root)
+
+
 def _cleanup_orphan_on_commit_pipeline_error(root: Path, artifact_rel_path: str) -> None:
     """Removes the just-scaffolded (and, for spinoff, already-stamped)
     successor artifact when `_scoped_commit` raises AFTER every directive
@@ -3265,6 +3278,9 @@ def apply(
                         "sha": report["commit_sha"],
                     }
                 )
+        report["scratch_citations"] = _scratch_citation_advisory(root, committed_artifact_path)
+        if report["scratch_citations"]:
+            print(report["scratch_citations"], file=sys.stderr)
         # Present unconditionally, including as [] -- an absent key would leave
         # "this run committed nothing" and "this report does not say" the same
         # read, which is the ambiguity this field exists to remove.

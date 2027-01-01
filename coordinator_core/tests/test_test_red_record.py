@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from coordinator_core.locked_write import MutateAbort
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.test_red_record import (
     build_tier_entry,
     clear_acknowledgement,
@@ -43,7 +44,7 @@ def _make_git_repo(root):
     root.mkdir(parents=True, exist_ok=True)
 
     def _git(*args) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", *args],
             cwd=str(root),
             capture_output=True,

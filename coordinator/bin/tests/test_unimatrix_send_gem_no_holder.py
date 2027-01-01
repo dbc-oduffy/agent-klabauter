@@ -53,3 +53,26 @@ def test_relay_route_never_carries_a_blank_target(monkeypatch, state, cands, exp
     _resolve(monkeypatch, state, cands)
     route = us._relay_route()
     assert expected in route and "--to  " not in route
+
+
+def test_a_recorded_but_unseen_holder_is_named_not_called_vacant(monkeypatch, capsys) -> None:
+    _resolve(monkeypatch, "unknown", [{"name": "group-em-1", "address": "group-em-1.mac", "box": "mac",
+                                       "evidence": "record", "reason": "not seen recently on this box"}])
+    assert us.main(["--gem"]) == 1
+    cap = capsys.readouterr()
+    assert cap.out == "" and "vacant" not in cap.err and "could not be read" not in cap.err
+    assert "group-em-1 (box mac), not seen recently on this box" in cap.err
+    assert f"try {us._launcher()} --to group-em-1.mac '<message>'" in cap.err
+
+
+@pytest.mark.parametrize("key,short", [
+    ("d78fdc21", True),
+    ("d78fdc21-d908-4b97-8e19-ae44ed764d68", False),
+    ("ab" * 32, False),
+])
+def test_status_of_an_unmatched_short_id_asks_for_the_full_one(monkeypatch, capsys, key, short) -> None:
+    monkeypatch.setattr(us, "_resolve_far_confirm", lambda _id: None)
+    monkeypatch.setattr(us._core_module("message_status"), "lookup",
+                        lambda _id: {"state": "unknown", "route": None, "evidence": None, "detail": {}, "far_box": None})
+    assert us.main(["--status", key]) == 0
+    assert ("needs the full id" in capsys.readouterr().out) is short

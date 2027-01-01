@@ -49,6 +49,7 @@ from pathlib import Path
 
 import pytest
 from typing import TYPE_CHECKING
+from coordinator_core.testing import git_setup
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -102,7 +103,7 @@ def _schema_bytes(version: str = "1.0.0", bump: str | None = None, extra: str = 
 
 
 def _git(clone: Path, *args: str) -> None:
-    subprocess.run(
+    git_setup.run(
         ["git", "-C", str(clone), *args],
         check=True,
         capture_output=True,
@@ -115,7 +116,7 @@ def fake_clone(tmp_path: Path) -> Path:
     clone = tmp_path / "fake-doe"
     (clone / "coordinator" / "schemas").mkdir(parents=True)
     _git_init = ["git", "init", "-q", str(clone)]
-    subprocess.run(_git_init, check=True, capture_output=True)
+    git_setup.run(_git_init, check=True, capture_output=True)
     _git(clone, "config", "user.email", "t@example.com")
     _git(clone, "config", "user.name", "t")
     return clone

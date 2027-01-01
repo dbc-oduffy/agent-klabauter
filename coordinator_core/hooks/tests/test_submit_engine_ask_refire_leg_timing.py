@@ -91,7 +91,8 @@ def test_the_log_line_has_no_legs_field_when_none_were_recorded(tmp_path, monkey
     assert "legs=" not in line and "cause=cause text" in line
 
 
-def test_evaluate_of_a_refire_records_the_halted_and_index_legs(tmp_path):
+def test_evaluate_of_a_refire_records_the_halted_and_index_legs(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(PROBE.parent))
     spec = importlib.util.spec_from_file_location("measure_refire_submit_legs", PROBE)
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)

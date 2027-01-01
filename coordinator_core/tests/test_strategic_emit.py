@@ -36,6 +36,7 @@ import pytest
 import yaml
 
 import coordinator_core.ops.strategic_emit as strategic_emit_mod
+from coordinator_core.testing import git_setup
 from coordinator_core.authz.classification import OpClass, classify
 from coordinator_core.cartography._guard import PathEscapeError, path_guard
 from coordinator_core.ops.strategic.emit_writer import (
@@ -97,7 +98,7 @@ def _make_env(**overrides: str) -> dict[str, str]:
 
 def _init_bare_git_repo(root: Path) -> None:
     """git init a tmp dir so it passes as a repo (path_guard/EmitContext don't require commits)."""
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=_NO_CONSOLE)
+    git_setup.run(["git", "init", "-q"], cwd=str(root), check=True, creationflags=_NO_CONSOLE)
 
 
 def _write_canonical(root: Path, content: dict) -> Path:
@@ -147,7 +148,7 @@ def test_canonical_present_emits_feed_with_valid_provenance(tmp_path):
     # observed_at, i.e. "would pass rag's provenance.py validation"). Reimplement rag's
     # own Z-normalization + aware-datetime check here so this test fails if the
     # aware-datetime property regresses, not just the literal string shape.
-    # Mirrors example-retrieval-repo:core/workstate_store/provenance.py's Z-normalization.
+    # Mirrors project-rag:core/workstate_store/provenance.py's Z-normalization.
     observed_at = prov["observed_at"]
     parsed_dt = (
         datetime.fromisoformat(observed_at[:-1] + "+00:00")

@@ -106,7 +106,14 @@ def test_the_cold_leg_is_held_to_the_hook_deadline_and_an_empty_stdout_is_no_ver
     cold = cold[: cold.index("\n}\n")]
     assert "budget_ms = " in cold and "door_hook_read_deadline_ms()" in cold
     empty = cold[cold.index("if (!answered || i == verdict.len) {"):]
-    assert empty.index("if (advisory)") < empty.index("cold guard returned no verdict\")")
+    assert "return emit_cold_guard_failure(why, post_detail, advisory, 0, 0);" in empty
+    failure = _function(source, "static int emit_cold_guard_failure(")
+    assert failure.index("if (advisory)") < failure.index("door_cold_guard_action(")
+    assert failure.index("door_cold_guard_action(") < failure.index("emit_hook_irreversible_unchecked(")
+    assert failure.index("emit_hook_irreversible_unchecked(") < failure.index("if (post_detail)")
+    assert 'door_log_fail_open("advisory hook: cold guard path gave no verdict")' in failure
+    assert cold.count("return emit_cold_guard_failure(") == (6 if source == DOOR_WINDOWS_C else 7)
+    assert "door_cold_reply_unjudged(&verdict)" in cold
 
 
 def _hook_env(root: Path, settings: Path) -> dict:

@@ -24,6 +24,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     StageManifest,
 )
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.session import core as session_core
 from coordinator_core.win_portability import no_console_creationflags
@@ -122,6 +123,7 @@ def _build(tmp_path: Path, monkeypatch, a_lines=(A_LINE,), b_lines=(B_LINE,)) ->
     (root / X).write_bytes(_crlf(_body(a_lines)))
     _declare(root, RUN_B, wb.capture(root, [X]))
     run_token.mint(root, RUN_B, "run.mjs", session_id=SELF)
+    journaled_write(root, RUN_B, X, _body(a_lines, b_lines))
     (root / X).write_bytes(_crlf(_body(a_lines, b_lines)))
     return root
 
@@ -184,7 +186,9 @@ def test_b_commit_still_refuses_a_live_peers_unproduced_hunk(repo, monkeypatch):
     assert out.get("committed") is False, out
     assert out["refused"] == "peer-claim", out
     assert "5e1f0000-0000-4000-8000-0000000000a1" in out["error"], out
-    assert _git(["rev-parse", "HEAD"], repo) == seed
+    # A refused terminal commits its own run record; nothing else may move.
+    changed = _git(["diff", "--name-only", seed, "HEAD"], repo).split()
+    assert all(p.startswith(f"state/warp/{RUN_B}/") for p in changed), changed
     assert f"x_{A_LINE} = 'A-EDIT'" in (repo / X).read_bytes().decode("utf-8")
 
 

@@ -10,7 +10,7 @@ instead of on grep-grade bucketing. Four outputs, one read of the inbox:
                     plus its `kind`, `from`, `space`, and age in days.
   - `bucket_summary` — the counts-by-kind, counts-by-sender, and the resolved
                     dominant correspondent. The sender distribution is the
-                    load-bearing structural fact, not a nicety: example-retrieval-repo's
+                    load-bearing structural fact, not a nicety: project-rag's
                     2026-07-28 pass found ONE correspondent owning over half
                     the inbox, and those memos were not N independent items but
                     a handful of running threads.
@@ -24,8 +24,8 @@ instead of on grep-grade bucketing. Four outputs, one read of the inbox:
                     leg is tripped, for a ceremony that wants to decide
                     inventory-vs-blitz without re-deriving the counts.
 
-Provenance: cross-repo/inbox/2026-07-28-example-retrieval-repo-em-inbox-blitz-proven-
-pattern.md (example-retrieval-repo-em's pattern report + proposal, adopted 2026-07-28 with
+Provenance: cross-repo/inbox/2026-07-28-project-rag-em-inbox-blitz-proven-
+pattern.md (project-rag-em's pattern report + proposal, adopted 2026-07-28 with
 the housing changed to a /workday-start escalation rather than a new skill).
 The mechanical/judgment split this op implements is theirs verbatim — bucketing,
 candidate detection, and the age/count triggers are mechanical; re-routing a
@@ -40,7 +40,7 @@ Negative-spec:
   - Does NOT CONFIRM a supersession — it emits candidates. Confirming that a
     later memo RESOLVES an earlier one, rather than merely touching the same
     topic, is judgment and stays with the EM. Loose matching would silently drop
-    live asks; example-retrieval-repo was strict about this deliberately and said so.
+    live asks; project-rag was strict about this deliberately and said so.
   - Does NOT treat `space:` as authoritative. It is a sender hint; the receiver
     may override it, and a memo without one is not an error — it falls back to
     an inferred space key (see `_space_key`) that is explicitly marked
@@ -103,14 +103,14 @@ _INBOX_LEAF = "inbox"
 _OPEN_STATUSES = frozenset({"open", "in_progress"})
 
 # Default escalation thresholds. Both legs matter and the AGE leg is the
-# load-bearing one: example-retrieval-repo's failure was 16 days of accretion where no
+# load-bearing one: project-rag's failure was 16 days of accretion where no
 # single day ever looked bad enough to act on, not volume on any one day.
 # PM-set starting values (2026-07-28), deliberately tunable per call.
 _DEFAULT_OPEN_THRESHOLD = 10
 _DEFAULT_AGE_DAYS_THRESHOLD = 7
 
 # A sender owning at least this share of the open pile is the "dominant
-# correspondent" and earns its own bucket. Half is the threshold example-retrieval-repo's
+# correspondent" and earns its own bucket. Half is the threshold project-rag's
 # run actually exhibited (16 of 30); expressed as a fraction so a smaller inbox
 # with the same shape still resolves one.
 _DOMINANT_SHARE = 0.4
@@ -689,7 +689,7 @@ def _supersession_candidates(records: list[dict]) -> list[dict]:
         The sender said so; this is the strong structured signal, and the
         whole reason the field was added.
       - `same-sender-same-locus` — same sender, later date, overlapping cited
-        loci. This is the inference example-retrieval-repo ran by hand; against
+        loci. This is the inference project-rag ran by hand; against
         coordinator-content-repo's 52-memo pile it went 0-for-46 read as a primary signal,
         which is why it now carries an explicit `advisory` marker (AC4)
         rather than being read as comparably strong to the two declaration
@@ -890,7 +890,7 @@ def _build_candidates(
         # re-judging a label the sender applied from THEIR vantage, and folding
         # a dominant correspondent's fyi memos into the thread-reconstruction
         # bucket would lose exactly the re-judgement that surfaced a
-        # break-class defect in example-retrieval-repo's run.
+        # break-class defect in project-rag's run.
         if record["kind"] == "fyi":
             bucket = "fyi"
         elif dominant is not None and record["sender"] == dominant:

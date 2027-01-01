@@ -74,7 +74,7 @@ def test_matching_pointer_resumes_with_resume_ledger_and_no_halt(repo):  # noqa:
     assert {k: x for k, x in v.resume_ledger.items() if k not in ("em_discharged", "ledger_item_ids", "withheld_ids")} == {
         "run_id": "run-1", "plan": PLAN_REL, "blocking": ["R1", "R2"], "rulable_ids": ["R1", "R2"],
         "carried_met": [], "halt_blocking": ["R1", "R2"], "halt_sha": None, "remaining": {}, "revise_notes": [],
-        "unlanded": [], "exclude": [],
+        "unlanded": [], "exclude": [], "chain_kept_differs_from_head": False,
         # No halt sha is positioned in this fixture's walk.
         "since_sha": None, "since_halt_shas": [],
     }

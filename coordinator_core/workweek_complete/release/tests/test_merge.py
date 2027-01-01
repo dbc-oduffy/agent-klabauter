@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from coordinator_core.workweek_complete.release import contract, merge
+from coordinator_core.testing import git_setup
 from coordinator_core.workweek_complete.release.merge import ARGV, Child, MergeRefused, merge_pinned
 from pathlib import Path
 
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(cwd, *args) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()

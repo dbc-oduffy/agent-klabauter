@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import clean_clone_proof
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.clean_clone_proof_contract import verdict_path
 from coordinator_core.ops.dispatch_emit import run_close
 
@@ -20,9 +21,10 @@ TEST_SRC = "import mod\n\n\ndef test_value():\n    assert mod.VALUE == 2\n"
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout.strip()
 
 
@@ -96,7 +98,7 @@ def test_clone_is_torn_down(tmp_path):
     clean_clone_proof.prove(root, RUN_ID)
     leftovers = [p for p in root.rglob("ccp-*") if ".git" not in p.parts]
     assert leftovers == []
-    survivors = sorted(p.name for p in (root / "scratch" / "checkout-reuse").iterdir())
+    survivors = sorted(p.name for p in (root / "scratch" / "checkout-reuse.noindex").iterdir())
     assert survivors == ["ccp"]
 
 
@@ -118,7 +120,7 @@ def test_second_proof_reuses_the_verified_slot_and_mints_no_clone(tmp_path):
 def test_slot_with_foreign_alternates_falls_back_to_a_fresh_clone(tmp_path):
     root, _, _ = _fixture_repo(tmp_path, committed_value=2)
     clean_clone_proof.prove(root, RUN_ID)
-    alternates = root / "scratch" / "checkout-reuse" / "ccp" / ".git" / "objects" / "info" / "alternates"
+    alternates = root / "scratch" / "checkout-reuse.noindex" / "ccp" / ".git" / "objects" / "info" / "alternates"
     alternates.write_text(str(tmp_path / "elsewhere" / ".git" / "objects") + "\n", encoding="utf-8")
 
     verdict = clean_clone_proof.prove(root, RUN_ID)

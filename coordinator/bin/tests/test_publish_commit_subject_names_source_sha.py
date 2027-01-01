@@ -3,7 +3,7 @@ r"""Every percolate commit subject names the SOURCE commit its bytes were cut fr
 The publish seam had a currency signal for neither party. A mirror consumer
 executing `C:\agent-klabauter` could not tell whether a fix it had been told
 was committed in `agent-klabauter` was live for it, and the publisher could not
-tell that "committed" would be read as "live" (example-retrieval-repo-ue-addon-em,
+tell that "committed" would be read as "live" (project-rag-ue-addon-em,
 2026-08-31: fix `40abe011d` stayed live as a crash for a mirror consumer whose
 only available currency check was a hand-rolled grep for the fix's own source
 text). The commit subject is the one publish-side report that outlives the

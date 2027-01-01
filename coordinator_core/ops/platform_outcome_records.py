@@ -93,6 +93,8 @@ def entry_point_surfaces(manifest: dict) -> set[str]:
     names: set[str] = set()
     if manifest.get("standalone_setup_script"):
         names.add("standalone_setup_script")
+    if manifest.get("standalone_setup_command"):
+        names.add("standalone_setup_command")
     if manifest.get("programmatic_entry_point"):
         names.add("programmatic_entry_point")
     return names

@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_contract as c
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_gate import gate
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from coordinator_core.ops.dispatch_emit.commit_request import parse_marker
@@ -24,7 +25,7 @@ MONTH = "docs/plans/2026-11/2026-11-12-moved-plan.md"
 
 
 def _git(root, *args: str) -> str:
-    done = subprocess.run(
+    done = git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     )
     return done.stdout.strip()

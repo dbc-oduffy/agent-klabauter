@@ -4,6 +4,9 @@ import importlib.util
 import inspect
 import json
 import os
+import shutil
+import tempfile
+import weakref
 import time
 from pathlib import Path
 
@@ -38,6 +41,9 @@ class Box:
         monkeypatch.setattr(router, "codex_is_sendable_root", lambda row: True)
         self._patch_liveness(monkeypatch)
         self.tmp_path = tmp_path
+        # trap: a unix socket path is capped near 104 bytes, which tmp_path alone exceeds on macOS.
+        self.endpoints = tempfile.mkdtemp(prefix="ux-", dir=None if os.name == "nt" else "/tmp")
+        weakref.finalize(self, shutil.rmtree, self.endpoints, True)
 
     def _patch_liveness(self, monkeypatch):
         alive = self.alive
@@ -66,7 +72,7 @@ class Box:
 
     def router(self):
         return router.Router([dict(self.row)], sessions_dir=self.sessions, state_dir=self.tmp_path / "state",
-                             endpoint_dir=str(self.tmp_path / "ep"), peers_file=self.peers_file)
+                             endpoint_dir=self.endpoints, peers_file=self.peers_file)
 
     def persisted(self):
         return [r for r in json.loads(self.peers_file.read_text(encoding="utf-8")) if r["name"] == NAME]
@@ -96,7 +102,10 @@ def _run(tmp_path, monkeypatch, scenario, role="em"):
         finally:
             await r.stop()
 
-    return asyncio.run(go())
+    try:
+        return asyncio.run(go())
+    finally:
+        shutil.rmtree(box.endpoints, ignore_errors=True)
 
 
 def test_the_interface_is_pinned():

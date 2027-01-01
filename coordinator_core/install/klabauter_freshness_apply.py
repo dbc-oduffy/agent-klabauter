@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import socket
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
@@ -313,6 +314,45 @@ def refresh_unimatrix_if_stale(checkout: Path, settings_home: Path) -> Optional[
     if not (unimatrix_stale(checkout, settings_home) or _router_stale(checkout, settings_home)):
         return None
     return _run_unimatrix(checkout, settings_home, None)
+
+
+#: Pauses before a router that did not say what it is gets asked again: a busy one must not fail a good install.
+ROUTER_ASK_PAUSES_S = (1.0, 3.0)
+
+
+def _router_holder(module, dest: Path) -> dict:
+    """`installed_router_holder`, asked again after each pause while the holder does not answer."""
+    holder = module.installed_router_holder(dest)
+    for pause in ROUTER_ASK_PAUSES_S:
+        if holder.get("program") != "unknown":
+            break
+        time.sleep(pause)
+        holder = module.installed_router_holder(dest)
+    return holder
+
+
+def settle_router(checkout: Path, settings_home: Path) -> Optional[str]:
+    """Who routes the box after an install, as `pid N, <program>`. A holder other than the installed router is replaced
+    once, one that does not say what it is never; `error: ...` when it still is another. None on a box without Unimatrix, one where it is off or handed to the
+    native engine, and one where nobody routed."""
+    dest = Path(settings_home) / UNIMATRIX_DEST_DIRNAME
+    if not dest.is_dir() or (dest / "DISABLED").exists():
+        return None
+    module = _load_unimatrix_installer(checkout)
+    holder = _router_holder(module, dest)
+    if not holder:
+        return None
+    failure = ""
+    if not holder["ours"] and holder["program"] != "unknown":
+        if holder["program"] is None and not (dest / "router" / "router.pid.json").is_file():
+            return None
+        try:
+            module.restart_installed_router(dest, lambda _line: None)
+        except Exception as exc:  # noqa: BLE001 -- the holder below is the verdict
+            failure = f"; restart: {type(exc).__name__}: {exc}"
+        holder = _router_holder(module, dest)
+    said = f"pid {holder['pid']}, {holder['program']}" if holder["program"] else "nobody"
+    return said if holder["ours"] else f"error: routed by {said}, not by {UNIMATRIX_ROUTER_SCRIPT}{failure}"
 
 
 def ensure_link_job(checkout: Path, settings_home: Path) -> Optional[str]:

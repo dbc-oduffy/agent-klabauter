@@ -1,6 +1,7 @@
 """Every spelling of a far box suffix (display form, any case, `-lan` route alias) reaches the same mirrored session, and a miss never stem-matches a session on another box."""
 import json
 import os
+import secrets
 
 import pytest
 
@@ -11,9 +12,15 @@ SPELLINGS = ["beta-one.Mac-mini", "beta-one.mac-mini", "beta-one.MAC-MINI", "bet
              "BETA-ONE.Mac-Mini-LAN", "beta-one.mac-mini.local"]
 
 
+@pytest.fixture(autouse=True)
+def _box_under_test_is_not_the_typed_box(monkeypatch):
+    """A host named like the mirrored box would make every typed suffix the local one."""
+    monkeypatch.setattr(router._contract(), "local_box", lambda: "machine-a")
+
+
 def reached(resp):
-    """True when the send found the mirror row: this harness has no far relay, so its delivery then fails at the transport, never as a miss."""
-    return not resp.get("miss") and "same_stem" not in resp and "transport delivery to" in str(resp.get("error"))
+    """True when the send found the mirror row and wrote to its endpoint."""
+    return resp.get("ok") is True and resp.get("written") is True and "same_stem" not in resp
 
 
 async def mirror_row(h, name, far_name, *, box_fields):
@@ -28,6 +35,8 @@ async def mirror_row(h, name, far_name, *, box_fields):
     if box_fields:
         row.update({"box": "Mac-mini", "unimatrixBox": "Mac-mini"})
     (h.sessions / f"{len(h.servers)}.json").write_text(json.dumps(row))
+    # trap: a Windows recipient_token raises on a missing key.
+    roster.write_peer_key(str(h.sessions / roster.key_name(row["pid"], endpoint)), {"peerToken": secrets.token_hex(16)})
 
 
 @pytest.mark.parametrize("box_fields", [True, False])
@@ -38,6 +47,7 @@ def test_every_spelling_reaches_the_one_mirrored_session(tmp_path, monkeypatch, 
         resp = await h.send(typed)
         assert reached(resp), resp
         assert resp.get("resolved_to", MIRROR) == MIRROR, resp
+        assert len(await h.delivered()) == 1
     run(tmp_path, monkeypatch, body)
 
 
@@ -48,6 +58,7 @@ def test_every_spelling_resolves_to_the_one_row_name(tmp_path, monkeypatch):
             resp = await h.send(typed)
             assert reached(resp), (typed, resp)
             assert resp.get("resolved_to", MIRROR) == MIRROR, (typed, resp)
+        assert len(await h.delivered()) == len(SPELLINGS)
     run(tmp_path, monkeypatch, body)
 
 

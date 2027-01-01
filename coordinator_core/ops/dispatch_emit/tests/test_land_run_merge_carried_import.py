@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import merge_owner
+from coordinator_core.ops.dispatch_emit import own_edit_journal
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as prod
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo  # noqa: F401
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -70,31 +73,37 @@ def test_a_module_the_merge_carries_is_landed_not_uncommitted(repo):
     assert prod._git(["show", f"{merge_sha[0]}:{NEW}"], repo) == IMPORTER
 
 
-def test_an_uncommitted_import_outside_a_merge_still_refuses(repo):
+def test_an_uncommitted_import_outside_a_merge_is_recorded(repo):
     prod._write(repo, "src/__init__.py", "")
     prod._write(repo, B, "x = 1\n")
     prod._git(["add", "."], repo)
     prod._git(["commit", "-q", "-m", "base"], repo)
-    head = prod._git(["rev-parse", "HEAD"], repo).strip()
-    prod._write(repo, B, "x = 1\n\n\ndef path_tokens():\n    return []\n")
+    journaled_write(repo, prod.RUN, B, "x = 1\n\n\ndef path_tokens():\n    return []\n")
+    journaled_write(repo, prod.RUN, NEW, IMPORTER)
     prod._author(repo, NEW, IMPORTER)
     prod._declare(repo, NEW)
     prod._record_dir(repo)
 
     out = prod._land(repo)
 
-    assert out.get("refused") == "import-closure-untracked", out
-    assert prod._git(["rev-parse", "HEAD"], repo).strip() == head
+    assert out["committed"] is True and out.get("refused") is None, out
+    entry = next(e for e in out["provenance"] if e["reason"] == "import-closure-untracked")
+    assert (entry["importer"], entry["module"]) == (NEW, "src.b_mod"), entry
 
 
 def test_a_foreign_merge_widens_nothing(repo):
     ours, theirs = _merging(repo)
     _resolve_and_author(repo)
+    # Appended by hand: C held conflict markers and NEW came with the merge, so no disk diff describes them.
+    home = record_dir(repo, prod.RUN)
+    own_edit_journal.append(home, C, "edit", "x = 1\n", "x = 3\n")
+    own_edit_journal.append(home, NEW, "write", "", IMPORTER)
     merge_owner.record(repo, "ask-20200101T000009-other0", theirs, ours)
 
     out = prod._land(repo)
 
     assert out.get("committed") is not True, out
-    assert out.get("refused") == "import-closure-untracked", out
+    assert out.get("refused") == "commit", out
+    assert "Finish the merge" in out["error"], out
     assert (repo / ".git" / "MERGE_HEAD").exists()
     assert prod._git(["rev-parse", "HEAD"], repo).strip() == ours

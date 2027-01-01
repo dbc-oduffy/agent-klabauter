@@ -108,41 +108,14 @@ Session self-claim (SCOPE-DROP CLOSED 2026-07-27):
     there is no double-claim risk — claims.self_claim's own
     atomic_dedup_append still dedups regardless.
 
-Roadmap-callout archive-follow (bug fix, 2026-08-04, cross-repo/inbox/
-2026-08-04-example-market-data-repo-em-baton-terminal-state-not-cleared-
-programmatically.md defect 2):
-    ``_TYPE_TO_GLOB['handoff']`` (state/handoffs/*.md only) never followed a
-    baton into ``archive/handoffs/`` — so a `<!-- BEGIN query: handoff
-    where=roadmap_id=... -->` callout (every such callout on disk here is a
-    roadmap `STUB-INDEX.md` chunk-status tracker) silently dropped a row the
-    moment its baton archived, and — since nothing else re-triggers this
-    refresh on archival — kept rendering that row's LAST live snapshot
-    (frequently a stale `in_flight`) with a now-dead `../../handoffs/...`
-    link, forever, until something else happened to touch the file. Fixed
-    in ``_run_query_records_native`` by unioning in ``query_records(
-    "handoff-archived", ..., where=<same where>)`` whenever the callout's
-    type is ``handoff`` and its ``where`` clause carries ``roadmap_id=`` —
-    the same live+archived union
-    ``coordinator_core.roadmap.audit``'s stub-coverage checks already
-    perform explicitly for the identical reason. Only archived batons NOT in
-    ``HANDOFF_TERMINAL_DEPLOYMENT`` are unioned (``_unfinished_archived``): a
-    terminal archived row is one a newer commit may have dropped, and
-    re-rendering it rolled that commit back. Deliberately NOT a
-    ``_TYPE_TO_GLOB['handoff']`` widening: that glob is relied on elsewhere
-    (``session_hierarchy_derive.py``, ``ceremony/renderers.py``,
-    ``roadmap/number_stubs.py``) for strictly-live semantics with no
-    ``roadmap_id`` filter in play, so this fix is scoped to the
-    roadmap_id-filtered shape only. Each archived record's own
-    ``deployment_state`` (present on every archived baton's frontmatter,
-    e.g. ``in_flight``) renders correctly through the *same* ``handoff``
-    ``TYPE_DISPLAY`` entry used for live records — no display-layer change
-    needed — and its link resolves against its real
-    ``archive/handoffs/**`` path (``_load_record``'s own ``rel_path``),
-    never a dead ``state/handoffs/`` guess. A stub_id present in NEITHER
-    ``state/handoffs/`` nor ``archive/handoffs/`` (a dangling predecessor
-    pointer) simply does not appear in either query's result set — no
-    crash, no dead link, degrading to silent omission rather than a false
-    `in_flight` claim.
+Roadmap-callout archive-follow:
+    A ``handoff`` callout whose ``where`` carries ``roadmap_id=`` lists live and
+    archived batons, whatever their state, and without ``limit=`` all of them.
+    ``_TYPE_TO_GLOB['handoff']`` stays live-only for its other callers.
+
+Rows are never replaced by none:
+    A block with rows whose query now gives none is kept, named on stderr and
+    counted as a callout error (exit 1). Emptying the block by hand accepts it.
 """
 from __future__ import annotations
 
@@ -158,9 +131,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, TypedDict
 
 from coordinator_core.git.repo_root import show_toplevel
-from coordinator_core.lifecycle_constants import HANDOFF_TERMINAL_DEPLOYMENT
 from coordinator_core.session import claims
-from coordinator_core.text.sentinel_blocks import replace_block
+from coordinator_core.text.sentinel_blocks import extract_block, replace_block
 from coordinator_core.text.query_record_display import format_records
 from coordinator_core.ops.ceremony.records_query import filter_records, query_records
 from coordinator_core.ops.records_query import _sort_records
@@ -170,19 +142,6 @@ MUTATES = ["**/*.md"]
 BEGIN_PREFIX = "<!-- BEGIN query:"
 END_MARKER = "<!-- END query -->"
 
-# A `roadmap_id=` clause on a `handoff` callout is, by construction, a
-# roadmap STUB-INDEX chunk-status tracker (every such callout on disk in
-# this repo is exactly that shape — `state/roadmap/*/STUB-INDEX.md`) rather
-# than a "what's currently live" query. Mirrors the union
-# `coordinator_core.roadmap.audit`'s `_audit1_stub_coverage` et al. already
-# perform explicitly (`query_records("handoff", ...) + query_records(
-# "handoff-archived", ...)` over the same `roadmap_id`-scoped `where`) — see
-# `_run_query_records_native`'s archive-union branch below, which reuses the
-# same two calls rather than widening `_TYPE_TO_GLOB['handoff']` itself
-# (that glob is depended on elsewhere — session_hierarchy_derive.py,
-# ceremony/renderers.py, roadmap/number_stubs.py — for strictly-live
-# semantics; narrowing this fix to the roadmap_id-filtered case keeps those
-# callers untouched).
 _ROADMAP_ID_WHERE_RE = re.compile(r"(?:^|[\s(])roadmap_id=")
 
 EXCLUDED_DIRS = frozenset({"node_modules", ".git", "archive", "scratch", "scratch-hold"})
@@ -467,16 +426,13 @@ def _query_type(record_type: str, root: str, where: Optional[str], since: Option
     return copy.deepcopy(filter_records(memo[key], where, since))
 
 
-def _unfinished_archived(archived: list) -> list:
-    """Archived batons a roadmap callout still renders: those not in a terminal deployment state.
+def _is_roadmap_list(record_type: str, where: Optional[str]) -> bool:
+    return record_type == "handoff" and bool(where) and bool(_ROADMAP_ID_WHERE_RE.search(where))
 
-    A terminal archived row is one a newer commit may have dropped from the callout;
-    re-rendering it would roll that commit back.
-    """
-    return [
-        r for r in archived
-        if str(r["frontmatter"].get("deployment_state") or "") not in HANDOFF_TERMINAL_DEPLOYMENT
-    ]
+
+def _has_rows(block: str) -> bool:
+    """Whether a block, or what is to stand in it, lists anything. ``[]`` is the JSON list of nothing."""
+    return block.strip() not in ("", "[]")
 
 
 def _run_query_records_native(
@@ -493,8 +449,8 @@ def _run_query_records_native(
     try:
         with contextlib.redirect_stderr(captured_stderr):
             records = _query_type(record_type, root, where, since)
-            if record_type == "handoff" and where and _ROADMAP_ID_WHERE_RE.search(where):
-                records = records + _unfinished_archived(_query_type("handoff-archived", root, where, since))
+            if _is_roadmap_list(record_type, where):
+                records = records + _query_type("handoff-archived", root, where, since)
     except ValueError as exc:
         sys.stderr.write(captured_stderr.getvalue())
         raise QueryRecordsBusinessError(str(exc)) from exc
@@ -548,13 +504,18 @@ def process_file(
     changed_count = 0
     error_count = 0
     offset = 0
+    kept: List[Tuple[int, int]] = []
 
     while True:
         idx = working.find(BEGIN_PREFIX, offset)
         if idx == -1:
             break
 
-        code_lines = build_code_block_line_set(working)
+        # trap: a fence in kept rows would hide every block behind them.
+        visible = working
+        for start, stop in kept:
+            visible = visible[:start] + re.sub(r"[^\n]", " ", visible[start:stop]) + visible[stop:]
+        code_lines = build_code_block_line_set(visible)
         marker_line = line_of_offset(working, idx)
         if marker_line in code_lines:
             offset = idx + len(BEGIN_PREFIX)
@@ -588,6 +549,12 @@ def process_file(
             offset = line_end + 1
             continue
 
+        # trap: the default limit would cut the archived batons off a large roadmap.
+        if _is_roadmap_list(query_opts["type"], query_opts["where"]) and not any(
+            word.startswith("limit=") for word in begin_marker.split()
+        ):
+            query_opts["limit"] = 0
+
         try:
             expansion = _run_query_records_native(
                 query_opts, root, os.path.dirname(file_path)
@@ -596,6 +563,22 @@ def process_file(
             sys.stderr.write(f"  Warning: {file_path}: query failed: {exc}\n")
             error_count += 1
             offset = line_end + 1
+            continue
+
+        standing = extract_block(working, begin_marker, END_MARKER)
+        if standing is not None and _has_rows(standing["block"]) and not _has_rows(expansion):
+            words = begin_marker[len(BEGIN_PREFIX):].removesuffix("-->").strip()
+            sys.stderr.write(
+                f"  Warning: {file_path}: the {query_opts['type']} query `{words}` now finds "
+                "nothing: the rows in its block were kept. To accept an empty list, empty the "
+                "block by hand.\n"
+            )
+            error_count += 1
+            # trap: `standing` is the first marker spelled so; advance past this one, or two equal markers loop.
+            here = extract_block(working[idx:], begin_marker, END_MARKER)
+            start = idx + len(here["before"])
+            offset = start + len(here["block"])
+            kept.append((start, offset))
             continue
 
         updated = replace_block(

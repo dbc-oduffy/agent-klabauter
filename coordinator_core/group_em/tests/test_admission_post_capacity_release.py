@@ -18,7 +18,7 @@ GEM = {"session_id": "gem", "live": True}
 
 
 def _gone_pid() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     proc.wait()
     return proc.pid
 

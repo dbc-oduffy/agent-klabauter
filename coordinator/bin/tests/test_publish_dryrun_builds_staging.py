@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [
     pytest.mark.cadence,
@@ -52,7 +53,7 @@ publish = _load_publish_module()
 
 def _git(args: "list[str]", cwd: Path) -> None:
     # popup-safe-env-suppressed
-    subprocess.run(
+    git_setup.run(
         [
             "git",
             "-c", "user.email=publish-dryrun-staging-test@example.invalid",

@@ -124,14 +124,12 @@ from typing import Callable, Dict, Optional
 import pytest
 
 from coordinator_core.git import repo_root
+from coordinator_core.testing import git_setup
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.bash_guards import block_subagent_commit as commit_guard
 from coordinator_core.bash_guards import (
     block_subagent_destructive_action as destructive_guard,
-)
-from coordinator_core.bash_guards import (
-    block_subagent_plan_body_bash_write as planbody_guard,
 )
 from coordinator_core.bash_guards import (
     block_reviewer_bash_outside_allowlist as reviewer_guard,
@@ -477,39 +475,15 @@ class TestBlockApprovalSentinelCreation:
         )
 
 
-class TestBlockWorktreeSentinelCreation:
-
-    def test_bypass_matrix(self):
-        base = "touch .coordinator-override-worktree-guard"
-        _assert_bypass_resistant(
-            _decision,
-            base,
-            fires="advisory",  # block-worktree-sentinel-creation: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403)
-            extra_shapes=_nice_bare_numeric_shape(base),
-        )
-
-
 class TestCheckRawPidLiveness:
-    """Not identity-gated (fires with or without `agent_id`)."""
+    """Advice, with or without an `agent_id`."""
 
     def test_bypass_matrix_ps(self):
         flag = "-" + "p"
-        # check-raw-pid-liveness: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403)
         _assert_bypass_resistant(_decision, "ps %s 1234" % flag, fires="advisory")
 
     def test_bypass_matrix_kill(self):
         _assert_bypass_resistant(_decision, "kill -0 1234", fires="advisory")
-
-
-class TestBlockSubagentPlanBodyBashWrite:
-    def test_bypass_matrix(self, monkeypatch):
-        _wire_subagent_identity(monkeypatch, planbody_guard, "coordinator:executor")
-
-        def decide(cmd):
-            return _decision(cmd, **_SUBAGENT_IDENTITY)
-
-        # block-subagent-plan-body-bash-write: ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403)
-        _assert_bypass_resistant(decide, "echo x >> docs/plans/foo.md", fires="advisory")
 
 
 class TestBlockReviewerBashOutsideAllowlist:
@@ -648,20 +622,20 @@ def _git_repo_with_loadbearing_state(tmp_path: Path) -> Path:
     """
     repo = tmp_path / "shared-tree"
     (repo / "state").mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init", "-q"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "user.email", "t@t"], cwd=str(repo), check=True, capture_output=True,
         **no_console_creationflags(),
     )
-    subprocess.run(
+    git_setup.run(
         ["git", "config", "user.name", "t"], cwd=str(repo), check=True, capture_output=True,
         **no_console_creationflags(),
     )
 
     tracked = repo / "state" / "tracked.md"
     tracked.write_text("committed baseline\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-qm", "baseline"], cwd=str(repo), check=True, capture_output=True,
         **no_console_creationflags(),
     )

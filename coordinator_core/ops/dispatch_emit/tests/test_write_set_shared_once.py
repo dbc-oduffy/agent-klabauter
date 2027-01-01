@@ -14,6 +14,7 @@ back from.
 from __future__ import annotations
 from .conftest import REVIEW_KW, execute_section
 
+from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX
 from coordinator_core.ops.dispatch_emit.emit import (
     _WORKFLOW_SCRIPT_BYTE_CAP,
     compose_script,
@@ -54,7 +55,10 @@ def test_one_mega_row_writes_list_is_serialized_once():
     script = compose_script(waves, name="mega", description="one row, ~1200 writes", **REVIEW_KW)
 
     sentinel = "mega_row_sentinel_0000.yaml"
-    assert execute_section(script).count(sentinel) == 1, (
-        "the sentinel write path should be serialized exactly once in the "
-        f"emitted script; found {execute_section(script).count(sentinel)} occurrences"
-    )
+    lines = execute_section(script).split("\n")
+    marker = [line for line in lines if line.startswith(MARKER_PREFIX)]
+    code = "\n".join(line for line in lines if not line.startswith(MARKER_PREFIX))
+    # The engine reads the terminal-commit marker comment; the script reads one `_rowOwn` literal.
+    assert len(marker) == 1 and marker[0].count(sentinel) == 1
+    assert code.count(sentinel) == 1, f"runtime copies of the write list: {code.count(sentinel)}"
+    assert sentinel in next(line for line in lines if line.lstrip().startswith("const _rowOwn = "))

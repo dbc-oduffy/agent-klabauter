@@ -112,7 +112,11 @@ def sole_run_attested_writes(
         records = run_token.held_records(worktree_root)
     except Exception:  # noqa: BLE001 -- unreadable run tokens cannot prove the run is alone
         return frozenset()
-    if any(r.get("session_id") == session_id and r.get("run_id") != run_id for r in records):
+    if any(
+        r.get("run_id") != run_id and (
+            r.get("session_id") == session_id or (run_token.is_unreadable(r) and not r.get("session_id"))
+        ) for r in records
+    ):
         return frozenset()
     by_agent = session_agent_writes(worktree_root, session_id, since)
     if not by_agent:

@@ -20,6 +20,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from coordinator_core.session_hub_path import hub_for_common
+from coordinator_core.testing import git_setup
+from coordinator_core.testing.home_sandbox import sandbox_home
 
 import pytest
 
@@ -77,6 +79,7 @@ _BASH_CASES = {
     "guard-codex-exec-windows-sandbox": ("codex exec --json x", False),
     "refuse-unrecordable-detached-spawn": ("nohup $CMD &", False),
     "deny-subagent-engine-fire": ("coordinator-invoke engine_ask.submit", True),
+    "em-code-edit-pause": ("echo x > pkg.py", False),
 }
 
 #: Bash guards that deny only on win32; the live case pins the guard module's own platform.
@@ -94,6 +97,8 @@ _HOOK_GUARDS = frozenset(
         "refuse-session-child-running-custody",
         "bump-out-of-repo-tool-write",
         "submit-engine-ask",
+        "guard-grep-tool-scope",
+        "guard-engine-corpus-only",
     }
 )
 
@@ -107,7 +112,7 @@ def _registered() -> list:
 def _git(root: Path, *args: str) -> None:
     from coordinator_core.win_portability import no_console_creationflags
 
-    subprocess.run(
+    git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags()
     )
 
@@ -155,7 +160,7 @@ def _stale_scratch_index(repo: Path, tmp_path: Path) -> Path:
     from coordinator_core.win_portability import no_console_creationflags
 
     def run(*args: str, with_index: bool = False) -> None:
-        subprocess.run(
+        git_setup.run(
             ["git", "-c", "commit.gpgsign=false", *args],
             cwd=str(repo),
             env=env if with_index else None,
@@ -246,6 +251,26 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
                 str(tmp_path),
             )
         )
+    if name == "guard-engine-corpus-only":
+        from coordinator_core.hooks import guard_engine_corpus_only as mod
+
+        (tmp_path / "coordinator.local.md").write_text(
+            "---\ncode_lookup: engine_corpus_only\n---\n", encoding="utf-8"
+        )
+        return mod._handler(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "project-rag search needle"},
+                "agent_id": _AGENT_ID,
+                "cwd": str(tmp_path),
+            }
+        )
+    if name == "guard-grep-tool-scope":
+        from coordinator_core.hooks import guard_grep_tool_scope as mod
+
+        return mod.evaluate(
+            {"tool_name": "Grep", "tool_input": {"pattern": "needle", "path": "/"}, "cwd": str(tmp_path)}
+        )
     if name == "block-worktree-tool":
         from coordinator_core.hooks import block_worktree_tool as mod
 
@@ -292,7 +317,7 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
 
 
 def test_every_registered_guard_has_a_case():
-    cased = set(_BASH_CASES) | _HOOK_GUARDS
+    cased = set(_BASH_CASES) | _HOOK_GUARDS | set(deny_registry.RUST_ONLY_GUARDS)
     assert set(_registered()) - cased == set(), "registry entries with no live-input case"
     assert cased - set(_registered()) == set(), "cases for guards no longer registered"
 
@@ -303,7 +328,8 @@ def test_live_run_write_guards_are_advisory_by_ruling(guard):
     assert guard in deny_registry.ADVISORY_BY_RULING
 
 
-@pytest.mark.parametrize("guard", _registered())
+#: A Rust-only guard's live denial is pinned by its crate's tests, not by the Python dispatcher.
+@pytest.mark.parametrize("guard", [g for g in _registered() if g not in deny_registry.RUST_ONLY_GUARDS])
 def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, monkeypatch):
     if guard in _HOOK_GUARDS:
         monkeypatch.chdir(world["repo"])
@@ -311,8 +337,6 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             monkeypatch.setenv("COORDINATOR_CUSTODY_FORCE_REFUSED", "1")
         if guard == "bump-out-of-repo-tool-write":
             from coordinator_core.bash_guards import _write_bump_session_start as session_start
-            from coordinator_core.testing.home_sandbox import sandbox_home
-
             sandbox_home(monkeypatch, tmp_path / "bump-home")
             session_start.write_session_start_record(
                 "sess-deny-bump-out-of-repo-tool-write", launch_cwd=str(world["repo"])
@@ -341,11 +365,17 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             win_mod = importlib.import_module("coordinator_core.bash_guards." + guard.replace("-", "_"))
             monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
             monkeypatch.delenv("COORDINATOR_ALLOW_CODEX_EXEC_WITHOUT_UNELEVATED_SANDBOX", raising=False)
+        if guard == "guard-heavy-command-admission":
+            from coordinator_core.bash_guards.tests.guard_message_corpus import pin_short_memory
+
+            pin_short_memory(tmp_path, monkeypatch)
         if guard == "guard-disk-fill":
             from coordinator_core.bash_guards import guard_disk_fill
 
             monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda path: SimpleNamespace(free=0))
         if guard == "guard-doctrine-surface-bash-write":
+            home = sandbox_home(monkeypatch, tmp_path / "doctrine-home")
+            (home / ".claude" / "rules").mkdir(parents=True)
             monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
         if guard == "p4-verb-fence":
             (world["repo"] / "coordinator.local.md").write_text(
@@ -355,6 +385,14 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             from coordinator_core import push_hold
 
             assert push_hold.set_hold(world["repo"], None, "pr freeze")
+        if guard == "em-code-edit-pause":
+            from coordinator_core.hooks import nudge_em_code_dispatch
+            from coordinator_core.session import xs_lane_budget
+
+            monkeypatch.setattr(nudge_em_code_dispatch, "_is_scratch_or_tmp", lambda path: False)
+            record = xs_lane_budget.lane_path(world["repo"], f"sess-deny-{guard}").with_name("code-edits.json")
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"count": xs_lane_budget.PAUSE_AT - 1}), encoding="utf-8")
         if guard == "validate-commit":
             from datetime import datetime, timezone
 
@@ -404,8 +442,6 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             machine_profile.reset_cache()
         if guard == "bump-foreign-repo-write":
             from coordinator_core.bash_guards import _write_bump_session_start as session_start
-            from coordinator_core.testing.home_sandbox import sandbox_home
-
             sandbox_home(monkeypatch, tmp_path / "bump-home")
             session_start.write_session_start_record(
                 f"sess-deny-{guard}", launch_cwd=str(world["repo"])

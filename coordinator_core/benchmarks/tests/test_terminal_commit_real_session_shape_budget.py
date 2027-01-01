@@ -51,9 +51,7 @@ _PENDING = pytest.mark.pending_fix(
         "at 78-94ms and 94-141ms, so the marker stays until the G-EM rules on the 7.5k tail."
     )
 )
-# The cutover key is `new` explicitly: a missing key selects the old path until cutover.
-_NEW = ("--impl", "new")
-# One call at a real landing size; the call's own process time and spawn count (`measure_call`) go to
+# One call at a real landing size; the call's own process time and spawn count (`run_phases`) go to
 # argv[3] as JSON, because a 320-dir fixture build dwarfs a 16-path call and cannot be subtracted.
 _SIZED_DRIVER = """
 import json, sys
@@ -63,10 +61,9 @@ from coordinator_core.benchmarks import terminal_commit_real_session_shape as s
 declare_benchmark_origin()
 root, n = Path(sys.argv[1]), int(sys.argv[2])
 with fixture_settings_home(root):
-    s.set_landing_impl("new")
     repo, params = s.build_fixture(root, landing_paths=n)
     s.stub_close_job(repo)
-    out, timer = s.measure_call(repo, params)
+    out, timer, _stat = s.run_phases(repo, params)
     Path(sys.argv[3]).write_text(json.dumps({
         "ms": timer.total_ms, "spawns": timer.total_spawns,
         "landed": out.get("committed") is True and bool(out.get("sha")),
@@ -95,8 +92,8 @@ def _min_sample(workdir, *extra: str) -> dict:
 
 @_PENDING
 def test_terminal_commit_at_real_session_shape_is_under_the_bar(tmp_path):
-    setup = _min_sample(tmp_path, "--setup-only", *_NEW)
-    full = _min_sample(tmp_path, *_NEW)
+    setup = _min_sample(tmp_path, "--setup-only")
+    full = _min_sample(tmp_path)
     net_ms = round(full["process_time_ms"] - setup["process_time_ms"], 3)
     detail = (
         f"{net_ms}ms net tree process time over {shape.WF_DIRS} wf_ dirs / {shape.AGENT_METAS} metas / "

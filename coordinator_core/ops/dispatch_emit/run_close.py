@@ -434,6 +434,10 @@ def _write_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+#: Record key, always true. A record without it was queued by an engine that recorded no falsifier result.
+ENGINE_RUN_EXPECTED_KEY = "engine_run_expected"
+
+
 def write_close_job(
     root: Path,
     run_id: str,
@@ -504,6 +508,7 @@ def write_close_job(
             "criterion": None if criterion is None else dict(criterion),
             "falsifier_broken": None if falsifier_broken is None else list(falsifier_broken),
             "inputs": {} if inputs is None else dict(inputs),
+            ENGINE_RUN_EXPECTED_KEY: True,
         },
     )
     if _landed_clean({"terminal_sha": terminal_sha, "inputs": inputs, "criterion": criterion}):
@@ -522,10 +527,12 @@ def write_close_job(
 #: ``unlanded``: row ids the landing credited but whose paths did not land; a reclose keeps the criterion not_met while it is non-empty.
 #: ``unlanded_paths``: ``{row id: [repo-relative paths]}`` for each ``unlanded`` row; a reclose drops the rows whose paths since landed.
 #: ``landed_shas``: every full sha the accepted landing record names; ``coded-stamp`` credits an open row whose declared writes they changed.
+#: ``engine_run``: ``apply_engine_verdict``'s result, for a record whose criterion carries none; the implemented flip reads it.
 CLOSE_INPUT_KEYS: frozenset[str] = frozenset(
     {
         "credited_rows", "resume_halt_sha", "resume_run_id", "review_record", "ledger_met", "ledger_judged",
         "incomplete", "review_only", "sibling_blocked", "landed_paths", "unlanded", "unlanded_paths", "landed_shas",
+        "engine_run",
     }
 )
 

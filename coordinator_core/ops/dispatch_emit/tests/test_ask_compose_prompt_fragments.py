@@ -51,6 +51,11 @@ def _literal_texts(script: str) -> list[str]:
 
 def test_hoisting_leaves_every_runtime_prompt_identical(monkeypatch: pytest.MonkeyPatch) -> None:
     plain = _largest(monkeypatch, hoist=False)
+    # The packed shares move code, not prompt text; without them the two scripts differ by the hoist alone.
+    monkeypatch.setattr(ask_compose, "_PACKED_EXPRS", ())
+    monkeypatch.setattr(ask_compose, "_EARLY_PACKED_EXPRS", ())
+    for share in ("_share_statements", "_share_gate_call", "_share_blitz_helpers"):
+        monkeypatch.setattr(ask_compose, share, lambda script: script)
     hoisted = _largest(monkeypatch, hoist=True, shorten=False)
     assert "const _PF0 = '" in hoisted and "const _PF" not in plain
     # Hoisting also strips code indentation, which is not a run-time string.
@@ -152,3 +157,22 @@ def test_a_memoised_hoist_stage_equals_a_cold_one_across_runs(monkeypatch):
     cold = compose("ask-bbbbbbbbbbbb", "sess-two", "second ask text here")
     assert warm == cold
     assert "ask-aaaaaaaaaaaa" not in warm and "sess-one" not in warm and "ask-bbbbbbbbbbbb" in warm
+
+
+def test_a_long_object_key_is_never_replaced_by_a_reference(monkeypatch):
+    """`{_PF0: 1}` parses but is keyed "_PF0": a waiting run's activity table lost its run ids this way."""
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
+    key = "warp-2026-12-19-land-run-legs-under-500ms-464045-20261219T012313-876c80"
+    src = f"// A\nconst w = {{\"blockers\":['{key}','{key}'],\"seen\":{{\"{key}\":\"x\"}}, '{key}': c ? '{key}' : '{key}'}};\n"
+    out = prompt_fragments.hoist_repeated_fragments(src, anchor="// A")
+    assert f"{{\"{key}\":\"x\"}}" in out and f"'{key}': c ? _PF" in out
+    assert out.count(key) == 3, "the values share one const; the two keys keep their text"
+
+
+def test_agent_types_stay_in_place_only_when_asked(monkeypatch):
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
+    src = "// A\n" + "f({ agentType: 'coordinator:exit-criterion-judge-long-name' });\n" * 4
+    assert src.count("agentType: '") == prompt_fragments.hoist_repeated_fragments(
+        src, anchor="// A", keep_agent_types=True
+    ).count("agentType: 'coordinator:")
+    assert "agentType: '" not in prompt_fragments.hoist_repeated_fragments(src, anchor="// A")

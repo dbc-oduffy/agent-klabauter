@@ -116,6 +116,23 @@ def test_a_declared_path_with_no_baseline_the_run_never_wrote_is_left_out_and_na
     assert out["withheld"][UNTOUCHED] == land_run.NO_RECORD_OF_A_WRITE, out
 
 
+def test_a_path_the_em_withholds_is_named_withheld_and_never_offered_for_acceptance(repo) -> None:
+    prod._write(repo, UNTOUCHED, "a = 1\n")
+    prod._git(["add", UNTOUCHED], repo)
+    prod._git(["commit", "-q", "-m", "a"], repo)
+    prod._write(repo, UNTOUCHED, "a = 1\nHAND = 1\n")
+    prod._author(repo, "pkg/new.py", "NEW = 1\n")
+    prod._ask_script(repo, UNTOUCHED, "pkg/new.py")
+    prod._record_dir(repo)
+
+    out = prod._land(repo, withhold_paths=[{"path": UNTOUCHED, "reason": "typed by hand"}])
+
+    assert out["committed"] is True, out
+    assert "HAND" not in _committed_versions(repo, UNTOUCHED), out
+    assert out["withheld"][UNTOUCHED] == "withheld", out
+    assert "accept_blobs" not in json.dumps(out), out
+
+
 def test_the_measured_blob_is_supplied_only_once_the_em_accepts_its_unjournaled_line(repo) -> None:
     from coordinator_core.ops.dispatch_emit import hand_edit_record, terminal_commit
 

@@ -30,7 +30,7 @@ _LITERAL_EXCEPTIONS: Dict[str, tuple] = {
     "guard_doctrine_surface_bash_write.py": (1, "the sentinel-admit advisory is context-only with no permissionDecision, which a record render cannot express"),
 }
 
-_PINNED_DICT_COUNT = 7
+_PINNED_DICT_COUNT = 6
 
 
 def _literal_counts() -> Dict[str, int]:

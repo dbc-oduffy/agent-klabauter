@@ -84,7 +84,8 @@ def _parse_patches(out: str, docs: set[str]) -> dict[str, list[_Patch]]:
     for chunk in out.split(_RECORD_SEP):
         header, _, body = chunk.partition("\n")
         sha, _, commit_date = header.partition(_FIELD_SEP)
-        sha, commit_date = sha.strip(), commit_date.strip()
+        # external-constraint: `%cI` spells UTC `Z` from git 2.45 and `+00:00` before.
+        sha, commit_date = sha.strip(), re.sub(r"\+00:00$", "Z", commit_date.strip())
         if not sha:
             continue
         current: Optional[tuple[list[str], list[str]]] = None

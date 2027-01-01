@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_stage import _handler
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import read_stage_reply
 from coordinator_core.ops.plan_tasks_mutate import _handler as mutate_handler
 from coordinator_core.ops.tests.test_plan_tasks_mutate import _make_git_repo
@@ -87,7 +88,7 @@ def _repo(tmp_path):
 
 
 def _git_out(repo, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()
 

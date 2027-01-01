@@ -10,10 +10,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-POINTER_SOURCES = (
-    "coordinator/bin/check-doctrine-citations.py",
-    "coordinator_core/install/uninstall_legs.py",
-)
+POINTER_SOURCES = ("coordinator_core/install/uninstall_legs.py",)
 HOME = "docs/wiki/install-playbook-rationale/uninstall-agentic-judgment.md"
 BARE = re.compile(r"(?<!install-playbook-rationale/)uninstall-agentic-judgment\.md")
 

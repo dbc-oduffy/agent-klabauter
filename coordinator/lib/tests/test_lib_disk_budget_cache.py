@@ -335,6 +335,19 @@ def test_live_listeners_survive_an_over_cap_sweep():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def test_a_folder_in_use_survives_an_over_cap_sweep(home):
+    roots = resolve_roots(home=home, environ={})
+    clone = _file(roots.cache / "work" / "clone" / ".git" / "HEAD", 4 * MiB, 1_400_000_000.0)
+    os.utime(roots.cache / "work", (1_400_000_000.0, 1_400_000_000.0))
+    building = _file(roots.cache / "build" / "a.bin", 4 * MiB, time.time() - 3600)
+    junk = _file(roots.cache / "junk" / "j.bin", 4 * MiB, 1_500_000_000.0)
+    report = _prune(roots, FakeUv(roots.uv_cache), cache_total_cap=MiB)
+    assert clone.exists() and building.exists() and not junk.exists()
+    assert report.still_over is True
+    assert "cache total: kept work: it holds a git repository" in report.log
+    assert "cache total: kept build: it changed in the last 24 hours" in report.log
+
+
 def test_total_cap_spares_owned_elsewhere_and_embedder_snapshot(home):
     roots = resolve_roots(home=home, environ={})
     ladder = _file(roots.cache / "experiments-1d" / "l.bin", 20 * MiB, 1_400_000_000.0)
@@ -418,6 +431,7 @@ def test_dry_run_writes_no_deletion_log(home, tmp_path):
 def test_unremovable_dir_keeps_owner_rwx_when_delete_fails(home, tmp_path):
     roots = resolve_roots(home=home, environ={"COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings")})
     _file(roots.cache / "junk" / "sub" / "j.bin", 4 * MiB)
+    os.utime(roots.cache / "junk", (1_700_000_000.0, 1_700_000_000.0))
     (roots.cache / "junk" / "sub").chmod(0o500)
     try:
         _prune(roots, FakeUv(roots.uv_cache), cache_total_cap=MiB)

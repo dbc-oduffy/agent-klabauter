@@ -276,7 +276,7 @@ def test_daemon_probe_custom_timeout_env_honoured(monkeypatch):
     assert captured["kwargs"]["timeout"] == 3
 
 
-def test_default_probe_absent_when_example_retrieval_repo_not_on_path(monkeypatch):
+def test_default_probe_absent_when_project_rag_not_on_path(monkeypatch):
     monkeypatch.delenv("SETUP_RAG_DAEMON_PROBE", raising=False)
     monkeypatch.setattr(srd.shutil, "which", lambda name: None)
     assert srd._daemon_present() is False
@@ -291,11 +291,11 @@ def test_default_probe_uses_which_and_timeout(monkeypatch):
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.delenv("SETUP_RAG_DAEMON_PROBE", raising=False)
-    monkeypatch.setattr(srd.shutil, "which", lambda name: "/usr/local/bin/example-retrieval-repo")
+    monkeypatch.setattr(srd.shutil, "which", lambda name: "/usr/local/bin/project-rag")
     monkeypatch.setattr(srd.subprocess, "run", _fake_run)
 
     assert srd._daemon_present() is True
-    assert captured["argv"] == ["/usr/local/bin/example-retrieval-repo", "status"]
+    assert captured["argv"] == ["/usr/local/bin/project-rag", "status"]
     assert captured["kwargs"]["stdin"] == subprocess.DEVNULL
 
 

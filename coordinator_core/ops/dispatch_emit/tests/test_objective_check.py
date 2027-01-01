@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import objective_check as chk
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import objective_contract as oc
 
 from coordinator_core.win_portability import no_console_creationflags
@@ -22,7 +23,7 @@ SCRIPT = "tools/falsifier.py"
 
 
 def _git(root: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+    out = git_setup.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
                          cwd=root, capture_output=True, text=True, check=True, **no_console_creationflags())
     return out.stdout
 
@@ -47,7 +48,7 @@ def _make(tmp_path: Path, script_text: str, *, pin: bool = True, plan_rows: str 
     _git(tmp_path, "init", "-q")
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
-    script.write_text(script_text, encoding="utf-8")
+    script.write_text(script_text, encoding="utf-8", newline="\n")
     run_dir = tmp_path / "state" / "warp" / RUN
     run_dir.mkdir(parents=True)
     (run_dir / oc.BASE_FILE).write_text("{}", encoding="utf-8")
@@ -221,6 +222,16 @@ def test_argv_for_points_only_a_foreign_roots_dash_m_pytest_at_its_pin(tmp_path:
     assert chk._argv_for("python -c pass", foreign)[0] == sys.executable
     assert chk._argv_for("python -m pytest t.py", engine)[0] == sys.executable
     assert chk._argv_for("python -m pytest t.py")[0] == sys.executable
+
+
+@pytest.mark.parametrize("wrap", ["{}", "`{}` exits 0"])
+def test_acceptance_argv_drops_a_glued_prompt_pointer(wrap: str) -> None:
+    glued = (
+        "python -m pytest coordinator_core/test_machine_resolver.pyRead D:/agent-klabauter/state/warp/"
+        "warp-2026-12-23-disk-budget-caps-machine-key-5982bd-20261223T062851-6e1371/prompts/p-4eb09a10.md"
+        " in full and follow it as the rest of this brief.\n"
+    )
+    assert chk._argv_for(wrap.format(glued))[1:] == ["-m", "pytest", "coordinator_core/test_machine_resolver.py"]
 
 
 def test_engine_overhead_excludes_the_child_and_stays_under_budget(tmp_path: Path) -> None:

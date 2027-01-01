@@ -1046,7 +1046,7 @@ def _emit_host_mcp_notice(plugin: str, mcp_pid: str) -> None:
     bar = "=" * 72
     eprint(bar)
     eprint(f"NOTICE: refresh staged successfully; {plugin} addon changes require the")
-    eprint("       HOST MCP server (example-retrieval-repo) to be restarted to take effect.")
+    eprint("       HOST MCP server (project-rag) to be restarted to take effect.")
     if mcp_pid:
         eprint(f"       Current HOST MCP server PID: {mcp_pid} (kill it via")
         eprint("       /project-rag:doctor or restart Claude Code).")

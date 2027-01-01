@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import run_artifacts, terminal_commit
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
     RECORD_DIR_ROOT,
@@ -25,6 +26,7 @@ from coordinator_core.win_portability import no_console_creationflags
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import journaled_write
 
 _REVIEWED = reviewed()
 RUN = "ask-20261016T120000-aaaaaa"
@@ -38,7 +40,7 @@ SESSION = "11111111-2222-3333-4444-555555555555"
 
 
 def _git(args, cwd: Path) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True,
         **no_console_creationflags(),
     ).stdout
@@ -68,7 +70,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _stage_graph(root: Path) -> None:
     """The run's record graph, all dirty: sizing naming baton and plan, sidecar, slice, predecessor."""
-    _write(root, "a.py", "a\n")
+    journaled_write(root, RUN, "a.py", "a\n")
     _write(root, SIZING, f"status: routed\nbaton: {BATON}\nplan: {PLAN}\n")
     _write(root, BATON, "---\ncarried_items: []\n---\nbaton\n")
     _write(root, EVIDENCE, "rows: []\n")

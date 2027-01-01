@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.commit_ledger import store as ledger_store
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.baton_close_commit_contract import RefusalReason as R
 from coordinator_core.ops.tests.test_baton_close_commit_check import _baton, _reasons, _select
 from coordinator_core.provenance.contract import parse_manifest
@@ -24,7 +25,7 @@ SRC = b"print(1)\n"
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **no_console_creationflags(),
     ).stdout.strip()
 

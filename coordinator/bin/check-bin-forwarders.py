@@ -2,9 +2,9 @@
 """
 check-bin-forwarders.py -- CLI trampoline over coordinator_core.plugin_health.doe_bin_forwarders.
 
-Exit 0 when every DoE coordinator/bin/*.py the engine also owns, bar the names in
-doe_bin_forwarders.DOE_LIVE, is a canonical forwarder, or the DoE clone is unresolvable;
-exit 1 listing offenders.
+Exit 0 when DoE's coordinator/bin and coordinator/lib match agent-klabauter HEAD, bar the
+EXCEPTIONS of DoE's own setup/sync_bin_lib_from_agent_klabauter.py, or when there is nothing to compare;
+exit 1 listing the files that differ.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import sys
 def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(
         prog="check-bin-forwarders",
-        description="Fail when a DoE coordinator/bin/*.py the engine also owns regrew logic.",
+        description="Fail when a DoE coordinator/bin or coordinator/lib file differs from agent-klabauter HEAD.",
     )
     parser.parse_args(sys.argv[1:] if argv is None else argv)
     try:

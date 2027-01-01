@@ -2,7 +2,7 @@
 holder` — the Leg 2 defence-in-depth guard closing the incident where a
 session-shape misdetection resolved a LIVE PEER's plan as the closing
 session's own governing plan and stamped it `implemented` (cross-repo memo
-`2026-08-10-example-retrieval-repo-em-wsc-misdetection-wrote-to-a-live-peers-plan.md`).
+`2026-08-10-project-rag-em-wsc-misdetection-wrote-to-a-live-peers-plan.md`).
 
 Purpose: pins the guard fires ONLY on a positively-established live foreign
 claim holder, and is terminal-safe (proceeds) on every ambiguity — see
@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import plan_status_transition as pst
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.plan_status_transition import main
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -46,8 +47,8 @@ def _git_env() -> dict:
 def _ensure_git_repo(tmp_path: Path) -> None:
     if (tmp_path / ".git").exists():
         return
-    subprocess.run(["git", "init"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "init"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
+    git_setup.run(
         ["git", "config", "commit.gpgsign", "false"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15,
         **no_console_creationflags(),
     )
@@ -58,8 +59,8 @@ def _write_and_commit(tmp_path: Path, name: str, body: str) -> Path:
     p = tmp_path / name
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(body, encoding="utf-8")
-    subprocess.run(["git", "add", "--", name], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
-    subprocess.run(
+    git_setup.run(["git", "add", "--", name], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15, **no_console_creationflags())
+    git_setup.run(
         ["git", "commit", "-m", "initial"], cwd=str(tmp_path), capture_output=True, env=_git_env(), timeout=15,
         **no_console_creationflags(),
     )

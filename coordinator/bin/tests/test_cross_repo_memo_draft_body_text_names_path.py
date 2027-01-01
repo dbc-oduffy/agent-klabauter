@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from coordinator_core.testing import git_setup
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -18,7 +19,7 @@ _ENGINE_ROOT = Path(__file__).resolve().parents[3]
 def test_inline_body_text_refusal_names_file_path_or_stdin(tmp_path):
     sender = tmp_path / "sender_repo"
     sender.mkdir()
-    subprocess.run(["git", "init", "-q", str(sender)], check=True, capture_output=True,
+    git_setup.run(["git", "init", "-q", str(sender)], check=True, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     home = tmp_path / "home"
     (home / "machine-local").mkdir(parents=True)

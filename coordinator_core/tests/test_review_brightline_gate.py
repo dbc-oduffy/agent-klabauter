@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.coverage import _DagChainResult, _resolve_numstat_row_path
+from coordinator_core.testing import git_setup
 from coordinator_core.ops import review_brightline_gate
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.ops.review_brightline_gate import (
@@ -28,7 +29,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,

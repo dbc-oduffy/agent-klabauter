@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.workflow_fire import headless
 from coordinator_core.win_portability import no_console_creationflags
@@ -27,7 +28,7 @@ PENDING = {"stage_pending": {"handle": {"path": f"state/warp/{RUN}/manifest.json
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
+    return git_setup.run(["git", *args], cwd=str(root), check=True, capture_output=True, text=True,
                           **no_console_creationflags()).stdout
 
 

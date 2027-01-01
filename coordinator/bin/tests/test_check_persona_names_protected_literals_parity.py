@@ -53,15 +53,15 @@ def test_scrub_keeps_the_ue_rag_mandate():
     assert restore_protected_literals(scrubbed, restore_map) == RAG_MANDATE
 
 
-def test_scrub_keeps_every_example_retrieval_repo_line_a_session_reads():
+def test_scrub_keeps_every_project_rag_line_a_session_reads():
     import ast
     import inspect
 
-    from coordinator_core.hooks import example_retrieval_repo_detect
+    from coordinator_core.hooks import project_rag_detect
     from coordinator_core.percolate.protect import mask_protected_literals
 
     literals = yaml.safe_load(_STORE_PATH.read_text(encoding="utf-8"))["base"]["protected_literals"]
-    tree = ast.parse(inspect.getsource(example_retrieval_repo_detect))
+    tree = ast.parse(inspect.getsource(project_rag_detect))
     docs = {id(n.body[0].value) for n in ast.walk(tree)
             if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(n) is not None}
     shown = [n.value for n in ast.walk(tree)

@@ -104,7 +104,7 @@ def test_an_earlier_halt_is_never_overwritten_by_the_retrieval_cause(script):
 
 
 def test_the_returned_script_value_carries_halted_by_and_the_rag_use_receipt(script):
-    assert re.search(r"halted_by: _halted, halt_commit: _haltCommit,\s*rag_degraded: _ragDegraded, rag_use: _runRagUse", script)
+    assert re.search(r"halted_by:\s*_halted,\s*halt_commit:\s*_haltCommit,[^{}]*?rag_degraded:\s*_ragDegraded,\s*rag_use:\s*_runRagUse", script)
 
 
 _UNCITED = [{"path": "Source/A.cpp", "agent_id": "a1", "agent_type": "coordinator:executor", "label": "exec-A", "reason": "no_citation"}]
@@ -114,7 +114,7 @@ def test_uncited_ue_edits_are_returned_and_logged_and_the_run_stays_unhalted(scr
     out = _run_close(script, f"{{ rag_use: {_RAG_USE}, ue_uncited_edits: {json.dumps(_UNCITED)} }}")
     assert out["ue_uncited_edits"] == _UNCITED
     assert out["halted"] is None and out["ran"] == ["commit"]
-    line = next(m for m in out["logs"] if "example-retrieval-repo citation" in m)
+    line = next(m for m in out["logs"] if "project-rag citation" in m)
     assert "1 (" in line and "Source/A.cpp" in line and "exec-A" in line and "no_citation" in line
 
 
@@ -122,7 +122,7 @@ def test_an_empty_list_is_all_cited_and_a_missing_key_is_not_judged(script):
     assert _run_close(script, f"{{ rag_use: {_RAG_USE}, ue_uncited_edits: [] }}")["ue_uncited_edits"] == []
     out = _run_close(script, f"{{ rag_use: {_RAG_USE} }}")
     assert out["ue_uncited_edits"] is None
-    assert not any("example-retrieval-repo citation" in m for m in out["logs"])
+    assert not any("project-rag citation" in m for m in out["logs"])
 
 
 def test_an_earlier_halt_still_carries_the_uncited_list(script):

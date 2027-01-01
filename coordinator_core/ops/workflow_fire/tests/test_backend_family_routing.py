@@ -278,6 +278,9 @@ def test_every_stage_routes_to_the_named_family_only(tmp_path, monkeypatch, back
     assert 'refused' not in reply and len(fired) == 1
     expected = backend or 'codex'
     assert fired[0]['backend'] == expected
+    if backend == 'agy':
+        (Path.home() / '.gemini').mkdir()
+        monkeypatch.setenv('COORDINATOR_SCRATCH_ROOT_PIN', str(tmp_path / 'agy-scratch'))
     spawned = []
     _stub_spawn(monkeypatch, spawned)
     result = headless.execute(_fire_record(tmp_path, fired[0]['backend']), terminal_runner=lambda *a: {})

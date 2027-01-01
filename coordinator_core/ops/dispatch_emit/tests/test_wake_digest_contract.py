@@ -756,7 +756,7 @@ def _rag_use(**overrides):
 
 
 _DOE_SCHEMA_SOURCE_SHA = "0bb5828928"  # coordinator-content-repo coordinator/schemas/doe-wake-digest.schema.json at 1.6.0
-_DOE_SCHEMA_SHA256 = "d6d8b47682ebc58f693943eea432205a2c9cd5f2a2ed734eae367eca3ede407c"
+_DOE_SCHEMA_SHA256 = "79321fe0147b48c7499950982e3a54393d27bc8ab1f999595a1fa6fc636b069c"
 
 
 def test_doe_schema_is_vendored_at_1_6_0():
@@ -799,9 +799,9 @@ def test_doe_digest_refuses_a_rag_use_without_tier_or_rag_errors():
 
 def test_doe_digest_halted_by_requires_layer_and_queries_for_not_serving():
     agent = {"agent_id": "a1", "agent_type": "Explore", "label": "sizing", "rag_calls": 0}
-    unused = {"halted": "example_retrieval_repo_unused", "agents": [agent]}
+    unused = {"halted": "project_rag_unused", "agents": [agent]}
     assert wd.validate_doe_digest(_doe_digest(halted_by=unused)) == []
-    not_serving = {"halted": "example_retrieval_repo_not_serving", "agents": []}
+    not_serving = {"halted": "project_rag_not_serving", "agents": []}
     assert wd.validate_doe_digest(_doe_digest(halted_by=not_serving)) != []
     with_layer = {**not_serving, "layer": "semantic", "queries": ["q"]}
     assert wd.validate_doe_digest(_doe_digest(halted_by=with_layer)) == []

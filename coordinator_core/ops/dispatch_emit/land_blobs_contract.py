@@ -201,8 +201,7 @@ LAND_RUN_HELPER_IMPORTERS: Final = {
 }
 #: Benchmarks that import `land_run` (fixtures and profiles): deleted or re-pointed at `land_blobs` in the cutover commit.
 LAND_RUN_BENCHMARK_IMPORTERS: Final = (
-    "grind_terminal_commit_full_path", "halted_record_commit_full_path", "hunk_split_large_file_budget",
-    "land_credited_profile", "land_gate_reach_profile", "land_legs_pre_integrity_profile",
+    "grind_terminal_commit_full_path", "halted_record_commit_full_path", "land_legs_pre_integrity_profile",
     "land_run_dirty_scan_bytes", "land_run_leg_budget_profile", "land_run_slow_disk_profile",
-    "liveness_record_scan_budget", "review_prep_dirty_worktree", "terminal_commit_ab", "terminal_commit_full_path",
+    "review_prep_dirty_worktree", "terminal_commit_full_path",
 )

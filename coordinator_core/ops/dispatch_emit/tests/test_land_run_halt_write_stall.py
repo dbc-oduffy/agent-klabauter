@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.benchmarks import warm_write_stall_probe as probe
+from coordinator_core.testing import git_setup
 from coordinator_core.ops.dispatch_emit import halt_resume_record, halted_withheld_index, land_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -23,7 +24,7 @@ LEDGER = {"halted": "ledger-check", "reason": "row R1 open"}
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
+    return git_setup.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
     ).stdout.strip()
 
@@ -72,6 +73,7 @@ def blocked_write(monkeypatch):
     release.set()
 
 
+@pytest.mark.deliberate_wall_clock(reason="the write stands still; the caller must be let go at its bar")
 def test_a_stalled_receipt_write_returns_typed_inside_the_caller_bar(repo, blocked_write):
     token = run_token.mint(repo, RUN, "run.mjs")
     started = time.monotonic()
@@ -118,6 +120,7 @@ def test_a_resend_after_the_write_lands_answers_already_landed(repo, monkeypatch
     assert run_token.halt_landing(repo, RUN, token, "run.mjs")["sha"] == again["sha"]
 
 
+@pytest.mark.deliberate_wall_clock(reason="the write stands still; the caller must be let go at its bar")
 def test_a_stalled_withheld_cache_write_is_dropped_not_raised(tmp_path, monkeypatch):
     release = threading.Event()
     hit: list = []
@@ -137,6 +140,7 @@ def test_a_stalled_withheld_cache_write_is_dropped_not_raised(tmp_path, monkeypa
     assert not os.path.exists(halted_withheld_index._cache_path(str(tmp_path)))
 
 
+@pytest.mark.deliberate_wall_clock(reason="both writes stand still; together they may cost the caller one bar")
 def test_both_writes_of_one_landing_share_one_caller_bar(tmp_path, monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", lambda target, data, **kw: release.wait(10))

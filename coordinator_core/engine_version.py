@@ -175,45 +175,23 @@ def engine_identity(engine_dir: Path | None = None) -> EngineIdentity:
 
 
 def resolve_engine_sha() -> str | None:
-    """Resolve the git HEAD SHA of the running coordinator_core copy.
+    """The running engine copy's HEAD sha, read from `.git`: no process.
 
-    Returns the stripped 40-char hex HEAD SHA of the git repo containing
-    this file, resolved via `Path(__file__)` (see module negative-spec).
+    Climbs from this file (see module negative-spec) to the enclosing repo and reads the sha with
+    `git_state.head_sha`, which follows HEAD's one ref hop and falls back to `packed-refs`. `GIT_DIR`
+    plays no part: git exports it to every hook it runs, and it names the hook's repo, not the engine's.
 
-    Returns None (the sentinel for "unresolvable") and NEVER raises when:
-      - git is not installed / not on PATH (FileNotFoundError/OSError),
-      - the engine's own directory is not inside a git repo,
-      - the subprocess exits non-zero for any other reason,
-      - the subprocess exceeds its bound,
-      - the subprocess output cannot be decoded (handled by the shared
-        runner's `errors="replace"`, so it can no longer raise).
-
-    Bound by `git.run.LOCAL_PLUMBING_BUDGET_SECS`. This site carried its own
-    `timeout=5` until the G7 migration; nothing measured that 5, and
-    `git -C <repo> rev-parse HEAD` is 26.9 ms on this box (DR-344 § 4).
-
-    Negative-spec (git scoping): `git -C <engine_dir>` sets only the working
-    directory. An inherited `GIT_DIR` — git exports one to every hook it runs,
-    commonly as the relative `"."` — still wins over directory-based discovery,
-    so an unscoped probe returns the HEAD of whatever repo the hook was running
-    in and reports it as the running engine's version; `engine_drift` then
-    computes an ancestry verdict from that foreign sha and can call a current
-    engine "behind". The repo-scoping environment is therefore stripped via
-    `git_scope.scoped_git_env()` so that `-C` genuinely selects the engine's own
-    checkout. (The git-dir confinement check `git_scope` also offers is NOT used
-    here: it confines to a repo ROOT, and `engine_dir` is deliberately a
-    subdirectory of whichever tree the engine ships in.) See
-    `coordinator_core/git_scope.py`.
+    Returns None (the sentinel for "unresolvable") and NEVER raises when the engine copy is not in a repo,
+    HEAD is unreadable, or the branch is unborn.
     """
-    engine_dir = Path(__file__).resolve().parent
-    result = run_git(
-        ["-C", str(engine_dir), "rev-parse", "HEAD"],
-        env=scoped_git_env(),
-    )
-    if not result.ok:
-        return None
+    from coordinator_core.git.git_state import head_sha
+    from coordinator_core.git.repo_root import _walk_for_repo
 
-    return result.stdout.strip()
+    try:
+        found = _walk_for_repo(Path(__file__).resolve().parent)
+        return head_sha(found[1]) if found is not None else None
+    except OSError:
+        return None
 
 
 def resolve_engine_dirty() -> bool | None:
@@ -234,19 +212,17 @@ def resolve_engine_dirty() -> bool | None:
     module tree itself is clean, or every receipt on this box would read
     dirty regardless of whether the executing code actually changed.
 
-    Returns None (the sentinel for "unresolvable") and NEVER raises, mirroring
-    `resolve_engine_sha()`'s failure posture exactly:
+    Returns None (the sentinel for "unresolvable") and NEVER raises when:
       - git is not installed / not on PATH (FileNotFoundError/OSError),
       - the engine's own directory is not inside a git repo,
       - the subprocess exits non-zero for any other reason,
       - the subprocess exceeds its bound,
-      - the subprocess output cannot be decoded (see `resolve_engine_sha`).
+      - the subprocess output cannot be decoded (the shared runner replaces
+        undecodable bytes).
 
-    Bound by `git.run.LOCAL_PLUMBING_BUDGET_SECS`, same migration and same
-    retired `timeout=5` as `resolve_engine_sha`.
+    Bound by `git.run.LOCAL_PLUMBING_BUDGET_SECS`.
 
-    Negative-spec (git scoping): same `GIT_DIR`-stripping rationale as
-    `resolve_engine_sha()` applies identically here — an inherited `GIT_DIR`
+    Negative-spec (git scoping): an inherited `GIT_DIR`
     (git exports one to every hook it runs, commonly as the relative ".")
     still wins over directory-based discovery, so an unscoped probe would
     report the porcelain status of whatever repo the hook was running in,
@@ -292,11 +268,10 @@ def engine_build() -> dict:
     Budget: 0 spawns. 0.32 ms to resolve, 5.5 ms on the very first call in a
     process that has not yet imported the two git readers (their import, not
     the read), and ~0 on every call after — measured, this box.
-    DELIBERATELY NOT `resolve_engine_sha()` + `resolve_engine_dirty()`, which
-    answer richer questions and cost 23.8 ms + 69.3 ms of `git` (measured, this
-    box). Their callers pay that once per receipt; this one is stamped on EVERY
-    verdict, and `plan.prep_gate`'s callers gate a plan at a time — 93 ms times
-    a corpus, on ops whose own negative-spec is zero spawns and no git. A
+    DELIBERATELY WITHOUT `resolve_engine_dirty()`, which costs 69.3 ms of `git`
+    (measured, this box). Its callers pay that once per receipt; this one is
+    stamped on EVERY verdict, and `plan.prep_gate`'s callers gate a plan at a
+    time, on ops whose own negative-spec is zero spawns and no git. A
     provenance field that breaks the budget of the op it annotates would be
     retired by DR-344 before a consumer ever read it.
 
@@ -321,29 +296,5 @@ def engine_build() -> dict:
     """
     global _BUILD_MEMO
     if _BUILD_MEMO is None:
-        _BUILD_MEMO = {"engine_sha": _engine_head_sha(), "engine_dirty": None}
+        _BUILD_MEMO = {"engine_sha": resolve_engine_sha(), "engine_dirty": None}
     return dict(_BUILD_MEMO)
-
-
-def _engine_head_sha() -> str | None:
-    """The running engine copy's HEAD sha, read from `.git`, no process.
-
-    Climbs from this file to the enclosing repo (`repo_root._walk_for_repo`,
-    the same climb `resolve_git_dir` cannot do for a SUBDIRECTORY) and reads
-    the sha with `git_state.head_sha`, which follows HEAD's one ref hop and
-    falls back to `packed-refs`. Both are existing spawn-free readers; nothing
-    here reimplements a git format.
-
-    Returns `None` — never raises — when the engine copy is not in a repo, when
-    HEAD is unreadable, or when the branch is unborn (`head_sha`'s own `None`).
-    """
-    from coordinator_core.git.git_state import head_sha
-    from coordinator_core.git.repo_root import _walk_for_repo
-
-    try:
-        found = _walk_for_repo(Path(__file__).resolve().parent)
-        if found is None:
-            return None
-        return head_sha(found[1])
-    except OSError:
-        return None

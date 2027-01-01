@@ -13,8 +13,7 @@ its fan-in of folded scripts every Stop, fleet-wide. This module is the
 engine-side op that registration can eventually point at (per this plan's
 own exit criterion — the `type`/`url` edit itself is DoE's, not ours).
 
-Legs beyond DoE's REGISTRY: `guard_manufactured_blocker` surfaces its own output;
-`guard_terminal_review`, `deferred_release_drain`, `pm_directive_unmapped` and
+The `deferred_release_drain`, `pm_directive_unmapped` and
 `paused_runs` can only advise. Where a note below says a leg blocks, that is the
 leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per leg:
 
@@ -36,13 +35,6 @@ leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per le
      a payload carrying `transcript_path` (a Stop payload's own shape, no
      `tool_name`) routes to `_handle_stop` — the Stop leg is already built.
      Called here via the same `_handler({"payload": payload})` shape.
-
-  3. `guard_manufactured_blocker` — COMPOSED by importing its `_handler`
-     (`coordinator_core/hooks/guard_manufactured_blocker.py`), placed after
-     `watchdog_undischarged_next_move` as DoE's REGISTRY places it. Its deny
-     folds into the aggregate deny; its per-session
-     fired marker bounds a replayed Stop payload to one deny. A guard that
-     cannot run allows and says so (DR-402).
 
   5. `stop_em_report_altitude` — COMPOSED via a thin `@register_op` wrapper.
      `coordinator_core/hooks/em_report_altitude.py` already carries the
@@ -72,17 +64,10 @@ leg's own return; `_LEG_EFFECTS` decides what reaches the envelope. Notes per le
      (it reads the state that sensor writes). A PRODUCER like leg 8: its
      return value is not folded.
 
-  9. `guard_terminal_review` — COMPOSED, its own registered op
-     (`hooks.guard_terminal_review`, `coordinator_core/hooks/
-     guard_terminal_review.py`). Its own handler refuses the EM's Stop when this
-     session's code-diff commits are not covered by a reviewer receipt, a
-     reviewer window, or a valid `Inline-Review:` trailer — see that
-     module's own docstring for the three credit arms. In this fan-in that
-     refusal is shown as an advisory (effect `advise`).
-
   12. `guard_drive_root_new_dir` — PORTED from DoE's `guard-drive-root-new-dir.py`
-     (no agent-klabauter body existed): a new top-level directory on a drive root since
-     the baseline blocks the Stop. Composed after `guard_terminal_review`.
+     (no agent-klabauter body existed): every stray drive-root folder
+     (`hooks.drive_root_strays`) is named at each Stop until gone, chained Stops
+     too, advisory only.
 
   11. `workflow_stall_resume` — COMPOSED, a foldable Stop leg
      (`_workflow_stall_stop_handler` below). A stalled workflow run in this
@@ -127,11 +112,10 @@ import time
 from pathlib import Path
 from typing import Mapping, Optional
 
-from coordinator_core._settings_home import settings_home
-from coordinator_core.block_discharge import record_fire
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core._hook_envelope import context_only, event_advisory
+from coordinator_core.hooks import drive_root_strays
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, post_advisory
 from coordinator_core.hooks.stop_park_checks import park_names_blocker, refuse_false_pm_park
 from coordinator_core.hooks.stop_producers import (
@@ -141,10 +125,6 @@ from coordinator_core.hooks.stop_producers import (
 from coordinator_core.hooks.support.friction_log import record_friction
 from coordinator_core.hooks.em_report_altitude import op as _em_report_altitude_op
 from coordinator_core.hooks.group_em_park_spool import _handler as _group_em_park_spool_handler
-from coordinator_core.hooks.guard_manufactured_blocker import _handler as _guard_manufactured_blocker_handler
-from coordinator_core.hooks.guard_terminal_review import (
-    _guard_terminal_review_handler,
-)
 from coordinator_core.hooks.nudge_harness_directive_dispatch import (
     op as _nudge_harness_directive_dispatch_op,
 )
@@ -154,11 +134,7 @@ from coordinator_core.hooks.receiver_state_sensor import _handler as _receiver_s
 from coordinator_core.hooks.runtime_tripwire_em_check import _handler as _runtime_tripwire_em_check_handler
 from coordinator_core.hooks.watchdog_undischarged_next_move import _handler as _watchdog_undischarged_next_move_handler
 from coordinator_core.ipc import register_op
-from coordinator_core.write_guards._drive_root import (
-    configured_drive_roots,
-    is_checkout_or_link,
-    override_active,
-)
+from coordinator_core.write_guards._drive_root import configured_drive_roots, override_active
 from coordinator_core import request_cwd
 
 
@@ -277,11 +253,6 @@ _DRIVE_GUARD = "guard-drive-root-new-dir"
 _DRIVE_TRIPWIRE = "SCRATCH-AT-A-DRIVE-ROOT-IS-LITTER"
 
 
-def _drive_baseline_path() -> Path:
-    env = os.environ.get("COORDINATOR_DRIVE_ROOT_BASELINE")
-    return Path(env) if env else settings_home() / "state" / "drive-root-baseline.json"
-
-
 def _fixed_drive_roots() -> list:
     """Anchors of every fixed local drive (never removable, network or optical); [] off Windows."""
     if os.name != "nt":
@@ -314,75 +285,26 @@ def _drive_roots(cwd: str, repo_root: Optional[str]) -> list:
     return anchors
 
 
-def _top_level_dir_names(root: str) -> set:
-    try:
-        with os.scandir(root) as it:
-            return {e.name for e in it if e.is_dir(follow_symlinks=False)}
-    except OSError:
-        return set()
-
-
 def _guard_drive_root_new_dir_handler(params: dict, repo_root=None) -> dict:
-    """Block a Stop when a NEW top-level directory appeared on a drive root since
-    the last baseline (a stray from code the PreToolUse guards never see).
-    A root seen first is seeded silently; a checkout or link is absorbed;
-    COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR=1 absorbs without firing."""
+    """Advise, at every Stop, naming each stray drive-root folder until it is gone. Never blocks."""
     payload = payload_of(params)
-    if payload.get("stop_hook_active"):
-        return no_advisory()
     try:
         raw_cwd = payload.get("cwd")
         cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else request_cwd.current()
-        git_root = show_toplevel(cwd)
-        baseline_path = _drive_baseline_path()
-        try:
-            data = json.loads(baseline_path.read_text(encoding="utf-8"))
-            baseline = data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            baseline = {}
-        new: list = []
-        changed = False
-        for root in _drive_roots(cwd, git_root):
-            current = _top_level_dir_names(root)
-            if not current:
-                continue
-            known = baseline.get(root)
-            if not isinstance(known, list):
-                baseline[root] = sorted(current)
-                changed = True
-                continue
-            known_set = set(known)
-            new.extend((root, n) for n in sorted(current - known_set)
-                       if not is_checkout_or_link(os.path.join(root, n)))
-            if current != known_set:
-                baseline[root] = sorted(current)
-                changed = True
-        if changed:
-            baseline_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = baseline_path.with_name(baseline_path.name + f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(baseline, indent=1, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, baseline_path)
+        strays, first = drive_root_strays.update(
+            _drive_roots(cwd, show_toplevel(cwd)), absorb_new=override_active(payload)
+        )
     except Exception:
         return no_advisory()
-    if not new or override_active(payload):
+    if not strays:
         return no_advisory()
-
-    session_id = payload.get("session_id") or "unknown-session"
-    anchor_repo = git_root or cwd
-    shown = ", ".join(os.path.join(root, name) for root, name in new[:3])
-    more = f" (+{len(new) - 3} more)" if len(new) > 3 else ""
-    reason = (f"[guard] {_DRIVE_GUARD}: new top-level director{'y' if len(new) == 1 else 'ies'} "
-              f"on a drive root: {shown}{more}. Find the writer; deleting is the writer's call. "
-              f"Tripwire: {_DRIVE_TRIPWIRE}.\n")
-    try:
-        nonce = record_fire(anchor_repo, session_id, _DRIVE_GUARD, reason)
-    except Exception:
-        nonce = None
-    if nonce:
-        reason += f"Discharge: block-discharge record --nonce {nonce} --action \"<what you did>\"\n"
-    else:
-        reason += "Could not record this fire (engine unresolvable or write failed).\n"
-    return deny("Stop", reason)
+    for path in first:
+        record_friction(_DRIVE_GUARD, f"stray drive-root folder: {path}", "Stop", raw_cwd)
+    return post_advisory(
+        f"[guard] {_DRIVE_GUARD}: stray drive-root folder(s): {', '.join(strays)}. "
+        "Find the writer; deleting is the writer's call. Write under <repo>/scratch/, paths.scratch_root, "
+        f"paths.build_root or paths.durable_root. Tripwire: {_DRIVE_TRIPWIRE}."
+    )
 
 
 def _paused_runs_stop_handler(params: dict, repo_root=None) -> dict:
@@ -415,8 +337,6 @@ def _park_leg(check, params: dict) -> dict:
 _FOLDED_LEGS = (
     ("runtime_tripwire_em_check", lambda p: _runtime_tripwire_em_check_handler(p)),
     ("watchdog_undischarged_next_move", lambda p: _watchdog_undischarged_next_move_handler(p)),
-    ("guard_manufactured_blocker", lambda p: _guard_manufactured_blocker_handler(p)),
-    ("guard_terminal_review", lambda p: _guard_terminal_review_handler(p)),
     ("guard_drive_root_new_dir", lambda p: _guard_drive_root_new_dir_handler(p)),
     ("stop_em_report_altitude", lambda p: _stop_em_report_altitude_handler(p)),
     ("nudge_harness_directive_dispatch", lambda p: _nudge_harness_directive_dispatch_handler(p)),
@@ -442,11 +362,10 @@ _LEG_EFFECTS = {
     "nudge_unrouted_sizing": ("record", "nudge-unrouted-sizing.py"),
     "watchdog_undischarged_next_move": ("record", "watchdog-undischarged-next-move.py"),
     "stop_em_report_altitude": ("record", "stop-em-report-altitude.py"),
-    "guard_drive_root_new_dir": ("record", "guard-drive-root-new-dir.py"),
+    "guard_drive_root_new_dir": ("advise", "guard_drive_root_new_dir"),
     "workflow_stall_resume": ("record", "stop-workflow-stall.py"),
     "stop_park_names_blocker": ("record", "stop-park-names-blocker.py"),
     "stop_refuse_false_pm_park": ("context", "stop-refuse-false-pm-park.py"),
-    "guard_terminal_review": ("advise", "guard_terminal_review"),
     "deferred_release_drain": ("advise", "deferred_release_drain"),
     "pm_directive_unmapped": ("advise", "pm_directive_unmapped"),
     "paused_runs": ("advise", "paused_runs"),

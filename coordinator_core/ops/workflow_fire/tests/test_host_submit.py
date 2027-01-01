@@ -1,3 +1,4 @@
+import subprocess
 import os
 import uuid
 
@@ -104,6 +105,7 @@ def test_pending_claim_is_complete_when_first_visible(allocation, monkeypatch):
              "sys.stdout.buffer.write(p.read_bytes() if p.exists() else b'absent')",
              str(primary.receipt)],
             timeout=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     def after_claim():
@@ -158,7 +160,8 @@ def test_bounded_receiver_at_expiry(allocation, monkeypatch, case):
 
     receiver, params, caller = allocation
     primary = receiver()
-    boot, now = contract.boot_clock()
+    # The real clock is read on macOS only; every reading below is the stub's.
+    boot, now = str(uuid.uuid4()), 1
     expires = now + 1
     current = now
     approval = contract.IssuedDeadline("fixture", contract.request_digest(params), boot, expires)
